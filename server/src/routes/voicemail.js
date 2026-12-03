@@ -14,7 +14,7 @@ import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
   GREETINGS, greetingPath, greetingsFor, greetingKindsFor, saveGreeting, clearGreeting, expireTempGreetings,
-  greetingToken, verifyGreetingToken, applyMailboxPin,
+  greetingToken, verifyGreetingToken, applyMailboxPin, mailboxUse, removeMailbox,
 } from '../services/voicemail.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
@@ -177,6 +177,82 @@ router.put(
       },
     });
     res.json({ data: { ...boxFor(box.id), pin: undefined }, warning: pinWarning });
+  }),
+);
+
+/**
+ * What a mailbox is for, and what removing it would take with it.
+ *
+ * The confirmation on screen is built from this, and the delete below is
+ * built on the same reading, so the dialog cannot promise one thing while
+ * the delete does another.
+ */
+router.get(
+  '/boxes/:id/removal',
+  wrap(async (req, res) => {
+    const box = loadBox(req);
+    requireCustomerAdmin(req);
+    const use = mailboxUse(box);
+    res.json({
+      data: {
+        id: box.id,
+        mailbox: box.mailbox,
+        name: box.name,
+        ...use,
+        // Whether this caller may do it, and if not, why -- said before they
+        // press the button rather than after.
+        refusal: removalRefusal(req, use),
+      },
+    });
+  }),
+);
+
+/**
+ * Removes a mailbox, with everything in it.
+ *
+ * An administrator's act. Where the mailbox still holds messages it is also
+ * the destruction of them, and that is the account's or the platform's to
+ * do, as deleting a single message is: a reseller sets mailboxes up and
+ * takes empty ones down, and does not destroy what a customer's callers
+ * left.
+ */
+router.delete(
+  '/boxes/:id',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    requireCustomerAdmin(req);
+    const refusal = removalRefusal(req, mailboxUse(box));
+    if (refusal) throw new HttpError(refusal.status, refusal.message);
+
+    const removed = removeMailbox(box);
+    audit(req, {
+      action: 'voicemail.box_deleted',
+      entity: 'voicemail_box',
+      entityId: box.id,
+      tenantId: box.tenant_id,
+      detail: {
+        mailbox: box.mailbox,
+        name: box.name,
+        kind: removed.kind,
+        line: removed.kind === 'line' ? removed.owner?.number ?? null : null,
+        messages: removed.messages.total,
+        unheard: removed.messages.unheard,
+        greetings: removed.greetings,
+        numbers_released: removed.numbers,
+        still_pointing: removed.used_by,
+      },
+    });
+    res.json({
+      ok: true,
+      data: {
+        mailbox: box.mailbox,
+        kind: removed.kind,
+        messages: removed.messages.total,
+        numbers_released: removed.numbers,
+        still_pointing: removed.used_by,
+        voicemail_turned_off: removed.kind === 'line' ? removed.owner?.number ?? null : null,
+      },
+    });
   }),
 );
 
@@ -974,6 +1050,35 @@ function listFilter(req) {
  * the platform admin can do anything for any customer or reseller.
  */
 const actsAsAccount = (req) => req.scope.isCustomer || req.scope.isSuper;
+
+/**
+ * Why this caller may not remove this mailbox, or null if they may.
+ *
+ * Two reasons, kept apart because they have different answers: the mailbox
+ * is a ring group's or a menu's and goes when that does, or it still holds
+ * messages and the caller is a provider, who does not destroy a customer's
+ * messages.
+ */
+function removalRefusal(req, use) {
+  if (!use.removable) {
+    const what = use.kind === 'ring_group' ? 'ring group' : 'menu';
+    return {
+      status: 409,
+      message:
+        `This mailbox belongs to the ${what} ${use.owner?.name || use.owner?.number}: it holds the ${what}’s `
+        + `greetings and any messages left for it. Delete the ${what} and it can be removed.`,
+    };
+  }
+  if (use.messages.total > 0 && !actsAsAccount(req)) {
+    return {
+      status: 403,
+      message:
+        `This mailbox holds ${use.messages.total} message${use.messages.total === 1 ? '' : 's'}. `
+        + 'Only the account can delete its own voicemail — ask them to clear or remove it.',
+    };
+  }
+  return null;
+}
 
 /**
  * Whether the caller may put words in a mailbox's mouth.

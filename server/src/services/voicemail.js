@@ -825,6 +825,192 @@ export function counts(boxId) {
     .get(Number(boxId));
 }
 
+// ---------------------------------------------------------------- removal ---
+
+/**
+ * Whether a table has a column, asked of the database rather than assumed:
+ * the places that can point at a mailbox were added over many releases.
+ */
+const hasColumns = (table, ...columns) => {
+  try {
+    const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    return columns.every((c) => have.has(c));
+  } catch {
+    return false;
+  }
+};
+
+/** Settings that name a destination as a type and an id, and how to say each. */
+const POINTERS = [
+  { table: 'ring_groups', type: 'fallback_type', id: 'fallback_id', say: (r) => `ring group ${r.name || r.number} when nobody answers` },
+  { table: 'queues', type: 'overflow_type', id: 'overflow_id', say: (r) => `queue ${r.name || r.number} when it overflows` },
+  { table: 'holidays', type: 'dest_type', id: 'dest_id', say: (r) => `the holiday ${r.name || ''}`.trim() },
+  { table: 'park_groups', type: 'no_answer_type', id: 'no_answer_id', say: (r) => `parking lot ${r.name || ''} when nobody collects a call`.replace('  ', ' ') },
+];
+const ACCOUNT_POINTERS = [
+  { type: 'after_hours_type', id: 'after_hours_id', say: 'the account’s after-hours destination' },
+  { type: 'hop_limit_type', id: 'hop_limit_id', say: 'where a call goes after too many transfers' },
+  { type: 'operator_type', id: 'operator_id', say: 'the account’s operator (0)' },
+];
+
+/**
+ * What a mailbox is for, and what would be left behind without it.
+ *
+ * Read before one is removed, and shown to whoever is about to remove it.
+ * A mailbox is not always what it looks like in a list: the one numbered
+ * like a ring group holds that group's announcements, and the one on a line
+ * is that line's voicemail, so "delete" means three different things.
+ *
+ *   kind       line        an extension's mailbox. Removing it turns
+ *                          voicemail off on that line.
+ *              ring_group  holds a ring group's greetings. Not removable
+ *              menu        holds a menu's greetings.       while they exist.
+ *              general     nobody's: a department box, or what a deleted
+ *                          group or menu left behind.
+ *   numbers    phone numbers that ring straight into it
+ *   used_by    anything else that sends callers to it
+ */
+export function mailboxUse(box) {
+  const number = String(box.mailbox);
+  let kind = 'general';
+  let owner = null;
+  if (box.extension_id !== null && box.extension_id !== undefined) {
+    kind = 'line';
+    const line = db
+      .prepare(
+        `SELECT e.id, e.number, e.display_name, e.voicemail_enabled, u.name AS user_name
+           FROM extensions e LEFT JOIN users u ON u.id = e.user_id WHERE e.id = ?`,
+      )
+      .get(box.extension_id);
+    owner = line
+      ? { id: line.id, number: line.number, name: line.user_name || line.display_name || '', voicemail_on: Boolean(line.voicemail_enabled) }
+      : null;
+  } else {
+    const group = db.prepare('SELECT id, name, number FROM ring_groups WHERE tenant_id = ? AND number = ?').get(box.tenant_id, number);
+    const menu = group ? null : db.prepare('SELECT id, name, number FROM ivrs WHERE tenant_id = ? AND number = ?').get(box.tenant_id, number);
+    if (group) [kind, owner] = ['ring_group', { id: group.id, number: group.number, name: group.name }];
+    else if (menu) [kind, owner] = ['menu', { id: menu.id, number: menu.number, name: menu.name }];
+  }
+
+  const numbers = db
+    .prepare("SELECT e164 FROM dids WHERE tenant_id = ? AND destination_type = 'voicemail' AND destination_id = ? ORDER BY e164")
+    .all(box.tenant_id, box.id)
+    .map((d) => d.e164);
+
+  const usedBy = [];
+  for (const p of POINTERS) {
+    if (!hasColumns(p.table, 'tenant_id', p.type, p.id)) continue;
+    const rows = db
+      .prepare(`SELECT * FROM ${p.table} WHERE tenant_id = ? AND ${p.type} = 'voicemail' AND ${p.id} = ?`)
+      .all(box.tenant_id, box.id);
+    for (const r of rows) usedBy.push(p.say(r));
+  }
+  const account = db.prepare('SELECT * FROM tenants WHERE id = ?').get(box.tenant_id) ?? {};
+  for (const p of ACCOUNT_POINTERS) {
+    if (account[p.type] === 'voicemail' && Number(account[p.id]) === box.id) usedBy.push(p.say);
+  }
+  // Menu keys are a list inside one column.
+  if (hasColumns('ivrs', 'tenant_id', 'options')) {
+    for (const menu of db.prepare('SELECT name, number, options FROM ivrs WHERE tenant_id = ?').all(box.tenant_id)) {
+      let options = [];
+      try {
+        options = JSON.parse(menu.options || '[]');
+      } catch {
+        options = [];
+      }
+      for (const o of Array.isArray(options) ? options : []) {
+        if (o?.dest_type === 'voicemail' && Number(o?.dest_id) === box.id) {
+          usedBy.push(`key ${o.digit ?? '?'} of the menu ${menu.name || menu.number}`);
+        }
+      }
+    }
+  }
+
+  const dir = mailboxDir(box);
+  let hasFiles = false;
+  try {
+    hasFiles = Boolean(dir) && fs.existsSync(dir);
+  } catch {
+    hasFiles = false;
+  }
+  return {
+    kind,
+    owner,
+    numbers,
+    used_by: usedBy,
+    messages: counts(box.id),
+    greetings: greetingsFor(box, greetingKindsFor(box)).filter((g) => g.present).length,
+    has_files: hasFiles,
+    // A group's or a menu's mailbox is theirs for as long as they exist: it
+    // is where their announcements live, and one removed is made again the
+    // next time the portal starts.
+    removable: kind === 'line' || kind === 'general',
+  };
+}
+
+/**
+ * Removes a mailbox: its messages, its greetings, its PIN and the row.
+ *
+ * The files go first, and if they will not go nothing else is touched. The
+ * switch keys everything on the mailbox number, so a folder left behind is
+ * inherited by the next mailbox given that number -- somebody else's
+ * greeting played to their callers, and somebody else's messages in their
+ * inbox. Better a refusal that says why than a mailbox that is gone from
+ * the list and still on the disk.
+ *
+ * A line's mailbox takes the line's voicemail with it, because a line with
+ * voicemail on is given a mailbox again at the next start. Numbers that
+ * rang straight into it are released to the account, as they are when
+ * anything else a number rings is deleted.
+ */
+export function removeMailbox(box) {
+  const use = mailboxUse(box);
+  if (!use.removable) {
+    const what = use.kind === 'ring_group' ? 'ring group' : 'menu';
+    throw new HttpError(
+      409,
+      `Mailbox ${box.mailbox} belongs to the ${what} ${use.owner?.name || use.owner?.number}: it holds the ${what}’s `
+        + `greetings and any messages left for it. Delete the ${what} and this mailbox can be removed.`,
+    );
+  }
+
+  const dir = mailboxDir(box);
+  // Only ever one mailbox's own folder: a name that is a plain number or
+  // word, directly inside this account's part of the spool.
+  const safe = /^[A-Za-z0-9_-]+$/.test(String(box.mailbox))
+    && dir
+    && path.basename(dir) === String(box.mailbox)
+    && path.basename(path.dirname(dir)) === `tenant-${box.tenant_id}`;
+  if (safe) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      throw new HttpError(
+        500,
+        `Mailbox ${box.mailbox} was not removed, because its recordings could not be deleted: ${cannotWrite(dir, err)} `
+          + 'Nothing has been changed.',
+      );
+    }
+  }
+
+  let released = 0;
+  db.transaction(() => {
+    released = db
+      .prepare(
+        `UPDATE dids SET destination_type = 'unrouted', destination_id = NULL
+          WHERE destination_type = 'voicemail' AND destination_id = ?`,
+      )
+      .run(box.id).changes;
+    if (use.kind === 'line') {
+      db.prepare('UPDATE extensions SET voicemail_enabled = 0 WHERE id = ?').run(box.extension_id);
+    }
+    // The messages go with the row (ON DELETE CASCADE).
+    db.prepare('DELETE FROM voicemail_boxes WHERE id = ?').run(box.id);
+  })();
+
+  return { ...use, numbers_released: released };
+}
+
 // ------------------------------------------------------------------ access ---
 
 /**

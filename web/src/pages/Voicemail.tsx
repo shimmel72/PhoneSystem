@@ -1,15 +1,14 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { post, useAction, usePaging } from '../lib/hooks';
+import { del, post, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
-  PageHeader, Select, useToast,
+  Modal, PageHeader, Select, useToast,
 } from '../components/ui';
 // The player, the greeting recorder and the mailbox settings live in a module
 // of their own now, because a ring group's form needs the same three.
@@ -26,14 +25,18 @@ import {
  * reach what.
  */
 export function Voicemail() {
-  const { user, canEdit, isCustomer } = useAuth();
+  const { user, canEdit, isCustomer, isSuper } = useAuth();
   const { current } = useTenant();
   const { params, ready } = useTenantScope();
   const [filters, setFilters] = useState({ q: '', boxId: '', unheard: '' });
   const [playing, setPlaying] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Box | null>(null);
   const [greeting, setGreeting] = useState<Box | null>(null);
-  const [showAllBoxes, setShowAllBoxes] = useState(false);
+  const [removing, setRemoving] = useState<Box | null>(null);
+  // Every mailbox, because this is where each one is managed: a list of
+  // only the ones holding messages hid the ones somebody came to set up or
+  // take away.
+  const [showAllBoxes, setShowAllBoxes] = useState(true);
 
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
@@ -243,7 +246,7 @@ export function Voicemail() {
         <Card className="mb-6">
           <CardHeader
             title="Mailboxes"
-            subtitle="One per line with voicemail on. A person’s settings live with them on Users; shared mailboxes are set here."
+            subtitle="One per line with voicemail on, plus any shared ones. Each one’s settings and greetings are here, and a mailbox that is no longer wanted can be deleted."
             action={
               // Most accounts have a mailbox per line and messages in a
               // handful, so listing every empty one buries the ones somebody
@@ -307,10 +310,10 @@ export function Voicemail() {
                 key: 'act',
                 header: '',
                 align: 'right',
-                // A mailbox belonging to somebody is edited where that person
-                // is edited -- on Users, alongside their plan and their lines.
-                // A shared mailbox has no user page to live on, so it keeps
-                // its own settings here.
+                // Every mailbox is managed from here, whoever's it is. A
+                // person's used to be sent to Users for its settings, which
+                // made this page a list of mailboxes that could not be
+                // changed from the page about mailboxes.
                 render: (b: Box) => (
                   <div className="flex items-center justify-end gap-2">
                     {/* A greeting is not a provisioning setting -- it is what
@@ -318,26 +321,24 @@ export function Voicemail() {
                         whoever holds it. So it is here, on the page a person
                         opens to deal with their voicemail, rather than inside
                         the form where somebody's plan and lines are edited. */}
-                    {isCustomer && (
+                    {/* Who the server lets record it: the account, the
+                        platform, or anybody building the phone system where
+                        the mailbox is not a person's own. */}
+                    {(isCustomer || isSuper || b.extension_id === null) && (
                       <Button size="sm" variant="ghost" onClick={() => setGreeting(b)}>
                         {b.greetings?.some((g) => g.present) ? 'Greeting' : 'Add greeting'}
                       </Button>
                     )}
-                    {b.shared
-                      ? canEdit && (
-                          <Button size="sm" onClick={() => setEditing(b)}>
-                            Settings
-                          </Button>
-                        )
-                      : b.user_name && (
-                          <Link
-                            to="/users"
-                            className="text-xs text-brand-600 hover:underline dark:text-brand-400"
-                            title={`Voicemail settings live with ${b.user_name} on the Users page`}
-                          >
-                            Settings on Users
-                          </Link>
-                        )}
+                    {canEdit && (
+                      <Button size="sm" onClick={() => setEditing(b)}>
+                        Settings
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button size="sm" variant="ghost" onClick={() => setRemoving(b)}>
+                        Delete
+                      </Button>
+                    )}
                   </div>
                 ),
               },
@@ -356,7 +357,124 @@ export function Voicemail() {
       {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
       {editing && <BoxModal box={editing} onClose={() => setEditing(null)} />}
       {greeting && <GreetingModal box={greeting} onClose={() => setGreeting(null)} />}
+      {removing && <RemoveMailboxModal box={removing} onClose={() => setRemoving(null)} />}
     </>
+  );
+}
+
+type Removal = {
+  kind: 'line' | 'ring_group' | 'menu' | 'general';
+  owner: { number: string; name: string; voicemail_on?: boolean } | null;
+  numbers: string[];
+  used_by: string[];
+  messages: { total: number; unheard: number };
+  greetings: number;
+  removable: boolean;
+  refusal: { message: string } | null;
+};
+
+/**
+ * Deleting a mailbox, having been told what that is.
+ *
+ * "Delete" means different things for different mailboxes -- a line's takes
+ * that line's voicemail with it, a ring group's cannot go while the group
+ * exists -- so the dialog asks the server what this one is and says it, in
+ * the same words the delete will act on.
+ */
+function RemoveMailboxModal({ box, onClose }: { box: Box; onClose: () => void }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['voicemail-box-removal', box.id],
+    queryFn: () => api<Removal>(`/voicemail/boxes/${box.id}/removal`),
+    // Asked each time: what the mailbox holds changes while the page is open.
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const remove = useAction<void, any>({
+    request: () => del(`/voicemail/boxes/${box.id}`),
+    invalidate: [['voicemail-boxes'], ['voicemail'], ['voicemail-summary'], ['extensions'], ['users'], ['dids']],
+    success: (res) => {
+      const freed = res?.numbers_released?.length ?? 0;
+      return `Mailbox ${box.mailbox} deleted${freed ? ` — ${freed} phone number${freed === 1 ? ' is' : 's are'} now unassigned` : ''}`;
+    },
+    onDone: onClose,
+  });
+
+  const who = box.user_name ?? data?.owner?.name ?? box.name ?? '';
+  const blocked = Boolean(data?.refusal);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Delete mailbox ${box.mailbox}`}
+      description={who || undefined}
+      footer={
+        <>
+          <Button onClick={onClose}>{blocked ? 'Close' : 'Cancel'}</Button>
+          {!blocked && (
+            <Button variant="danger" disabled={!data || remove.isPending} onClick={() => remove.mutate(undefined)}>
+              {remove.isPending ? 'Deleting…' : 'Delete mailbox'}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {isLoading ? (
+        <LoadingBlock />
+      ) : error || !data ? (
+        <ErrorNote error={error ?? new Error('This mailbox could not be looked up')} />
+      ) : blocked ? (
+        <p className="text-sm leading-relaxed text-slate-700 dark:text-neutral-200">{data.refusal!.message}</p>
+      ) : (
+        <div className="space-y-3 text-sm leading-relaxed text-slate-700 dark:text-neutral-200">
+          <p>This cannot be undone. Deleting it removes:</p>
+          <ul className="list-disc space-y-1.5 pl-5">
+            <li>
+              {data.messages.total
+                ? `${data.messages.total} message${data.messages.total === 1 ? '' : 's'}`
+                : 'No messages — it is empty'}
+              {data.messages.unheard ? (
+                <strong className="text-red-700 dark:text-red-400">
+                  {' '}
+                  — {data.messages.unheard} of them not listened to yet
+                </strong>
+              ) : null}
+            </li>
+            <li>
+              {data.greetings
+                ? `${data.greetings} recorded greeting${data.greetings === 1 ? '' : 's'}`
+                : 'No recorded greetings'}
+              , and its PIN
+            </li>
+            {data.kind === 'line' && data.owner && (
+              <li>
+                <strong>Voicemail on extension {data.owner.number}.</strong> Callers who are not answered will no
+                longer be offered a mailbox. Turning voicemail back on for the line later makes a new, empty one.
+              </li>
+            )}
+          </ul>
+          {data.numbers.length > 0 && (
+            <p>
+              {data.numbers.length === 1 ? 'One phone number rings' : `${data.numbers.length} phone numbers ring`}{' '}
+              straight into this mailbox ({data.numbers.map((n) => phone(n)).join(', ')}).{' '}
+              {data.numbers.length === 1 ? 'It' : 'They'} will be left unassigned, under Phone numbers, until pointed
+              somewhere else.
+            </p>
+          )}
+          {data.used_by.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+              <p className="font-medium">Something still sends callers here:</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {data.used_by.map((u) => (
+                  <li key={u}>{u}</li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-xs">Point {data.used_by.length === 1 ? 'it' : 'each'} somewhere else afterwards, or those callers reach nothing.</p>
+            </div>
+          )}
+        </div>
+      )}
+      <ErrorNote error={remove.error} />
+    </Modal>
   );
 }
 
