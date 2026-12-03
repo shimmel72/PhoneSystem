@@ -86,17 +86,31 @@ router.post(
   perAccount,
   wrap(async (req, res) => {
     const { email, password } = parse(loginSchema, req.body, signInPassword);
-    // Staff first, then the customer side. One sign-in box, two populations:
-    // the address decides which, and the two namespaces are separate on
-    // purpose -- the same address can be a reseller here and a phone user at
-    // a customer, and those are different people's accounts.
+    // One sign-in box, two populations, and the two namespaces are separate
+    // on purpose: the same address can be staff here and a person at a
+    // customer, and those are two accounts with two passwords.
+    //
+    // The PASSWORD decides which, not the address. This looked the address
+    // up among staff and stopped there, so an operator who had also made
+    // themselves the administrator of their own company's account could
+    // never sign in to it: the password for that account was compared with
+    // the staff login's, and "Email or password is incorrect" was the answer
+    // to a password that was right. Resetting it changed nothing, because
+    // the reset was of the account that was never looked at.
+    //
+    // Staff first where one password opens both: the portal is the staff
+    // login's door, and the customer account is a click away from inside it.
     const staff = asActor(db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(email));
-    const user = staff ?? db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
-    // The same answer, in the same time, whether or not the address exists.
-    // The comparison is the slow part, on purpose, and skipping it for an
-    // address nobody has made that answer arrive measurably sooner -- which
-    // tells somebody with a list of addresses which of them are accounts.
-    if (!passwordMatches(password, user)) {
+    const person = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(email);
+    // Two comparisons, always, each against the stand-in when there is no
+    // such account: the same answer, in the same time, whether the address
+    // is nobody, one account or both. The comparison is the slow part, on
+    // purpose, and skipping one would make the wait say which addresses are
+    // accounts -- to somebody with a list of them.
+    const asStaff = passwordMatches(password, staff);
+    const asPerson = passwordMatches(password, person);
+    const user = asStaff ? staff : asPerson ? person : null;
+    if (!user) {
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');

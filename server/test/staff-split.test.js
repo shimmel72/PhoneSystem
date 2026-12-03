@@ -91,6 +91,10 @@ describe('staff and customer accounts are separate', () => {
         // by default now, and it would hold every sign-in below at the enrol
         // step -- see mfaRequirement() in middleware/auth.js.
         MFA_REQUIRED: 'false',
+        // These tests sign the same address in more often in a few seconds
+        // than a person does in a minute.
+        LOGIN_ACCOUNT_RATE_LIMIT: '200',
+        AUTH_RATE_LIMIT: '200',
       },
     });
     BASE = proc.base;
@@ -153,6 +157,59 @@ describe('staff and customer accounts are separate', () => {
       },
     });
     assert.equal(made.status, 201, made.body.error);
+  });
+
+  test('an address that is both signs in to whichever account the password belongs to', async () => {
+    // The operator who made themselves the administrator of their own
+    // company's account. The portal looked the address up among staff and
+    // stopped, so the customer account's password was compared with the
+    // staff login's and refused as incorrect -- and resetting it did not
+    // help, because the reset was of the account that was never looked at.
+    const staff = await login('super@x.com');
+    const made = await api('/users', {
+      method: 'POST',
+      token: staff.body.token,
+      body: { name: 'Sam at Acme', email: 'super@x.com', password: 'acme-admin-password-77', role: 'customer_admin', tenant_id: 1 },
+    });
+    assert.equal(made.status, 201, made.body.error);
+
+    // The customer account's own password opens the customer account.
+    const asCustomer = await login('super@x.com', 'acme-admin-password-77');
+    assert.equal(asCustomer.status, 200, JSON.stringify(asCustomer.body));
+    assert.equal(asCustomer.body.user.role, 'customer_admin');
+    assert.equal(asCustomer.body.user.tenant_id, 1);
+    assert.equal(asCustomer.body.user.id, made.body.data.id);
+    // And the session is that account's: it sees its own company, not the platform.
+    const me = await api('/auth/me', { token: asCustomer.body.token });
+    assert.equal(me.status, 200);
+    assert.equal((me.body.user ?? me.body.data ?? me.body).role, 'customer_admin');
+    assert.equal((await api('/resellers', { token: asCustomer.body.token })).status, 403);
+
+    // The staff password still opens the staff login, and nothing else does.
+    const asStaff = await login('super@x.com');
+    assert.equal(asStaff.status, 200);
+    assert.equal(asStaff.body.user.role, 'super_admin');
+    assert.equal((await login('super@x.com', 'neither-of-them-1234')).status, 401);
+    // Letter case in the address makes no difference to which is found.
+    assert.equal((await login('SUPER@X.COM', 'acme-admin-password-77')).body.user?.role, 'customer_admin');
+
+    // Each sign-in is recorded against the account that signed in.
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(path.join(dir, 'test.db'), { readonly: true });
+    try {
+      const last = d.prepare("SELECT last_login_at FROM users WHERE id = ?").get(made.body.data.id);
+      assert.ok(last.last_login_at, 'the customer account\'s sign-in was not recorded on it');
+    } finally {
+      d.close();
+    }
+  });
+
+  test('where one password opens both, the portal signs in the staff login', async () => {
+    // 'rs@x.com' is a reseller login and, from the test above, a phone user
+    // at Acme with the same password. The portal is the staff login's door.
+    const res = await login('rs@x.com');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.user.role, 'reseller_admin');
   });
 
   test('a token cannot be resolved against the wrong table', async () => {
