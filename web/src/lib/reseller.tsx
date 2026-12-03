@@ -79,7 +79,17 @@ export function ResellerProvider({ children }: { children: ReactNode }) {
   // their cache keys know which reseller they were fetched under. Asking
   // again for all of them is simpler than threading the reseller through
   // every key, and it happens once per entry or exit.
-  const refetchAll = () => queryClient.invalidateQueries();
+  //
+  // Anything still on its way is thrown away first. A list asked for a
+  // moment before the book changed was asked for under the old one, and
+  // asking again does not replace a request that has not come back yet: the
+  // cache waits for it and keeps what it brings. Opening a reseller did
+  // exactly that -- its page asks for the accounts as it appears, then
+  // enters -- and for the next fifteen seconds the Accounts list inside one
+  // reseller showed every reseller's accounts, none of which could be saved.
+  const refetchAll = () => {
+    void queryClient.cancelQueries().then(() => queryClient.invalidateQueries());
+  };
 
   const enter = (reseller: ViewedReseller) => {
     if (!isSuper || !who) return;

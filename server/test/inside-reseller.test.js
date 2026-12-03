@@ -270,3 +270,24 @@ describe('a reseller\'s own page counts its own plans', async () => {
   });
 });
 
+
+describe('entering a reseller does not keep a list fetched from outside it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const source = readFileSync(join(import.meta.dirname, '..', '..', 'web', 'src', 'lib', 'reseller.tsx'), 'utf8');
+
+  test('requests still on their way are thrown away before everything is asked again', () => {
+    // A reseller's page asks for the accounts as it appears and enters the
+    // reseller a moment later. Asking again does not replace a first request
+    // that has not come back: the cache waits for it, and keeps what it
+    // brings -- every reseller's accounts, shown inside one reseller under
+    // its name, for as long as the answer counted as fresh. Seen as an
+    // Accounts list of eight inside a reseller with three, and "Tenant not
+    // found" on saving any of the other five.
+    assert.match(source, /queryClient\.cancelQueries\(\)\.then\(\(\) => queryClient\.invalidateQueries\(\)\)/);
+    // And both the way in and the way out go through it.
+    const body = source.slice(source.indexOf('const enter ='), source.indexOf('const value ='));
+    assert.equal(body.split('refetchAll();').length - 1, 2);
+    assert.doesNotMatch(source, /const refetchAll = \(\) => queryClient\.invalidateQueries\(\);/);
+  });
+});
