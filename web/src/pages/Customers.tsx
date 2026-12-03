@@ -8,6 +8,7 @@ import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
+import { zoneLabel, zonesFor } from '../lib/timezones';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, statusTone, useToast,
@@ -41,6 +42,8 @@ type Tenant = {
   billing_city?: string;
   /** The day service began, YYYY-MM-DD. Its day of the month is the billing day. */
   service_start?: string | null;
+  /** The account's zone: what its desk phones show and its hours run in. */
+  timezone?: string;
   max_channels: number;
   telnyx_connection_id?: string;
   /** Whether this account's calls may carry protected health information. */
@@ -706,6 +709,26 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             value={form.service_start ?? ''}
             onChange={(e) => set({ service_start: e.target.value })}
           />
+        </Field>
+
+        {/* The account's zone. It was settable through the API and nowhere on
+            a screen, so every account was on the default and every phone
+            outside it showed the wrong hour. */}
+        <Field
+          label="Time zone"
+          hint="The time this account’s desk phones show, and the zone its business hours run in. Phones pick up a change the next time they fetch their settings."
+        >
+          <Select
+            className="sm:max-w-[360px]"
+            value={form.timezone || 'America/New_York'}
+            onChange={(e) => set({ timezone: e.target.value })}
+          >
+            {zonesFor(form.timezone).map((tz) => (
+              <option key={tz} value={tz}>
+                {zoneLabel(tz)}
+              </option>
+            ))}
+          </Select>
         </Field>
 
         {!tenant && (

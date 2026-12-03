@@ -34,6 +34,7 @@ import {
   registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
 import { withRedirectLock } from '../lib/redirect-lock.js';
+import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
 export const router = Router();
 
@@ -1898,6 +1899,11 @@ function sampleVariables() {
     codecs: DEFAULT_DEVICE_CODECS,
     tenant_name: 'Sample Company',
     timezone: 'America/New_York',
+    time_yealink: timeYealink('America/New_York'),
+    time_fanvil: timeFanvil('America/New_York', 'pool.ntp.org'),
+    time_fanvil_legacy: timeFanvilLegacy('America/New_York', 'pool.ntp.org'),
+    time_polycom: timePolycom('America/New_York'),
+    time_grandstream: timeGrandstream('America/New_York'),
     voicemail_number: '*97',
     ntp_server: 'pool.ntp.org',
     admin_password: '',

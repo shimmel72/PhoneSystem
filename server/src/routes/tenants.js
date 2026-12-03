@@ -17,6 +17,7 @@ import { noteServiceStarted } from '../services/billing.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
+import { knownZone } from '../lib/phone-time.js';
 
 /**
  * A county as an account may carry it: one the state has a surcharge row
@@ -235,7 +236,10 @@ const tenantSchema = z.object({
     .or(z.literal(''))
     .nullable()
     .optional(),
-  timezone: z.string().optional(),
+  // A zone the server knows. It is turned into the settings a desk phone
+  // reads (lib/phone-time.js), and one nobody has heard of would be read as
+  // the default without anybody being told.
+  timezone: z.string().refine(knownZone, 'That is not a timezone this server recognises').optional(),
   status: z.enum(['active', 'suspended', 'trial']).optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.

@@ -955,6 +955,55 @@ pass = {{sip_password}}
     assert.equal((await call(`/prov/${token}/001565aabbcc.cfg`)).status, 200);
   });
 
+  test('a phone shows its account\'s time, or its own user\'s where they have set one', async () => {
+    /**
+     * The zone reaches a phone as numbers worked out from it, not as its
+     * name. Whose zone: the person's own, for somebody working in another
+     * state than the office, and otherwise the account's. One nobody has
+     * heard of is passed over, not handed to a phone.
+     */
+    const Database = (await import('better-sqlite3')).default;
+    const d = new Database(dbPath2);
+    const model = d.prepare('SELECT phone_model_id AS id FROM devices WHERE id = ?').get(deviceId).id;
+    const before = d.prepare('SELECT template FROM phone_models WHERE id = ?').get(model).template;
+    const file = async () => {
+      const res = await fetch(`${BASE2}/provisioning/devices/${deviceId}/file`, { headers: { authorization: `Bearer ${admin}` } });
+      assert.equal(res.status, 200);
+      return res.text();
+    };
+    try {
+      d.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run('zone = {{timezone}}\n{{time_yealink}}\n', model);
+      d.prepare("UPDATE tenants SET timezone = 'America/Chicago' WHERE id = 1").run();
+      let text = await file();
+      assert.match(text, /^zone = America\/Chicago$/m);
+      assert.match(text, /^local_time\.time_zone = -6$/m);
+      assert.match(text, /^local_time\.start_time = 3\/2\/7\/2$/m);
+
+      d.prepare("UPDATE extensions SET timezone = 'America/Phoenix' WHERE id = 11").run();
+      text = await file();
+      assert.match(text, /^local_time\.time_zone = -7$/m);
+      assert.match(text, /^local_time\.summer_time = 0$/m, 'Arizona does not change its clocks');
+
+      d.prepare("UPDATE extensions SET timezone = 'Mars/Olympus' WHERE id = 11").run();
+      text = await file();
+      assert.match(text, /^zone = America\/Chicago$/m, 'a zone nobody knows fell through to a phone');
+      assert.match(text, /^local_time\.time_zone = -6$/m);
+    } finally {
+      d.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(before, model);
+      d.prepare("UPDATE tenants SET timezone = 'America/New_York' WHERE id = 1").run();
+      d.prepare("UPDATE extensions SET timezone = '' WHERE id = 11").run();
+      d.close();
+    }
+
+    // And an account cannot be given a zone the server cannot turn into one.
+    const bad = await api2('/tenants/1', { method: 'PATCH', body: { timezone: 'Mars/Olympus' } });
+    assert.equal(bad.status, 422, JSON.stringify(bad.body));
+    const good = await api2('/tenants/1', { method: 'PATCH', body: { timezone: 'America/Denver' } });
+    assert.equal(good.status, 200, JSON.stringify(good.body));
+    assert.equal(good.body.data.timezone, 'America/Denver');
+    await api2('/tenants/1', { method: 'PATCH', body: { timezone: 'America/New_York' } });
+  });
+
   /**
    * The one state a phone cannot leave on its own.
    *
@@ -1920,6 +1969,13 @@ describe('registering a phone with the vendor, so it never has to be touched', (
       assert.doesNotMatch(body, /^static\.security\.user_name\.admin/m);
       // The behaviour settings, on the same real file.
       assert.match(body, /^local_time\.time_format = 0$/m);
+      // The clock, as numbers a Yealink reads: an offset and whether it
+      // changes -- not the zone's name in a field that is a pick from the
+      // phone's own list of places, which left every handset on factory time.
+      assert.match(body, /^local_time\.time_zone = (0|[+-]\d{1,2}(:\d{2})?)$/m);
+      assert.match(body, /^local_time\.summer_time = [01]$/m);
+      assert.doesNotMatch(body, /local_time\.time_zone_name/);
+      assert.doesNotMatch(body, /\{\{\s*time_/, 'the clock block was not filled in');
       assert.match(body, /^features\.missed_call_popup\.enable = 0$/m);
       assert.match(body, /^features\.intercom\.allow = 1$/m);
       // And the codecs, both ways: the by-name form V81 and later firmware
@@ -2621,7 +2677,7 @@ describe('bringing a starter template forward on upgrade', () => {
     // Every earlier release is named, so a deployment holding any of them is
     // brought forward: three in the old dialect, and the first sysConf
     // release, which had silence suppression at the phone's default.
-    assert.equal(fanvil.supersedes.length, 6);
+    assert.equal(fanvil.supersedes.length, 7);
     assert.ok(fanvil.supersedes.slice(0, 3).every((old) => /<VOIP_CONFIG_FILE>/.test(old) && !/<sysConf>/.test(old)));
     assert.match(fanvil.supersedes[3], /<sysConf>/);
     assert.doesNotMatch(fanvil.supersedes[3], /<VAD>/);
@@ -2638,12 +2694,13 @@ describe('bringing a starter template forward on upgrade', () => {
     // It holds the last old-dialect release with SRTP added, and brings a row
     // still holding that release forward.
     assert.equal(older.supersedes[0], fanvil.supersedes[2]);
-    assert.equal(older.supersedes.length, 2);
+    assert.equal(older.supersedes.length, 3);
     assert.match(older.template, /<Media_Crypto>\{\{srtp_fanvil\}\}<\/Media_Crypto>/);
     assert.match(older.template, /\{\{autoprovision_fanvil_legacy\}\}\n<\/VOIP_CONFIG_FILE>\n$/);
     assert.equal(
       older.template
         .replace(/        <!-- Encrypted audio[\s\S]*?<\/Media_Crypto>\n/, '')
+        .replace('{{time_fanvil_legacy}}\n', '')
         .replace('{{autoprovision_fanvil_legacy}}\n', ''),
       fanvil.supersedes[2],
     );

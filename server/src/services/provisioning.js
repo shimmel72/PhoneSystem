@@ -18,6 +18,7 @@ const readable = (stored) => {
   }
 };
 import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
+import { knownZone, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
@@ -214,7 +215,35 @@ export const VARIABLES = [
       + 'preference, so nothing else is ranked or turned off',
   ],
   ['tenant_name', 'The customer account this phone belongs to'],
-  ['timezone', 'The account’s timezone — America/New_York'],
+  [
+    'timezone',
+    'The account’s timezone as a name — America/New_York. No phone reads this form; it is for a '
+      + 'comment or a custom template. The time_ variables below are what set a phone’s clock',
+  ],
+  [
+    'time_yealink',
+    'The account’s timezone as Yealink settings: the offset from UTC and the daylight-saving '
+      + 'rule (local_time.time_zone, summer_time, start_time, end_time)',
+  ],
+  [
+    'time_fanvil',
+    'The account’s timezone as a Fanvil <phone><date> block: time server, offset and the '
+      + 'daylight-saving rule',
+  ],
+  [
+    'time_fanvil_legacy',
+    'The same for the older Fanvil dialect, as a <GLOBAL_CONFIG_MODULE>',
+  ],
+  [
+    'time_polycom',
+    'The account’s timezone as Polycom tcpIpApp.sntp attributes: the offset in seconds and the '
+      + 'daylight-saving rule',
+  ],
+  [
+    'time_grandstream',
+    'The account’s timezone as Grandstream P64 and P246: a self-defined zone with its '
+      + 'daylight-saving rule',
+  ],
   ['voicemail_number', 'What this phone dials to reach voicemail'],
   ['ntp_server', 'Time server, from NTP_SERVER (default pool.ntp.org)'],
   [
@@ -318,6 +347,14 @@ const RAW_VALUES = new Set([
   'autoprovision_polycom',
   'autoprovision_fanvil',
   'autoprovision_fanvil_legacy',
+  // A phone's clock settings, every character of which is a number worked
+  // out from the account's zone or the deployment's own time server. See
+  // lib/phone-time.js.
+  'time_yealink',
+  'time_fanvil',
+  'time_fanvil_legacy',
+  'time_polycom',
+  'time_grandstream',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -400,6 +437,7 @@ export function deviceVariables(deviceId) {
     .prepare(
       `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
               t.name AS tenant_name, t.sip_domain, t.timezone AS tenant_timezone,
+              e.timezone AS extension_timezone,
               t.provisioning_token,
               u.name AS user_name
          FROM devices d
@@ -414,6 +452,10 @@ export function deviceVariables(deviceId) {
   const mac = (device.mac_address || '').toLowerCase();
   const transport = transportProtocol(device.transport);
   const registrar = registrarHost();
+  // Whose clock the phone shows: the person's own zone if they have set
+  // one -- somebody working from another state than the office -- and the
+  // account's otherwise.
+  const zone = [device.extension_timezone, device.tenant_timezone].find((z) => z && knownZone(z)) || 'America/New_York';
 
   // The account's park orbit, if it has one. Everything below renders to an
   // empty string when it has none, which is the right outcome: a template
@@ -497,7 +539,14 @@ export function deviceVariables(deviceId) {
       codecs_grandstream: codecsGrandstream(device.codecs),
       codecs_fanvil: codecsFanvil(device.codecs),
       tenant_name: device.tenant_name,
-      timezone: device.tenant_timezone || 'America/New_York',
+      timezone: zone,
+      // The same zone in each vendor's own terms. A phone given the name
+      // above keeps the zone it left the factory with.
+      time_yealink: timeYealink(zone),
+      time_fanvil: timeFanvil(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
+      time_fanvil_legacy: timeFanvilLegacy(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
+      time_polycom: timePolycom(zone),
+      time_grandstream: timeGrandstream(zone),
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
       ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
       // Where this handset fetches from next time, and what it presents when

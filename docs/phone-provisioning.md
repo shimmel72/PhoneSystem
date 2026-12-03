@@ -979,8 +979,26 @@ use are:
 
 ### What every starter now sets, and what it deliberately does not
 
-Four things, added to the templates that can carry them:
+Five things, added to the templates that can carry them:
 
+- **The right time.** The account's time zone, as numbers the phone reads:
+  hours from UTC, and the rule for when the clocks change. No phone reads a
+  zone the way the portal stores it (`America/New_York`), and a phone handed
+  a zone it cannot place does not complain — it keeps the one it left the
+  factory with. The Yealink templates did exactly that for a long time,
+  writing the name into `local_time.time_zone_name` and never the offset, and
+  the others set no zone at all; every phone showed the wrong time. Each
+  vendor now has a block of its own, worked out from the account's zone:
+  `{{time_yealink}}` (`local_time.time_zone`, `summer_time`, `start_time`,
+  `end_time`), `{{time_fanvil}}` (a `<phone><date>` block; the zone is in
+  quarter hours), `{{time_polycom}}` (`tcpIpApp.sntp.gmtOffset` in seconds and
+  the `daylightSavings` rule) and `{{time_grandstream}}` (`P64` set to
+  `customize`, with the zone written out in `P246`). The change is a rule —
+  the second Sunday of March — not this year's dates, so a phone that is not
+  re-provisioned for years still changes on the right day. An account's zone
+  is set on the account (**Accounts → Edit**); phones pick it up the next time
+  they fetch their file. A template you edited yourself is not changed by an
+  update: put the variable for its make in place of whatever sets the time.
 - **A 12-hour clock.** Yealink `local_time.time_format = 0` (0 is 12 Hour; 1 is
   24 Hour and is the handset's own default, so it has to be written rather than
   left out). On a DECT base it is `custom.handset.time_format` — the base has

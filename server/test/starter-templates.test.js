@@ -212,8 +212,8 @@ describe('the Fanvil template', () => {
   test('brings each earlier release forward, and each differs from the last by its fix alone', () => {
     // Only a byte-identical row is replaced, so the outgoing text has to be
     // exactly what shipped -- and each change has to be exactly its fix.
-    const [first, second, third, fourth, fifth, sixth] = fanvil().supersedes;
-    assert.ok(first && second && third && fourth && fifth && sixth, 'all six earlier releases are recorded');
+    const [first, second, third, fourth, fifth, sixth, seventh] = fanvil().supersedes;
+    assert.ok(first && second && third && fourth && fifth && sixth && seventh, 'all seven earlier releases are recorded');
     // The second release was the first plus the version element.
     assert.ok(!first.includes('<Version>'));
     assert.equal(
@@ -243,10 +243,13 @@ describe('the Fanvil template', () => {
     // else.
     assert.ok(!fifth.includes('MediaCrypto'));
     assert.equal(sixth.replace(/      <!-- Encrypted audio \(SRTP\)[\s\S]*?<\/MediaCrypto>\n/, ''), fifth);
-    // The current one is the sixth with the provisioning server written in,
-    // and nothing else.
+    // The seventh is the sixth with the provisioning server written in, and
+    // nothing else.
+    assert.equal(seventh.replace('{{autoprovision_fanvil}}\n', ''), sixth);
+    // The current one is the seventh with the clock set, and nothing else.
     const current = fanvil().template;
-    assert.equal(current.replace('{{autoprovision_fanvil}}\n', ''), sixth);
+    assert.ok(!seventh.includes('time_fanvil'));
+    assert.equal(current.replace(/  <!-- The clock:[\s\S]*?\{\{time_fanvil\}\}\n/, ''), seventh);
   });
 });
 

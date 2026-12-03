@@ -2333,140 +2333,8 @@ const FANVIL_V3_SRTP_AP = FANVIL_V3_SRTP.replace(
   '{{autoprovision_fanvil_legacy}}\n</VOIP_CONFIG_FILE>\n',
 );
 
-export const LAST_RELEASE = {
-  'Yealink T4x / T5x series': YEALINK_V8 + '{{autoprovision_yealink}}\n',
-  'Yealink T58W / T58W Pro': YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
-  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
-  'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965':
-    YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
-  'Polycom VVX series': POLYCOM_V5.replace(
-    '{{codecs_polycom}}',
-    '{{codecs_polycom}}\n{{autoprovision_polycom}}',
-  ),
-  // The release before the Fanvil files wrote their provisioning server.
-  'Fanvil X / XU series': FANVIL_V6,
-  'Fanvil X-S / X-G series (older firmware)': FANVIL_V3_SRTP,
-};
-
-export const STARTER_PHONE_MODELS = [
-  {
-    vendor: 'Yealink',
-    model: 'T4x / T5x series',
-    file_pattern: '{mac}.cfg',
-    format: 'text',
-    notes:
-      'Every SIP desk phone with physical line keys: T30, T30P, T31, T31P, T31G, T31W, T33P, ' +
-      'T33G, T34W, T40G, T40P, T41P, T41S, T42G, T42S, T42U, T43U, T44W, T46G, T46S, T46U, ' +
-      'T48G, T48S, T48U, T52S, T53, T53W, T54S, T54W, T57W, T73U, T73W, T74U, T74W, T77U. ' +
-      'One template rather than one per model because the provisioning parameters are the same ' +
-      'across all of them — what differs is how many keys the handset has, and a phone ignores ' +
-      'keys past its last one. ' +
-      'Carries both firmware families: V81+ reads account.1.sip_server.1.*, V80 and earlier ' +
-      'read account.1.sip_server_host / .transport, and each ignores the other. Point the phone ' +
-      'at your provisioning URL under Settings → Auto Provision → Server URL. If a phone fetches ' +
-      'the file and nothing changes, check its firmware in the User-Agent on the Last fetched ' +
-      'column before suspecting the credentials.',
-    // The bare constants are what releases before the auto-provision block
-    // shipped; the concatenation is what the release after it shipped. Both
-    // have to be listed or a deployment on either one keeps what it has --
-    // only a byte-identical row is replaced.
-    supersedes: [
-      YEALINK_V1, YEALINK_V2, YEALINK_V3, YEALINK_V4, YEALINK_V5, YEALINK_V6,
-      YEALINK_V6 + '{{autoprovision_yealink}}\n',
-      YEALINK_V7 + '{{autoprovision_yealink}}\n',
-      YEALINK_V8 + '{{autoprovision_yealink}}\n',
-    ],
-    template: YEALINK_V9 + '{{autoprovision_yealink}}\n',
-  },
-  {
-    vendor: 'Yealink',
-    model: 'T58W / T58W Pro',
-    file_pattern: '{mac}.cfg',
-    format: 'text',
-    supersedes: [
-      YEALINK_T58W_V1, YEALINK_T58W_V2, YEALINK_T58W_V3, YEALINK_T58W_V4, YEALINK_T58W_V5,
-      YEALINK_T58W_V5 + '{{autoprovision_yealink}}\n',
-      YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
-      YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
-    ],
-    notes:
-      'The Android handsets: T56A, T58A, T58V, T58W, T58W Pro and VP59. Firmware 58.x/59.x. ' +
-      'Separate from the desk-phone template because these ' +
-      'have never run firmware old enough to need the V80 parameter names, and because ' +
-      'three things on it are configured nowhere else: the DECT base, the Wi-Fi radio and the ' +
-      'second through sixteenth SIP accounts. None of those are in this file — see below. ' +
-      'The provisioning URL is under Settings → Advanced (admin password) → Auto Provision → ' +
-      'Server URL. If a phone fetches the file and nothing changes, check its firmware in the ' +
-      'User-Agent on the Last fetched column before suspecting the credentials.',
-    template: YEALINK_T58W_V8 + '{{autoprovision_yealink}}\n',
-  },
-  {
-    vendor: 'Yealink',
-    model: 'DECT bases — W60B / W70B / W80B / W90B',
-    file_pattern: '{mac}.cfg',
-    format: 'text',
-    notes:
-      'The base station, not the handset. Covers W60B, W70B, W80B / W80DM and W90B / W90DM. ' +
-      'The account parameters are byte-for-byte the desk phones\' — checked against a base\'s ' +
-      'own template, not assumed — so what this leaves out is the key surface, which a base does ' +
-      'not have. ' +
-      'Two things this file cannot do and which are the usual reason a base registers and never ' +
-      'rings: it does not pair handsets, and it does not choose which handset answers this ' +
-      'account. Pair at the base, then check its web interface. And it provisions one account ' +
-      'per device row — a base holding several handsets needs account.2 upward set by hand.',
-    // Nothing to replace: this template has never shipped before, so there is
-    // no earlier wording an upgrade could recognise as untouched. Declared
-    // rather than omitted -- an absent list is the accident (somebody deleted
-    // the line), an empty one is the statement.
-    supersedes: [
-      YEALINK_DECT_V1,
-      YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n',
-      YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
-    ],
-    template: YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
-  },
-  {
-    vendor: 'Yealink',
-    model: 'Conference phones — CP920 / CP925 / CP935W / CP960 / CP965',
-    file_pattern: '{mac}.cfg',
-    format: 'text',
-    notes:
-      'One account, no BLF. A conference phone has no lamp field, so the park-orbit keys are ' +
-      'left out — parking still works by transferring to the park extension, which is what ' +
-      'somebody in a meeting room does anyway. The CP925 and CP965 soft line keys are the ' +
-      'phone\'s own and are not provisioned from here. Wideband codecs earn their cost on these: ' +
-      'several people at distance from one microphone is what narrowband makes unintelligible.',
-    // Nothing to replace: this template has never shipped before, so there is
-    // no earlier wording an upgrade could recognise as untouched. Declared
-    // rather than omitted -- an absent list is the accident (somebody deleted
-    // the line), an empty one is the statement.
-    supersedes: [
-      YEALINK_CP_V1,
-      YEALINK_CP_V1 + '{{autoprovision_yealink}}\n',
-      YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
-      YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
-    ],
-    template: YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
-  },
-  {
-    vendor: 'Grandstream',
-    model: 'GRP26xx / GXP21xx',
-    file_pattern: 'cfg{mac}.xml',
-    format: 'xml',
-    supersedes: [GRANDSTREAM_V1, GRANDSTREAM_V2, GRANDSTREAM_V3, GRANDSTREAM_V4],
-    notes:
-      'The 12-hour clock, the missed-call pop-up, the phone\'s own web password and answering a ' +
-      'page are all left alone here, and for one reason: ' +
-      'Grandstream configures by numbered P-value, and the numbers are not the same across ' +
-      'every family. Check these against the XML configuration template Grandstream publishes ' +
-      'for your exact model before provisioning more than one phone. The provisioning URL is ' +
-      'under Maintenance → Upgrade and Provisioning → Config Server Path, and this template ' +
-      'deliberately does not write it: the other makes here name that setting, so a name this ' +
-      'project has wrong is simply ignored, but a Grandstream P-value that is wrong is stored ' +
-      'against whatever setting that number happens to be. Set the config server path, username ' +
-      'and password on the phone, or add the P-values from Grandstream’s own template for your ' +
-      'model — otherwise the handset provisions once and never checks again.',
-    template: `<?xml version="1.0" encoding="UTF-8"?>
+/** The GRP26xx/GXP21xx template as the release before the clock was set shipped it. */
+const GRANDSTREAM_V5 = `<?xml version="1.0" encoding="UTF-8"?>
 <gs_provision version="1">
   <!-- {{tenant_name}} : {{label}}. Generated by Skyway.
 
@@ -2507,7 +2375,218 @@ export const STARTER_PHONE_MODELS = [
 {{codecs_grandstream}}
   </config>
 </gs_provision>
+`;
+
+/*
+ * The release that set the clock.
+ *
+ * Every phone showed the wrong time. The Yealink templates wrote the
+ * account's zone into local_time.time_zone_name as "America/New_York",
+ * which is not a name a Yealink knows -- that setting is a pick from its
+ * own list of places -- and never wrote local_time.time_zone, the offset.
+ * A phone does not reject a zone name it cannot place; it keeps the zone it
+ * left the factory with. The Fanvil, Polycom and Grandstream templates set
+ * a time server and no zone at all, with the same result.
+ *
+ * Each now carries a block worked out from the account's zone: the offset
+ * from UTC and the daylight-saving rule, in that vendor's own spelling (see
+ * lib/phone-time.js). Written as a delta on the release before, so that
+ * text survives verbatim for `supersedes`.
+ */
+function swap(text, from, to) {
+  // A replace that finds nothing returns the text unchanged, and a release
+  // that changed nothing ships without anybody noticing.
+  if (!text.includes(from)) throw new Error(`phone-models: nothing to replace: ${from.slice(0, 60)}`);
+  return text.replace(from, to);
+}
+const YEALINK_ZONE_NAME = 'local_time.time_zone_name = {{timezone}}\n';
+const YEALINK_CLOCK = [
+  '## The clock: hours from UTC, and when it changes for daylight saving, as',
+  '## a rule by week (month/week/day/hour, Sunday is day 7, week 5 is the',
+  '## last). Worked out from the account\'s time zone. summer_time is 1, "use',
+  '## this rule", not 2, "look the place up": the phone\'s own list of places',
+  '## is not the same on every firmware, and a name it cannot find leaves it',
+  '## on the zone it left the factory with.',
+  '{{time_yealink}}',
+  '',
+].join('\n');
+const YEALINK_V10 = swap(YEALINK_V9, YEALINK_ZONE_NAME, YEALINK_CLOCK);
+const YEALINK_T58W_V9 = swap(YEALINK_T58W_V8, YEALINK_ZONE_NAME, YEALINK_CLOCK);
+const YEALINK_CP_V5 = swap(YEALINK_CP_V4, YEALINK_ZONE_NAME, YEALINK_CLOCK);
+const YEALINK_DECT_V4 = swap(YEALINK_DECT_V3, YEALINK_ZONE_NAME, YEALINK_CLOCK);
+
+const POLYCOM_V7 = swap(
+  POLYCOM_V6,
+  '    device.sntp.serverName="{{ntp_server}}"\n',
+  '    device.sntp.serverName="{{ntp_server}}"\n{{time_polycom}}\n',
+);
+
+const GRANDSTREAM_V6 = swap(
+  GRANDSTREAM_V5,
+  '    <P3>{{display_name}}</P3>\n',
+  `    <P3>{{display_name}}</P3>
+    <!-- The clock. P64 is the time zone and "customize" is its option for a
+         zone written out in P246: standard time, summer time, and the two
+         days the clock changes, as month.week.day with Sunday as day 0.
+         Hours BEHIND UTC are positive in this form. These two numbers are
+         the same on the GXP and GRP families. -->
+{{time_grandstream}}
 `,
+);
+
+const FANVIL_V8 = swap(
+  FANVIL_V7,
+  '  <!-- The keys from the Devices page',
+  `  <!-- The clock: the time server, the zone as quarter hours from UTC, and
+       the daylight-saving rule by week (Sunday is weekday 0, week 5 is the
+       last). Enable_DST 2 is "use this rule"; the phone's automatic mode
+       picks a rule by a numbered location instead, and the numbering is the
+       firmware's own. Check it on the phone under Phone settings > Time/Date. -->
+{{time_fanvil}}
+  <!-- The keys from the Devices page`,
+);
+const FANVIL_V3_SRTP_AP_CLOCK = swap(
+  FANVIL_V3_SRTP_AP,
+  '{{autoprovision_fanvil_legacy}}\n',
+  '{{time_fanvil_legacy}}\n{{autoprovision_fanvil_legacy}}\n',
+);
+
+const POLYCOM_AP = (text) => text.replace('{{codecs_polycom}}', '{{codecs_polycom}}\n{{autoprovision_polycom}}');
+export const LAST_RELEASE = {
+  // The release before the clock was set.
+  'Yealink T4x / T5x series': YEALINK_V9 + '{{autoprovision_yealink}}\n',
+  'Yealink T58W / T58W Pro': YEALINK_T58W_V8 + '{{autoprovision_yealink}}\n',
+  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
+  'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965':
+    YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
+  'Polycom VVX series': POLYCOM_AP(POLYCOM_V6),
+  'Fanvil X / XU series': FANVIL_V7,
+  'Fanvil X-S / X-G series (older firmware)': FANVIL_V3_SRTP_AP,
+};
+
+export const STARTER_PHONE_MODELS = [
+  {
+    vendor: 'Yealink',
+    model: 'T4x / T5x series',
+    file_pattern: '{mac}.cfg',
+    format: 'text',
+    notes:
+      'Every SIP desk phone with physical line keys: T30, T30P, T31, T31P, T31G, T31W, T33P, ' +
+      'T33G, T34W, T40G, T40P, T41P, T41S, T42G, T42S, T42U, T43U, T44W, T46G, T46S, T46U, ' +
+      'T48G, T48S, T48U, T52S, T53, T53W, T54S, T54W, T57W, T73U, T73W, T74U, T74W, T77U. ' +
+      'One template rather than one per model because the provisioning parameters are the same ' +
+      'across all of them — what differs is how many keys the handset has, and a phone ignores ' +
+      'keys past its last one. ' +
+      'Carries both firmware families: V81+ reads account.1.sip_server.1.*, V80 and earlier ' +
+      'read account.1.sip_server_host / .transport, and each ignores the other. Point the phone ' +
+      'at your provisioning URL under Settings → Auto Provision → Server URL. If a phone fetches ' +
+      'the file and nothing changes, check its firmware in the User-Agent on the Last fetched ' +
+      'column before suspecting the credentials.',
+    // The bare constants are what releases before the auto-provision block
+    // shipped; the concatenation is what the release after it shipped. Both
+    // have to be listed or a deployment on either one keeps what it has --
+    // only a byte-identical row is replaced.
+    supersedes: [
+      YEALINK_V1, YEALINK_V2, YEALINK_V3, YEALINK_V4, YEALINK_V5, YEALINK_V6,
+      YEALINK_V6 + '{{autoprovision_yealink}}\n',
+      YEALINK_V7 + '{{autoprovision_yealink}}\n',
+      YEALINK_V8 + '{{autoprovision_yealink}}\n',
+      YEALINK_V9 + '{{autoprovision_yealink}}\n',
+    ],
+    template: YEALINK_V10 + '{{autoprovision_yealink}}\n',
+  },
+  {
+    vendor: 'Yealink',
+    model: 'T58W / T58W Pro',
+    file_pattern: '{mac}.cfg',
+    format: 'text',
+    supersedes: [
+      YEALINK_T58W_V1, YEALINK_T58W_V2, YEALINK_T58W_V3, YEALINK_T58W_V4, YEALINK_T58W_V5,
+      YEALINK_T58W_V5 + '{{autoprovision_yealink}}\n',
+      YEALINK_T58W_V6 + '{{autoprovision_yealink}}\n',
+      YEALINK_T58W_V7 + '{{autoprovision_yealink}}\n',
+      YEALINK_T58W_V8 + '{{autoprovision_yealink}}\n',
+    ],
+    notes:
+      'The Android handsets: T56A, T58A, T58V, T58W, T58W Pro and VP59. Firmware 58.x/59.x. ' +
+      'Separate from the desk-phone template because these ' +
+      'have never run firmware old enough to need the V80 parameter names, and because ' +
+      'three things on it are configured nowhere else: the DECT base, the Wi-Fi radio and the ' +
+      'second through sixteenth SIP accounts. None of those are in this file — see below. ' +
+      'The provisioning URL is under Settings → Advanced (admin password) → Auto Provision → ' +
+      'Server URL. If a phone fetches the file and nothing changes, check its firmware in the ' +
+      'User-Agent on the Last fetched column before suspecting the credentials.',
+    template: YEALINK_T58W_V9 + '{{autoprovision_yealink}}\n',
+  },
+  {
+    vendor: 'Yealink',
+    model: 'DECT bases — W60B / W70B / W80B / W90B',
+    file_pattern: '{mac}.cfg',
+    format: 'text',
+    notes:
+      'The base station, not the handset. Covers W60B, W70B, W80B / W80DM and W90B / W90DM. ' +
+      'The account parameters are byte-for-byte the desk phones\' — checked against a base\'s ' +
+      'own template, not assumed — so what this leaves out is the key surface, which a base does ' +
+      'not have. ' +
+      'Two things this file cannot do and which are the usual reason a base registers and never ' +
+      'rings: it does not pair handsets, and it does not choose which handset answers this ' +
+      'account. Pair at the base, then check its web interface. And it provisions one account ' +
+      'per device row — a base holding several handsets needs account.2 upward set by hand.',
+    // Nothing to replace: this template has never shipped before, so there is
+    // no earlier wording an upgrade could recognise as untouched. Declared
+    // rather than omitted -- an absent list is the accident (somebody deleted
+    // the line), an empty one is the statement.
+    supersedes: [
+      YEALINK_DECT_V1,
+      YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n',
+      YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
+      YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
+    ],
+    template: YEALINK_DECT_V4 + '{{autoprovision_yealink}}\n',
+  },
+  {
+    vendor: 'Yealink',
+    model: 'Conference phones — CP920 / CP925 / CP935W / CP960 / CP965',
+    file_pattern: '{mac}.cfg',
+    format: 'text',
+    notes:
+      'One account, no BLF. A conference phone has no lamp field, so the park-orbit keys are ' +
+      'left out — parking still works by transferring to the park extension, which is what ' +
+      'somebody in a meeting room does anyway. The CP925 and CP965 soft line keys are the ' +
+      'phone\'s own and are not provisioned from here. Wideband codecs earn their cost on these: ' +
+      'several people at distance from one microphone is what narrowband makes unintelligible.',
+    // Nothing to replace: this template has never shipped before, so there is
+    // no earlier wording an upgrade could recognise as untouched. Declared
+    // rather than omitted -- an absent list is the accident (somebody deleted
+    // the line), an empty one is the statement.
+    supersedes: [
+      YEALINK_CP_V1,
+      YEALINK_CP_V1 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
+    ],
+    template: YEALINK_CP_V5 + '{{autoprovision_yealink}}\n',
+  },
+  {
+    vendor: 'Grandstream',
+    model: 'GRP26xx / GXP21xx',
+    file_pattern: 'cfg{mac}.xml',
+    format: 'xml',
+    supersedes: [GRANDSTREAM_V1, GRANDSTREAM_V2, GRANDSTREAM_V3, GRANDSTREAM_V4, GRANDSTREAM_V5],
+    notes:
+      'The 12-hour clock, the missed-call pop-up, the phone\'s own web password and answering a ' +
+      'page are all left alone here, and for one reason: ' +
+      'Grandstream configures by numbered P-value, and the numbers are not the same across ' +
+      'every family. Check these against the XML configuration template Grandstream publishes ' +
+      'for your exact model before provisioning more than one phone. The provisioning URL is ' +
+      'under Maintenance → Upgrade and Provisioning → Config Server Path, and this template ' +
+      'deliberately does not write it: the other makes here name that setting, so a name this ' +
+      'project has wrong is simply ignored, but a Grandstream P-value that is wrong is stored ' +
+      'against whatever setting that number happens to be. Set the config server path, username ' +
+      'and password on the phone, or add the P-values from Grandstream’s own template for your ' +
+      'model — otherwise the handset provisions once and never checks again.',
+    template: GRANDSTREAM_V6,
   },
   {
     vendor: 'Polycom',
@@ -2520,6 +2599,7 @@ export const STARTER_PHONE_MODELS = [
       // block spliced in. Only a byte-identical row is replaced, so the
       // composed string has to be listed as well as the bare constant.
       POLYCOM_V5.replace('{{codecs_polycom}}', '{{codecs_polycom}}\n{{autoprovision_polycom}}'),
+      POLYCOM_AP(POLYCOM_V6),
     ],
     notes:
       'Sets a 12-hour clock, this handset\'s own generated web password, and the Alert-Info mapping ' +
@@ -2531,10 +2611,7 @@ export const STARTER_PHONE_MODELS = [
       'value would be silently rejected. Add reg.1.server.1.transport by hand if you are not ' +
       'using the phone\'s default. A VVX also needs a master 000000000000.cfg on the server ' +
       'listing which files to read.',
-    template: POLYCOM_V6.replace(
-      '{{codecs_polycom}}',
-      '{{codecs_polycom}}\n{{autoprovision_polycom}}',
-    ),
+    template: POLYCOM_AP(POLYCOM_V7),
   },
   {
     vendor: 'Fanvil',
@@ -2548,7 +2625,7 @@ export const STARTER_PHONE_MODELS = [
     // Every earlier release's text, so a deployment holding one is brought
     // forward to the dialect the phone reads whole, keys included, without
     // anybody editing a template.
-    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4, FANVIL_V5, FANVIL_V6],
+    supersedes: [FANVIL_V1, FANVIL_V2, FANVIL_V3, FANVIL_V4, FANVIL_V5, FANVIL_V6, FANVIL_V7],
     notes:
       'The <sysConf> dialect current Fanvil firmware speaks natively: the X303, the XU refresh, ' +
       'X5U and later, and the V and J series that share the firmware. Earlier releases of this ' +
@@ -2576,7 +2653,7 @@ export const STARTER_PHONE_MODELS = [
       'by DHCP needs the server typed into Auto Provision once, for its first fetch. If a phone takes this file and applies nothing, it speaks the older dialect: ' +
       'export its configuration from its web page, and if the export opens with ' +
       '<VOIP_CONFIG_FILE> move the device to the "older firmware" model.',
-    template: FANVIL_V7,
+    template: FANVIL_V8,
   },
   {
     vendor: 'Fanvil',
@@ -2589,7 +2666,7 @@ export const STARTER_PHONE_MODELS = [
     // the transport; a row under the main model's name holding it goes to
     // the sysConf release instead, which is the right answer for every phone
     // that can read it.
-    supersedes: [FANVIL_V3, FANVIL_V3_SRTP],
+    supersedes: [FANVIL_V3, FANVIL_V3_SRTP, FANVIL_V3_SRTP_AP],
     notes:
       'The flat <VOIP_CONFIG_FILE> dialect, for Fanvil firmware that predates <sysConf>: the ' +
       'X2 / X3 / X4 S and G models, the X1S, the H series hotel phones and the i-series ' +
@@ -2603,6 +2680,6 @@ export const STARTER_PHONE_MODELS = [
       'the main model, and the file writes the provisioning server and the phone\'s download ' +
       'credential every time, as the main template does. On TLS the audio is encrypted, as the ' +
       'switch requires.',
-    template: FANVIL_V3_SRTP_AP,
+    template: FANVIL_V3_SRTP_AP_CLOCK,
   },
 ];
