@@ -99,6 +99,31 @@ describe('the shipped fail2ban filter', () => {
   });
 });
 
+describe('the SIP jail counts slowly enough to catch a scanner that paces itself', () => {
+  const conf = fs.readFileSync(path.join(ROOT, 'deploy/fail2ban/jail.d/phonesystem-asterisk.conf'), 'utf8')
+    .split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const value = (key) => (new RegExp(`^${key}\\s*=\\s*(.*)$`, 'm').exec(conf) || [])[1];
+  const seconds = (text) => {
+    const m = /^(\d+)\s*([smhdw]?)$/.exec(String(text).trim());
+    assert.ok(m, `not a time fail2ban reads: ${text}`);
+    return Number(m[1]) * { '': 1, s: 1, m: 60, h: 3600, d: 86400, w: 604800 }[m[2]];
+  };
+
+  test('one probe every ninety seconds is over the line well inside the window', () => {
+    // Seen from a dozen addresses at once: an OPTIONS every 70 to 90 seconds
+    // each, all morning. Against eight failures in ten minutes that is seven
+    // or eight -- on the line, and unbanned as often as not.
+    const window = seconds(value('findtime'));
+    const allowed = Number(value('maxretry'));
+    assert.ok(Math.floor(window / 90) >= allowed * 2,
+      `a probe every 90s makes ${Math.floor(window / 90)} failures in the window, against ${allowed} allowed`);
+    // And still a window, not a lifetime: a count that never lapses bans an
+    // office for the eight mistyped passwords of a year.
+    assert.ok(window <= 86400);
+    assert.ok(allowed >= 5, 'a single fumbled setup should not be a ban');
+  });
+});
+
 /**
  * The second filter: bans, read from fail2ban's own log, for the jail that
  * makes the third one permanent.
