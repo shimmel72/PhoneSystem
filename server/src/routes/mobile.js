@@ -92,6 +92,22 @@ router.get(
   '/config',
   wrap(async (req, res) => {
     const device = installFor(req, req.query.install_id);
+    /*
+     * An install switched off -- by an administrator on the Devices page, or
+     * by signing out -- is not on the switch: the generated config includes
+     * only active devices. This route used to hand it its credentials all the
+     * same, with nothing to say they would not work, so the app registered,
+     * was refused, asked again here, got the same answer, and kept trying --
+     * each refusal counted by the SIP jail against the phone's address. A 410
+     * is the answer an app already treats as "this phone is no longer signed
+     * in here".
+     *
+     * Here and not in installFor: signing out, and the other install routes,
+     * must still find a switched-off row.
+     */
+    if (device.status !== 'active') {
+      throw new HttpError(410, 'This phone has been switched off on the phone system, so it is no longer signed in here.');
+    }
     db.prepare(`UPDATE devices SET app_seen_at = datetime('now') WHERE id = ?`).run(device.id);
     res.json({ data: appConfig(req.user, device) });
   }),
