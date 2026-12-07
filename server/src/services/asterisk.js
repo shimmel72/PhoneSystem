@@ -5090,6 +5090,10 @@ function sanitize(value) {
   return String(value ?? '')
     .replace(/["\r\n]/g, ' ')
     .replace(/[;()]/g, ' ')
+    // The one name the tripwire (lib/config-tripwire.js) refuses that needs no
+    // parenthesis to be a program. Taking out ( and ) disarms every other one;
+    // this has to be broken up, or a name with it in freezes the whole file.
+    .replace(/monitor_exec/gi, (m) => m.replace('_', ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }

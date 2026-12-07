@@ -241,7 +241,7 @@ describe('an ordinary name is not mistaken for a program', () => {
    */
   test('extension and device names that look like applications leave every file writable', async () => {
     const { shellEscapes } = await import('../src/lib/config-tripwire.js');
-    const names = ['Exec (CEO)', 'Front Desk System (Main)', 'Agi (Reception)', 'Records File (Archive)', 'Shell (Ops)'];
+    const names = ['Exec (CEO)', 'Front Desk System (Main)', 'Agi (Reception)', 'Records File (Archive)', 'Shell (Ops)', 'Monitor_Exec Team'];
     const problems = undone(() => {
       const found = [];
       for (const name of names) {
@@ -274,8 +274,12 @@ describe('an ordinary name is not mistaken for a program', () => {
   test('a company name that reads like an application leaves its dialplan writable', async () => {
     const { shellEscapes } = await import('../src/lib/config-tripwire.js');
     const found = undone(() => {
-      db.prepare('UPDATE tenants SET name = ?').run('Acme Phone System (HQ)');
-      return tenants.flatMap((id) => shellEscapes(A.renderDialplan(id)).map((p) => `dialplan-${id}: ${p}`));
+      const problems = [];
+      for (const name of ['Acme Phone System (HQ)', 'Monitor_Exec Holdings']) {
+        db.prepare('UPDATE tenants SET name = ?').run(name);
+        for (const id of tenants) for (const p of shellEscapes(A.renderDialplan(id))) problems.push(`${name} -> dialplan-${id}: ${p}`);
+      }
+      return problems;
     });
     assert.deepEqual(found, []);
   });
