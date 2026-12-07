@@ -231,6 +231,47 @@ describe('the generated configuration', () => {
  * which is after the guard has looked. A ring group's members were written
  * into the dialplan as extensions that way.
  */
+describe('an ordinary name is not mistaken for a program', () => {
+  /*
+   * The tripwire (lib/config-tripwire.js) refuses a whole generated file that
+   * has a line reading like Exec( or System(. Names are text a customer
+   * types, and "Exec (CEO)" is a job title. Written as typed into a caller-ID
+   * line, it froze that account's SIP config: endpoints already there kept
+   * working, and every app that signed in after it was refused by the switch.
+   */
+  test('extension and device names that look like applications leave every file writable', async () => {
+    const { shellEscapes } = await import('../src/lib/config-tripwire.js');
+    const names = ['Exec (CEO)', 'Front Desk System (Main)', 'Agi (Reception)', 'Records File (Archive)', 'Shell (Ops)'];
+    const problems = undone(() => {
+      const found = [];
+      for (const name of names) {
+        db.prepare('UPDATE extensions SET display_name = ?').run(name);
+        db.prepare('UPDATE devices SET label = ?').run(name);
+        for (const id of tenants) {
+          for (const [file, text] of [[`pjsip-${id}`, A.renderPjsipConf(id)], [`dialplan-${id}`, A.renderDialplan(id)]]) {
+            for (const p of shellEscapes(text)) found.push(`${name} -> ${file}: ${p}`);
+          }
+        }
+      }
+      return found;
+    });
+    assert.deepEqual(problems, []);
+  });
+
+  test('the caller-ID name is still the name, less what cannot be written', () => {
+    const device = db
+      .prepare(`SELECT d.tenant_id, e.id AS ext, e.number FROM devices d JOIN extensions e ON e.id = d.extension_id
+                 WHERE d.status = 'active' LIMIT 1`)
+      .get();
+    assert.ok(device, 'the demo data should have a device on an extension');
+    const text = undone(() => {
+      db.prepare('UPDATE extensions SET display_name = ? WHERE id = ?').run('Exec (CEO)', device.ext);
+      return A.renderPjsipConf(device.tenant_id);
+    });
+    assert.ok(text.includes(`callerid=Exec CEO <${device.number}>`), 'the name should be written without its parentheses');
+  });
+});
+
 describe('what is decoded after it is read', () => {
   const LINES = /\r\n|\n|\r|\u2028|\u2029|\u0085/;
   const BREAKING = `Front desk\n[${MARK}]\nexten => 666,1,NoOp(${MARK})\n;`;

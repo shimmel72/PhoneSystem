@@ -2175,7 +2175,13 @@ function renderPjsipConfUnguarded(tenantId) {
       'identify_by=username,auth_username',
       `auth=${id}`,
       `aors=${id}`,
-      `callerid=${d.display_name ?? d.label} <${d.number ?? ''}>`,
+      // Through sanitize(), like every other name this file writes. Unlike
+      // them it used to go in as typed, and the switch's tripwire
+      // (lib/config-tripwire.js) refuses a whole pjsip file with a line that
+      // reads like Exec( or System( -- so one extension called "Exec (CEO)"
+      // froze that account's SIP config, and every app that signed in after
+      // it was refused by the switch while the portal said all was well.
+      `callerid=${sanitize(d.display_name ?? d.label)} <${d.number ?? ''}>`,
       `transport=${d.transport}`,
       // How a keypress reaches the switch -- for every endpoint, not just the
       // app's.
