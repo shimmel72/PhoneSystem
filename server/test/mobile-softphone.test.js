@@ -162,6 +162,9 @@ describe('the mobile softphone', () => {
         // lifted here rather than the tests covering less.
         LOGIN_ACCOUNT_RATE_LIMIT: '500',
         AUTH_RATE_LIMIT: '500',
+        // Where requests to sync the switch are left, so a test can see one.
+        APPLY_SPOOL: path.join(dir, 'spool'),
+        AUTO_APPLY_DEBOUNCE_MS: '100',
       },
     });
     BASE = proc.base;
@@ -515,6 +518,53 @@ describe('the mobile softphone', () => {
     assert.ok(left.includes('cap-live'), 'a live install was retired while a signed-out one stayed');
   });
 
+  test('signing in on the app asks the switch for the line at once', async () => {
+    // The app registers the moment sign-in answers. Until this, the switch
+    // learned of a new install only on its one-minute timer, refusing every
+    // REGISTER in between -- each one counted by the SIP jail against the
+    // phone's address.
+    const spool = path.join(dir, 'spool');
+    const requests = () => (fs.existsSync(spool) ? fs.readdirSync(spool).filter((n) => n.endsWith('.req')) : []);
+    const clear = () => {
+      for (const n of requests()) fs.unlinkSync(path.join(spool, n));
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 400));
+
+    await settle();
+    clear();
+    const first = await login({ install_id: 'sync-me' });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    await settle();
+    assert.equal(requests().length, 1, 'a new install should ask for one sync');
+
+    // Signing out takes it off the switch with a new password; signing in
+    // again has to put it back just as promptly.
+    const out = await api('/mobile/logout', { method: 'POST', token: first.body.token, body: { install_id: 'sync-me' } });
+    assert.ok(out.status < 300, JSON.stringify(out.body));
+    await settle();
+    clear();
+    const again = await login({ install_id: 'sync-me' });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    await settle();
+    assert.equal(requests().length, 1, 'signing in again should ask for one sync');
+    clear();
+  });
+
+  test('an install switched off is told so, not handed credentials that will not work', async () => {
+    const { body } = await login({ install_id: 'switched-off' });
+    query(`db.prepare("UPDATE devices SET status = 'disabled' WHERE install_id = 'switched-off'").run(); return 1;`);
+    const res = await api('/mobile/config?install_id=switched-off', { token: body.token });
+    assert.equal(res.status, 410);
+    assert.match(res.body.error, /switched off/);
+    assert.equal(res.body.data, undefined, 'no credentials with the refusal');
+
+    // Signing in on it is what turns it back on, as it always was.
+    const back = await login({ install_id: 'switched-off' });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    const config = await api('/mobile/config?install_id=switched-off', { token: back.body.token });
+    assert.equal(config.status, 200, JSON.stringify(config.body));
+  });
+
   test('a revoked install is told to enrol, not sent round a sign-in loop', async () => {
     // The session token is still valid -- it is a signed JWT -- so a 401 here
     // would send the app to a sign-in screen that succeeds and lands it back
@@ -564,6 +614,29 @@ describe('the mobile softphone', () => {
     // The most recent five, not the first five.
     assert.ok(kept.includes('burner-7'), 'the newest install was retired');
     assert.ok(!kept.includes('burner-0'), 'the oldest install survived the cap');
+  });
+
+  test('an install the switch still hears from is not the one retired for not being opened', async () => {
+    // A tablet answering calls from the lock screen registers all day and is
+    // rarely opened. "Last used" is the later of the two.
+    query(`db.prepare("DELETE FROM devices WHERE kind = 'mobile' AND user_id = 10").run(); return 1;`);
+    for (let i = 0; i < 5; i++) {
+      const res = await login({ install_id: `kept-${i}` });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    }
+    query(`
+      db.prepare(\`UPDATE devices SET created_at = datetime('now','-60 days'), app_seen_at = datetime('now','-1 day')
+                  WHERE install_id LIKE 'kept-%'\`).run();
+      db.prepare(\`UPDATE devices SET app_seen_at = datetime('now','-30 days'), last_seen_at = datetime('now')
+                  WHERE install_id = 'kept-0'\`).run();
+      return 1;`);
+    const res = await login({ install_id: 'kept-new' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const kept = query(`return db.prepare(
+      "SELECT install_id FROM devices WHERE kind = 'mobile' AND user_id = 10").all().map((r) => r.install_id);`);
+    assert.equal(kept.length, 5);
+    assert.ok(kept.includes('kept-0'), 'the install still registering was retired');
+    assert.ok(kept.includes('kept-new'));
   });
 
   test('the app\'s Do Not Disturb silences that phone alone, and the line\'s own is said on the phone', async () => {

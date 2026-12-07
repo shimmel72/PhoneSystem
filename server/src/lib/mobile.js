@@ -16,6 +16,7 @@ import { assertHoldsLine, membership } from './endpoint-users.js';
 // re-derived from environment variables here, so the app's settings screen and
 // the doctor cannot disagree about it.
 import { pushStatus, explainPushError } from '../services/push-provider.js';
+import { configurationTouched } from '../services/auto-apply.js';
 
 /**
  * The mobile app, as the switch sees it.
@@ -200,6 +201,9 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
               user_id = coalesce(user_id, ?), app_seen_at = datetime('now')
         WHERE id = ?`,
     ).run(line, appTransport(), user.id, existing.id);
+    // A signed-out install was taken off the switch with a new password; this
+    // puts it back. See toTheSwitch below.
+    toTheSwitch();
     return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(existing.id), created: false };
   }
 
@@ -236,7 +240,35 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
       installId,
     );
 
+  toTheSwitch();
   return { device: db.prepare('SELECT * FROM devices WHERE id = ?').get(info.lastInsertRowid), created: true };
+}
+
+/**
+ * Ask for the line to be written to the switch now, not on the next timer.
+ *
+ * ---------------------------------------------------------------------------
+ * Why sign-in has to ask
+ *
+ * A save in the portal asks the switch to sync by itself (auto-apply.js), but
+ * only through the middleware on /api -- and the sign-in routes are mounted
+ * before it, under /api/auth, which it skips on purpose: a portal login is not
+ * the switch's business. An app sign-in is. It creates the install's SIP
+ * account, or puts back one that signing out took off the switch with a new
+ * password, and hands it to a phone that registers with it at once.
+ *
+ * Until the one-minute timer ran, the switch did not have that account, and
+ * refused every REGISTER -- each one a failed sign-in the SIP jail counts
+ * against the phone's address, which is usually the office's. A couple of
+ * people setting the app up in the same hour could get the office banned on
+ * every port.
+ *
+ * Debounced and never blocking, like every other touch. An unchanged line is
+ * one render-and-compare with no reload.
+ * ---------------------------------------------------------------------------
+ */
+function toTheSwitch() {
+  configurationTouched();
 }
 
 /**
@@ -307,10 +339,19 @@ function evictOldestInstalls(user, tenantId) {
       // phone in daily use would be exactly backwards. Without this ordering,
       // keeping signed-out rows around would let them push live installs over
       // the limit.
+      //
+      // "Last used" is the later of the two times anything heard from it:
+      // the app opening (app_seen_at) or the switch hearing it register
+      // (last_seen_at). Only the first used to count -- app_seen_at is set the
+      // moment an install is made, so coalesce never reached last_seen_at --
+      // and a tablet answering calls from the lock screen every day, but not
+      // opened in a month, was the one retired. It then stopped ringing, and
+      // its refused REGISTERs counted against the office's address in the
+      // SIP jail.
       `SELECT id, label, status FROM devices
         WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
         ORDER BY (status = 'active') DESC,
-                 coalesce(app_seen_at, last_seen_at, created_at) DESC, id DESC`,
+                 max(coalesce(app_seen_at, ''), coalesce(last_seen_at, ''), created_at) DESC, id DESC`,
     )
     .all(tenantId, user.id);
   // -1 because the one about to be created takes a slot.
