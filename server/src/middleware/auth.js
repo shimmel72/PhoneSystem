@@ -132,7 +132,14 @@ export function authenticate(req, _res, next) {
       ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.sub))
       : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
   if (!user) return next(new HttpError(401, 'This account no longer exists'));
-  if (user.status !== 'active') return next(new HttpError(403, 'This account is disabled'));
+  // A 401 to the phone and desktop apps, a 403 to the portal. A disabled
+  // person's app has to stop, and a 401 is the one answer every build of it
+  // acts on by signing out: builds before 1.2.0 log a 403 and carry on, and
+  // carrying on means registering with a SIP account the switch has dropped,
+  // every refusal counted by the SIP jail against the address the phone is on.
+  if (user.status !== 'active') {
+    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, 'This account is disabled'));
+  }
 
   // A session older than the account's last password change is over.
   //

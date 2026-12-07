@@ -46,12 +46,16 @@ let dbPath;
 
 const PASSWORD = 'test-password-1234';
 
-const api = async (p, { method = 'GET', body, token } = {}) => {
+/** What an app from 1.2.0 sends with every request. */
+const CURRENT_APP = { 'x-skyway-version': '1.2.0+abc1234' };
+
+const api = async (p, { method = 'GET', body, token, headers = {} } = {}) => {
   const res = await fetch(`${BASE}${p}`, {
     method,
     headers: {
       'content-type': 'application/json',
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -553,7 +557,7 @@ describe('the mobile softphone', () => {
   test('an install switched off is told so, not handed credentials that will not work', async () => {
     const { body } = await login({ install_id: 'switched-off' });
     query(`db.prepare("UPDATE devices SET status = 'disabled' WHERE install_id = 'switched-off'").run(); return 1;`);
-    const res = await api('/mobile/config?install_id=switched-off', { token: body.token });
+    const res = await api('/mobile/config?install_id=switched-off', { token: body.token, headers: CURRENT_APP });
     assert.equal(res.status, 410);
     assert.match(res.body.error, /switched off/);
     assert.equal(res.body.data, undefined, 'no credentials with the refusal');
@@ -565,13 +569,47 @@ describe('the mobile softphone', () => {
     assert.equal(config.status, 200, JSON.stringify(config.body));
   });
 
+  test('a build that does not say its version is told to sign out in the one way it understands', async () => {
+    // Builds before 1.2.0 ignore a 410 here and go on registering with an
+    // account the switch has dropped, until the SIP jail bans the office. A
+    // 401 is what they sign out on, with the same sentence.
+    const off = await login({ install_id: 'old-build-off' });
+    query(`db.prepare("UPDATE devices SET status = 'disabled' WHERE install_id = 'old-build-off'").run(); return 1;`);
+    const switchedOff = await api('/mobile/config?install_id=old-build-off', { token: off.body.token });
+    assert.equal(switchedOff.status, 401);
+    assert.match(switchedOff.body.error, /switched off/);
+
+    const gone = await login({ install_id: 'old-build-gone' });
+    query(`db.prepare("DELETE FROM devices WHERE install_id = 'old-build-gone'").run(); return 1;`);
+    const revoked = await api('/mobile/config?install_id=old-build-gone', { token: gone.body.token });
+    assert.equal(revoked.status, 401);
+    assert.match(revoked.body.error, /no longer registered/);
+
+    // And a working install is a working install, whichever build asks.
+    const fine = await login({ install_id: 'old-build-fine' });
+    const config = await api('/mobile/config?install_id=old-build-fine', { token: fine.body.token });
+    assert.equal(config.status, 200, JSON.stringify(config.body));
+  });
+
+  test('a disabled login signs the phone out, not just refuses it', async () => {
+    const { body } = await login({ install_id: 'disabled-login' });
+    query(`db.prepare("UPDATE users SET status = 'disabled' WHERE id = 10").run(); return 1;`);
+    try {
+      const res = await api('/mobile/config?install_id=disabled-login', { token: body.token });
+      assert.equal(res.status, 401, 'every build of the app signs out on a 401, and only some on a 403');
+      assert.match(res.body.error, /disabled/);
+    } finally {
+      query(`db.prepare("UPDATE users SET status = 'active' WHERE id = 10").run(); return 1;`);
+    }
+  });
+
   test('a revoked install is told to enrol, not sent round a sign-in loop', async () => {
     // The session token is still valid -- it is a signed JWT -- so a 401 here
     // would send the app to a sign-in screen that succeeds and lands it back
     // in the same state.
     const { body } = await login({ install_id: 'iphone-2' });
     query(`db.prepare("DELETE FROM devices WHERE install_id = 'iphone-2'").run(); return 1;`);
-    const res = await api('/mobile/config?install_id=iphone-2', { token: body.token });
+    const res = await api('/mobile/config?install_id=iphone-2', { token: body.token, headers: CURRENT_APP });
     assert.equal(res.status, 410);
 
     const back = await api('/mobile/enroll', {
@@ -742,8 +780,12 @@ describe('the mobile softphone', () => {
                   VALUES (93,'lee@acme.com','Lee',' ','customer_user',1,1,'phone')\`).run();
       db.prepare("UPDATE devices SET user_id = 93 WHERE install_id = 'orphan-1'").run();
       return 1;`);
-    const theirs = await api('/mobile/config?install_id=orphan-1', { token: back.body.token });
+    const theirs = await api('/mobile/config?install_id=orphan-1', { token: back.body.token, headers: CURRENT_APP });
     assert.equal(theirs.status, 410);
+    // A build that does not say its version is signed out instead: it would
+    // otherwise go on registering with a credential that is now Lee's.
+    const old = await api('/mobile/config?install_id=orphan-1', { token: back.body.token });
+    assert.equal(old.status, 401);
   });
 });
 

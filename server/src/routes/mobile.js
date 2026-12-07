@@ -88,25 +88,45 @@ function installFor(req, installId) {
  * line it has been given, a credential that was rotated, or a revocation --
  * without making somebody sign in again to discover any of them.
  */
+/**
+ * "This phone is no longer signed in here", in the words each build acts on.
+ *
+ * 410 is the right answer, and builds from 1.2.0 sign out on it. Earlier
+ * builds do not: they ask this route again after the switch refuses them,
+ * log the 410, and go back to registering with an account the switch no
+ * longer has -- every refusal counted by the SIP jail, until the address the
+ * phone is on (usually the office's) is banned on every port. A 401 is the one
+ * answer every build signs out on, so that is what a build that does not say
+ * its version is given, with the same sentence.
+ */
+function noLongerHere(req, message) {
+  return new HttpError(req.get('x-skyway-version') ? 410 : 401, message);
+}
+
 router.get(
   '/config',
   wrap(async (req, res) => {
-    const device = installFor(req, req.query.install_id);
+    let device;
+    try {
+      device = installFor(req, req.query.install_id);
+    } catch (err) {
+      // Revoked on the Devices page, or retired by the install cap.
+      if (err instanceof HttpError && err.status === 410) throw noLongerHere(req, err.message);
+      throw err;
+    }
     /*
      * An install switched off -- by an administrator on the Devices page, or
      * by signing out -- is not on the switch: the generated config includes
      * only active devices. This route used to hand it its credentials all the
      * same, with nothing to say they would not work, so the app registered,
      * was refused, asked again here, got the same answer, and kept trying --
-     * each refusal counted by the SIP jail against the phone's address. A 410
-     * is the answer an app already treats as "this phone is no longer signed
-     * in here".
+     * each refusal counted by the SIP jail against the phone's address.
      *
      * Here and not in installFor: signing out, and the other install routes,
      * must still find a switched-off row.
      */
     if (device.status !== 'active') {
-      throw new HttpError(410, 'This phone has been switched off on the phone system, so it is no longer signed in here.');
+      throw noLongerHere(req, 'This phone has been switched off on the phone system, so it is no longer signed in here.');
     }
     db.prepare(`UPDATE devices SET app_seen_at = datetime('now') WHERE id = ?`).run(device.id);
     res.json({ data: appConfig(req.user, device) });
