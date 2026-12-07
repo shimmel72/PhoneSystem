@@ -7199,7 +7199,11 @@ function renderDialplanUnguarded(tenantId) {
     .all(tenantId);
   const dids = db.prepare('SELECT * FROM dids WHERE tenant_id=?').all(tenantId);
 
-  const L = [`[tenant-${tenant.id}]  ; ${tenant.name}`, `; generated ${new Date().toISOString()}`, ''];
+  // The name through sanitize(), as on every other section header here. On
+  // this line the comment is not a line of its own, so the tripwire reads it
+  // -- and a company called "Acme Phone System (HQ)" froze the account's
+  // whole dialplan, calls never reaching a newly signed-in app.
+  const L = [`[tenant-${tenant.id}]  ; ${sanitize(tenant.name)}`, `; generated ${new Date().toISOString()}`, ''];
 
   // First in the context, so nothing that follows can shadow it.
   L.push(...renderEmergency(tenant));

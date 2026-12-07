@@ -270,6 +270,15 @@ describe('an ordinary name is not mistaken for a program', () => {
     });
     assert.ok(text.includes(`callerid=Exec CEO <${device.number}>`), 'the name should be written without its parentheses');
   });
+
+  test('a company name that reads like an application leaves its dialplan writable', async () => {
+    const { shellEscapes } = await import('../src/lib/config-tripwire.js');
+    const found = undone(() => {
+      db.prepare('UPDATE tenants SET name = ?').run('Acme Phone System (HQ)');
+      return tenants.flatMap((id) => shellEscapes(A.renderDialplan(id)).map((p) => `dialplan-${id}: ${p}`));
+    });
+    assert.deepEqual(found, []);
+  });
 });
 
 describe('what is decoded after it is read', () => {
