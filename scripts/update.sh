@@ -18,15 +18,29 @@
 # second is a portal that keeps behaving exactly as it did before it was
 # "updated" -- which sends somebody debugging code they are not running.
 #
+# And when the pull changes this file, it is the new copy that does the rest
+# of the update, not the one bash had already started on ("the rest is the
+# new copy's", after the pull).
+#
 set -euo pipefail
 
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BRANCH="${BRANCH:-main}"
+# This file, and what was in it when bash started on it, for after the pull.
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SELF_SUM="$(sha256sum 2>/dev/null < "$SELF" || true)"
 
 say()  { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || fail "run this with sudo -- it restarts the service and writes /etc/asterisk"
+
+# Given to git on the command line, and it can come from the environment --
+# `sudo BRANCH=stable ./scripts/update.sh` -- so it has to be a branch name,
+# and not something git would take for an option.
+case "$BRANCH" in
+  ''|-*|*[!A-Za-z0-9._/+-]*) fail "BRANCH=\"$BRANCH\" is not a branch name" ;;
+esac
 
 OWNER="$(stat -c '%U' "$APP")"
 [ -n "$OWNER" ] || fail "cannot determine who owns $APP"
@@ -41,33 +55,144 @@ NPM="$(command -v npm || true)"
 GIT="$(command -v git || true)"
 [ -n "$GIT" ] || fail "cannot find git on PATH"
 
-say "app:     $APP"
-say "owner:   $OWNER"
-say "branch:  $BRANCH"
-say ""
+# ---- picking up from the copy that pulled
+#
+# When a pull changes this file, the copy that pulled hands the rest of the
+# update to the new one (after the pull, where it says why), and tells it in
+# PHONESYSTEM_UPDATE_PULLED that the pull is done: "process:commit", the
+# process it handed over in and what HEAD was before the pull. exec keeps the
+# process, so the number is this one's. The commit goes to git on the command
+# line, so it has to be one, as rev-parse --short writes it -- or "unknown",
+# when that could not be read.
+#
+# Anything else is refused, before anything is pulled, rather than taken as a
+# reason not to pull: an update that skips the pull and then builds and
+# restarts is exactly the one that looks as if it worked. sudo's env_reset
+# keeps the variable out of a plain `sudo ./scripts/update.sh`, whatever the
+# caller's shell has set. Somebody who sets it by hand anyway -- with `sudo
+# PHONESYSTEM_UPDATE_PULLED=...`, or in a root shell -- names a process that
+# is not this one, and is refused. Only a shell that sets it to its own number
+# and then execs this script gets past, and the update then says, where it
+# would have pulled, that it is going on without a pull.
+#
+# It is taken out of the environment either way, so that nothing the update
+# runs sees it. Its name and form stay as they are: the copy a pull brings
+# next is the one that reads it.
+PULLED_FROM=""
+if [ -n "${PHONESYSTEM_UPDATE_PULLED+set}" ]; then
+  HANDOFF="$PHONESYSTEM_UPDATE_PULLED"
+  unset PHONESYSTEM_UPDATE_PULLED
+  case "$HANDOFF" in
+    "$$:unknown") PULLED_FROM=unknown ;;
+    "$$:"*)
+      if [[ ${HANDOFF#"$$:"} =~ ^[0-9a-f]{4,64}$ ]]; then
+        PULLED_FROM="${HANDOFF#"$$:"}"
+      fi
+      ;;
+  esac
+  [ -n "$PULLED_FROM" ] || fail "PHONESYSTEM_UPDATE_PULLED=$(printf '%q' "$HANDOFF") was not set by the copy of this script that pulled, and would skip the pull. Nothing has been changed; run the update without it."
+fi
 
-BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [ -z "$PULLED_FROM" ]; then
+  say "app:     $APP"
+  say "owner:   $OWNER"
+  say "branch:  $BRANCH"
+  say ""
+fi
 
 # ---- pull
 #
 # Loud on failure. A pull that could not run must not be followed by a build
 # and a restart that together look like a successful update.
-say "Pulling..."
-if ! asowner "$GIT" -C "$APP" pull --ff-only origin "$BRANCH" 2>&1 | sed 's/^/  /'; then
+#
+# And once an update. A copy handed the update after a pull, above, starts
+# here with the pull done.
+if [ -n "$PULLED_FROM" ]; then
+  BEFORE="$PULLED_FROM"
+  say "Continuing the update with the new copy of $SELF, without pulling again."
+else
+  BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  say "Pulling..."
+  if ! asowner "$GIT" -C "$APP" pull --ff-only origin "$BRANCH" 2>&1 | sed 's/^/  /'; then
+    say ""
+    say "The pull failed. Nothing has been changed."
+    say ""
+    say "If it says 'dubious ownership', the repository belongs to $OWNER and you are not"
+    say "them. That is what the sudo -u above is for, so this is something else --"
+    say "read the message. If it says the working tree is dirty, something was edited"
+    say "in place: sudo -u $OWNER git -C $APP status"
+    exit 1
+  fi
+fi
+AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
+
+# ---- the rest is the new copy's
+#
+# git does not change this file in place when a pull changes it: it writes a
+# new one where it was. bash goes on reading the old one, which it has open,
+# so a step added here used to run only on the update after the one that
+# brought it -- and nothing said so. That is how a switch's copy of its
+# certificate expired: the update that installs the certbot hook had been
+# run, by the copy from before, which did not install it.
+#
+# So when the file is not what it was when this started, the new copy takes
+# over from here: after the pull, before anything is built, with the same
+# arguments, and told (above) that the pull is done, so it neither pulls nor
+# hands over again. The file is compared by checksum, not by asking git
+# whether the pull touched it: the checksum answers the question that
+# matters -- is what is running what is there -- and needs nothing from
+# git, so it works when the commit before the pull is "unknown". With
+# nothing to compare, it hands over anyway, which costs nothing: the new
+# copy does not pull.
+#
+# The new copy is read through first. bash reads a script as it runs it, so
+# a copy with a mistake halfway down would do the first half of an update
+# and then stop; this stops before either half, with the pull done and
+# nothing built or restarted. (bash -n runs nothing, a shopt included, so
+# this file has to parse without one.)
+#
+# Run by the bash running this, not by the file's first line: under `sudo
+# bash scripts/update.sh` the file need not be executable, and the bash that
+# read it through is the one that runs it. BRANCH goes with it, so the new
+# copy works on the branch this one pulled, whatever its own default.
+if [ -z "$PULLED_FROM" ] && { [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null < "$SELF" || true)" != "$SELF_SUM" ]; }; then
+  if ! PARSED="$("$BASH" -n "$SELF" 2>&1)"; then
+    say ""
+    say "The pull brought a new copy of $SELF, and bash cannot read it:"
+    printf '%s\n' "$PARSED" | sed 's/^/  /'
+    say ""
+    say "So the update stops here. The checkout is at $AFTER, but nothing has been built or"
+    say "restarted: the portal is running what it ran before. The copy on origin/$BRANCH"
+    say "needs fixing before the update can finish."
+    exit 1
+  fi
   say ""
-  say "The pull failed. Nothing has been changed."
-  say ""
-  say "If it says 'dubious ownership', the repository belongs to $OWNER and you are not"
-  say "them. That is what the sudo -u above is for, so this is something else --"
-  say "read the message. If it says the working tree is dirty, something was edited"
-  say "in place: sudo -u $OWNER git -C $APP status"
-  exit 1
+  if [ -n "$SELF_SUM" ]; then
+    say "That pull changed $SELF, and the copy running is the one from before it."
+  else
+    say "Whether that pull changed $SELF could not be checked, so the copy there takes over."
+  fi
+  export PHONESYSTEM_UPDATE_PULLED="$$:$BEFORE"
+  export BRANCH
+  # An exec that fails comes back here, to say where that leaves things
+  # rather than end the update on bash's one line about the file: execfail
+  # lets it come back, and only with -e off. Under -e bash exits from a
+  # failed exec whatever follows it, execfail or not. The new copy sets its
+  # own options.
+  shopt -s execfail
+  set +e
+  exec "$BASH" "$SELF" "$@"
+  fail "could not start the new copy of $SELF. Nothing has been built or restarted; run the update again, and the new copy runs from the start."
 fi
 
-AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
+# ---- what the pull brought
+#
+# Said once, by whichever copy goes on to build.
 say ""
 if [ "$BEFORE" = "$AFTER" ]; then
   say "Already at $AFTER -- nothing new on origin/$BRANCH."
+elif [ "$BEFORE" = unknown ]; then
+  say "Now at $AFTER. Where the checkout was before could not be read, so what changed is not listed."
 else
   say "Updated $BEFORE -> $AFTER"
   asowner "$GIT" -C "$APP" --no-pager log --oneline "$BEFORE..$AFTER" | sed 's/^/  /'
