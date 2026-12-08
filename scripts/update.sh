@@ -117,6 +117,11 @@ fi
 # checkout's server/.env written into it for the SIP host. And a copy that is
 # missing, expired, or older than certbot's is refreshed now, rather than at
 # the next renewal up to two months away.
+#
+# Only on the switch. A portal-only host has /etc/letsencrypt for its own web
+# certificate and no Asterisk to give one to, and certbot runs every hook in
+# renewal-hooks/deploy on every renewal -- so the hook installed there would
+# fail each time, on a host where it has nothing to do.
 LE_ETC=/etc/letsencrypt
 ASTERISK_KEYS_DIR=/etc/asterisk/keys
 HOOK_SRC="$APP/deploy/asterisk/certbot-deploy-hook.sh"
@@ -125,7 +130,7 @@ HOOK_DST="$LE_ETC/renewal-hooks/deploy/asterisk-keys.sh"
 cert_end() {
   date -d "$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p')" +%s 2>/dev/null || echo 0
 }
-if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ]; then
+if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ] && [ -d "$(dirname "$ASTERISK_KEYS_DIR")" ]; then
   HOOK_TMP="$(mktemp)"
   # The .env this checkout's portal reads, in place of the default the hook
   # ships with -- unless the path has a character the hook's shell would
@@ -148,47 +153,43 @@ if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ]; then
   fi
   rm -f "$HOOK_TMP"
 
-  # Only on the switch: a portal-only host has /etc/letsencrypt for its own
-  # web certificate and no Asterisk to give one to.
-  if [ -d "$(dirname "$ASTERISK_KEYS_DIR")" ]; then
-    CERT_COPY="$ASTERISK_KEYS_DIR/fullchain.pem"
-    HOOK_ERR="$(mktemp)"
-    # The hook says which certificate it would copy, by the same rules it
-    # copies by.
-    if LINEAGE="$(LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" \
-                  "$HOOK_DST" --lineage 2>"$HOOK_ERR")"; then
-      STALE=""
-      if [ ! -f "$CERT_COPY" ]; then
-        STALE="Asterisk had no copy"
-      elif ! openssl x509 -in "$CERT_COPY" -noout -checkend 0 >/dev/null 2>&1; then
-        STALE="Asterisk's copy expired $(openssl x509 -in "$CERT_COPY" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' || true)"
-      elif [ "$(cert_end "$CERT_COPY")" -lt "$(cert_end "$LINEAGE/fullchain.pem")" ]; then
-        STALE="Asterisk's copy was older than certbot's"
+  CERT_COPY="$ASTERISK_KEYS_DIR/fullchain.pem"
+  HOOK_ERR="$(mktemp)"
+  # The hook says which certificate it would copy, by the same rules it
+  # copies by.
+  if LINEAGE="$(LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" \
+                "$HOOK_DST" --lineage 2>"$HOOK_ERR")"; then
+    STALE=""
+    if [ ! -f "$CERT_COPY" ]; then
+      STALE="Asterisk had no copy"
+    elif ! openssl x509 -in "$CERT_COPY" -noout -checkend 0 >/dev/null 2>&1; then
+      STALE="Asterisk's copy expired $(openssl x509 -in "$CERT_COPY" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' || true)"
+    elif [ "$(cert_end "$CERT_COPY")" -lt "$(cert_end "$LINEAGE/fullchain.pem")" ]; then
+      STALE="Asterisk's copy was older than certbot's"
+    fi
+    if [ -n "$STALE" ]; then
+      if LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" RENEWED_LINEAGE="$LINEAGE" \
+           "$HOOK_DST" >/dev/null 2>"$HOOK_ERR"; then
+        say "Copied the certificate in $LINEAGE to Asterisk ($STALE) and reloaded"
+        say "its HTTP server, so the app's WebSocket on 8089 has it now. Desk phones on TLS (5061) get it"
+        say "when Asterisk restarts, which drops the calls in progress -- so at a quiet moment:"
+        say "  sudo systemctl restart asterisk"
+      else
+        say "Asterisk's copy of the certificate needs replacing ($STALE), and copying it failed:"
+        sed 's/^/  /' "$HOOK_ERR"
       fi
-      if [ -n "$STALE" ]; then
-        if LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" RENEWED_LINEAGE="$LINEAGE" \
-             "$HOOK_DST" >/dev/null 2>"$HOOK_ERR"; then
-          say "Copied the certificate in $LINEAGE to Asterisk ($STALE) and reloaded"
-          say "its HTTP server, so the app's WebSocket on 8089 has it now. Desk phones on TLS (5061) get it"
-          say "when Asterisk restarts, which drops the calls in progress -- so at a quiet moment:"
-          say "  sudo systemctl restart asterisk"
-        else
-          say "Asterisk's copy of the certificate needs replacing ($STALE), and copying it failed:"
-          sed 's/^/  /' "$HOOK_ERR"
-        fi
-        if ! openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
-          say "certbot's own certificate in $LINEAGE has expired as well, so certbot is not renewing it:"
-          say "  sudo certbot renew    and read what it says"
-        fi
-        say ""
+      if ! openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
+        say "certbot's own certificate in $LINEAGE has expired as well, so certbot is not renewing it:"
+        say "  sudo certbot renew    and read what it says"
       fi
-    else
-      say "Could not tell which certificate is Asterisk's, so its copy was not checked:"
-      sed 's/^/  /' "$HOOK_ERR"
       say ""
     fi
-    rm -f "$HOOK_ERR"
+  else
+    say "Could not tell which certificate is Asterisk's, so its copy was not checked:"
+    sed 's/^/  /' "$HOOK_ERR"
+    say ""
   fi
+  rm -f "$HOOK_ERR"
 fi
 
 # ---- room for every app's WebSocket

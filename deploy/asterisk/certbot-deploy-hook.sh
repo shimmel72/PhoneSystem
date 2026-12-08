@@ -3,9 +3,9 @@
 # Give Asterisk a copy of the Let's Encrypt certificate.
 #
 # Installed as /etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh, mode
-# 0755, by scripts/update.sh on every update. certbot runs every executable
-# in that directory after a successful renewal, with RENEWED_LINEAGE pointing
-# at the certificate that just changed.
+# 0755, by scripts/update.sh on every update of a host with Asterisk on it.
+# certbot runs every executable in that directory after a successful renewal,
+# with RENEWED_LINEAGE pointing at the certificate that just changed.
 #
 # By hand, to copy the current certificate now:
 #   sudo /etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh
@@ -53,6 +53,17 @@ PORTAL_ENV="${PORTAL_ENV:-/opt/phonesystem/app/server/.env}"
 
 say() { printf 'asterisk-keys: %s\n' "$*"; }
 fail() { printf 'asterisk-keys: %s\n' "$*" >&2; exit 1; }
+
+# Nothing to do on a host with no Asterisk. update.sh installs this only
+# where there is one, but a copy put here by hand on a portal-only host is run
+# after every renewal of the portal's own certificate, and would fail each
+# time: with no SIP host to look for, or, given one the portal's certificate
+# covers, with no asterisk group to give the copy to.
+if [ ! -d "$(dirname "$DEST")" ]; then
+  say "no Asterisk on this host ($(dirname "$DEST") is missing); nothing to do"
+  [ "${1:-}" != "--lineage" ] || exit 1
+  exit 0
+fi
 
 # One setting's value from a .env file, the last one if it is set twice, as
 # dotenv reads it. Read, never sourced: the file is the portal's, written by

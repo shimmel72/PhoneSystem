@@ -34,14 +34,16 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   open-files limit against both
 - `certbot-deploy-hook.sh` — copies the Let's Encrypt certificate for
   `SIP_REGISTRAR_HOST` into `/etc/asterisk/keys` each time certbot renews it,
-  because Asterisk cannot read `/etc/letsencrypt`. `scripts/update.sh`
-  installs it as `/etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh` and
-  runs it at once when Asterisk's copy is missing, expired or older than
-  certbot's. Without it the copy runs out ninety days after it was made, the
-  WebSocket on 8089 goes on answering, and every app sits on
-  "Registering...". The WebSocket takes a new copy at the hook's
-  `module reload http`; TLS on 5061 only when Asterisk restarts. The doctor
-  compares the copy, certbot's certificate and the one actually served
+  because Asterisk cannot read `/etc/letsencrypt`. On a host with Asterisk,
+  `scripts/update.sh` installs it as
+  `/etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh` and runs it at once
+  when Asterisk's copy is missing, expired or older than certbot's; on one
+  without, it installs nothing, and a copy put there by hand does nothing.
+  Without it the copy runs out ninety days after it was made, the WebSocket
+  on 8089 goes on answering, and every app sits on "Registering...". The
+  WebSocket takes a new copy at the hook's `module reload http`; TLS on 5061
+  only when Asterisk restarts. The doctor compares the copy, certbot's
+  certificate and the one actually served
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
 - `confbridge.conf` — the two profiles `Page()` needs (`default_user`,

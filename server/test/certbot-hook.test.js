@@ -206,6 +206,31 @@ describe('which certificate the hook copies', () => {
     assert.match(r.stderr, /certbot --expand -d <your other domains> -d sip\.cloud\.test/);
   });
 
+  test('a host with no Asterisk: nothing to do, exit 0, whatever certbot renewed', () => {
+    // A portal-only host whose own certificate is a wildcard covering the SIP
+    // host as well. A hook put there by hand runs after each of its renewals,
+    // and used to fail every time: copying into an /etc/asterisk that is not
+    // there, with an asterisk group that does not exist, or, with no SIP host
+    // set, finding nothing to look for.
+    const s = server('portal-only', [['cloud.test', { names: ['cloud.test', '*.cloud.test'] }]], {
+      env: `SIP_REGISTRAR_HOST=${SIP}\n`,
+    });
+    const noAsterisk = { ASTERISK_KEYS: path.join(s.t, 'etc-asterisk', 'keys') };
+    for (const env of [
+      { RENEWED_LINEAGE: path.join(s.live, 'cloud.test') },
+      { RENEWED_LINEAGE: path.join(s.live, 'cloud.test'), PORTAL_ENV: path.join(s.t, 'no.env') },
+      {},
+    ]) {
+      const r = hook(s, { ...noAsterisk, ...env });
+      assert.equal(r.status, 0, `${JSON.stringify(env)}: ${r.stderr}`);
+      assert.match(r.stdout, /no Asterisk on this host \(.*etc-asterisk is missing\); nothing to do/);
+    }
+    assert.ok(!fs.existsSync(path.join(s.t, 'etc-asterisk')), 'the hook made a directory for an Asterisk that is not there');
+    assert.deepEqual(s.reloads(), []);
+    // Asked which certificate is Asterisk's, it has none to name.
+    assert.equal(hook(s, noAsterisk, ['--lineage']).status, 1);
+  });
+
   test('of two lineages that cover it, the one that expires last; --lineage only says which', () => {
     const s = server('two', [
       ['cloud.test', { names: [SIP], until: daysFromNow(30) }],
@@ -318,12 +343,14 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
     assert.doesNotMatch(r.stdout, /Copied/);
   });
 
-  test('a host with no Asterisk gets the hook and nothing else', () => {
+  test('a host with no Asterisk gets no hook, and nothing is said', () => {
+    // certbot would run it after every renewal of the portal's own
+    // certificate, on a host with nothing to copy a certificate to.
     const s = server('update-portal-only', [['cloud.test', { names: [SIP] }]]);
     const r = runUpdate(s, { asterisk: false });
-    assert.ok(fs.existsSync(r.hook));
+    assert.ok(!fs.existsSync(r.hook), 'the hook was installed on a host with no Asterisk');
     assert.equal(s.copy(), null);
-    assert.doesNotMatch(r.stdout, /Could not tell/);
+    assert.equal(r.stdout, '');
   });
 
   test('a switch whose certificate cannot be found is told why', () => {
