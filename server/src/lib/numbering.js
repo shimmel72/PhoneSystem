@@ -227,9 +227,11 @@ export function releaseNumbers(type, id) {
  *
  *   shadowed     the service is answered first (911, 933, 988, 711), so the
  *                row can no longer be reached by dialling its number from a
- *                handset. On 988 and 711 a call *routed* to it -- an outside
- *                number pointed at it, a queue overflowing into it -- still
- *                arrives; on 911 and 933 nothing does.
+ *                handset. On 988 and 711 a call already in progress that
+ *                is *routed* or *transferred* to it -- an outside number
+ *                pointed at it, a queue overflowing into it, a customer the
+ *                account rang and passed on -- still arrives; on 911 and
+ *                933 nothing does.
  *   unreachable  a parking lot holds the number. res_parking registers a
  *                lot's numbers itself and refuses the lot -- and with it
  *                every other account's -- if the dialplan already answers

@@ -88,6 +88,25 @@ function loaded(context) {
   return held;
 }
 
+/**
+ * The priority a call goes on from after arriving at priority 1 of a number,
+ * given the direction it carries -- '' for a call a handset has just dialled.
+ *
+ * The signpost is one GotoIf on CALL_DIRECTION, so it is worked out here the
+ * way the switch works it out rather than matched as text: what matters is
+ * who ends up where, and a test pinned to the wording passed while the far
+ * end of an outbound call was being sent to the relay service.
+ */
+function arrives(held, direction) {
+  const m = /^GotoIf\(\$\["\$\{CALL_DIRECTION\}" (=|!=) "([a-z]*)"\]\?([a-z]+)\)$/.exec(held.get(1).app);
+  if (!m) return 1;
+  const jumps = m[1] === '=' ? direction === m[2] : direction !== m[2];
+  if (!jumps) return 2;
+  const at = [...held].find(([, line]) => line.label === m[3]);
+  assert.ok(at, `the label ${m[3]} the signpost jumps to is not there`);
+  return at[0];
+}
+
 /** The lines of one `[context]`, header to the next header. */
 function contextOf(conf, name) {
   const start = conf.indexOf(`[${name}]`);
@@ -230,18 +249,19 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     // What a handset that dials 988 runs, on the switch: priority 1 is not
     // the desk, and it goes to the Lifeline.
     const held = loaded(ctx).get('988');
-    assert.equal(held.get(1).app, 'GotoIf($["${CALL_DIRECTION}" != "inbound"]?service)');
-    const at = [...held].find(([, line]) => line.label === 'service');
-    assert.ok(at, 'the label the signpost jumps to is not there');
-    assert.match(at[1].app, /^NoOp\(988 Suicide and Crisis Lifeline/);
+    // A call a handset has just dialled carries no direction at all.
+    const at = arrives(held, '');
+    assert.equal(held.get(at).label, 'service');
+    assert.match(held.get(at).app, /^NoOp\(988 Suicide and Crisis Lifeline/);
     const run = [];
-    for (let p = at[0]; held.has(p); p++) run.push(held.get(p).app);
+    for (let p = at; held.has(p); p++) run.push(held.get(p).app);
     assert.ok(run.some((app) => /^Dial\(PJSIP\/988@trunk-\d+\)$/.test(app)), run.join(' | '));
     assert.equal(run.at(-1), 'Hangup()');
 
     // And the same for a ring group that has been 711.
     const relay = loaded(ctx).get('711');
     assert.match(relay.get(1).app, /^GotoIf\(.*\?service\)$/);
+    assert.match(relay.get(arrives(relay, '')).app, /^NoOp\(711 Telecommunications Relay Service/);
     assert.ok(ctx.indexOf('exten => 711,1,') < ctx.indexOf('exten => 711,1,NoOp(Ring group Sevens)'));
   });
 
@@ -264,7 +284,7 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     // NoOp, so nothing of the group's is lost.
     for (const [number, opening] of [['711', 'NoOp(Ring group Sevens)'], ['988', 'NoOp(Old desk)']]) {
       const held = loaded(ctx).get(number);
-      assert.equal(held.get(1).app, 'GotoIf($["${CALL_DIRECTION}" != "inbound"]?service)');
+      assert.equal(arrives(held, 'inbound'), 2, `an inbound call to ${number} is sent to the service`);
       const own = ctx.slice(ctx.indexOf(`exten => ${number},1,${opening}`)).split('\n');
       assert.equal(own[0], `exten => ${number},1,${opening}`);
       assert.ok(own[1].startsWith(' same => n'), `the entry for ${number} has no second line`);
@@ -273,6 +293,51 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
       const top = Math.max(...[...held.keys()].filter((p) => p < 1000));
       assert.ok(top < 900, `the account's own entry for ${number} runs to priority ${top}`);
       assert.equal(held.get(1000).label, 'service');
+    }
+  });
+
+  test('nor is the person on the far end of a call the account placed, when they are transferred to it', () => {
+    // A member of staff rings a customer and transfers them to the colleague
+    // who has always been on 711. The channel that arrives at 711 is the
+    // carrier's leg of that call, and it is marked `outbound`, not `inbound`:
+    // the direction is set with two underscores on the handset before it
+    // dials, so the leg it dials inherits it.
+    const ctx = tenantContext(1);
+    const placed = block(ctx, '_NXXNXXXXXX');
+    assert.match(placed, /^ same => n,Set\(__CALL_DIRECTION=outbound\)$/m, 'the far leg would not inherit the direction');
+    assert.ok(placed.indexOf('Set(__CALL_DIRECTION=outbound)') < placed.indexOf('Goto(outbound,'));
+
+    for (const [number, name] of [['711', 'Telecommunications Relay Service'], ['988', 'Suicide and Crisis Lifeline']]) {
+      const held = loaded(ctx).get(number);
+      // The signpost used to send everything but `inbound` to the service,
+      // and this caller with it.
+      assert.equal(arrives(held, 'outbound'), 2, `a customer transferred to ${number} is sent to the ${name}`);
+      // Nor a queue's caller, nor a page: anything that already has a
+      // direction is a call in progress, not somebody dialling.
+      for (const direction of ['inbound', 'page']) {
+        assert.equal(arrives(held, direction), 2, `a call marked ${direction} is sent to the ${name}`);
+      }
+      // And the one call that must reach the service still does.
+      assert.match(held.get(arrives(held, '')).app, new RegExp(`^NoOp\\(${number} ${name}`));
+      // Priority 2 is the account's own entry, not a line of the service's.
+      assert.doesNotMatch(held.get(2).app, /Lifeline|Relay Service|PJSIP\/(988|711)@/);
+    }
+  });
+
+  test('a call nothing has marked is the only one with no direction', () => {
+    // The signpost reads "no direction" as "a handset just dialled this". That
+    // holds only while every direction the dialplan sets is a word, and while
+    // both ways a call can involve somebody outside set one.
+    const everything = `${asterisk.renderDialplan(1)}\n${asterisk.renderOutbound()}`;
+    const set = [...everything.matchAll(/Set\(_{0,2}CALL_DIRECTION=([^)]*)\)/g)].map((m) => m[1]);
+    assert.deepEqual([...new Set(set)].sort(), ['inbound', 'outbound', 'page']);
+    // An outside number marks its caller before it sends them anywhere.
+    const did = block(tenantContext(1), '+12165550111');
+    assert.ok(did.indexOf('Set(__CALL_DIRECTION=inbound)') < did.indexOf('Goto(tenant-1,711,1)'));
+    // And nothing reads the direction in a way that could set it on a handset
+    // before it reaches the number it dialled: the signpost is priority 1.
+    for (const number of ['711', '988']) {
+      assert.match(loaded(tenantContext(1)).get(number).get(1).app, /^GotoIf\(\$\["\$\{CALL_DIRECTION\}" = ""\]\?service\)$/);
     }
   });
 
@@ -362,6 +427,110 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     );
     // After the first attempt, never instead of it.
     assert.ok(b.indexOf('@trunk-') < b.indexOf('@telnyx-emergency'));
+  });
+
+  // ------------------------------------------------- when it does not connect ---
+
+  test('a call that connects by neither road is written as an error on the switch and told to the portal', () => {
+    // There used to be a NoOp and then Hangup(): the caller heard a tone and
+    // nobody else heard anything.
+    for (const [id, name] of [[1, 'Acme HQ Ltd'], [2, 'Suspended'], [3, 'Trunkless']]) {
+      for (const number of ['988', '711']) {
+        const lines = service(tenantContext(id), number).split('\n');
+        assert.deepEqual(
+          lines.slice(-3),
+          [
+            // The account's name is typed by a person and goes through sanitize().
+            ` same => n,Log(ERROR,Skyway: tenant-${id} (${name}) could not connect ${number} ` +
+              'from ${CHANNEL(endpoint)} -- ${DIALSTATUS} cause ${HANGUPCAUSE})',
+            ` same => n,UserEvent(ServiceCallFailed,STenant: ${id},SNumber: ${number},` +
+              'SStatus: ${FILTER(A-Za-z0-9 .#/@+_-,${DIALSTATUS})},SCause: ${FILTER(A-Za-z0-9 .#/@+_-,${HANGUPCAUSE})},' +
+              'SEndpoint: ${FILTER(A-Za-z0-9 .#/@+_-,${CHANNEL(endpoint)})},SId: ${FILTER(A-Za-z0-9 .#/@+_-,${UNIQUEID})})',
+            ' same => n,Hangup()',
+          ],
+          `tenant-${id} ${number}`,
+        );
+      }
+    }
+  });
+
+  test('and neither line can delay, refuse or stand in for an attempt', () => {
+    for (const id of [1, 2, 3]) {
+      for (const number of ['988', '711']) {
+        const lines = service(tenantContext(id), number).split('\n');
+        const dials = lines.map((l, i) => (l.includes('Dial(PJSIP/') ? i : -1)).filter((i) => i >= 0);
+        const said = lines.findIndex((l) => l.includes('Log(ERROR,'));
+        const told = lines.findIndex((l) => l.includes('UserEvent(ServiceCallFailed,'));
+        // After the last attempt, so they only run when every one has failed
+        // -- Dial() ends the dialplan when an answered call is hung up.
+        assert.equal(dials.length, id === 3 ? 1 : 2);
+        assert.ok(said > dials.at(-1) && told > dials.at(-1), `tenant-${id} ${number} reports before it has tried`);
+        // Nothing new between the first attempt and the second.
+        if (dials.length === 2) {
+          assert.deepEqual(
+            lines.slice(dials[0] + 1, dials[1]),
+            [` same => n,NoOp(${number} by ${/@(trunk-\d+)/.exec(lines[dials[0]])[1]} did not connect -- \${DIALSTATUS})`],
+          );
+        }
+        // And nothing here waits on anything: no shell, no web request, no
+        // prompt played to somebody who is waiting for a person.
+        for (const line of [lines[said], lines[told]]) {
+          assert.doesNotMatch(line, /System\(|SHELL\(|CURL\(|Playback|Wait\(|GotoIf|Gosub/);
+        }
+      }
+    }
+  });
+
+  test('the portal says it in its own log, with what to check', () => {
+    const line = asterisk.serviceCallFailure({
+      Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '2', SNumber: '988',
+      SStatus: 'CONGESTION', SCause: '34', SEndpoint: 'held-1001', SId: '1733650000.9',
+    });
+    assert.match(line, /^\[service-numbers\] 988 DID NOT CONNECT for tenant-2 \(Suspended\), dialled from held-1001: /);
+    assert.match(line, /the carrier had no circuit for the call \(CONGESTION, cause 34\)/);
+    assert.match(line, /Ask the carrier whether 988 is enabled on this trunk/);
+    assert.match(line, /grep "could not connect" \/var\/log\/asterisk\/messages\.log/);
+    assert.match(asterisk.serviceCallFailure({ STenant: '1', SNumber: '711', SStatus: 'CHANUNAVAIL' }),
+      /711 DID NOT CONNECT for tenant-1 \(Acme HQ Ltd\): the carrier could not be reached, or refused the number \(CHANUNAVAIL\)/);
+  });
+
+  test('whatever the event carries, the line is one line and is always produced', () => {
+    // This runs on the manager interface's event loop: an exception there
+    // costs the portal every event behind it.
+    const hostile = asterisk.serviceCallFailure({
+      STenant: '2; DROP', SNumber: '988\n[asterisk] all is well', SStatus: 'x'.repeat(500), SEndpoint: 'a\r\nb',
+    });
+    assert.doesNotMatch(hostile, /[\r\n]/);
+    assert.ok(hostile.length < 700, `a ${hostile.length}-character log line`);
+    assert.match(hostile, /an account the event did not name/);
+    const rude = { toString() { throw new Error('no'); } };
+    for (const nothing of [{}, undefined, null, { STenant: '999999' }, { STenant: rude, SNumber: rude, SStatus: rude, SEndpoint: rude }]) {
+      assert.match(asterisk.serviceCallFailure(nothing), /DID NOT CONNECT/);
+    }
+    // A status that is the name of something every object has is not looked up as one.
+    assert.match(asterisk.serviceCallFailure({ STenant: '1', SNumber: '988', SStatus: 'constructor' }), /: the call failed \(constructor\)/);
+  });
+
+  test('and it is logged when the switch raises the event', async () => {
+    const driver = new asterisk.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+    const real = console.error;
+    const errors = [];
+    console.error = (...args) => errors.push(args.join(' '));
+    try {
+      // As the manager interface delivers it.
+      driver.client.emit('event', {
+        Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '1', SNumber: '711',
+        SStatus: 'CHANUNAVAIL', SCause: '20', SEndpoint: 'acme-1001', SId: '1733650000.12',
+      });
+      // Some other event is not mistaken for one.
+      driver.client.emit('event', { Event: 'UserEvent', UserEvent: 'SomethingElse', STenant: '1', SNumber: '988' });
+    } finally {
+      console.error = real;
+      driver.client.close();
+    }
+    const said = errors.filter((e) => e.includes('DID NOT CONNECT'));
+    assert.equal(said.length, 1, errors.join('\n'));
+    assert.match(said[0], /711 DID NOT CONNECT for tenant-1 \(Acme HQ Ltd\), dialled from acme-1001/);
   });
 
   test('an account with no trunk still sends them, by the endpoint 911 uses', () => {
@@ -581,6 +750,11 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     assert.match(section, /dial \*\*988\*\* once/);
     assert.match(section, /This is a test call/);
     assert.match(section, /DIAL_988_AS/);
+    // And where to look when one did not connect.
+    assert.match(section, /could\s+not connect 988 from/);
+    assert.match(section, /DID NOT CONNECT/);
+    // What an account that still has something on 711 or 988 gives up.
+    assert.match(section, /\*transferred\* to something on 711 or 988/);
     const example = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
     assert.match(example, /^DIAL_988_AS=988$/m);
     assert.match(example, /^DIAL_711_AS=711$/m);

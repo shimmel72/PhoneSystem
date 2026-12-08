@@ -828,9 +828,13 @@ mailbox or parking range, with a message that says why. Anything an account
 
 - a desk or group numbered **711, 988, 911 or 933** can no longer be dialled
   from a phone on the account — the service is answered first — so give it
-  another number. A call *routed* to something on 711 or 988, from an outside
-  number or a queue, still reaches it: an update must not send a company's
-  own callers to a crisis line;
+  another number. A call already in progress that is *routed* or
+  *transferred* to something on 711 or 988 — from an outside number, from a
+  queue, or a customer the account rang and then passed to a colleague —
+  still reaches it: an update must not send a company's own callers to a
+  crisis line. The other side of that is that a call with somebody outside
+  on it cannot be transferred to the service itself on such an account until
+  the number is freed;
 - a **parking lot** whose range covers 711 or 988 keeps that account from
   reaching the service at all (the switch refuses a lot whose numbers the
   dialplan already answers, so the entry is left out for that account).
@@ -857,7 +861,15 @@ and keep it short:
    `sudo asterisk -rx "dialplan show 988@tenant-<id>"`.
 
 If a call fails, `sudo grep -E "988|711" /var/log/asterisk/messages.log | tail`
-shows what the carrier answered.
+shows what the carrier answered. A 988 or 711 call that did not connect by
+either road is written there as an error — `Skyway: tenant-<id> (<name>) could
+not connect 988 from <phone> -- <status> cause <code>` — and in the portal's
+own log (`sudo journalctl -u phonesystem | grep "DID NOT CONNECT"`), so it is
+found without waiting for somebody to report it. The status and cause are the
+last attempt's. `CHANUNAVAIL` is either a carrier that could not be reached or
+one that refused the number, and the cause says which: 1 or 28 means the
+carrier does not take the number as it was sent, which is what `DIAL_988_AS`
+and `DIAL_711_AS` are for; anything else, check that the trunk is registered.
 
 > This is the part software can do: hold the locations, put them on the call,
 > and show you the gaps. It cannot make you compliant on its own — Kari's Law

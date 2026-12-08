@@ -813,6 +813,8 @@ export class AmiDriver {
         else if (e.UserEvent === EMERGENCY_EVENT) this.#emergencyCall(e);
         // The call to an alert extension was answered, or rang out.
         else if (e.UserEvent === EMERGENCY_ALERT_EVENT) this.#alertOutcome(e);
+        // 988 or 711 was dialled and no road to the carrier would take it.
+        else if (e.UserEvent === SERVICE_CALL_FAILED_EVENT) this.#serviceCallFailed(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -925,6 +927,22 @@ export class AmiDriver {
       uniqueid: e.EId ?? '',
       result: e.EResult ?? '',
     }).catch(() => {});
+  }
+
+  /**
+   * Somebody dialled 988 or 711 and was not connected.
+   *
+   * Said in the portal's own log as an error, beside the switch's -- see
+   * serviceCallFailed, which raises this -- because this is the log an
+   * operator is already reading when they ask what is wrong, and the line
+   * says what to do about it. Nothing is stored and nobody is emailed from
+   * here; it only has to stop being silent.
+   *
+   * Nothing in it can throw: this is the AMI event loop, and an exception
+   * here would cost the portal every event behind this one.
+   */
+  #serviceCallFailed(e) {
+    console.error(serviceCallFailure(e));
   }
 
   /**
@@ -5390,19 +5408,41 @@ function renderAlwaysConnected(tenant) {
     // always been 711 arrives here too -- every route on the platform is a
     // Goto to the number -- and an update that quietly connected a company's
     // customers to the relay service would be a worse fault than the one
-    // being fixed. So priority 1 becomes a signpost: a call that came in from
-    // outside (CALL_DIRECTION is set by the DID and by a queue, and is empty
-    // on a call a handset places) carries on into priority 2, which is the
-    // second line of the account's own entry and loses nothing -- the first
-    // line of every kind of entry is a NoOp. Everything else jumps to the
-    // service, parked at a priority no entry is long enough to reach.
+    // being fixed. So priority 1 becomes a signpost, and the only call it
+    // sends to the service is one a handset has just dialled: CALL_DIRECTION
+    // is empty on that call and on no other. Anything that already has a
+    // direction carries on into priority 2, which is the second line of the
+    // account's own entry and loses nothing -- the first line of every kind
+    // of entry is a NoOp. The service is parked at a priority no entry is
+    // long enough to reach.
+    //
+    // "Already has a direction", not "came in from outside". The test used to
+    // be for `inbound` alone, and that let one caller through to the service
+    // who is every bit as much the company's own: the person on the far end
+    // of a call the account placed. The direction is set with two
+    // underscores, so the carrier's leg of an outbound call inherits
+    // `outbound` -- and when a member of staff rings a customer and transfers
+    // them to the colleague who has always been on 711, it is that leg which
+    // arrives here. It was sent to the relay service. Now the DID's
+    // `inbound`, a queue's, and the far leg's `outbound` all go the same way,
+    // to what the account has on the number.
+    //
+    // What that costs is said by the doctor rather than hidden: on an account
+    // that still has something on the number, a call *transferred* to it
+    // reaches the account's own entry, whoever is on it. Dialling it reaches
+    // the service, and so does everything on an account with nothing there.
+    // (One desk ringing another sets no direction, so a colleague transferred
+    // from such a call still counts as dialling. Nobody outside the company
+    // is on that call.)
     const legacy = holderOf(tenant.id, number);
     if (legacy) {
       L.push(
         `; ${number} is also ${legacy.description} on this account, from before the number was reserved.`,
-        `; A handset that dials ${number} reaches the service. A call routed to it from`,
-        '; outside carries on into the account\'s own entry, further down this file.',
-        `exten => ${number},1,GotoIf($["\${CALL_DIRECTION}" != "inbound"]?service)`,
+        `; A handset that dials ${number} reaches the service. A call already in progress that is`,
+        '; routed or transferred to it -- from an outside number, a queue, or either end of',
+        '; a call the account placed -- carries on into the account\'s own entry, further',
+        '; down this file.',
+        `exten => ${number},1,GotoIf($["\${CALL_DIRECTION}" = ""]?service)`,
         `exten => ${number},${SERVICE_PRIORITY}(service),NoOp(${label} from \${CHANNEL(endpoint)})`,
       );
     } else {
@@ -5437,11 +5477,118 @@ function renderAlwaysConnected(tenant) {
         ` same => n,ExecIf($["\${DIALSTATUS}" = "CHANUNAVAIL" | "\${DIALSTATUS}" = "CONGESTION"]?Dial(PJSIP/${target}@${EMERGENCY_ENDPOINT}))`,
       );
     }
-    // Always the last line, so nothing can run on past the end of the block
-    // into whatever priority happens to come next.
-    L.push(' same => n,Hangup()', '');
+    L.push(
+      ...serviceCallFailed(tenant, number),
+      // Always the last line, so nothing can run on past the end of the block
+      // into whatever priority happens to come next.
+      ' same => n,Hangup()',
+      '',
+    );
   }
   return L;
+}
+
+/** The event the portal is told a failed 988 or 711 call by. See serviceCallFailed. */
+const SERVICE_CALL_FAILED_EVENT = 'ServiceCallFailed';
+
+/**
+ * Saying so, loudly, when 988 or 711 did not connect by any road.
+ *
+ * There was nothing here. A trunk that could not carry the call left a NoOp,
+ * which only shows to somebody who has already raised the switch's verbosity,
+ * and when the second attempt failed too the block went straight to Hangup().
+ * The caller heard a tone and the operator heard nothing -- for the two
+ * numbers where the carrier's side has never been proved from this code:
+ * whether the trunk takes "711" as dialled, and whether the emergency
+ * endpoint takes anything but 911, are both things only a call can show. If
+ * the carrier turns either away, every such call fails the same way, and the
+ * first anybody knows of it should not be a complaint.
+ *
+ * Two lines, and neither is on the road of a call that connects: Dial() ends
+ * the dialplan when an answered call is hung up, and when the caller gives up
+ * while it rings, so these are only reached when every attempt was refused,
+ * busy or unanswered. They run after the last attempt, never before one, so
+ * they cannot delay or prevent it either.
+ *
+ * The first is an error in the switch's own log. Log(ERROR), not Verbose(0):
+ * a stock logger.conf writes errors to the messages file and shows verbose
+ * lines only to whoever has a console open, and this has to be findable the
+ * next morning. DIALSTATUS and HANGUPCAUSE are the last attempt's -- the
+ * emergency endpoint's when the trunk could not carry the call -- and the
+ * cause is what tells a carrier that does not know the number (1, 28) from a
+ * trunk that is down.
+ *
+ * The second tells the portal, which is listening on the manager interface
+ * (see the UserEvent case in #onEvent) and writes it in its own log. The
+ * call-time values go through FILTER() like every other event's -- see
+ * eventArg -- so nothing in one can begin another field.
+ */
+function serviceCallFailed(tenant, number) {
+  const id = Number(tenant.id);
+  return [
+    ` same => n,Log(ERROR,Skyway: tenant-${id} (${sanitize(tenant.name)}) could not connect ${number} ` +
+      'from ${CHANNEL(endpoint)} -- ${DIALSTATUS} cause ${HANGUPCAUSE})',
+    ` same => n,UserEvent(${SERVICE_CALL_FAILED_EVENT},STenant: ${id},SNumber: ${number},` +
+      `SStatus: ${eventArg('DIALSTATUS')},SCause: ${eventArg('HANGUPCAUSE')},` +
+      `SEndpoint: ${eventArg('CHANNEL(endpoint)')},SId: ${eventArg('UNIQUEID')})`,
+  ];
+}
+
+/**
+ * What each way a Dial can fail means for a call that had to connect.
+ *
+ * CHANUNAVAIL is two different faults under one name, which is why the cause
+ * is logged beside it: Asterisk gives it both to a trunk it could not reach
+ * and to a carrier that answered with a refusal (404, 403, 484).
+ */
+const SERVICE_FAILURES = {
+  CHANUNAVAIL: 'the carrier could not be reached, or refused the number',
+  CONGESTION: 'the carrier had no circuit for the call',
+  BUSY: 'the far end was busy',
+  NOANSWER: 'nobody answered',
+};
+
+/**
+ * The line the portal logs for one ServiceCallFailed event.
+ *
+ * Written to be acted on by somebody who has never read this file: which
+ * number, which account and phone, what the carrier said, and the one thing
+ * to check. The values come off the manager interface, so each is cut down to
+ * what a name or a status can contain before it is put in a log line.
+ *
+ * Never throws -- see #serviceCallFailed. An event with no account on it, or
+ * a database that cannot be read, still produces a line.
+ */
+export function serviceCallFailure(event) {
+  // Text and numbers only: anything else has no business in an event, and
+  // turning it into a string is the one step here that could throw.
+  const clean = (value, max = 60) =>
+    (typeof value === 'string' || typeof value === 'number' ? String(value) : '')
+      .replace(/[^A-Za-z0-9 .#/@+_-]/g, '')
+      .trim()
+      .slice(0, max);
+  const number = clean(event?.SNumber, 4) || 'a service number';
+  const status = clean(event?.SStatus, 20) || 'no status';
+  const cause = clean(event?.SCause, 4);
+  const endpoint = clean(event?.SEndpoint);
+  const id = Number(clean(event?.STenant, 12) || NaN);
+
+  let account = Number.isInteger(id) && id > 0 ? `tenant-${id}` : 'an account the event did not name';
+  try {
+    const row = Number.isInteger(id) && id > 0 ? db.prepare('SELECT name FROM tenants WHERE id = ?').get(id) : null;
+    if (row?.name) account = `${account} (${clean(row.name)})`;
+  } catch {
+    // The number is enough to find the account by.
+  }
+
+  return (
+    `[service-numbers] ${number} DID NOT CONNECT for ${account}` +
+    `${endpoint ? `, dialled from ${endpoint}` : ''}: ${Object.hasOwn(SERVICE_FAILURES, status) ? SERVICE_FAILURES[status] : 'the call failed'} ` +
+    `(${status}${cause ? `, cause ${cause}` : ''}). Whoever dialled it reached nobody. ` +
+    `Ask the carrier whether ${number} is enabled on this trunk, and read the call in the switch's log: ` +
+    'sudo grep "could not connect" /var/log/asterisk/messages.log | tail -- ' +
+    'see "988, 711 and the other three-digit numbers" in README.md.'
+  );
 }
 
 /**

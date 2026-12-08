@@ -2931,7 +2931,9 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
     warn('Service numbers',
       `${shadowed.length} thing(s) are numbered over a service the switch answers first, so a ` +
         `phone that dials the number reaches the service and not them: ${shadowed.map(on).join('; ')}. ` +
-        'A call routed to something on 711 or 988 from an outside number or a queue still arrives',
+        'A call routed to something on 711 or 988 from an outside number or a queue still arrives, ' +
+        'and so does an outside caller transferred to it -- which also means a call with somebody ' +
+        'outside on it cannot be transferred to the service itself on that account until the number is freed',
       'Give each another number under Routing. A line cannot be renumbered: add a line on a free ' +
         'number, move its person and phones across, then remove the old one.');
   }
