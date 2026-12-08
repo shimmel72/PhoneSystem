@@ -882,6 +882,14 @@ sudo restorecon -Rv /etc/asterisk
 The `00-` prefix matters: `pjsip.d` is read in filename order, and an endpoint
 naming a transport that has not been defined yet fails to load.
 
+With a Let's Encrypt certificate, `scripts/update.sh` installs
+`deploy/asterisk/certbot-deploy-hook.sh` as
+`/etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh`, which copies each
+renewal of the certificate for `SIP_REGISTRAR_HOST` into `/etc/asterisk/keys`;
+and when Asterisk's copy is missing, expired or older than certbot's, the
+update copies the current one there itself. The app's WebSocket on 8089 picks
+a new copy up at once, the TLS transport on 5061 only when Asterisk restarts.
+
 Nothing more is needed in `server/.env`: once a TLS transport exists, new
 devices are issued on TLS and the provisioning details the portal shows carry
 5061. `SIP_DEFAULT_TRANSPORT` is the override, not the switch — set it only to

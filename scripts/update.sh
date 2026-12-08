@@ -103,6 +103,94 @@ if systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
   say ""
 fi
 
+# ---- Asterisk's copy of the certificate
+#
+# The app's WebSocket on 8089 and desk phones on TLS (5061) are served from a
+# copy of the Let's Encrypt certificate in /etc/asterisk/keys, because
+# Asterisk cannot read /etc/letsencrypt. deploy/asterisk/certbot-deploy-hook.sh
+# refreshes that copy each time certbot renews -- when it is installed, which
+# nothing here used to do, and when it knows which certificate is Asterisk's,
+# which it did not. A switch's copy expired with the renewed certificate
+# sitting beside it, and every app sat on "Registering...".
+#
+# So the hook is installed on every update, as the repository's, with this
+# checkout's server/.env written into it for the SIP host. And a copy that is
+# missing, expired, or older than certbot's is refreshed now, rather than at
+# the next renewal up to two months away.
+LE_ETC=/etc/letsencrypt
+ASTERISK_KEYS_DIR=/etc/asterisk/keys
+HOOK_SRC="$APP/deploy/asterisk/certbot-deploy-hook.sh"
+HOOK_DST="$LE_ETC/renewal-hooks/deploy/asterisk-keys.sh"
+# When a certificate expires, in seconds since the epoch; 0 if unreadable.
+cert_end() {
+  date -d "$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p')" +%s 2>/dev/null || echo 0
+}
+if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ]; then
+  HOOK_TMP="$(mktemp)"
+  # The .env this checkout's portal reads, in place of the default the hook
+  # ships with -- unless the path has a character the hook's shell would
+  # read as something other than part of a path.
+  if printf '%s' "$APP" | grep -Eq '^[A-Za-z0-9_./-]+$'; then
+    PORTAL_ENV_FILE="$APP/server/.env" awk '
+      /^PORTAL_ENV="\$\{PORTAL_ENV:-[^}]*\}"$/ { print "PORTAL_ENV=\"${PORTAL_ENV:-" ENVIRON["PORTAL_ENV_FILE"] "}\""; next }
+      { print }
+    ' "$HOOK_SRC" > "$HOOK_TMP"
+  else
+    cp "$HOOK_SRC" "$HOOK_TMP"
+  fi
+  if [ ! -d "$(dirname "$HOOK_DST")" ]; then
+    install -d -m 0755 -o root -g root "$(dirname "$HOOK_DST")"
+  fi
+  if ! cmp -s "$HOOK_TMP" "$HOOK_DST"; then
+    install -m 0755 -o root -g root "$HOOK_TMP" "$HOOK_DST"
+    say "Installed $HOOK_DST: each renewal of the switch's certificate is copied to Asterisk."
+    say ""
+  fi
+  rm -f "$HOOK_TMP"
+
+  # Only on the switch: a portal-only host has /etc/letsencrypt for its own
+  # web certificate and no Asterisk to give one to.
+  if [ -d "$(dirname "$ASTERISK_KEYS_DIR")" ]; then
+    CERT_COPY="$ASTERISK_KEYS_DIR/fullchain.pem"
+    HOOK_ERR="$(mktemp)"
+    # The hook says which certificate it would copy, by the same rules it
+    # copies by.
+    if LINEAGE="$(LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" \
+                  "$HOOK_DST" --lineage 2>"$HOOK_ERR")"; then
+      STALE=""
+      if [ ! -f "$CERT_COPY" ]; then
+        STALE="Asterisk had no copy"
+      elif ! openssl x509 -in "$CERT_COPY" -noout -checkend 0 >/dev/null 2>&1; then
+        STALE="Asterisk's copy expired $(openssl x509 -in "$CERT_COPY" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p' || true)"
+      elif [ "$(cert_end "$CERT_COPY")" -lt "$(cert_end "$LINEAGE/fullchain.pem")" ]; then
+        STALE="Asterisk's copy was older than certbot's"
+      fi
+      if [ -n "$STALE" ]; then
+        if LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" RENEWED_LINEAGE="$LINEAGE" \
+             "$HOOK_DST" >/dev/null 2>"$HOOK_ERR"; then
+          say "Copied the certificate in $LINEAGE to Asterisk ($STALE) and reloaded"
+          say "its HTTP server, so the app's WebSocket on 8089 has it now. Desk phones on TLS (5061) get it"
+          say "when Asterisk restarts, which drops the calls in progress -- so at a quiet moment:"
+          say "  sudo systemctl restart asterisk"
+        else
+          say "Asterisk's copy of the certificate needs replacing ($STALE), and copying it failed:"
+          sed 's/^/  /' "$HOOK_ERR"
+        fi
+        if ! openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
+          say "certbot's own certificate in $LINEAGE has expired as well, so certbot is not renewing it:"
+          say "  sudo certbot renew    and read what it says"
+        fi
+        say ""
+      fi
+    else
+      say "Could not tell which certificate is Asterisk's, so its copy was not checked:"
+      sed 's/^/  /' "$HOOK_ERR"
+      say ""
+    fi
+    rm -f "$HOOK_ERR"
+  fi
+fi
+
 # ---- keep the switch's logs from filling the disk
 #
 # Nothing trims /var/log/asterisk unless something is told to, and a full

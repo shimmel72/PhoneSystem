@@ -219,3 +219,125 @@ describe('which certificate the hook copies', () => {
     assert.deepEqual(s.reloads(), []);
   });
 });
+
+describe('update.sh installs the hook and refreshes a stale copy', () => {
+  // scripts/update.sh's part for the certificate, run as it is, with the
+  // system's directories stood in for.
+  const update = fs.readFileSync(path.join(ROOT, 'scripts/update.sh'), 'utf8');
+  const block = update.slice(
+    update.indexOf('# ---- Asterisk\'s copy of the certificate'),
+    update.indexOf('# ---- keep the switch\'s logs from filling the disk'),
+  );
+
+  /**
+   * One update on a server from server(), whose app checkout has the hook
+   * and a server/.env saying `envText`. `asterisk: false` is a host with no
+   * /etc/asterisk.
+   */
+  function runUpdate(s, { envText = `SIP_REGISTRAR_HOST=${SIP}\n`, asterisk = true } = {}) {
+    const app = path.join(s.t, 'app');
+    fs.mkdirSync(path.join(app, 'deploy/asterisk'), { recursive: true });
+    fs.mkdirSync(path.join(app, 'server'), { recursive: true });
+    fs.copyFileSync(HOOK, path.join(app, 'deploy/asterisk/certbot-deploy-hook.sh'));
+    fs.writeFileSync(path.join(app, 'server/.env'), envText);
+    const le = path.join(s.t, 'letsencrypt');
+    if (!fs.existsSync(le)) {
+      fs.mkdirSync(le);
+      fs.symlinkSync(s.live, path.join(le, 'live'));
+    }
+    const etcAsterisk = path.join(s.t, asterisk ? 'etc-asterisk' : 'no-asterisk');
+    if (asterisk) {
+      fs.mkdirSync(etcAsterisk, { recursive: true });
+      if (fs.existsSync(s.keys) && !fs.existsSync(path.join(etcAsterisk, 'keys'))) {
+        fs.renameSync(s.keys, path.join(etcAsterisk, 'keys'));
+      }
+    }
+    s.keys = path.join(etcAsterisk, 'keys');
+
+    let script = block;
+    for (const [from, to] of [
+      ['LE_ETC=/etc/letsencrypt', `LE_ETC=${q(le)}`],
+      ['ASTERISK_KEYS_DIR=/etc/asterisk/keys', `ASTERISK_KEYS_DIR=${q(s.keys)}`],
+    ]) {
+      assert.equal(script.split(`\n${from}\n`).length, 2, `the update no longer sets ${from}`);
+      script = script.replace(`\n${from}\n`, `\n${to}\n`);
+    }
+    const r = spawnSync('bash', ['-c', `set -euo pipefail\nsay() { printf '%s\\n' "$*"; }\nAPP=${q(app)}\n${script}`], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}`, ASTERISK_LOG: path.join(s.t, 'asterisk.log') },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return { ...r, hook: path.join(le, 'renewal-hooks/deploy/asterisk-keys.sh'), app };
+  }
+
+  test('an expired copy with the renewal beside it: the hook goes in, and is run now', () => {
+    const s = server('update-expired', [['cloud.test', { names: ['cloud.test', SIP] }]], {
+      keys: { names: ['cloud.test', SIP], from: daysFromNow(-100), until: daysFromNow(-16) },
+    });
+    const r = runUpdate(s);
+    assert.ok(fs.statSync(r.hook).mode & 0o100, 'the hook is not executable');
+    assert.equal(fs.statSync(r.hook).mode & 0o777, 0o755);
+    // With this checkout's .env written in, and nothing else changed.
+    const installed = fs.readFileSync(r.hook, 'utf8');
+    assert.ok(installed.includes(`PORTAL_ENV="\${PORTAL_ENV:-${r.app}/server/.env}"`), installed.slice(0, 3000));
+    assert.equal(installed.split('\n').length, fs.readFileSync(HOOK, 'utf8').split('\n').length);
+
+    assert.equal(s.copy(), s.certs['cloud.test']);
+    assert.deepEqual(s.reloads(), ['-rx module reload http']);
+    assert.match(r.stdout, /Installed .*asterisk-keys\.sh/);
+    assert.match(r.stdout, /Copied the certificate in .*cloud\.test to Asterisk \(Asterisk's copy expired /);
+    assert.match(r.stdout, /Desk phones on TLS \(5061\) get it/);
+    assert.match(r.stdout, /sudo systemctl restart asterisk/);
+
+    // Run again, nothing to do and nothing said.
+    const again = runUpdate(s);
+    assert.equal(again.stdout, '');
+    assert.deepEqual(s.reloads(), ['-rx module reload http']);
+  });
+
+  test('a copy older than certbot\'s, or none at all, is refreshed too', () => {
+    const older = server('update-older', [['cloud.test', { names: [SIP], until: daysFromNow(85) }]], {
+      keys: { names: [SIP], until: daysFromNow(25) },
+    });
+    const r = runUpdate(older);
+    assert.equal(older.copy(), older.certs['cloud.test']);
+    assert.match(r.stdout, /Asterisk's copy was older than certbot's/);
+
+    const none = server('update-none', [['cloud.test', { names: [SIP] }]]);
+    const n = runUpdate(none);
+    assert.equal(none.copy(), none.certs['cloud.test']);
+    assert.match(n.stdout, /Asterisk had no copy/);
+  });
+
+  test('a current copy is left alone', () => {
+    const s = server('update-current', [['cloud.test', { names: [SIP], until: daysFromNow(60) }]]);
+    fs.mkdirSync(s.keys, { recursive: true });
+    fs.copyFileSync(path.join(s.live, 'cloud.test', 'fullchain.pem'), path.join(s.keys, 'fullchain.pem'));
+    const r = runUpdate(s);
+    assert.deepEqual(s.reloads(), []);
+    assert.doesNotMatch(r.stdout, /Copied/);
+  });
+
+  test('a host with no Asterisk gets the hook and nothing else', () => {
+    const s = server('update-portal-only', [['cloud.test', { names: [SIP] }]]);
+    const r = runUpdate(s, { asterisk: false });
+    assert.ok(fs.existsSync(r.hook));
+    assert.equal(s.copy(), null);
+    assert.doesNotMatch(r.stdout, /Could not tell/);
+  });
+
+  test('a switch whose certificate cannot be found is told why', () => {
+    const s = server('update-no-host', [['cloud.test', { names: [SIP] }]]);
+    const r = runUpdate(s, { envText: '' });
+    assert.match(r.stdout, /Could not tell which certificate is Asterisk's/);
+    assert.match(r.stdout, /no SIP host to find a certificate for/);
+  });
+
+  test('a renewal that has itself expired says certbot is not renewing', () => {
+    const s = server('update-certbot-stuck', [['cloud.test', { names: [SIP], from: daysFromNow(-95), until: daysFromNow(-5) }]], {
+      keys: { names: [SIP], from: daysFromNow(-120), until: daysFromNow(-30) },
+    });
+    const r = runUpdate(s);
+    assert.match(r.stdout, /certbot's own certificate in .* has expired as well/);
+  });
+});
