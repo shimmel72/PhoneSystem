@@ -141,6 +141,7 @@ const {
   renderParkingConf, outboundTrunkFor, driverKind,
 } = await import('../server/src/services/asterisk.js');
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
+const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
@@ -2889,6 +2890,59 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         ok('Park slot lamps', `all ${slots} slots publish state a phone can subscribe to`);
       }
     }
+  }
+}
+
+// The numbers that belong to the public -- 911, 988, 711 and the rest of
+// server/src/lib/service-numbers.js -- and anything an account numbered over
+// one before that was refused.
+//
+// Nothing new can take one, but nothing old is touched either: renumbering a
+// desk at start-up is not something an update gets to do. So what is already
+// there is said here, with what it costs, because every one of these is
+// silent on the switch. A desk numbered 711 simply stops ringing when a
+// colleague dials 711; a parking lot across 988 means the Lifeline does not
+// connect on that account, and the only sign is a comment in a generated file.
+{
+  const holders = serviceNumberHolders();
+  const on = (h) => `${h.tenant_name}: ${h.what} is on ${h.number}`;
+  const unreachable = holders.filter((h) => h.cost === 'unreachable');
+  const shadowed = holders.filter((h) => h.cost === 'shadowed');
+  const displaced = holders.filter((h) => h.cost === 'displaced');
+
+  if (unreachable.length) {
+    // The one that is a fault rather than an inconvenience. res_parking
+    // registers a lot's numbers itself and refuses the lot if the dialplan
+    // already answers one -- so for 988 and 711 the generator leaves its own
+    // entry out and the service does not connect there; for 911 and 933,
+    // which are always written, it is the lot that the switch refuses, and
+    // that refusal takes every other account's parking with it.
+    bad('Service numbers',
+      `${unreachable.length} parking lot(s) hold a number every phone must be able to dial -- ` +
+        unreachable.map((h) => `${on(h)} (${h.service.name})`).join('; ') +
+        '. 988 and 711 do not connect on an account whose parking holds them, and a lot across ' +
+        '911 or 933 is refused by the switch along with every other account\'s',
+      'Move each lot to a range clear of 711, 911, 933 and 988 under Routing > Park groups, then: ' +
+        'sudo systemctl start phonesystem-sync');
+  }
+  if (shadowed.length) {
+    warn('Service numbers',
+      `${shadowed.length} thing(s) are numbered over a service the switch answers first, so a ` +
+        `phone that dials the number reaches the service and not them: ${shadowed.map(on).join('; ')}. ` +
+        'A call routed to something on 711 or 988 from an outside number or a queue still arrives',
+      'Give each another number under Routing. A line cannot be renumbered: add a line on a free ' +
+        'number, move its person and phones across, then remove the old one.');
+  }
+  if (displaced.length) {
+    warn('Service numbers',
+      `${displaced.length} thing(s) are numbered over a public service number and keep it, so ` +
+        `that service cannot be dialled from the account: ${displaced.map(on).join('; ')}`,
+      'Nothing is broken, and nothing has to change. Renumber one under Routing only if the ' +
+        'account should be able to dial the service behind its number.');
+  }
+  if (!holders.length) {
+    ok('Service numbers',
+      '911, 988 and 711 are answered first on every account, and nothing is numbered over a public service number');
   }
 }
 

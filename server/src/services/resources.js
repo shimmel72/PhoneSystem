@@ -2,7 +2,8 @@ import { db } from '../db/index.js';
 import { encrypt } from '../lib/secrets.js';
 import { HttpError } from '../lib/http.js';
 import { randomPin as pin } from '../lib/slug.js';
-import { assertNumberFree } from '../lib/numbering.js';
+import { assertNumberFree, assertNotServiceNumber } from '../lib/numbering.js';
+import { serviceNumber } from '../lib/service-numbers.js';
 import { sipSecret } from '../lib/slug.js';
 import { PIN_DIGITS } from '../lib/pins.js';
 import { normalizeMac } from '../lib/mac.js';
@@ -86,6 +87,10 @@ export function nextFreeNumber(tenantId, { from = 8000 } = {}) {
   // grows from 8999 to 9000 has left the range the customer picked.
   const ceiling = Number('9'.repeat(String(start).length));
   for (let n = start; n <= ceiling; n++) {
+    // Never one of the public's own numbers -- 911, 988, 711 and the rest of
+    // lib/service-numbers.js. The save would refuse it, and a form that fills
+    // in a number it is about to reject is worse than one that fills in none.
+    if (serviceNumber(n)) continue;
     if (!taken.has(String(n))) return String(n);
   }
   return null;
@@ -334,6 +339,10 @@ function createOne(tenant, kind, { number, label, deliverTo, faxMode, email, har
     // A general mailbox: no line, reached by a DID or by *98 from a handset.
     // Its number is still taken from the dialable space so it can be given a
     // line later without renumbering.
+    //
+    // Which is why it may not be one of the public's numbers either: a
+    // mailbox numbered 988 could never be given that line.
+    assertNotServiceNumber(number);
     const info = db
       .prepare(
         `INSERT INTO voicemail_boxes (tenant_id, extension_id, mailbox, name, pin, email)

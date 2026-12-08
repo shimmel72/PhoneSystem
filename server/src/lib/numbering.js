@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
+import { SERVICE_NUMBERS, serviceNumber, serviceNumberRefusal } from './service-numbers.js';
 
 /**
  * Extensions, ring groups, queues, IVRs and AI receptionists all live in one
@@ -23,6 +24,35 @@ export function assertNumberFree(tenantId, number, { ignore } = {}) {
   // every save of one.
   if (number === undefined || number === null || number === '') return;
 
+  // Before whether it is taken, because the answer is the same on every
+  // account and "988 is already used" would send somebody looking for what
+  // uses it.
+  assertNotServiceNumber(number);
+  assertNotInUse(tenantId, number, ignore);
+}
+
+/**
+ * Refuses a number the public dials for a service: 911, 988, 711 and the
+ * rest of lib/service-numbers.js.
+ *
+ * Called from assertNumberFree, so every route that allocates a number gets
+ * it, and directly from the two doors that do not go through there -- a
+ * general mailbox and the service a person is given from their profile.
+ *
+ * Only ever asked about a number something is *taking*. A row that already
+ * has one of these keeps it and stays editable: the callers check a number
+ * when it is new or changing, never when a row is saved with the number it
+ * had. What becomes of such a row is the dialplan's business and the
+ * doctor's -- see serviceNumberHolders below.
+ */
+export function assertNotServiceNumber(number) {
+  const why = serviceNumberRefusal(number);
+  // 422 rather than the 409 a collision gets: nothing on the account is in
+  // the way, the number itself is not available on any account.
+  if (why) throw new HttpError(422, why);
+}
+
+function assertNotInUse(tenantId, number, ignore) {
   for (const [table, description] of SPACES) {
     const row = db
       .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`)
@@ -92,10 +122,37 @@ export function assertParkRangeFree(tenantId, { park_ext, start_slot, slots }, {
     );
   }
 
+  // What this lot already holds, when it is an edit. A lot that has sat on
+  // 701-720 since before 711 was reserved has to stay editable -- renaming it,
+  // or changing how long it holds a call, restates the range it already has
+  // -- so only a number the lot is newly taking is asked about.
+  const held = new Set(ignore?.table === 'park_groups' ? numbersOfLot(ignore.id) : []);
+
   for (const number of [String(park_ext), ...Array.from({ length: count }, (_, i) => String(first + i))]) {
-    assertNumberFree(tenantId, number, ignore);
+    const service = held.has(number) ? null : serviceNumber(number);
+    if (service) {
+      // Named with the range, because the person typed a start and a count
+      // and never typed this number at all.
+      throw new HttpError(
+        422,
+        `This lot's numbers (${park_ext}, and ${first}-${last}) include ${number}, which is ${service.name}. ` +
+          'A number people dial for a public service cannot also park calls. Pick a range clear of it.',
+      );
+    }
+    // `ignore` handed on under its own name. It used to be passed as the
+    // whole options argument, so it arrived as nothing, the lot's own park
+    // extension counted as taken, and every edit of an existing lot was
+    // refused with "70 is where calls are parked" -- by the lot being edited.
+    assertNotInUse(tenantId, number, ignore);
     assertNoPatternShadow(number);
   }
+}
+
+/** The park extension and every slot of one lot, as the strings somebody dials. */
+function numbersOfLot(id) {
+  const lot = db.prepare('SELECT park_ext, start_slot, slots FROM park_groups WHERE id = ?').get(Number(id));
+  if (!lot) return [];
+  return [String(lot.park_ext), ...Array.from({ length: lot.slots }, (_, i) => String(lot.start_slot + i))];
 }
 
 /**
@@ -157,4 +214,121 @@ export function releaseNumbers(type, id) {
     )
     .run(type, Number(id));
   return changes;
+}
+
+/**
+ * Everything already sitting on a service number, on every account in service.
+ *
+ * Nothing new can take one -- assertNotServiceNumber above -- but an account
+ * may have numbered a desk 711 years before this table existed, and those
+ * rows are deliberately left alone: deleting or renumbering somebody's line
+ * at start-up is not a thing an update gets to do. So they are reported
+ * instead, by scripts/asterisk-doctor.mjs, with what each one costs:
+ *
+ *   shadowed     the service is answered first (911, 933, 988, 711), so the
+ *                row can no longer be reached by dialling its number from a
+ *                handset. On 988 and 711 a call *routed* to it -- an outside
+ *                number pointed at it, a queue overflowing into it -- still
+ *                arrives; on 911 and 933 nothing does.
+ *   unreachable  a parking lot holds the number. res_parking registers a
+ *                lot's numbers itself and refuses the lot -- and with it
+ *                every other account's -- if the dialplan already answers
+ *                one, so the generator does not write the service's entry
+ *                for that account. The service does not connect there until
+ *                the lot is moved.
+ *   displaced    the row keeps the number (211, 311, 411, 511, 611, 811) and
+ *                the public service behind it cannot be dialled from that
+ *                account.
+ *
+ * `cost` is from the point of view of what somebody has to fix, which is why
+ * a lot over 911 is `unreachable` too: 911 is written regardless, and the lot
+ * is what the switch then refuses.
+ */
+export function serviceNumberHolders() {
+  const numbers = SERVICE_NUMBERS.map((s) => s.number);
+  const marks = numbers.map(() => '?').join(', ');
+  const found = [];
+
+  for (const [table, description] of SPACES) {
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.number, r.tenant_id, t.name AS tenant_name
+           FROM ${table} r JOIN tenants t ON t.id = r.tenant_id
+          WHERE t.status != 'cancelled' AND r.number IN (${marks})
+          ORDER BY r.tenant_id, r.number`,
+      )
+      .all(...numbers);
+    for (const row of rows) {
+      const service = serviceNumber(row.number);
+      found.push({
+        tenant_id: row.tenant_id,
+        tenant_name: row.tenant_name,
+        number: String(row.number),
+        service,
+        table,
+        id: row.id,
+        what: description,
+        cost: service.handling === 'first' ? 'shadowed' : 'displaced',
+      });
+    }
+  }
+
+  const lots = db
+    .prepare(
+      `SELECT p.*, t.name AS tenant_name FROM park_groups p
+         JOIN tenants t ON t.id = p.tenant_id
+        WHERE t.status != 'cancelled' ORDER BY p.tenant_id, p.id`,
+    )
+    .all();
+  for (const lot of lots) {
+    const last = lot.start_slot + lot.slots - 1;
+    for (const number of numbersOfLot(lot.id)) {
+      const service = serviceNumber(number);
+      if (!service) continue;
+      found.push({
+        tenant_id: lot.tenant_id,
+        tenant_name: lot.tenant_name,
+        number,
+        service,
+        table: 'park_groups',
+        id: lot.id,
+        what: `the park lot "${lot.name}" (${lot.park_ext}, slots ${lot.start_slot}-${last})`,
+        cost: service.handling === 'first' ? 'unreachable' : 'displaced',
+      });
+    }
+  }
+
+  return found;
+}
+
+/**
+ * What on an account already answers on a number, or null.
+ *
+ * For the dialplan generator, which has to know before it writes 988 or 711
+ * whether the account numbered something the same in the years before that
+ * was refused -- see renderAlwaysConnected in services/asterisk.js.
+ */
+export function holderOf(tenantId, number) {
+  for (const [table, description] of SPACES) {
+    const row = db
+      .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`)
+      .get(Number(tenantId), String(number));
+    if (row) return { table, id: row.id, description };
+  }
+  return null;
+}
+
+/**
+ * The numbers one account's parking lots hold, for the dialplan generator.
+ *
+ * It must not write an extension res_parking is going to register -- see
+ * renderParking in services/asterisk.js -- and that includes the service
+ * numbers it would otherwise write on every account.
+ */
+export function parkedNumbers(tenantId) {
+  const held = new Map();
+  for (const lot of db.prepare('SELECT * FROM park_groups WHERE tenant_id = ? ORDER BY id').all(Number(tenantId))) {
+    for (const number of numbersOfLot(lot.id)) if (!held.has(number)) held.set(number, lot);
+  }
+  return held;
 }

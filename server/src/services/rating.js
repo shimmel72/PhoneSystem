@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { serviceNumber } from '../lib/service-numbers.js';
 
 /**
  * Call rating. Rates are stored in millicents/minute so that fractions of a
@@ -117,6 +118,14 @@ export const taxPctFor = (tenant) => Number(tenant?.tax_pct || 0);
 export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxPct = 0 }) {
   const none = { millicentsPerMin: 0, costCents: 0, taxCents: 0, rateId: null };
   if (direction === 'internal' || billsec <= 0) return none;
+
+  // A public service number is not the start of a longer one. 988 and 711 are
+  // filed as outbound calls now that they connect, and matched against the
+  // deck by prefix they would be costed as Iran (98) and Russia (7) -- 211 as
+  // South Sudan, 511 as Peru. They carry no per-minute rate this deck knows,
+  // so they cost nothing here: understated if the carrier charges for one,
+  // rather than invented.
+  if (serviceNumber(dialed)) return none;
 
   const rate = findRate(deckId, dialed);
   // Inbound to a DID is bundled with the number's monthly fee.

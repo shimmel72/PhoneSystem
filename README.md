@@ -698,6 +698,76 @@ on-site alert — both have to be installed for 911 to work.
 sends the same headers; Telnyx reads back the number and the address it holds
 for it. If it reads back the wrong address, the registration did not take.
 
+#### 988, 711 and the other three-digit numbers
+
+Two more numbers connect from every line on every account, written into each
+account's dialplan straight after 911 so nothing the account has numbered can
+answer instead:
+
+- **988** — the Suicide & Crisis Lifeline. Every interconnected VoIP provider
+  has had to connect it since July 2022.
+- **711** — the Telecommunications Relay Service, which a deaf or
+  hard-of-hearing caller reaches the telephone network through.
+
+They are dialled straight at the account's own carrier trunk as `988` and
+`711` — which is what Telnyx routes — and deliberately skip everything that
+can refuse an ordinary outside call: the outbound ceiling, the international
+and premium dial permissions, and call recording (no recording, no
+announcement). A suspended account can dial them. The line's normal outbound
+caller ID is presented, so a counsellor who is cut off can ring back. An
+account with no trunk of its own sends them by the emergency endpoint 911
+uses, and that endpoint is also the second attempt when the account's trunk
+cannot carry the call. For a carrier that wants a different number, set
+`DIAL_988_AS` or `DIAL_711_AS` in `server/.env`; nothing needs setting
+otherwise.
+
+The rest of the N11 range:
+
+| Dialled | What happens |
+| --- | --- |
+| 211, 311, 511, 811 | Sent to the carrier as dialled, under the account's normal outbound rules (ceiling, recording, caller ID). |
+| 411, 611 | Not sent anywhere. The caller hears the not-in-service recording. `*411` is still the company directory. |
+
+**None of these can be given to anything new.** 211, 311, 411, 511, 611, 711,
+811, 911, 933, 988 (and 9911, which is answered as 911) are refused as the
+number of an extension, ring group, queue, menu, receptionist, paging group,
+mailbox or parking range, with a message that says why. Anything an account
+*already* had on one is left exactly as it was, and
+`sudo node scripts/asterisk-doctor.mjs` lists it under **Service numbers**:
+
+- a desk or group numbered **711, 988, 911 or 933** can no longer be dialled
+  from a phone on the account — the service is answered first — so give it
+  another number. A call *routed* to something on 711 or 988, from an outside
+  number or a queue, still reaches it: an update must not send a company's
+  own callers to a crisis line;
+- a **parking lot** whose range covers 711 or 988 keeps that account from
+  reaching the service at all (the switch refuses a lot whose numbers the
+  dialplan already answers, so the entry is left out for that account).
+  The doctor reports this as a failure. Move the lot;
+- something numbered 211, 311, 411, 511, 611 or 811 keeps its number and goes
+  on ringing, and that one service cannot be dialled from the account.
+
+**Testing 988 and 711 on the production trunk.** There is no echo test for
+these as there is for 911, so the only test is a real call — keep it to one
+and keep it short:
+
+1. Ask Telnyx to confirm that 988 and 711 are enabled on your outbound voice
+   profile, before relying on either. This is a carrier-side setting and
+   nothing in the portal can see it.
+2. From a registered handset, dial **988** once. Hearing the Lifeline's
+   recorded greeting is the proof that it connected, and you can hang up
+   there. If a person answers, say *"This is a test call from a telephone
+   provider, no help is needed, thank you"* and hang up. Do not repeat it and
+   do not automate it: every test call is taken by somebody who could be
+   talking to a person in crisis.
+3. Dial **711**, tell the relay operator it is a test call, and hang up.
+4. Check the call in the portal's call history as an outbound call to 988 or
+   711, and on the switch with
+   `sudo asterisk -rx "dialplan show 988@tenant-<id>"`.
+
+If a call fails, `sudo grep -E "988|711" /var/log/asterisk/messages.log | tail`
+shows what the carrier answered.
+
 > This is the part software can do: hold the locations, put them on the call,
 > and show you the gaps. It cannot make you compliant on its own — Kari's Law
 > and RAY BAUM'S Act bind whoever operates the phone system.

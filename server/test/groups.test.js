@@ -502,7 +502,7 @@ describe('pickup, park and paging groups', () => {
         return made.body.data.id;
       };
       // Two, so "the numbers landed on the right row" is a claim that can fail.
-      otherGroupId = await group('Warehouse', '611');
+      otherGroupId = await group('Warehouse', '615');
       groupId = await group('Reception', '610');
 
       const menu = await api('/routing/ivrs?tenantId=1', {

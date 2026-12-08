@@ -5,6 +5,8 @@ import { db } from '../db/index.js';
 import { storedJson, storedNumbers, whileGenerating } from '../lib/config-safe.js';
 import { blockPatterns, describeBlock } from '../lib/call-blocks.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
+import { holderOf, parkedNumbers } from '../lib/numbering.js';
+import { SERVICE_NUMBERS } from '../lib/service-numbers.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
@@ -4983,6 +4985,184 @@ function renderEmergency(tenant) {
   return L;
 }
 
+/** The endpoint 911 leaves by -- deploy/asterisk/pjsip-emergency.conf. */
+const EMERGENCY_ENDPOINT = 'telnyx-emergency';
+
+/**
+ * The two numbers besides 911 that every line must be able to dial.
+ *
+ * The labels are what the switch logs, so they are written without the
+ * ampersand the Lifeline's own name has: this text sits inside an
+ * application's argument list.
+ */
+const ALWAYS_CONNECTED = [
+  { number: '988', label: '988 Suicide and Crisis Lifeline' },
+  { number: '711', label: '711 Telecommunications Relay Service' },
+];
+
+/**
+ * Where the service's own lines sit when the account also has something on
+ * the number -- see the signpost in renderAlwaysConnected. Far past the end
+ * of any entry this file writes, the longest of which is a few dozen lines.
+ */
+const SERVICE_PRIORITY = 1000;
+
+/**
+ * What 988 or 711 is sent to the carrier as.
+ *
+ * As dialled, by default: Telnyx routes "988" and "711" on an ordinary SIP
+ * trunk, and neither is a number E.164 has a form for -- so they must not go
+ * through the normalising the outbound context does, which would leave them
+ * alone today and is one edit away from prefixing them.
+ *
+ * Overridable, as the 911 trunk host is, for a carrier that wants something
+ * else: DIAL_988_AS=+18002738255 sends the Lifeline's ten-digit number, and
+ * DIAL_711_AS can name a state relay's. Anything that is not a plain
+ * telephone number is ignored rather than written into a Dial.
+ */
+const serviceDialTarget = (number) => {
+  const raw = String(process.env[`DIAL_${number}_AS`] || '').trim();
+  return /^\+?\d{3,15}$/.test(raw) ? raw : number;
+};
+
+/**
+ * 988 and 711, generated straight after 911 and for the same reason: first in
+ * the context, so nothing the account has numbered can answer a handset that
+ * dials them instead.
+ *
+ * Neither had an entry at all. The only outbound patterns in a tenant context
+ * are ten digits, eleven, 011 and +, so a person who dialled 988 -- the
+ * Suicide & Crisis Lifeline, which every interconnected VoIP provider has had
+ * to connect since July 2022 -- was answered 404 by the switch and the call
+ * was never offered to the carrier. 711, the relay service a deaf or
+ * hard-of-hearing caller reaches the telephone network through, the same.
+ *
+ * They are dialled from here, at the account's own trunk, and deliberately do
+ * not go through [outbound] the way every other outside call does. That
+ * context is where the things that may refuse a call live, and none of them
+ * may refuse this one:
+ *
+ *   the outbound ceiling    a fraud limit. Somebody in crisis must not hear
+ *                           "all circuits are busy" because an auto-dialler
+ *                           on another desk has filled it.
+ *   the dial permissions    these are not international or premium numbers,
+ *                           and the international gate would refuse them:
+ *                           it sends anything that is not +1 to `intl`.
+ *   recording               no rec-<tenant> gosub, so no recording, no
+ *                           announcement and no one-touch key. A call to a
+ *                           crisis line is not the account's to keep.
+ *
+ * Nothing here reads the account's status either, so a suspended account --
+ * a billing hold, not a disconnection -- dials them like any other.
+ *
+ * What is kept is what makes the call look like one from this line: the
+ * outbound direction on the CDR, and the caller id the line normally
+ * presents, so a counsellor who is cut off can ring back.
+ *
+ * An account with no trunk of its own cannot place an ordinary call, but 911
+ * still leaves by the emergency endpoint, and so do these: it is the only
+ * other road to the carrier the switch has. The same endpoint is the second
+ * attempt when the account's trunk cannot carry the call at all.
+ */
+function renderAlwaysConnected(tenant) {
+  const trunk = outboundTrunkFor(tenant.id);
+  const parked = parkedNumbers(tenant.id);
+  const L = [
+    '; ================= 988 and 711 =================',
+    '; Connected from every line: no ceiling, no dial permissions, no recording.',
+    '',
+  ];
+
+  for (const { number, label } of ALWAYS_CONNECTED) {
+    // The one thing that can keep these out. res_parking registers a lot's
+    // park extension and slots into this context itself, and before it does
+    // it asks whether the dialplan already answers any of them. If one does
+    // the lot is refused, and the refusal takes every other account's lots
+    // with it -- see renderParking. So a lot that already sits on this number
+    // keeps it, the entry is not written, and the gap is said out loud here
+    // and by the doctor rather than left for a caller to find.
+    const lot = parked.get(number);
+    if (lot) {
+      L.push(
+        `; WARNING: ${number} (${label}) is NOT connected on this account.`,
+        `; The park lot ${sanitize(lot.name)} holds ${number}: park extension ${sanitize(lot.park_ext)}, slots ` +
+          `${Number(lot.start_slot)}-${Number(lot.start_slot) + Number(lot.slots) - 1}.`,
+        '; An entry written here would make res_parking refuse that lot and every',
+        "; other account's with it. Move the lot to a range clear of it under",
+        '; Routing > Park groups, then sync.',
+        '',
+      );
+      continue;
+    }
+
+    const target = serviceDialTarget(number);
+    const by = trunk ? trunkId(trunk) : EMERGENCY_ENDPOINT;
+
+    // Something the account numbered the same, in the years before that was
+    // refused. Nothing deletes or renumbers it, and it is still written
+    // further down -- but Asterisk keeps the first entry it reads for each
+    // priority, and this one is first, so a handset that dials the number
+    // reaches the service.
+    //
+    // What must not follow from that is the account's own callers being sent
+    // to a crisis line. An outside number pointed at a ring group that has
+    // always been 711 arrives here too -- every route on the platform is a
+    // Goto to the number -- and an update that quietly connected a company's
+    // customers to the relay service would be a worse fault than the one
+    // being fixed. So priority 1 becomes a signpost: a call that came in from
+    // outside (CALL_DIRECTION is set by the DID and by a queue, and is empty
+    // on a call a handset places) carries on into priority 2, which is the
+    // second line of the account's own entry and loses nothing -- the first
+    // line of every kind of entry is a NoOp. Everything else jumps to the
+    // service, parked at a priority no entry is long enough to reach.
+    const legacy = holderOf(tenant.id, number);
+    if (legacy) {
+      L.push(
+        `; ${number} is also ${legacy.description} on this account, from before the number was reserved.`,
+        `; A handset that dials ${number} reaches the service. A call routed to it from`,
+        '; outside carries on into the account\'s own entry, further down this file.',
+        `exten => ${number},1,GotoIf($["\${CALL_DIRECTION}" != "inbound"]?service)`,
+        `exten => ${number},${SERVICE_PRIORITY}(service),NoOp(${label} from \${CHANNEL(endpoint)})`,
+      );
+    } else {
+      L.push(`exten => ${number},1,NoOp(${label} from \${CHANNEL(endpoint)})`);
+    }
+
+    L.push(
+      ' same => n,Set(__CALL_DIRECTION=outbound)',
+      ' same => n,Set(CDR(direction)=outbound)',
+      // The line placing the call, captured before the caller id is rewritten
+      // -- the same order the ordinary outbound block keeps.
+      ' same => n,Set(CALLER_LINE=${CALLERID(num)})',
+      // The caller id this line normally presents. Guarded, where the
+      // ordinary outbound block is not: a Gosub that finds no extension hangs
+      // the channel up, and cid-<tenant> answers only what its last pattern
+      // does -- two or more characters starting with a digit or a lower-case
+      // letter. A caller transferred here from outside arrives as +1..., which
+      // that pattern does not match, and this is the one call that must not
+      // end over a caller id.
+      ` same => n,GosubIf($[\${REGEX("^[0-9a-z]." \${CALLER_LINE})}]?cid-${tenant.id},\${CALLER_LINE},1)`,
+      // No time limit and no options, as on 911: nothing here should end the
+      // call but the two people on it.
+      ` same => n,Dial(PJSIP/${target}@${by})`,
+    );
+    if (trunk) {
+      L.push(
+        // Only reached when the Dial did not connect. A trunk that is not
+        // registered, or a carrier that turned the call away at the door, is
+        // worth one more try by the other road; a line that rang and was not
+        // answered is not.
+        ` same => n,NoOp(${number} by ${by} did not connect -- \${DIALSTATUS})`,
+        ` same => n,ExecIf($["\${DIALSTATUS}" = "CHANUNAVAIL" | "\${DIALSTATUS}" = "CONGESTION"]?Dial(PJSIP/${target}@${EMERGENCY_ENDPOINT}))`,
+      );
+    }
+    // Always the last line, so nothing can run on past the end of the block
+    // into whatever priority happens to come next.
+    L.push(' same => n,Hangup()', '');
+  }
+  return L;
+}
+
 /**
  * The compiled location table: one entry per *device*, keyed by its endpoint
  * name, setting the two channel variables the emergency block sends on.
@@ -6949,6 +7129,25 @@ function renderOutboundForTenant(tenant) {
     );
   }
 
+  // 211, 311, 511 and 811, which the tenant context sends here like any other
+  // outside call. They need entries of their own because the body above
+  // would refuse them: with international dialling off -- the default -- its
+  // gate sends anything that does not begin +1 to `intl`, and "211" does not.
+  // Nor is there anything to normalise; the carrier takes them as dialled.
+  // The ceiling still applies, as it does to every call that is not 911, 988
+  // or 711.
+  for (const s of SERVICE_NUMBERS.filter((x) => x.handling === 'through')) {
+    L.push(
+      `exten => ${s.number},1,Set(DIALNUM=\${EXTEN})`,
+      ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
+      ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
+      ` same => n,Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
+      ' same => n,NoOp(Outbound ended: ${DIALSTATUS})',
+      ' same => n,Hangup()',
+    );
+  }
+
   L.push(
     '',
     `; ${cap.reason}`,
@@ -7211,6 +7410,11 @@ function renderDialplanUnguarded(tenantId) {
 
   // First in the context, so nothing that follows can shadow it.
   L.push(...renderEmergency(tenant));
+  // And 988 and 711 beside it, for the same reason. An extension the account
+  // numbered 988 before that was refused is still rendered below; priority 1
+  // of this entry is the one Asterisk keeps, because it is the one it reads
+  // first.
+  L.push(...renderAlwaysConnected(tenant));
 
   // Every active device on the extension rings at once, so a desk phone, a
   // softphone and the app behave as one person rather than places to try in
@@ -8013,13 +8217,43 @@ function renderDialplanUnguarded(tenantId) {
   // Recording an outbound call needs somewhere to hang the MixMonitor, and
   // the tenant context is the only place that knows whose extension is
   // dialling. Explicit extensions above always beat these patterns, so 911,
-  // 933 and every internal number keep their own handling.
+  // 933, 988, 711 and every internal number keep their own handling.
   //
   // Deliberately specific patterns rather than _X. -- a catch-all would
   // swallow mistyped extensions and send them to the carrier.
   const outboundPatterns = ['_NXXNXXXXXX', '_1NXXNXXXXXX', '_011.', '_+.'];
+
+  // The other three-digit service numbers. 211, 311, 511 and 811 are free
+  // community and utility lines and none of the patterns above matches a
+  // three-digit number, so they were answered 404 like 988 was. They leave
+  // the way any outside call does -- recorded if the line records, presenting
+  // its caller id, counted against the ceiling -- and are named one by one
+  // rather than as a pattern. _N11 would also be 411, 611 and 911, and a
+  // pattern cannot step aside for the one number a parking lot holds:
+  // res_parking refuses a lot any of whose numbers a pattern matches.
+  //
+  // Unlike 911, 988 and 711 these give way to what the account already has.
+  // Nobody's safety turns on 311, and a desk that has been extension 311 for
+  // years must go on ringing after an update. What the context answers is
+  // read back from the lines written so far rather than from the tables, so a
+  // kind of thing added to this function tomorrow is covered without being
+  // remembered here; a parking lot's numbers are not in these lines at all
+  // (res_parking registers them) and are asked for separately.
+  const answered = new Set();
+  for (const line of L.join('\n').split('\n')) {
+    const exten = /^exten => ([^,]+),1,/.exec(line);
+    if (exten) answered.add(exten[1]);
+  }
+  const lotNumbers = parkedNumbers(tenant.id);
+  const unclaimed = (s) => !answered.has(s.number) && !lotNumbers.has(s.number);
+  const passedThrough = SERVICE_NUMBERS.filter((s) => s.handling === 'through');
+  const notOffered = SERVICE_NUMBERS.filter((s) => s.handling === 'refused');
+
   L.push('; ---- outbound');
-  for (const pattern of outboundPatterns) {
+  for (const s of [...passedThrough, ...notOffered].filter((s) => !unclaimed(s))) {
+    L.push(`; ${s.number} is left to what this account already has on that number.`);
+  }
+  for (const pattern of [...outboundPatterns, ...passedThrough.filter(unclaimed).map((s) => s.number)]) {
     L.push(
       `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
       ' same => n,Set(__CALL_DIRECTION=outbound)',
@@ -8044,6 +8278,22 @@ function renderDialplanUnguarded(tenantId) {
       // and the call would silently stop being recorded.
       ` same => n,Gosub(cid-${tenant.id},\${CALLER_LINE},1)`,
       ' same => n,Goto(outbound,${EXTEN},1)',
+      '',
+    );
+  }
+
+  // 411 and 611 are answered here and go nowhere. 411 is directory assistance,
+  // which the carrier charges for by the call, and 611 is a telephone
+  // company's own repair line, which this platform is not. Left out they were
+  // a 404 and whatever the handset makes of one; the same recording an
+  // unrouted number plays says the number is not in service and to check it.
+  // The company directory is a different thing on a different code -- *411,
+  // which starts with a star and is untouched by any of this.
+  for (const s of notOffered.filter(unclaimed)) {
+    L.push(
+      `exten => ${s.number},1,NoOp(${s.number} is not offered -- the company directory is ${FEATURE_CODES.directory})`,
+      ' same => n,Playback(ss-noservice)',
+      ' same => n,Hangup()',
       '',
     );
   }

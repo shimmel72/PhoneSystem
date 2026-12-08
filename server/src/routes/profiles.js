@@ -13,6 +13,7 @@ import { brandForTenant } from '../services/branding.js';
 import { assertSubscriptionAvailable, assertTenantServed, subscriptionsHeld } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { deleteLinesHeldBy } from '../lib/line-teardown.js';
+import { assertNotServiceNumber } from '../lib/numbering.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
@@ -276,6 +277,10 @@ router.post(
         .prepare('SELECT 1 FROM extensions WHERE tenant_id = ? AND number = ?')
         .get(user.tenant_id, body.extension);
       if (taken) throw new HttpError(409, `${body.extension} is already in use on this account`);
+      // And not one of the public's own numbers -- 911, 988, 711 and the
+      // rest. This door writes the extension itself rather than going
+      // through the Lines form, so it asks the same question that form does.
+      assertNotServiceNumber(body.extension);
     }
 
     /**
