@@ -554,6 +554,41 @@ describe('the mobile softphone', () => {
     clear();
   });
 
+  test('the address the app came from is kept for the SIP jail, as far as the proxy is trusted', async () => {
+    // The app's first REGISTER after signing in can reach the switch before
+    // the switch has its endpoint, and fail exactly like a scanner's. So the
+    // address it signed in from is listed as one of ours from the sign-in
+    // itself (lib/known-addresses.js), and again on every launch. This test
+    // talks to the portal over loopback, which the default TRUST_PROXY
+    // believes, so X-Forwarded-For stands in for nginx's.
+    const seen = () =>
+      query(`return db.prepare("SELECT app_seen_ip FROM devices WHERE install_id = 'seen-ip'").get().app_seen_ip;`);
+
+    // The proxy appends the address it saw; whatever the client wrote before
+    // that is the client's claim, and req.ip does not take it.
+    const first = await api('/auth/mobile/login', {
+      method: 'POST',
+      body: { email: 'dana@acme.com', password: PASSWORD, install_id: 'seen-ip' },
+      headers: { 'x-forwarded-for': '198.51.100.250, 203.0.113.44' },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(seen(), '203.0.113.44');
+
+    // Every launch asks for its configuration, from wherever the phone is
+    // now -- written the way fail2ban writes an IPv6 address.
+    const config = await api('/mobile/config?install_id=seen-ip', {
+      token: first.body.token,
+      headers: { 'x-forwarded-for': '2001:DB8:0::44' },
+    });
+    assert.equal(config.status, 200, JSON.stringify(config.body));
+    assert.equal(seen(), '2001:db8::44');
+
+    // With nothing forwarded it is the connection's own address: loopback
+    // here, as IPv4 rather than the ::ffff: form a dual-stack socket reports.
+    await api('/mobile/config?install_id=seen-ip', { token: first.body.token });
+    assert.equal(seen(), '127.0.0.1');
+  });
+
   test('an install switched off is told so, not handed credentials that will not work', async () => {
     const { body } = await login({ install_id: 'switched-off' });
     query(`db.prepare("UPDATE devices SET status = 'disabled' WHERE install_id = 'switched-off'").run(); return 1;`);

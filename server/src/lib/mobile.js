@@ -17,6 +17,7 @@ import { assertHoldsLine, membership } from './endpoint-users.js';
 // the doctor cannot disagree about it.
 import { pushStatus, explainPushError } from '../services/push-provider.js';
 import { configurationTouched } from '../services/auto-apply.js';
+import { addressLiteral } from './known-addresses.js';
 
 /**
  * The mobile app, as the switch sees it.
@@ -137,10 +138,18 @@ export const appTransport = () => process.env.MOBILE_TRANSPORT || 'transport-tls
  *
  * `install_id` is what makes this idempotent. Signing in twice on one handset
  * returns one credential; signing in on a second handset makes a second.
+ *
+ * `seen.ip` is the address the sign-in came from (req.ip, so the portal's
+ * proxy trust decides it, never a raw header). Kept beside app_seen_at,
+ * because the app registers the moment it is signed in -- often before the
+ * switch has its endpoint -- and the SIP jail is told this address is one of
+ * ours (lib/known-addresses.js). Taken as its own argument, not from the
+ * request body the other options come from, which the app writes.
  */
-export function deviceForInstall(user, { install_id, label, platform } = {}) {
+export function deviceForInstall(user, { install_id, label, platform } = {}, seen = {}) {
   const tenantId = user.tenant_id;
   const installId = String(install_id ?? '').trim().slice(0, 64);
+  const seenIp = addressLiteral(seen.ip);
 
   /**
    * No line, no app.
@@ -198,9 +207,10 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
     // with nothing on any screen saying so.
     db.prepare(
       `UPDATE devices SET extension_id = ?, transport = ?, status = 'active',
-              user_id = coalesce(user_id, ?), app_seen_at = datetime('now')
+              user_id = coalesce(user_id, ?), app_seen_at = datetime('now'),
+              app_seen_ip = coalesce(nullif(?, ''), app_seen_ip)
         WHERE id = ?`,
-    ).run(line, appTransport(), user.id, existing.id);
+    ).run(line, appTransport(), user.id, seenIp, existing.id);
     // A signed-out install was taken off the switch with a new password; this
     // puts it back. See toTheSwitch below.
     toTheSwitch();
@@ -215,8 +225,8 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
     .prepare(
       `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
                             sip_username, sip_password, transport, codecs, max_contacts,
-                            status, install_id, app_seen_at)
-       VALUES (?,?,?,?,'mobile',?,?,?,?,?,?,1,'active',?,datetime('now'))`,
+                            status, install_id, app_seen_at, app_seen_ip)
+       VALUES (?,?,?,?,'mobile',?,?,?,?,?,?,1,'active',?,datetime('now'),?)`,
     )
     .run(
       tenantId,
@@ -238,6 +248,7 @@ export function deviceForInstall(user, { install_id, label, platform } = {}) {
       // switch that reads preference in order.
       mobileCodecs(),
       installId,
+      seenIp,
     );
 
   toTheSwitch();

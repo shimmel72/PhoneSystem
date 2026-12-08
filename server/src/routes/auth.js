@@ -959,7 +959,7 @@ router.post(
       });
     }
 
-    const { device, created } = deviceForInstall(user, body);
+    const { device, created } = deviceForInstall(user, body, { ip: req.ip });
     db.prepare(`UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`).run(user.id);
 
     req.user = user;
@@ -1052,7 +1052,7 @@ router.post(
       throw new HttpError(401, refusalFor(req.user, body.code));
     }
 
-    const { device, created } = deviceForInstall(req.user, body);
+    const { device, created } = deviceForInstall(req.user, body, { ip: req.ip });
     audit(req, {
       action: created ? 'auth.mobile_enrolled' : 'auth.mobile_login',
       entity: 'device',

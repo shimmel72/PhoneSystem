@@ -794,6 +794,14 @@ export const ADDED_COLUMNS = [
   // not registered, and that difference is the whole of "why is my phone not
   // ringing".
   ['devices', 'app_seen_at', 'TEXT'],
+  // Where this device has actually been seen from, so the SIP jail can tell
+  // our own phones from a scanner -- see lib/known-addresses.js. contact_ip
+  // is the address of its registered contact, written when the switch reports
+  // it registered; app_seen_ip is the address the app last reached the
+  // portal from, written beside app_seen_at. Empty is never seen, or seen
+  // only under a host name.
+  ['devices', 'contact_ip', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'app_seen_ip', "TEXT NOT NULL DEFAULT ''"],
 
   // ---- what a ring group does when nobody picks up, and when everyone is busy
   //
