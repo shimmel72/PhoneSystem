@@ -1,0 +1,291 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * The helper fail2ban asks before it counts a failure.
+ *
+ * deploy/bin/phonesystem-f2b-ignore runs as root, inside fail2ban, once for
+ * each failure the SIP jail finds and each ban the repeat jail reads. Its
+ * whole vocabulary is two exit codes: 0 leaves the failure out, 1 counts it.
+ * Anything else fail2ban logs as an error and counts anyway, so it must never
+ * say anything else -- and everything it cannot answer has to come out as 1,
+ * which is what the jails did before it existed.
+ *
+ * Driven here exactly as fail2ban drives it, with fixture files standing in
+ * for the portal's list and the install date.
+ */
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const HELPER = path.join(ROOT, 'deploy/bin/phonesystem-f2b-ignore');
+const LOCAL = path.join(ROOT, 'deploy/fail2ban/jail.d/phonesystem-exemptions.local');
+
+let dir;
+let known;
+
+/** Runs the helper under /bin/sh with the list at `file`; returns its exit status. */
+function ask(args, { file = known, shell = 'sh' } = {}) {
+  const r = spawnSync(shell, [HELPER, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, KNOWN_ADDRESSES_FILE: file },
+    timeout: 10_000,
+  });
+  if (r.error) throw r.error;
+  return r.status;
+}
+
+const LIST =
+  '# phonesystem known addresses, written 2026-12-08T12:00:00.000Z\n' +
+  '203.0.113.7\tregistered,app\n' +
+  '2001:db8::1\tprovisioned\n' +
+  '198.51.100.10\tapp\n';
+
+/** Sets a file's modification time `minutes` ago. */
+const age = (file, minutes) => {
+  const t = new Date(Date.now() - minutes * 60_000);
+  fs.utimesSync(file, t, t);
+};
+
+before(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phonesys-f2b-ignore-'));
+  known = path.join(dir, 'known-addresses');
+  fs.writeFileSync(known, LIST);
+});
+
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('known <ip>: one of our phones', () => {
+  test('a listed address is left out of the count, IPv4 and IPv6', () => {
+    assert.equal(ask(['known', '203.0.113.7']), 0);
+    assert.equal(ask(['known', '198.51.100.10']), 0);
+    assert.equal(ask(['known', '2001:db8::1']), 0);
+  });
+
+  test('anything else is counted', () => {
+    assert.equal(ask(['known', '203.0.113.8']), 1);
+    assert.equal(ask(['known', '2001:db8::2']), 1);
+    // The first field and all of it: not a prefix, not the reasons column.
+    assert.equal(ask(['known', '203.0.113.70']), 1);
+    assert.equal(ask(['known', '3.0.113.7']), 1);
+  });
+
+  test('a match is the address as written, not a looser one', () => {
+    // fail2ban hands IPv6 over compressed and in lower case, as the portal
+    // writes it; the same address spelled otherwise did not come from it.
+    assert.equal(ask(['known', '2001:DB8::1']), 1);
+    assert.equal(ask(['known', '2001:db8:0:0:0:0:0:1']), 1);
+  });
+
+  test('something that is not an address is counted, without looking at the list', () => {
+    for (const ip of [
+      '', '#', '1.2.3', '1.2.3.4.5', '256.1.1.1', '01.2.3.4', '203.0.113.7/32',
+      '203.0.113.7 ', ' 203.0.113.7', '2001:db8:::1', '2001:db8::1::2', ':1', '1:',
+      '1:2:3:4:5:6:7:8:9', 'fe80::1%eth0', 'localhost', '*', '.*', '$(reboot)',
+      '203.0.113.7\n198.51.100.10', 'registered', '<ip>',
+    ]) {
+      assert.equal(ask(['known', ip]), 1, JSON.stringify(ip));
+    }
+    assert.equal(ask(['known']), 1, 'no address');
+    assert.equal(ask(['known', '203.0.113.7', 'extra']), 1, 'more than fail2ban sends');
+  });
+
+  test('IPv6 shapes fail2ban writes are accepted', () => {
+    const v6 = ['::1', '::', '1::', '2001:db8:0:1:1:1:1:1', '64:ff9b::102:304', '::ffff:1.2.3.4', 'fe80::a:b:c:d'];
+    const file = path.join(dir, 'v6');
+    fs.writeFileSync(file, `${v6.map((ip) => `${ip}\tregistered`).join('\n')}\n`);
+    for (const ip of v6) assert.equal(ask(['known', ip], { file }), 0, ip);
+  });
+
+  test('a list nobody has written for fifteen minutes exempts nobody', () => {
+    // The portal writes it every minute. A stale one means the portal is
+    // down or wedged, and a list nobody is keeping current is not believed.
+    const file = path.join(dir, 'stale');
+    fs.writeFileSync(file, LIST);
+    age(file, 14);
+    assert.equal(ask(['known', '203.0.113.7'], { file }), 0);
+    age(file, 16);
+    assert.equal(ask(['known', '203.0.113.7'], { file }), 1);
+  });
+
+  test('no list, an empty one, a directory, or a symlink to a good one: nobody', () => {
+    assert.equal(ask(['known', '203.0.113.7'], { file: path.join(dir, 'missing') }), 1);
+
+    const empty = path.join(dir, 'empty');
+    fs.writeFileSync(empty, '');
+    assert.equal(ask(['known', '203.0.113.7'], { file: empty }), 1);
+
+    const asDir = path.join(dir, 'a-directory');
+    fs.mkdirSync(asDir);
+    fs.writeFileSync(path.join(asDir, '203.0.113.7'), '');
+    assert.equal(ask(['known', '203.0.113.7'], { file: asDir }), 1);
+
+    // The directory belongs to a service account. A symlink there is not a
+    // list the portal wrote, whatever it points at.
+    const link = path.join(dir, 'link');
+    fs.symlinkSync(known, link);
+    assert.equal(ask(['known', '203.0.113.7'], { file: link }), 1);
+  });
+
+  test('only the two exit codes, whatever the input', () => {
+    for (const args of [[], ['nonsense'], ['known'], ['since'], ['known', '-e'], ['--help']]) {
+      const status = ask(args);
+      assert.ok(status === 0 || status === 1, `${JSON.stringify(args)} exited ${status}`);
+      assert.equal(status, 1);
+    }
+  });
+});
+
+describe('since <marker> <time>: logged before the repeat jail existed', () => {
+  const T = 1765190000;
+  let marker;
+
+  before(() => {
+    marker = path.join(dir, 'repeat-jail-since');
+    fs.writeFileSync(marker, `${T}\n`);
+  });
+
+  test('a ban logged before the marker is left out; at or after it, counted', () => {
+    assert.equal(ask(['since', marker, String(T - 1)]), 0);
+    assert.equal(ask(['since', marker, String(T - 86400 * 28)]), 0);
+    assert.equal(ask(['since', marker, String(T)]), 1);
+    assert.equal(ask(['since', marker, String(T + 1)]), 1);
+  });
+
+  test('fail2ban\'s fractional time, either side of the marker', () => {
+    // Python prints the float: 1765189999.75 is still before 1765190000.
+    assert.equal(ask(['since', marker, `${T - 1}.75`]), 0);
+    assert.equal(ask(['since', marker, `${T - 1}.999999`]), 0);
+    assert.equal(ask(['since', marker, `${T}.0`]), 1);
+    assert.equal(ask(['since', marker, `${T}.25`]), 1);
+  });
+
+  test('a missing, empty, malformed or symlinked marker counts everything', () => {
+    assert.equal(ask(['since', path.join(dir, 'no-marker'), '1']), 1);
+    for (const [name, body] of [
+      ['m-empty', ''],
+      ['m-words', 'yesterday\n'],
+      ['m-negative', '-5\n'],
+      ['m-fraction', `${T}.5\n`],
+      ['m-huge', `${'9'.repeat(30)}\n`],
+    ]) {
+      const m = path.join(dir, name);
+      fs.writeFileSync(m, body);
+      assert.equal(ask(['since', m, '1']), 1, name);
+    }
+    const link = path.join(dir, 'm-link');
+    fs.symlinkSync(marker, link);
+    assert.equal(ask(['since', link, '1']), 1);
+  });
+
+  test('tolerates the line ending date +%s leaves, and a CRLF', () => {
+    const m = path.join(dir, 'm-crlf');
+    fs.writeFileSync(m, `${T}\r\n`);
+    assert.equal(ask(['since', m, String(T - 1)]), 0);
+  });
+
+  test('a time that is not a time is counted -- including the tag fail2ban did not fill in', () => {
+    // fail2ban also asks when it restores its bans at start, and then has
+    // no time to give: the jail file quotes the tag, so it arrives as it is.
+    for (const t of ['<time>', '', 'now', '-1', '1e9', '.5', '5.', '1.2.3', '1765189999 ', '9'.repeat(30)]) {
+      assert.equal(ask(['since', marker, t]), 1, JSON.stringify(t));
+    }
+    assert.equal(ask(['since', marker]), 1, 'no time');
+    assert.equal(ask(['since', marker, '1', 'extra']), 1);
+  });
+});
+
+describe('the helper is POSIX sh', () => {
+  test('it answers the same under dash and bash in POSIX mode', (t) => {
+    const shells = ['dash', 'bash'].filter((s) => spawnSync('sh', ['-c', `command -v ${s}`]).status === 0);
+    if (!shells.length) return t.skip('neither dash nor bash is installed here');
+    const marker = path.join(dir, 'm-shells');
+    fs.writeFileSync(marker, '1765190000\n');
+    for (const shell of shells) {
+      const run = (args) =>
+        spawnSync(shell, shell === 'bash' ? ['--posix', HELPER, ...args] : [HELPER, ...args], {
+          env: { PATH: process.env.PATH, KNOWN_ADDRESSES_FILE: known },
+        }).status;
+      assert.equal(run(['known', '203.0.113.7']), 0, shell);
+      assert.equal(run(['known', '203.0.113.8']), 1, shell);
+      assert.equal(run(['known', '2001:db8::1']), 0, shell);
+      assert.equal(run(['since', marker, '1765189999.5']), 0, shell);
+      assert.equal(run(['since', marker, '1765190000']), 1, shell);
+      assert.equal(run([]), 1, shell);
+    }
+  });
+
+  test('no bash-only constructs', () => {
+    const src = fs.readFileSync(HELPER, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    assert.match(fs.readFileSync(HELPER, 'utf8'), /^#!\/bin\/sh\n/);
+    assert.match(src, /^set -u$/m);
+    for (const [what, re] of [
+      ['[[ ]]', /\[\[/],
+      ['local', /\blocal\s/],
+      ['arrays', /\w+=\(/],
+      ['$(( )) with ++', /\+\+/],
+      ['function keyword', /\bfunction\s+\w+\s*\{?\s*$/m],
+      ['source', /\bsource\s/],
+      ['echo -e', /echo -e/],
+      ['$\'..\'', /\$'/],
+      ['==', /\[ [^\]]*==/],
+    ]) {
+      assert.doesNotMatch(src.replace(/awk '[\s\S]*?\n\s*'/g, ''), re, what);
+    }
+  });
+
+  test('it is installed executable, and never touches the network', () => {
+    assert.ok(fs.statSync(HELPER).mode & 0o111, 'not executable in the repository');
+    assert.doesNotMatch(fs.readFileSync(HELPER, 'utf8'), /\b(curl|wget|nc|ssh|dig|host|getent)\s/);
+  });
+});
+
+describe('the jails call it the way it expects', () => {
+  const local = fs.readFileSync(LOCAL, 'utf8');
+  const section = (name) => {
+    const at = local.indexOf(`[${name}]`);
+    const next = local.indexOf('\n[', at + 1);
+    return local.slice(at, next === -1 ? undefined : next);
+  };
+  const setting = (text, key) => (new RegExp(`^${key}\\s*=\\s*(.*)$`, 'm').exec(text) ?? [])[1];
+
+  test('the SIP jail asks about the address, cached by address', () => {
+    const sip = section('phonesystem-asterisk');
+    assert.equal(setting(sip, 'ignorecommand'), '/usr/local/sbin/phonesystem-f2b-ignore known <ip>');
+    assert.equal(setting(sip, 'ignorecache'), 'key="<ip>", max-count=1000, max-time=5m');
+  });
+
+  test('the repeat jail asks about the time, quoted, with no cache', () => {
+    const repeat = section('phonesystem-repeat');
+    assert.equal(
+      setting(repeat, 'ignorecommand'),
+      '/usr/local/sbin/phonesystem-f2b-ignore since /var/lib/phonesystem/repeat-jail-since "<time>"',
+    );
+    // A cache keyed on anything but the time would answer one ban for all of
+    // an address's bans, before and after the marker alike.
+    assert.equal(setting(repeat, 'ignorecache'), undefined);
+  });
+
+  test('the override sets nothing else, so the admin\'s .conf files keep every other setting', () => {
+    const keys = local
+      .split('\n')
+      .filter((l) => /^[a-z]/i.test(l))
+      .map((l) => l.split('=')[0].trim());
+    assert.deepEqual(keys, ['ignorecommand', 'ignorecache', 'ignorecommand']);
+  });
+
+  test('the quoted tag reaches the helper as one argument, and a real time as a time', () => {
+    // What fail2ban runs, through /bin/sh as it does, with and without the
+    // tag filled in. Unquoted, the second would be a shell syntax error and
+    // an error in fail2ban's log for every permanent ban at every start.
+    const marker = path.join(dir, 'm-quoted');
+    fs.writeFileSync(marker, '1765190000\n');
+    const line = `${HELPER} since ${marker} "<time>"`;
+    const run = (cmd) => spawnSync('/bin/sh', ['-c', cmd], { env: { PATH: process.env.PATH } }).status;
+    assert.equal(run(line.replace('<time>', '1765189999.5')), 0);
+    assert.equal(run(line), 1);
+  });
+});

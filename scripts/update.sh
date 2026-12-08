@@ -136,6 +136,119 @@ if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && comma
   fi
 fi
 
+# ---- our own phones are not attackers
+#
+# A handset whose credentials the switch does not have fails exactly the way
+# a scanner does, and the SIP jail used to ban the office it sat in for it.
+# deploy/fail2ban/jail.d/phonesystem-exemptions.local has the jail ask
+# deploy/bin/phonesystem-f2b-ignore before it counts a failure, and the
+# helper looks in the list of addresses the portal has seen its phones on.
+# The same file has the repeat jail leave out bans logged before
+# /var/lib/phonesystem/repeat-jail-since.
+#
+# Unlike the jail files, these two belong to the repository and are put back
+# on every update, overwriting what is there. The .conf files beside them are
+# still never touched: the .local changes only the settings it names.
+#
+# Before the repeat jail below, so that on a server getting both at once the
+# date is already written when that jail first reads fail2ban's log, and the
+# four weeks it reads back are left out.
+F2B_ETC=/etc/fail2ban
+SIP_JAIL="$F2B_ETC/jail.d/phonesystem-asterisk.conf"
+IGNORE_SRC="$APP/deploy/bin/phonesystem-f2b-ignore"
+IGNORE_DST=/usr/local/sbin/phonesystem-f2b-ignore
+EXEMPT_SRC="$APP/deploy/fail2ban/jail.d/phonesystem-exemptions.local"
+EXEMPT_DST="$F2B_ETC/jail.d/phonesystem-exemptions.local"
+REPEAT_SINCE=/var/lib/phonesystem/repeat-jail-since
+if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] \
+   && [ -f "$IGNORE_SRC" ] && [ -f "$EXEMPT_SRC" ]; then
+  F2B_SAID=0
+  F2B_NEW_SINCE=0
+  # The helper first: the .local names it, and a jail asking a command that
+  # is not there logs an error for every failure and counts it anyway.
+  if ! cmp -s "$IGNORE_SRC" "$IGNORE_DST"; then
+    install -m 0755 -o root -g root "$IGNORE_SRC" "$IGNORE_DST"
+    say "Installed $IGNORE_DST, which the SIP jail asks before it counts a failure."
+    F2B_SAID=1
+  fi
+  # Written once, never moved. Bans logged before it are not counted towards
+  # a permanent one, which on a server where the repeat jail is already
+  # running means from now: what it counted so far included bans from before
+  # it was installed, and there is no telling those apart afterwards.
+  # Root's, and not writable by the portal: whoever can move this date can
+  # excuse any ban from the count. A directory already there is left as it is.
+  if [ ! -f "$REPEAT_SINCE" ]; then
+    if [ ! -d "$(dirname "$REPEAT_SINCE")" ]; then
+      install -d -m 0755 -o root -g root "$(dirname "$REPEAT_SINCE")"
+    fi
+    date +%s > "$REPEAT_SINCE"
+    chmod 0644 "$REPEAT_SINCE"
+    say "Recorded $(date -d "@$(cat "$REPEAT_SINCE")" 2>/dev/null || cat "$REPEAT_SINCE") in $REPEAT_SINCE:"
+    say "  the repeat-offender jail does not count bans logged before it."
+    F2B_SAID=1
+    F2B_NEW_SINCE=1
+  fi
+  if ! cmp -s "$EXEMPT_SRC" "$EXEMPT_DST" || [ "$F2B_NEW_SINCE" -eq 1 ]; then
+    EXEMPT_OLD=""
+    if [ -f "$EXEMPT_DST" ]; then
+      EXEMPT_OLD="$(mktemp)"
+      cp -p "$EXEMPT_DST" "$EXEMPT_OLD"
+    fi
+    install -m 0644 -o root -g root "$EXEMPT_SRC" "$EXEMPT_DST"
+    F2B_SAID=1
+    # Checked before it is taken, as below: one fail2ban refuses is taken
+    # back out, and the copy that was there before is put back.
+    if fail2ban-client -t >/dev/null 2>&1; then
+      if systemctl is-active --quiet fail2ban 2>/dev/null; then
+        # The SIP jail is reloaded, the repeat jail RESTARTED. A reload
+        # keeps what a jail has counted, and for the repeat jail that is the
+        # wrong thing to keep: it can include the bans from before it was
+        # installed, and a reload also reads a newly rotated log as new and
+        # counts its bans a second time (see the note on logpath in
+        # phonesystem-repeat.conf). A restart starts its count afresh from
+        # here, and the permanent bans it has made are put back from
+        # fail2ban's database.
+        F2B_OK=1
+        fail2ban-client reload phonesystem-asterisk >/dev/null 2>&1 || F2B_OK=0
+        F2B_REPEAT=0
+        if fail2ban-client status phonesystem-repeat >/dev/null 2>&1; then
+          F2B_REPEAT=1
+          fail2ban-client reload --restart phonesystem-repeat >/dev/null 2>&1 || F2B_OK=0
+        fi
+        if [ "$F2B_OK" -eq 1 ]; then
+          say "The SIP jail no longer counts failures from an address the portal has seen one of its"
+          say "phones on ($EXEMPT_DST)."
+          say "  sudo $IGNORE_DST known 203.0.113.7; echo \$?    0 means that address is exempt"
+          if [ "$F2B_REPEAT" -eq 1 ] && [ "$F2B_NEW_SINCE" -eq 1 ]; then
+            say "The repeat-offender jail was restarted to count from now. Permanent bans it made before"
+            say "stand: the portal's Security page lists them, marked permanent, if one is an office's."
+          fi
+        else
+          say "Installed $EXEMPT_DST, but fail2ban did not reload. Check: sudo systemctl status fail2ban"
+        fi
+      else
+        say "Installed $EXEMPT_DST. fail2ban is not running, so nothing is being banned at all:"
+        say "  sudo systemctl enable --now fail2ban"
+      fi
+    else
+      if [ -n "$EXEMPT_OLD" ]; then
+        install -m 0644 -o root -g root "$EXEMPT_OLD" "$EXEMPT_DST"
+      else
+        rm -f "$EXEMPT_DST"
+      fi
+      say "$EXEMPT_DST was NOT installed: fail2ban refused the configuration with it in place."
+      say "  sudo fail2ban-client -t    shows what it objects to, with the file copied in by hand from"
+      say "  $APP/deploy/fail2ban/jail.d"
+    fi
+    if [ -n "$EXEMPT_OLD" ]; then
+      rm -f "$EXEMPT_OLD"
+    fi
+  fi
+  if [ "$F2B_SAID" -eq 1 ]; then
+    say ""
+  fi
+fi
+
 # ---- the third ban is for good
 #
 # deploy/fail2ban/jail.d/phonesystem-repeat.conf: an address the other jails
@@ -144,10 +257,8 @@ fi
 # the same reason as the rotation above -- and only when it is not there
 # yet. A copy that is there is somebody's, with their own addresses and
 # their own number of chances in it, and is left alone.
-F2B_ETC=/etc/fail2ban
 REPEAT_JAIL="$F2B_ETC/jail.d/phonesystem-repeat.conf"
 REPEAT_FILTER="$F2B_ETC/filter.d/phonesystem-repeat.conf"
-SIP_JAIL="$F2B_ETC/jail.d/phonesystem-asterisk.conf"
 if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] && [ ! -f "$REPEAT_JAIL" ] \
    && [ -f "$APP/deploy/fail2ban/jail.d/phonesystem-repeat.conf" ]; then
   REPEAT_TMP="$(mktemp)"

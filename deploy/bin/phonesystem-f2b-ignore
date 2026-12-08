@@ -1,0 +1,187 @@
+#!/bin/sh
+#
+# Tell fail2ban whether to leave a failure out of its count.
+#
+# fail2ban runs this as its `ignorecommand`, once for each failure a jail
+# finds, before counting it. Exit 0 means "ignore this one", exit 1 means
+# "count it". Nothing else is ever returned: fail2ban logs any other status
+# as an error and counts the failure anyway, so a status of 2 would be noise
+# that changes nothing. Every path through here that cannot answer -- a
+# missing file, a stale one, an argument that is not what fail2ban sends --
+# answers 1. When in doubt the failure is counted, which is what the jail
+# did before this existed.
+#
+# Wired up by deploy/fail2ban/jail.d/phonesystem-exemptions.local. Two
+# questions, one per jail:
+#
+#   phonesystem-f2b-ignore known <ip>
+#
+#     For the SIP jail. Is <ip> an address one of our own phones has been
+#     seen on? The portal writes those to /run/phonesystem/known-addresses
+#     every minute (server/src/lib/known-addresses-file.js), one
+#     "<ip><TAB><reasons>" per line. A phone whose credentials the switch
+#     does not have -- its endpoint missing, its secret rotated under it --
+#     fails exactly the way a scanner does, and without this eight of those
+#     in an hour ban the office it sits in on every port.
+#
+#     The file is believed only when it is a regular file, not a symlink,
+#     and was written in the last 15 minutes. A file nobody has written for
+#     that long means the portal is down or wedged, and a list nobody is
+#     keeping current exempts nobody.
+#
+#   phonesystem-f2b-ignore since <marker-file> <time>
+#
+#     For the repeat-offender jail. Was this failure (a ban in fail2ban's
+#     own log) logged before the jail was installed? <marker-file> holds the
+#     moment it was, in seconds since the epoch; <time> is the line's own
+#     timestamp as fail2ban hands it over, which may have a fractional part.
+#     On its first read of a log fail2ban goes back a whole findtime -- four
+#     weeks, for that jail -- and without this it counted bans from before it
+#     existed, including ones an old SIP jail recorded and never put into the
+#     firewall. A missing or malformed marker answers "count it".
+#
+# Runs as root, inside fail2ban, for every failure: no network, nothing
+# written, nothing read but the one file named, and the address checked
+# before it is used, because the file's writer is a service account and
+# being root means not assuming the only writer is the one you had in mind.
+#
+# Install:
+#   sudo install -m 0755 -o root -g root \
+#     deploy/bin/phonesystem-f2b-ignore /usr/local/sbin/phonesystem-f2b-ignore
+# scripts/update.sh does this on a server that runs the SIP jail.
+#
+# Check it by hand:
+#   sudo /usr/local/sbin/phonesystem-f2b-ignore known 203.0.113.7; echo $?
+#
+# KNOWN_ADDRESSES_FILE moves the list, for the tests and for a portal that
+# writes it somewhere else; in the jail that is an assignment in front of the
+# command on the ignorecommand line.
+
+set -u
+
+MAX_AGE_MINUTES=15
+
+# An IPv4 or IPv6 literal, as fail2ban writes one. Characters first, in the
+# shell, so nothing odd reaches awk; then the shape. IPv4 without leading
+# zeros, because neither fail2ban nor the portal writes them, and an address
+# spelled differently can never match a line anyway.
+valid_ip() {
+  case "$1" in
+    '' | *[!0-9A-Fa-f.:]*) return 1 ;;
+  esac
+  [ "${#1}" -le 45 ] || return 1
+  printf '%s\n' "$1" | awk '
+    function v4(s,   n, p, i) {
+      n = split(s, p, ".")
+      if (n != 4) return 0
+      for (i = 1; i <= 4; i++) {
+        if (p[i] !~ /^[0-9]+$/ || length(p[i]) > 3 || p[i] + 0 > 255) return 0
+        if (length(p[i]) > 1 && substr(p[i], 1, 1) == "0") return 0
+      }
+      return 1
+    }
+    # How many 16-bit groups s holds, or -1 if any is malformed. A dotted
+    # IPv4 tail is two groups, and allowed only where tail says it may be.
+    function groups(s, tail,   n, p, i, c) {
+      if (s == "") return 0
+      n = split(s, p, ":")
+      c = 0
+      for (i = 1; i <= n; i++) {
+        if (tail && i == n && index(p[i], ".")) {
+          if (!v4(p[i])) return -1
+          c += 2
+        } else if (p[i] ~ /^[0-9A-Fa-f]+$/ && length(p[i]) <= 4) {
+          c++
+        } else {
+          return -1
+        }
+      }
+      return c
+    }
+    function v6(s,   at, l, r) {
+      if (index(s, ":::")) return 0
+      at = index(s, "::")
+      if (!at) return groups(s, 1) == 8
+      l = groups(substr(s, 1, at - 1), 0)
+      r = substr(s, at + 2)
+      if (index(r, "::")) return 0
+      r = groups(r, 1)
+      return l >= 0 && r >= 0 && l + r <= 7
+    }
+    { ok = index($0, ":") ? v6($0) : v4($0) }
+    END { exit ok ? 0 : 1 }
+  '
+}
+
+known() {
+  [ "$#" -eq 1 ] || return 1
+  ip=$1
+  valid_ip "$ip" || return 1
+
+  file=${KNOWN_ADDRESSES_FILE:-/run/phonesystem/known-addresses}
+  [ -f "$file" ] || return 1
+  [ ! -L "$file" ] || return 1
+  # find's own test of age, which every find on these systems has; -prune
+  # keeps it to the one name even if somebody makes it a directory.
+  fresh=$(find "$file" -prune -type f -mmin -"$MAX_AGE_MINUTES" -print 2>/dev/null) || return 1
+  [ -n "$fresh" ] || return 1
+
+  # The first field, compared as text: "1.2.3.4" == "1.2.3.4" and nothing
+  # looser. Comment lines can never match, since no address starts with #.
+  awk -v ip="$ip" '
+    BEGIN { FS = "\t"; found = 0 }
+    ($1 "") == (ip "") { found = 1; exit }
+    END { exit found ? 0 : 1 }
+  ' "$file" 2>/dev/null
+}
+
+since() {
+  [ "$#" -eq 2 ] || return 1
+  marker=$1
+  t=$2
+
+  [ -f "$marker" ] || return 1
+  [ ! -L "$marker" ] || return 1
+  cutoff=$(awk 'NR == 1 { gsub(/[ \t\r]/, ""); print; exit }' "$marker" 2>/dev/null) || return 1
+  case "$cutoff" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+
+  # fail2ban hands the time over as Python prints a float: 1765190000.25,
+  # or 1765190000 with no fraction. Only the whole seconds matter against a
+  # whole-second marker: t < cutoff exactly when floor(t) < cutoff.
+  case "$t" in
+    *.*) whole=${t%%.*}; frac=${t#*.} ;;
+    *) whole=$t; frac=0 ;;
+  esac
+  case "$whole" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  case "$frac" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  # Fifteen digits is thirty million years; anything longer is not a time,
+  # and would overflow the shell's arithmetic before it said so.
+  [ "${#whole}" -le 15 ] && [ "${#cutoff}" -le 15 ] || return 1
+
+  [ "$whole" -lt "$cutoff" ]
+}
+
+main() {
+  [ "$#" -ge 1 ] || return 1
+  mode=$1
+  shift
+  case "$mode" in
+    known) known "$@" ;;
+    since) since "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
+# In a subshell, so that even a shell error inside it (set -u tripping on
+# something nobody foresaw) comes back here as a status, and is answered as
+# "count it" rather than as a status fail2ban would log as an error.
+if (main "$@"); then
+  exit 0
+fi
+exit 1
