@@ -114,6 +114,61 @@ function header(raw, name) {
   );
 }
 
+/**
+ * Asterisk's FILTER(), as funcs/func_strings.c reads its list of allowed
+ * characters: one at a time, a dash after one making a range up to the next.
+ *
+ * The part that matters is the dash with nothing after it. It is not a
+ * literal hyphen -- that has to be written `\-` -- but a range whose end
+ * could not be read, which Asterisk closes where it began. So a list ending
+ * `_-` allows the underscore and no hyphen. (The `\x` and octal escapes are
+ * left out: nothing the generator writes uses them.)
+ */
+function asteriskFilter(allowed, value) {
+  const permitted = new Set();
+  let i = 0;
+  const next = () => {
+    if (i >= allowed.length) return null;
+    if (allowed[i] === '\\' && i + 1 < allowed.length) {
+      i += 2;
+      return allowed.charCodeAt(i - 1);
+    }
+    return allowed.charCodeAt(i++);
+  };
+  while (i < allowed.length) {
+    const first = next();
+    let last = first;
+    if (allowed[i] === '-') {
+      i += 1;
+      last = next() ?? first;
+    }
+    for (let c = first; ; c = (c + 1) % 256) {
+      permitted.add(c);
+      if (c === last) break;
+    }
+  }
+  return [...String(value)].filter((ch) => permitted.has(ch.charCodeAt(0))).join('');
+}
+
+/**
+ * The fields of a UserEvent as the manager interface would deliver them: the
+ * generated line, with every FILTER() in it worked out the way the switch
+ * works it out from the channel's variables.
+ */
+function raisedAs(line, variables) {
+  const args = line.slice(line.indexOf('UserEvent(') + 'UserEvent('.length, -1).replace(
+    /\$\{FILTER\(([^,]*),\$\{([A-Z0-9_]+(?:\([a-z]+\))?)\}\)\}/g,
+    (_, allowed, name) => asteriskFilter(allowed, variables[name] ?? ''),
+  );
+  const [name, ...fields] = args.split(',');
+  const event = { Event: 'UserEvent', UserEvent: name };
+  for (const field of fields) {
+    const colon = field.indexOf(':');
+    event[field.slice(0, colon).trim()] = field.slice(colon + 1).trim();
+  }
+  return event;
+}
+
 let dir;
 let db;
 let pbx;
@@ -253,8 +308,16 @@ describe('the on-site 911 notice', () => {
       for (const number of ['911', '933']) {
         const line = block(pbx.renderDialplan(1), number).find((l) => l.includes('UserEvent(EmergencyCall,'));
         const fields = line.slice(line.indexOf('ETenant:'), -1).split(/,(?=E[A-Z][a-z]+: )/);
-        assert.deepEqual(fields.map((f) => f.split(': ')[0]), ['ETenant', 'EKind', 'EEndpoint', 'EExten', 'EName', 'ELocation', 'EId']);
+        assert.deepEqual(
+          fields.map((f) => f.split(': ')[0]),
+          ['ETenant', 'EKind', 'EEndpoint', 'EDevice', 'EExten', 'EName', 'ELocation', 'EId'],
+        );
         for (const f of fields.slice(2)) {
+          if (f.startsWith('EDevice: ')) {
+            // The phone's id in the portal: digits and nothing else.
+            assert.equal(f, 'EDevice: ${FILTER(0-9,${E911_DEVICE})}');
+            continue;
+          }
           assert.match(f, /^E[A-Za-z]+: \$\{FILTER\(A-Za-z0-9 \.#\/@\+_-,\$\{[A-Z0-9_]+(?:\(endpoint\))?\}\)\}$/, `not filtered: ${f}`);
         }
       }
@@ -311,6 +374,10 @@ describe('the on-site 911 notice', () => {
       assert.match(table, /exten => acme-1001,1,NoOp\(Desk phone\)\n same => n,Set\(E911_EXTEN=1001\)/);
       // A phone that is not in the table is known only by what it presented.
       assert.match(table, /unknown endpoint \$\{EXTEN\}\)\n same => n,Set\(E911_EXTEN=\$\{CALLERID\(num\)\}\)/);
+      // And which phone it is, by a number: the endpoint name does not
+      // survive the filter the event's values go through.
+      assert.match(table, /exten => acme-1001,1,NoOp\(Desk phone\)\n same => n,Set\(E911_EXTEN=1001\)\n same => n,Set\(E911_DEVICE=100\)\n/);
+      assert.match(table, /Set\(E911_EXTEN=\$\{CALLERID\(num\)\}\)\n same => n,Set\(E911_DEVICE=\)\n/);
       const lines = block(plan, '911');
       assert.ok(
         lines.findIndex((l) => l.includes('Gosub(e911-loc-1,')) < lines.findIndex((l) => l.includes('Set(CALLERID(num)=')),
@@ -769,6 +836,95 @@ describe('the on-site 911 notice', () => {
       assert.equal((await notice.recordEmergencyCall(null)).recorded, false);
     });
 
+    test('the phone is identified from what the switch really sends, where the endpoint name has lost its hyphen', async () => {
+      // What a list ending in a dash does, which is the whole of the problem:
+      // every SIP username on the platform has a hyphen and none arrives.
+      assert.equal(asteriskFilter('A-Za-z0-9 .#/@+_-', 'acme-1001'), 'acme1001');
+      assert.equal(asteriskFilter('A-Za-z0-9 .#/@+_-', 'a_b c,d:e"f'), 'a_b cdef');
+      assert.equal(asteriskFilter('0-9', 'x100-'), '100');
+      assert.equal(asteriskFilter('a\\-z', 'a-mz'), 'a-z');
+
+      // The call as the switch runs it: the location table sets the
+      // variables, the emergency block raises the event through FILTER(), and
+      // the manager interface hands the portal the result.
+      const plan = pbx.renderDialplan(1);
+      const variables = { 'CHANNEL(endpoint)': 'acme-1001', UNIQUEID: '1733650000.900' };
+      for (const l of block(context(plan, 'e911-loc-1'), 'acme-1001')) {
+        const set = /^ same => n,Set\(([A-Z0-9_]+)=(.*)\)$/.exec(l);
+        if (set) variables[set[1]] = set[2];
+      }
+      const raised = raisedAs(block(plan, '911').find((l) => l.includes('UserEvent(EmergencyCall,')), variables);
+      assert.equal(raised.EEndpoint, 'acme1001', 'the test is not filtering the way the switch does');
+      assert.equal(raised.EDevice, '100');
+      assert.equal(raised.ETenant, '1');
+      assert.equal(raised.EKind, '911');
+
+      const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+      try {
+        driver.client.emit('event', raised);
+        const row = await until(() => rows(1).find((r) => r.notify_status), 'the call to be recorded');
+        assert.equal(row.device_id, 100);
+        assert.equal(row.device_label, 'Desk phone');
+        assert.equal(row.caller_name, "Dana O'Brien");
+        assert.equal(row.extension, '1001');
+        // Recorded under the phone's real name, which can be found in a log.
+        assert.equal(row.endpoint, 'acme-1001');
+        assert.equal(row.notify_status, 'sent');
+        const mail = smtp.state.accepted[0];
+        assert.match(header(mail.raw, 'Subject'), /^911 CALL PLACED from extension 1001 \(Dana O'Brien\)$/);
+        assert.match(mail.raw, /Desk phone/);
+      } finally {
+        driver.client.close();
+      }
+    });
+
+    test('a switch still running a dialplan from before the id was sent has its phone found by name', async () => {
+      // No id, and the name as the filter leaves it.
+      await notice.recordEmergencyCall(event({ endpoint: 'acme1001' }));
+      const [row] = rows(1);
+      assert.equal(row.device_id, 100);
+      assert.equal(row.device_label, 'Desk phone');
+      assert.equal(row.caller_name, "Dana O'Brien");
+      assert.equal(row.endpoint, 'acme-1001');
+    });
+
+    test('a name that fits two phones is not guessed at', async () => {
+      db.prepare(
+        `INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,status) VALUES (101,1,10,'Other phone','desk_phone','acme-10-01','pw','active')`,
+      ).run();
+      try {
+        await notice.recordEmergencyCall(event({ endpoint: 'acme1001', extension: '1001' }));
+        const [row] = rows(1);
+        assert.equal(row.device_id, null);
+        assert.equal(row.device_label, '');
+        assert.equal(row.caller_name, '');
+        assert.equal(row.extension, '1001');
+        assert.equal(row.endpoint, 'acme1001');
+        // With the id there is nothing to guess.
+        await notice.recordEmergencyCall(event({ endpoint: 'acme1001', deviceId: '101' }));
+        assert.equal(rows(1)[1].device_label, 'Other phone');
+      } finally {
+        db.prepare('DELETE FROM devices WHERE id = 101').run();
+      }
+    });
+
+    test('an id that is another account\'s phone, or not an id at all, names nobody', async () => {
+      // 200 is Birch's phone. The account on the event is Acme.
+      for (const deviceId of ['200', '100 OR 1=1', '-100', '1e2', '999999999999999999999', '\r\nETenant: 2']) {
+        db.prepare('DELETE FROM emergency_calls').run();
+        const out = await notice.recordEmergencyCall(event({ endpoint: 'handmade', deviceId }));
+        assert.equal(out.recorded, true, deviceId);
+        const [row] = rows(1);
+        assert.equal(row.device_id, null, deviceId);
+        assert.equal(row.device_label, '', deviceId);
+        assert.equal(row.tenant_id, 1);
+      }
+      // And a wrong id does not stop the name from finding the phone.
+      db.prepare('DELETE FROM emergency_calls').run();
+      await notice.recordEmergencyCall(event({ deviceId: '200' }));
+      assert.equal(rows(1)[0].device_id, 100);
+    });
+
     test('a phone the portal does not know is still recorded, by what the switch reported', async () => {
       await notice.recordEmergencyCall(event({ endpoint: 'handmade', extension: '4455' }));
       const [row] = rows(1);
@@ -813,6 +969,96 @@ describe('the on-site 911 notice', () => {
       assert.match(rows(2)[0].notify_error, /Nothing rang on extension 100/);
       assert.equal(smtp.state.accepted.length, 1);
       assert.equal(header(smtp.state.accepted[0].raw, 'Subject'), 'Birch: 911 was dialled and nobody on site was told');
+    });
+
+    test('a result that arrives before the switch has finished answering is not lost', async () => {
+      // An alert line whose phone is not registered: the alert's call ends
+      // at once, and "nothing rang" reaches the portal in the same read of
+      // the socket as "queued" -- handled before the request has returned.
+      const e = birch();
+      let early;
+      const out = await notice.recordEmergencyCall(e, {
+        ring: async () => {
+          early = notice.recordAlertOutcome({ tenantId: 2, kind: '911', uniqueid: e.uniqueid, result: 'CHANUNAVAIL' });
+          return { success: true };
+        },
+      });
+      assert.equal((await early).status, 'failed', 'the result was dropped: no row was waiting for it');
+      const [row] = rows(2);
+      assert.equal(row.notify_path, 'extension');
+      assert.equal(row.notify_target, '100');
+      assert.equal(row.notify_status, 'failed', 'left saying the phone is ringing when nothing rang');
+      assert.match(row.notify_error, /Nothing rang on extension 100/);
+      assert.equal(out.status, 'failed');
+      // The operator is told, and told once.
+      assert.ok(rows(2)[0].operator_alerted_at, 'the operator was not told');
+      assert.equal(smtp.state.accepted.length, 1);
+      assert.equal(header(smtp.state.accepted[0].raw, 'Subject'), 'Birch: 911 was dialled and nobody on site was told');
+    });
+
+    test('the same through the manager interface, with both messages in one read', async () => {
+      const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+      driver.client.action = async () => {
+        // Delivered while the Originate is still being answered.
+        driver.client.emit('event', {
+          Event: 'UserEvent', UserEvent: 'EmergencyAlert', ETenant: '2', EKind: '911', EId: '1733650000.88', EResult: 'CHANUNAVAIL',
+        });
+        return { Response: 'Success', Message: 'Originate successfully queued' };
+      };
+      try {
+        driver.client.emit('event', {
+          Event: 'UserEvent', UserEvent: 'EmergencyCall', ETenant: '2', EKind: '911', EEndpoint: 'birch1001', EDevice: '200',
+          EExten: '1001', EName: 'Birch  Sam', ELocation: 'UNREGISTERED', EId: '1733650000.88',
+        });
+        await until(() => smtp.state.accepted.length === 1, 'the operator to be told');
+        await wait(100);
+        const [row] = rows(2);
+        assert.equal(row.notify_status, 'failed');
+        assert.match(row.notify_error, /Nothing rang on extension 100/);
+        assert.equal(row.device_label, 'Sam desk');
+        assert.equal(smtp.state.accepted.length, 1, 'told twice about one call');
+      } finally {
+        driver.client.close();
+      }
+    });
+
+    test('an answer that arrives that early stands, and so does one that beats a refusal', async () => {
+      const answered = (e) => notice.recordAlertOutcome({ tenantId: 2, kind: '911', uniqueid: e.uniqueid, result: 'ANSWER' });
+      const first = birch();
+      const out = await notice.recordEmergencyCall(first, { ring: async () => (await answered(first), { success: true }) });
+      assert.equal(out.status, 'answered');
+      assert.equal(rows(2)[0].notify_status, 'answered');
+
+      // The portal's own request refused, the switch's script already
+      // through and picked up: somebody heard it, and that is what is kept.
+      const second = birch();
+      const refused = await notice.recordEmergencyCall(second, {
+        ring: async () => (await answered(second), { success: false, message: 'Permission denied' }),
+      });
+      assert.equal(refused.status, 'answered');
+      assert.equal(rows(2)[1].notify_status, 'answered');
+      assert.equal(rows(2)[1].notify_error, '');
+      assert.equal(smtp.state.accepted.length, 0, 'an answered alert is not a failure');
+    });
+
+    test('a refusal is written over the ringing the row began with', async () => {
+      const e = birch();
+      let during;
+      const out = await notice.recordEmergencyCall(e, {
+        ring: async () => {
+          during = { ...rows(2)[0] };
+          return { success: false, message: 'Permission denied' };
+        },
+      });
+      // Marked before the switch was asked, so a result has a row to land on.
+      assert.equal(during.notify_path, 'extension');
+      assert.equal(during.notify_target, '100');
+      assert.equal(during.notify_status, 'ringing');
+      assert.equal(out.status, 'failed');
+      assert.equal(rows(2)[0].notify_status, 'failed');
+      assert.match(rows(2)[0].notify_error, /Permission denied/);
+      assert.equal(out.operator.alerted, true);
+      assert.equal(smtp.state.accepted.length, 1);
     });
 
     test('a switch that refuses, a switch that throws, and no switch at all are each a recorded failure', async () => {

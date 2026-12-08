@@ -911,6 +911,7 @@ export class AmiDriver {
         tenantId: Number(e.ETenant),
         kind: e.EKind ?? '',
         endpoint: e.EEndpoint ?? '',
+        deviceId: e.EDevice ?? '',
         extension: e.EExten ?? '',
         name: e.EName ?? '',
         location: e.ELocation ?? '',
@@ -5110,6 +5111,17 @@ function renderEmergency(tenant) {
  * otherwise be a second field, naming another account. SHELL_SAFE has neither
  * character in it.
  *
+ * It has no hyphen in it either, whatever it looks like: FILTER() reads a
+ * dash as a range, and one at the very end of the list is a range that ends
+ * where it began, so the filter lets `_` through and takes every `-` out.
+ * Every SIP username here has one (`acme-1001`), which means EEndpoint
+ * arrives as `acme1001` and names no phone. So the phone that dialled is
+ * named by EDevice instead -- its id in the portal, written into the location
+ * table by renderEmergencyLocations, digits only -- and EEndpoint is kept for
+ * the record. The filter is left as it is on purpose: it is the shell's
+ * filter as well, and what it lets through is checked letter for letter by
+ * lib/config-tripwire.js.
+ *
  * `kind` is 911, or 933 for the carrier's read-back test. On a test the
  * script is given its target last instead of first: a copy of the script
  * installed before tests were marked reads only the first four arguments and
@@ -5120,8 +5132,9 @@ function onSiteNotice(tenant, kind, notify) {
   const id = Number(tenant.id);
   const L = [
     ` same => n,UserEvent(${EMERGENCY_EVENT},ETenant: ${id},EKind: ${kind},` +
-      `EEndpoint: ${eventArg('CHANNEL(endpoint)')},EExten: ${eventArg('E911_EXTEN')},` +
-      `EName: ${eventArg('E911_NAME')},ELocation: ${eventArg('E911_ADDRESS')},EId: ${eventArg('UNIQUEID')})`,
+      `EEndpoint: ${eventArg('CHANNEL(endpoint)')},EDevice: \${FILTER(0-9,\${E911_DEVICE})},` +
+      `EExten: ${eventArg('E911_EXTEN')},EName: ${eventArg('E911_NAME')},` +
+      `ELocation: ${eventArg('E911_ADDRESS')},EId: ${eventArg('UNIQUEID')})`,
   ];
   if (notify) {
     const values = `${shellArg('E911_EXTEN')} ${shellArg('E911_NAME')} ${shellArg('E911_ADDRESS')} "${id}" ${shellArg('UNIQUEID')}`;
@@ -5628,6 +5641,10 @@ function renderEmergencyLocations(tenant) {
     // carrier's id for the registered location, so "who dialled" has to be
     // written down here.
     L.push(` same => n,Set(E911_EXTEN=${sanitize(d.number ?? '')})`);
+    // Which phone this is, as the portal knows it. The endpoint name does
+    // not survive the filter the alert's values go through -- it loses its
+    // hyphen; see onSiteNotice -- and a number does.
+    L.push(` same => n,Set(E911_DEVICE=${Number(d.id)})`);
     if (usable) {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: d.holder ?? d.label }))})`,
@@ -5661,6 +5678,8 @@ function renderEmergencyLocations(tenant) {
     // The only thing known about a phone that is not in the table is what it
     // presented, and this runs before the emergency block rewrites it.
     ' same => n,Set(E911_EXTEN=${CALLERID(num)})',
+    // Not a phone the portal has, so there is no id to give.
+    ' same => n,Set(E911_DEVICE=)',
     ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
     ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
     ' same => n,Set(E911_FROM_ID=)',

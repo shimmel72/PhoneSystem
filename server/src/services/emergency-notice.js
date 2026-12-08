@@ -92,20 +92,48 @@ export function whenIn(at, timezone) {
   }
 }
 
-/** The phone that placed the call, by the endpoint name the switch reported. */
-function deviceFor(tenantId, endpoint) {
-  if (!endpoint) return null;
-  return (
+/**
+ * The phone that placed the call.
+ *
+ * By its id in the portal, which the location table writes beside the
+ * extension and the event carries as digits. Not by its endpoint name, which
+ * is what this used to match on and never could: the filter every value on
+ * the event goes through takes hyphens out (see onSiteNotice in
+ * services/asterisk.js), every SIP username has one, and `acme-1001` arrives
+ * as `acme1001`. Nothing matched, so every notice went out without the
+ * person's name or the phone's.
+ *
+ * The name is still tried when there is no id, because a switch can be
+ * running a dialplan written before the id was added -- the file is only
+ * replaced when a new one passes every check, and a refused one leaves the
+ * old copy in place. First as it arrived, then with the hyphens the filter
+ * took out ignored, and that only when exactly one phone on the account fits:
+ * a guess between two phones would put the wrong person's name on a 911
+ * notice.
+ */
+function deviceFor(tenantId, { deviceId, endpoint }) {
+  const phone = (where, value) =>
     db
       .prepare(
-        `SELECT d.id, d.label, e.number, e.display_name, u.name AS holder
+        `SELECT d.id, d.label, d.sip_username, e.number, e.display_name, u.name AS holder
            FROM devices d
            LEFT JOIN extensions e ON e.id = d.extension_id
            LEFT JOIN users u      ON u.id = d.user_id
-          WHERE d.tenant_id = ? AND d.sip_username = ?`,
+          WHERE d.tenant_id = ? AND ${where}
+          LIMIT 2`,
       )
-      .get(tenantId, endpoint) ?? null
-  );
+      .all(tenantId, value);
+
+  const digits = String(deviceId ?? '').trim();
+  if (/^\d{1,15}$/.test(digits)) {
+    const [byId] = phone('d.id = ?', Number(digits));
+    if (byId) return byId;
+  }
+  if (!endpoint) return null;
+  const [byName] = phone('d.sip_username = ?', endpoint);
+  if (byName) return byName;
+  const alike = phone(`replace(d.sip_username, '-', '') = ?`, endpoint.replaceAll('-', ''));
+  return alike.length === 1 ? alike[0] : null;
 }
 
 /** What the notice and the page say about one call, from its row. */
@@ -141,6 +169,10 @@ export function composeNotice(tenant, call) {
  *               it is answered arrives later (recordAlertOutcome)
  *   no_target   the account has nowhere to send it
  *   failed      there was somewhere to send it and it could not be sent
+ *
+ * `early` on the result says the row was already marked as a ringing
+ * extension alert before the switch was asked -- so by the time this returns,
+ * the alert's own outcome may be on the row and must not be written over.
  */
 async function deliver(tenant, call, ring) {
   const state = noticeState(tenant);
@@ -169,6 +201,19 @@ async function deliver(tenant, call, ring) {
   if (!ring) {
     return { ...out, status: 'failed', error: 'The portal has no connection to a switch that could ring the alert extension.' };
   }
+  // Written on the row before the switch is asked, not after it answers.
+  // When no phone on the alert line can be reached the alert's own call ends
+  // at once, and its "nothing rang" event arrives on the heels of the
+  // switch's "queued" -- often in the same read of the socket, which the
+  // manager interface handles in one go, before the line after the `await`
+  // below has run. recordAlertOutcome looks for a row that is an extension
+  // alert and is ringing; finding neither, it dropped the event, and the row
+  // was then marked "ringing" for good with the operator never told.
+  db.prepare(
+    `UPDATE emergency_calls SET notify_target = ?, notify_path = 'extension', notify_status = 'ringing', notify_error = ''
+      WHERE id = ?`,
+  ).run(state.target, call.id);
+  out.early = true;
   try {
     const res = await ring({ tenantId: tenant.id, kind: call.kind, from: call.extension, uniqueid: call.uniqueid });
     if (res?.success) return { ...out, status: 'ringing', error: '' };
@@ -243,8 +288,9 @@ async function alertOperator(tenant, call, outcome) {
  * 911 (or 933) was dialled: record it, send the notice, and say how it went.
  *
  * `event` is what the dialplan raised -- the account, 911 or 933, the
- * endpoint that dialled, its extension, the caller name and location the
- * emergency block computed, and the call's unique id. `ring` places the call
+ * endpoint that dialled and that phone's id in the portal, its extension,
+ * the caller name and location the emergency block computed, and the call's
+ * unique id. `ring` places the call
  * to an alert extension; the switch driver supplies it, and without one an
  * extension target is recorded as a failure rather than quietly skipped.
  *
@@ -275,8 +321,11 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
       if (seen) return { recorded: false, reason: 'already recorded', id: seen.id };
     }
 
-    const endpoint = clean(event.endpoint, 80);
-    const device = deviceFor(tenantId, endpoint);
+    const named = clean(event.endpoint, 80);
+    const device = deviceFor(tenantId, { deviceId: event.deviceId, endpoint: named });
+    // The phone's real name where the phone is known: the one the switch
+    // reported has lost its hyphens, and is no use for finding it in a log.
+    const endpoint = clean(device?.sip_username, 80) || named;
     const extension = clean(device?.number || String(event.extension ?? '').replace(/\D/g, ''), 10);
 
     const info = db
@@ -300,10 +349,28 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
       );
     call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
 
-    const outcome = await deliver(tenant, call, ring);
-    db.prepare(
-      'UPDATE emergency_calls SET notify_target = ?, notify_path = ?, notify_status = ?, notify_error = ? WHERE id = ?',
-    ).run(outcome.target, outcome.path, outcome.status, outcome.error.slice(0, 300), call.id);
+    const { early, ...attempt } = await deliver(tenant, call, ring);
+    let outcome = attempt;
+    if (early) {
+      // The row has said "ringing" since before the switch was asked, and
+      // the alert's own call may have reported back in the meantime. So a
+      // refusal is only written over "ringing", and anything else found on
+      // the row is what happened: a result that arrived first stands, and
+      // recordAlertOutcome has already told the operator if it was a failure.
+      const wrote =
+        attempt.status === 'failed' &&
+        db
+          .prepare(`UPDATE emergency_calls SET notify_status = 'failed', notify_error = ? WHERE id = ? AND notify_status = 'ringing'`)
+          .run(attempt.error.slice(0, 300), call.id).changes > 0;
+      const now = db.prepare('SELECT notify_status, notify_error FROM emergency_calls WHERE id = ?').get(call.id);
+      if (!wrote && now && now.notify_status !== 'ringing') {
+        outcome = { ...attempt, status: now.notify_status, error: now.notify_error, reported: true };
+      }
+    } else {
+      db.prepare(
+        'UPDATE emergency_calls SET notify_target = ?, notify_path = ?, notify_status = ?, notify_error = ? WHERE id = ?',
+      ).run(outcome.target, outcome.path, outcome.status, outcome.error.slice(0, 300), call.id);
+    }
 
     // In the portal's own log as well, every time: the one place somebody
     // looks when the page is not where they are.
@@ -313,8 +380,11 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
     if (outcome.status === 'failed' || outcome.status === 'no_target') console.error(said);
     else console.warn(said);
 
+    // Not when the alert's own call reported the failure: the operator is
+    // being told from there, and a second message started now would be sent
+    // before the first has been counted against the cooldown.
     const operator =
-      outcome.status === 'failed' || outcome.status === 'no_target'
+      (outcome.status === 'failed' || outcome.status === 'no_target') && !outcome.reported
         ? await alertOperator(tenant, call, outcome)
         : { alerted: false };
     return { recorded: true, id: call.id, kind, ...outcome, operator };
