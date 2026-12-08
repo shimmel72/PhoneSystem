@@ -49,7 +49,7 @@ import {
   failedBansSinceStart, ourBannedAddresses, repeatJail, rotationCovers, size as sizeOf, unbanCommands, unbannableSettings,
 } from './lib/switch-logs.mjs';
 import {
-  certificateChecks, certificateHosts, findLineage, parseCertificate, servedCertificate,
+  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, servedCertificate,
 } from './lib/certificates.mjs';
 import {
   establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
@@ -1735,9 +1735,7 @@ function isKnownWebProxy(address) {
 
     const repoHook = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'certbot-deploy-hook.sh');
     const fixes = {
-      copyNow: hook?.present && hook.executable && !hook.old
-        ? `sudo ${hookPath}`
-        : `sudo PORTAL_ENV=${ENV_FILE} sh ${repoHook}`,
+      copyNow: copyNowCommand(hook, { envFile: ENV_FILE, repoHook }),
       update: `sudo ${path.join(import.meta.dirname, 'update.sh')} installs the hook, with this checkout's ` +
         'server/.env written in, and copies the certificate now if Asterisk\'s is behind',
       doctor: `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`,

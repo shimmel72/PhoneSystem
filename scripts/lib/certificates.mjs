@@ -99,6 +99,28 @@ export function findLineage(lineages, hosts) {
 }
 
 /**
+ * The command that copies the certificate to Asterisk now.
+ *
+ * The installed hook when it is one that will: there, executable, and not
+ * the old one, which looks for sip.example.com and copies nothing -- telling
+ * somebody to run that is telling them to do nothing and call it fixed.
+ * Otherwise the repository's own hook, run by sh so its mode does not
+ * matter, and told where the portal's settings are, since only update.sh
+ * writes that into the installed one.
+ *
+ * @param {object|null} hook  { path, present, executable, old }, or null
+ *   when the host has no /etc/letsencrypt
+ * @param {object} p
+ * @param {string} p.envFile   the portal's .env, for SIP_REGISTRAR_HOST
+ * @param {string} p.repoHook  deploy/asterisk/certbot-deploy-hook.sh in this checkout
+ */
+export function copyNowCommand(hook, { envFile, repoHook }) {
+  return hook?.present && hook.executable && !hook.old
+    ? `sudo ${hook.path}`
+    : `sudo PORTAL_ENV=${envFile} sh ${repoHook}`;
+}
+
+/**
  * The certificate a TLS server hands out, without judging it: an expired or
  * mismatched one is exactly what this is asked to find. Resolves to { cert }
  * or { error }, never rejects.

@@ -7,7 +7,8 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import {
-  EXPIRING_DAYS, certificateChecks, certificateHosts, covers, findLineage, parseCertificate, servedCertificate,
+  EXPIRING_DAYS, certificateChecks, certificateHosts, copyNowCommand, covers, findLineage, parseCertificate,
+  servedCertificate,
 } from '../../scripts/lib/certificates.mjs';
 import { daysFromNow, makeCertificate } from './helpers/certificates.js';
 
@@ -26,8 +27,11 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SIP = 'sip.cloud.test';
 const FILE = '/etc/asterisk/keys/fullchain.pem';
 const HOOK = '/etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh';
+const ENV = '/opt/phonesystem/app/server/.env';
+const REPO_HOOK = '/opt/phonesystem/app/deploy/asterisk/certbot-deploy-hook.sh';
+/** The copy made with the repository's hook, when the installed one will not do. */
+const REPO_COPY = `sudo PORTAL_ENV=${ENV} sh ${REPO_HOOK}`;
 const FIXES = {
-  copyNow: `sudo ${HOOK}`,
   update: 'sudo scripts/update.sh installs the hook',
   doctor: 'sudo node scripts/asterisk-doctor.mjs',
 };
@@ -44,8 +48,12 @@ before(() => {
 });
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-/** The checks for one state of a switch, with everything not given healthy. */
+/**
+ * The checks for one state of a switch, with everything not given healthy,
+ * and the copy to make chosen for its hook as the doctor chooses it.
+ */
 function check({ copy, copyState = copy ? 'ok' : 'missing', lineage = null, hook, served, present = true, readable = true }) {
+  const theHook = hook === undefined ? { path: HOOK, present: true, executable: true, old: false } : hook;
   return certificateChecks({
     now: new Date(),
     file: FILE,
@@ -53,9 +61,9 @@ function check({ copy, copyState = copy ? 'ok' : 'missing', lineage = null, hook
     copyState,
     hosts: [SIP],
     letsencrypt: { present, readable, live: '/etc/letsencrypt/live', lineage },
-    hook: hook === undefined ? { path: HOOK, present: true, executable: true, old: false } : hook,
+    hook: theHook,
     served,
-    fixes: FIXES,
+    fixes: { ...FIXES, copyNow: copyNowCommand(theHook, { envFile: ENV, repoHook: REPO_HOOK }) },
   });
 }
 const named = (results, name) => results.filter((r) => r.name === name);
@@ -133,8 +141,11 @@ describe('what the doctor says about them', () => {
     assert.match(first.detail, new RegExp(`expired on ${copy.notAfter.toISOString().slice(0, 10)} \\(16 days ago\\)`));
     assert.match(first.detail, /Registering\.\.\./);
     assert.match(first.fix, new RegExp(`certbot renewed it \\(good until ${renewed.notAfter.toISOString().slice(0, 10)}\\) and it was never copied`));
-    // The hook was the old one, so the fix cannot be to run it.
-    assert.match(first.fix, /systemctl restart asterisk/);
+    // The hook was the old one, which copies nothing, so the copy is made
+    // with the repository's -- and then the restart for 5061.
+    assert.ok(first.fix.includes(`never copied: ${REPO_COPY}; then, at a quiet moment, sudo systemctl restart asterisk`),
+      first.fix);
+    assert.ok(!first.fix.includes(HOOK), first.fix);
     const hook = named(rest, 'Certificate renewal');
     assert.equal(hook.length, 1, JSON.stringify(rest));
     assert.equal(hook[0].level, 'bad');
@@ -211,6 +222,23 @@ describe('what the doctor says about them', () => {
     assert.match(down.detail, /nothing answered TLS on 127\.0\.0\.1:8089 \(ECONNREFUSED\)/);
   });
 
+  test('the copy to make now: the installed hook only when it is one that copies', () => {
+    const installed = { path: HOOK, present: true, executable: true, old: false };
+    const repo = { envFile: ENV, repoHook: REPO_HOOK };
+    assert.equal(copyNowCommand(installed, repo), `sudo ${HOOK}`);
+    // The old hook looks for sip.example.com and copies nothing; one that is
+    // missing or not executable cannot be run as it is; and with no
+    // /etc/letsencrypt there is no hook at all. Each gets the repository's.
+    for (const hook of [
+      { ...installed, old: true },
+      { ...installed, present: false, executable: false },
+      { ...installed, executable: false },
+      null,
+    ]) {
+      assert.equal(copyNowCommand(hook, repo), REPO_COPY, JSON.stringify(hook));
+    }
+  });
+
   test('a copy that cannot be read is asked about as root, not called missing', () => {
     const [r] = check({ copy: null, copyState: 'denied' });
     assert.equal(r.level, 'warn');
@@ -252,5 +280,7 @@ describe('the certificate actually served', () => {
     assert.match(doctor, /await servedCertificate\(\{ host: at\.host, port: at\.port, servername \}\)/);
     assert.match(doctor, /isTrue\(http\.tlsenable\) && running/);
     assert.match(doctor, /certificateChecks\(\{ now: new Date\(\), file, copy, copyState, hosts, letsencrypt, hook, served, fixes \}\)/);
+    // The copy it tells somebody to make is chosen as tested above.
+    assert.match(doctor, /copyNow: copyNowCommand\(hook, \{ envFile: ENV_FILE, repoHook \}\)/);
   });
 });
