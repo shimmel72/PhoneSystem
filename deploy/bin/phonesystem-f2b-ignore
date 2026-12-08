@@ -41,9 +41,11 @@
 #     firewall. A missing or malformed marker answers "count it".
 #
 # Runs as root, inside fail2ban, for every failure: no network, nothing
-# written, nothing read but the one file named, and the address checked
-# before it is used, because the file's writer is a service account and
-# being root means not assuming the only writer is the one you had in mind.
+# written, nothing read but the one file named -- never through a symlink,
+# and no more than a megabyte or five seconds of it -- and the address
+# checked before it is used, because the file's writer is a service account
+# and being root means not assuming the only writer is the one you had in
+# mind.
 #
 # Install:
 #   sudo install -m 0755 -o root -g root \
@@ -126,13 +128,30 @@ known() {
   fresh=$(find "$file" -prune -type f -mmin -"$MAX_AGE_MINUTES" -print 2>/dev/null) || return 1
   [ -n "$fresh" ] || return 1
 
+  # Read once, and only what is at the name at the moment it is opened. The
+  # checks above each look the name up for themselves, and the directory is
+  # the service account's, so what they saw can be swapped for something
+  # else before this opens it. So the open refuses a symlink (nofollow) and
+  # does not wait for a writer when it finds a FIFO (nonblock), which leaves
+  # nothing to read but what the service account could have written there
+  # itself. The read stops at a megabyte, some fourteen thousand addresses,
+  # far more than one switch's phones are on, and after five seconds
+  # whatever it is reading: a hang here is fail2ban's filter waiting out its
+  # own minute, and banning nobody meanwhile. Both flags are GNU dd's, like
+  # timeout, and every system this runs on has them; a dd without them reads
+  # nothing, and every failure is counted, as it was before this existed.
+  #
   # The first field, compared as text: "1.2.3.4" == "1.2.3.4" and nothing
   # looser. Comment lines can never match, since no address starts with #.
-  awk -v ip="$ip" '
-    BEGIN { FS = "\t"; found = 0 }
-    ($1 "") == (ip "") { found = 1; exit }
-    END { exit found ? 0 : 1 }
-  ' "$file" 2>/dev/null
+  # Only on a line with the tab the portal always writes after the address:
+  # a read cut short can end partway through a line, and "203.0.113.7" cut
+  # from "203.0.113.70" is not an address anybody listed.
+  timeout 5 dd if="$file" iflag=nofollow,nonblock bs=65536 count=16 2>/dev/null |
+    awk -v ip="$ip" '
+      BEGIN { FS = "\t"; found = 0 }
+      NF > 1 && ($1 "") == (ip "") { found = 1; exit }
+      END { exit found ? 0 : 1 }
+    ' 2>/dev/null
 }
 
 since() {

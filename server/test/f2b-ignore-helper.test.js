@@ -27,15 +27,35 @@ const LOCAL = path.join(ROOT, 'deploy/fail2ban/jail.d/phonesystem-exemptions.loc
 let dir;
 let known;
 
-/** Runs the helper under /bin/sh with the list at `file`; returns its exit status. */
-function ask(args, { file = known, shell = 'sh' } = {}) {
+/**
+ * Runs the helper under /bin/sh with the list at `file`; returns its exit
+ * status, or null if it had to be killed. `bin` goes ahead of PATH, for
+ * stand-ins for the commands the helper runs.
+ */
+function ask(args, { file = known, shell = 'sh', bin, timeout = 10_000 } = {}) {
   const r = spawnSync(shell, [HELPER, ...args], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, KNOWN_ADDRESSES_FILE: file },
-    timeout: 10_000,
+    env: { PATH: bin ? `${bin}:${process.env.PATH}` : process.env.PATH, KNOWN_ADDRESSES_FILE: file },
+    timeout,
   });
-  if (r.error) throw r.error;
+  if (r.error && r.error.code !== 'ETIMEDOUT') throw r.error;
   return r.status;
+}
+
+/** A word for the shell, quoted. */
+const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/** Where a command really is, for a stand-in that wraps it. */
+const real = (cmd) => spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).stdout.trim();
+
+/** A directory of stand-in commands, each a shell script, to put ahead of PATH. */
+function fakeBin(name, scripts) {
+  const bin = path.join(dir, name);
+  fs.mkdirSync(bin);
+  for (const [cmd, body] of Object.entries(scripts)) {
+    fs.writeFileSync(path.join(bin, cmd), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  }
+  return bin;
 }
 
 const LIST =
@@ -136,6 +156,78 @@ describe('known <ip>: one of our phones', () => {
       assert.ok(status === 0 || status === 1, `${JSON.stringify(args)} exited ${status}`);
       assert.equal(status, 1);
     }
+  });
+});
+
+describe('known <ip>: what it reads, and for how long', () => {
+  // The list's directory belongs to the portal's service account, and the
+  // helper is root. Whatever stands at that name when it is read, the read
+  // has to end quickly, end small, and not go anywhere else.
+
+  test('what is put at the name after the checks is not read through', () => {
+    // The checks each look the name up for themselves; find is the last of
+    // them. This find swaps the list for something else the moment it has
+    // answered, every time, where a real one would only win the race now and
+    // then.
+    const target = path.join(dir, 'somebody-elses');
+    fs.writeFileSync(target, LIST);
+    const findCmd = real('find');
+    for (const [n, [what, swap]] of [
+      ['a symlink to a list with the address in it', `ln -sfn ${q(target)} "$f"`],
+      ['a symlink to /dev/zero', 'ln -sfn /dev/zero "$f"'],
+      ['a FIFO nobody writes to', 'rm -f "$f" && mkfifo "$f"'],
+    ].entries()) {
+      const file = path.join(dir, `swapped-${n}`);
+      fs.writeFileSync(file, '# phonesystem known addresses\n198.51.100.1\tapp\n');
+      const bin = fakeBin(`swap-${n}`, {
+        find: `f=${q(file)}\nout=$(${q(findCmd)} "$@")\ns=$?\n${swap}\nprintf '%s\\n' "$out"\nexit $s`,
+      });
+      const started = Date.now();
+      assert.equal(ask(['known', '203.0.113.7'], { file, bin }), 1, what);
+      // At once: nothing waits for a writer, or reads until it is stopped.
+      const took = Date.now() - started;
+      assert.ok(took < 4000, `${what}: answered after ${took} ms`);
+    }
+  });
+
+  test('it reads the first megabyte and no more, and a line cut short there matches nothing', () => {
+    const CAP = 1024 * 1024;
+    let body = '# phonesystem known addresses\n198.51.100.10\tapp\n';
+    // Comment lines up to eleven bytes short of the limit, so that it falls
+    // in the middle of the next line, after "203.0.113.7" and before the "0"
+    // that makes it a different address.
+    const cut = '203.0.113.7';
+    while (CAP - cut.length - body.length > 200) body += `#${'-'.repeat(98)}\n`;
+    body += `#${'-'.repeat(CAP - cut.length - body.length - 2)}\n`;
+    body += '203.0.113.70\tregistered\n198.51.100.99\tapp\n';
+    assert.equal(body.slice(CAP - cut.length - 1, CAP), `\n${cut}`);
+
+    const file = path.join(dir, 'large');
+    fs.writeFileSync(file, body);
+    assert.equal(ask(['known', '198.51.100.10'], { file }), 0, 'listed inside the first megabyte');
+    assert.equal(ask(['known', '203.0.113.7'], { file }), 1, 'what is left of a line the limit cut');
+    assert.equal(ask(['known', '203.0.113.70'], { file }), 1, 'the line the limit cut');
+    assert.equal(ask(['known', '198.51.100.99'], { file }), 1, 'past the limit');
+  });
+
+  test('a line with no tab after the address is not one the portal wrote', () => {
+    // Every line it writes has one, so a line without is one that was cut
+    // short, and may be the start of a longer address.
+    const file = path.join(dir, 'no-tab');
+    fs.writeFileSync(file, '# phonesystem known addresses\n203.0.113.7\n198.51.100.10\t\n');
+    assert.equal(ask(['known', '203.0.113.7'], { file }), 1);
+    assert.equal(ask(['known', '198.51.100.10'], { file }), 0);
+  });
+
+  test('a read that does not finish is given up on, and the failure counted', () => {
+    // Nothing the service account can put there should make the read hang,
+    // but the helper is inside fail2ban, and a hang there stops the jail
+    // banning anybody until fail2ban's own minute is up. This dd never ends.
+    const bin = fakeBin('slow-read', { dd: 'exec sleep 30' });
+    const started = Date.now();
+    assert.equal(ask(['known', '203.0.113.7'], { bin, timeout: 20_000 }), 1);
+    const took = Date.now() - started;
+    assert.ok(took < 10_000, `answered after ${took} ms`);
   });
 });
 
