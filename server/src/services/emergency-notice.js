@@ -1,0 +1,421 @@
+import { db } from '../db/index.js';
+import { mailer, sqlTime } from './mailer.js';
+import { brandForTenant } from './branding.js';
+import { alertRecipients } from './ceiling-alerts.js';
+import { emergencyNoticeEmail, emergencyNoticeGapEmail } from './email-templates.js';
+import { noticeState } from '../lib/emergency-notify.js';
+
+/**
+ * Telling somebody on site that 911 was dialled, and keeping the evidence.
+ *
+ * Kari's Law (47 CFR 9.16(b)(2)) requires it, and until now the whole of it
+ * was a shell script on the switch that emailed through a local `sendmail`
+ * no deployment step installs. On most installs the notice went nowhere; the
+ * only trace was a syslog line; an account with no alert target was skipped
+ * without a word; and nothing in the portal recorded that a 911 call had
+ * happened at all, let alone whether anybody was told.
+ *
+ * So the portal does it. The emergency block of the dialplan raises an event
+ * as the call is placed (onSiteNotice in services/asterisk.js) and this is
+ * what answers it:
+ *
+ *   - the call is written down first, before anything is attempted, so a
+ *     delivery that throws still leaves a row saying 911 was dialled;
+ *   - the notice goes to the account's alert target -- by email through the
+ *     portal's own mail transport, or by ringing the alert extension;
+ *   - what happened to it is written on the row, in words;
+ *   - and when there was nowhere to send it, or sending failed, the people
+ *     who run the platform are emailed, because the account's own people
+ *     are by definition the ones who were not reached.
+ *
+ * The script is still run by the switch, as the way out that does not depend
+ * on this process being up. Two paths can mean two emails about one call,
+ * which is the right trade for an emergency, and each says which path sent it
+ * so the reader is not left counting calls.
+ *
+ * 933 -- the carrier's read-back test -- goes through every step of this and
+ * is marked TEST at every one, so an administrator can prove the notice
+ * arrives without dialling 911 to find out.
+ */
+
+/** How long after telling the operator about an account before telling them again. */
+const COOLDOWN_MINUTES = Math.max(1, Number(process.env.E911_ALERT_COOLDOWN_MIN || 60));
+
+/**
+ * One line of plain text out of whatever arrived.
+ *
+ * The values on the event were typed by the account's own people -- a caller
+ * name, an address -- and the dialplan filters them before they travel. This
+ * is the same care at the point of use: nothing that reaches a subject line
+ * or a table cell from here carries a line break or a control character,
+ * whatever the switch sent.
+ */
+const clean = (value, max = 160) =>
+  String(value ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+
+/**
+ * When it happened, in the account's own timezone, to the second.
+ *
+ * To the second because this is read beside a dispatcher's log afterwards.
+ * Spelled out as components for the reason receivedIn() gives: dateStyle and
+ * timeZoneName cannot be combined.
+ */
+export function whenIn(at, timezone) {
+  const instant = new Date(`${String(at).replace(' ', 'T')}Z`);
+  if (Number.isNaN(instant.valueOf())) return String(at ?? '');
+  try {
+    return instant
+      .toLocaleString('en-US', {
+        timeZone: timezone || 'America/New_York',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        timeZoneName: 'short',
+      })
+      // Some versions of the runtime put a narrow no-break space before
+      // AM and PM. An ordinary one reads the same everywhere, including in
+      // the plain-text half of an email.
+      .replace(/\u202f/g, ' ');
+  } catch {
+    // A zone nobody has heard of is a setting somebody typed. UTC, said
+    // plainly, beats a notice that was never composed.
+    return instant.toUTCString();
+  }
+}
+
+/** The phone that placed the call, by the endpoint name the switch reported. */
+function deviceFor(tenantId, endpoint) {
+  if (!endpoint) return null;
+  return (
+    db
+      .prepare(
+        `SELECT d.id, d.label, e.number, e.display_name, u.name AS holder
+           FROM devices d
+           LEFT JOIN extensions e ON e.id = d.extension_id
+           LEFT JOIN users u      ON u.id = d.user_id
+          WHERE d.tenant_id = ? AND d.sip_username = ?`,
+      )
+      .get(tenantId, endpoint) ?? null
+  );
+}
+
+/** What the notice and the page say about one call, from its row. */
+function describe(tenant, call) {
+  return {
+    test: call.kind === '933',
+    account: tenant.name,
+    who: call.caller_name,
+    extension: call.extension,
+    device: call.device_label,
+    callerId: call.caller_id,
+    location: call.location,
+    registered: call.location !== 'UNREGISTERED',
+    when: whenIn(call.at, tenant.timezone),
+  };
+}
+
+/** The on-site notice for one call, in the account's brand. */
+export function composeNotice(tenant, call) {
+  const { brand } = brandForTenant(tenant.id);
+  return emergencyNoticeEmail({ ...describe(tenant, call), brand });
+}
+
+/**
+ * Sends the notice to wherever the account said, and says how that went.
+ *
+ * Returns what was attempted and the result in words; never throws. `status`
+ * is one of:
+ *
+ *   sent        a mail server accepted the notice
+ *   filed       the file mail driver wrote it to disk -- a demo, not a delivery
+ *   ringing     the switch accepted the call to the alert extension; whether
+ *               it is answered arrives later (recordAlertOutcome)
+ *   no_target   the account has nowhere to send it
+ *   failed      there was somewhere to send it and it could not be sent
+ */
+async function deliver(tenant, call, ring) {
+  const state = noticeState(tenant);
+  const sentence = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+
+  if (state.kind === 'none') {
+    return { target: '', path: 'none', status: 'no_target', error: sentence(state.problem) };
+  }
+
+  if (state.kind === 'email') {
+    const out = { target: state.target, path: 'email' };
+    const driver = mailer();
+    if (!driver.configured) {
+      return { ...out, status: 'failed', error: 'No mail transport is configured on the portal, so the notice could not be emailed.' };
+    }
+    try {
+      await driver.send({ to: state.target, ...composeNotice(tenant, call) });
+      return { ...out, status: driver.name === 'file' ? 'filed' : 'sent', error: '' };
+    } catch (err) {
+      return { ...out, status: 'failed', error: clean(err?.message ?? err, 300) || 'The mail transport refused the notice.' };
+    }
+  }
+
+  const out = { target: state.target, path: 'extension' };
+  if (state.problem) return { ...out, status: 'failed', error: sentence(state.problem) };
+  if (!ring) {
+    return { ...out, status: 'failed', error: 'The portal has no connection to a switch that could ring the alert extension.' };
+  }
+  try {
+    const res = await ring({ tenantId: tenant.id, kind: call.kind, from: call.extension, uniqueid: call.uniqueid });
+    if (res?.success) return { ...out, status: 'ringing', error: '' };
+    return { ...out, status: 'failed', error: clean(res?.message, 300) || 'The switch refused the call to the alert extension.' };
+  } catch (err) {
+    return { ...out, status: 'failed', error: clean(err?.message ?? err, 300) || 'The switch could not be asked to ring the alert extension.' };
+  }
+}
+
+/**
+ * Tells the people who run the platform that an account's on-site notice did
+ * not happen.
+ *
+ * To the reseller and the platform alert address -- the same people the
+ * outbound ceiling tells (alertRecipients), and for the same reason reversed:
+ * the account's own people are the ones the notice failed to reach.
+ *
+ * At most one email per account per cooldown, counted separately for real
+ * calls and for tests. An administrator dialling 933 six times while they
+ * set this up produces one message, not six; and that message does not use
+ * up the one a real 911 call an hour later is owed. Only an email that was
+ * actually accepted starts the cooldown -- a failed attempt is recorded on
+ * the row and the next call tries again.
+ */
+async function alertOperator(tenant, call, outcome) {
+  const recent = db
+    .prepare(
+      `SELECT max(operator_alerted_at) AS last FROM emergency_calls
+        WHERE tenant_id = ? AND kind = ? AND operator_alerted_at IS NOT NULL`,
+    )
+    .get(tenant.id, call.kind);
+  if (recent?.last) {
+    const quiet = db
+      .prepare(`SELECT (datetime(?, ?) > datetime('now')) AS quiet`)
+      .get(recent.last, `+${COOLDOWN_MINUTES} minutes`);
+    if (quiet?.quiet) return { alerted: false, reason: 'within the cooldown' };
+  }
+
+  const fail = (error) => {
+    db.prepare('UPDATE emergency_calls SET operator_alert_error = ? WHERE id = ?').run(error.slice(0, 300), call.id);
+    console.error(`[e911] could not tell the operator that ${tenant.name} has no working on-site 911 notice: ${error}`);
+    return { alerted: false, error };
+  };
+
+  const { to } = alertRecipients(tenant.id);
+  if (!to.length) {
+    return fail('The reseller has no support email and the platform has no alert address (ALERT_EMAIL), so the operator was not emailed.');
+  }
+  const driver = mailer();
+  if (!driver.configured) return fail('No mail transport is configured, so the operator was not emailed.');
+  try {
+    await driver.send({
+      to: to.join(', '),
+      ...emergencyNoticeGapEmail({
+        ...describe(tenant, call),
+        tenantId: tenant.id,
+        target: outcome.target,
+        path: outcome.path,
+        reason: outcome.error,
+        fix: noticeState(tenant).fix,
+        cooldownMinutes: COOLDOWN_MINUTES,
+      }),
+    });
+  } catch (err) {
+    return fail(clean(err?.message ?? err, 300) || 'The mail transport refused the message.');
+  }
+  db.prepare(`UPDATE emergency_calls SET operator_alerted_at = datetime('now'), operator_alert_error = '' WHERE id = ?`).run(call.id);
+  return { alerted: true, to };
+}
+
+/**
+ * 911 (or 933) was dialled: record it, send the notice, and say how it went.
+ *
+ * `event` is what the dialplan raised -- the account, 911 or 933, the
+ * endpoint that dialled, its extension, the caller name and location the
+ * emergency block computed, and the call's unique id. `ring` places the call
+ * to an alert extension; the switch driver supplies it, and without one an
+ * extension target is recorded as a failure rather than quietly skipped.
+ *
+ * Never throws. It is called from the manager interface's event loop, where
+ * an exception takes down the handling of every other event -- and a notice
+ * that failed must not cost the portal its registrations and call records
+ * as well.
+ */
+export async function recordEmergencyCall(event, { ring = null } = {}) {
+  let call = null;
+  try {
+    const tenantId = Number(event?.tenantId);
+    if (!Number.isInteger(tenantId) || tenantId <= 0) return { recorded: false, reason: 'no account on the event' };
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    if (!tenant) return { recorded: false, reason: 'no such account' };
+
+    // Anything that is not the test number is the real thing. Reading a
+    // garbled field as "only a test" is the one mistake not to make here.
+    const kind = String(event.kind ?? '').trim() === '933' ? '933' : '911';
+    const uniqueid = clean(event.uniqueid, 64).replace(/[^A-Za-z0-9._-]/g, '');
+    // One call, one notice. The same event arriving twice -- two portal
+    // nodes on one switch, a replay after a reconnect -- must not email the
+    // front desk twice about one emergency.
+    if (uniqueid) {
+      const seen = db
+        .prepare('SELECT id FROM emergency_calls WHERE tenant_id = ? AND uniqueid = ? AND kind = ?')
+        .get(tenantId, uniqueid, kind);
+      if (seen) return { recorded: false, reason: 'already recorded', id: seen.id };
+    }
+
+    const endpoint = clean(event.endpoint, 80);
+    const device = deviceFor(tenantId, endpoint);
+    const extension = clean(device?.number || String(event.extension ?? '').replace(/\D/g, ''), 10);
+
+    const info = db
+      .prepare(
+        `INSERT INTO emergency_calls
+           (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, caller_id, location, at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        tenantId,
+        kind,
+        uniqueid,
+        endpoint,
+        device?.id ?? null,
+        clean(device?.label, 80),
+        extension,
+        clean(device?.holder || device?.display_name, 120),
+        clean(event.name, 160),
+        clean(event.location, 240) || 'UNREGISTERED',
+        sqlTime(),
+      );
+    call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
+
+    const outcome = await deliver(tenant, call, ring);
+    db.prepare(
+      'UPDATE emergency_calls SET notify_target = ?, notify_path = ?, notify_status = ?, notify_error = ? WHERE id = ?',
+    ).run(outcome.target, outcome.path, outcome.status, outcome.error.slice(0, 300), call.id);
+
+    // In the portal's own log as well, every time: the one place somebody
+    // looks when the page is not where they are.
+    const said = `[e911] ${kind === '933' ? '933 test call' : '911 CALL'} on ${tenant.name} (account ${tenantId}) from ` +
+      `${extension ? `extension ${extension}` : endpoint || 'an unknown phone'} -- on-site notice: ${outcome.status}` +
+      `${outcome.target ? ` (${outcome.target})` : ''}${outcome.error ? ` -- ${outcome.error}` : ''}`;
+    if (outcome.status === 'failed' || outcome.status === 'no_target') console.error(said);
+    else console.warn(said);
+
+    const operator =
+      outcome.status === 'failed' || outcome.status === 'no_target'
+        ? await alertOperator(tenant, call, outcome)
+        : { alerted: false };
+    return { recorded: true, id: call.id, kind, ...outcome, operator };
+  } catch (err) {
+    // Losing the notice is bad; losing the connection to the switch is worse.
+    const error = String(err?.message ?? err);
+    console.error(`[e911] could not handle an emergency call event: ${error}`);
+    if (call) {
+      try {
+        db.prepare(
+          `UPDATE emergency_calls SET notify_status = 'failed', notify_error = ? WHERE id = ? AND notify_status = ''`,
+        ).run(error.slice(0, 300), call.id);
+      } catch {
+        // The row says what it can.
+      }
+    }
+    return { recorded: Boolean(call), error };
+  }
+}
+
+/**
+ * What became of the call to the alert extension.
+ *
+ * Raised by the alert's own dialplan (renderEmergencyAlert), whichever of the
+ * portal and the switch's script placed it: ANSWER when somebody picked up,
+ * otherwise how the ringing ended. So the row can say a person heard it,
+ * which "the switch was asked to ring" cannot.
+ *
+ * Answered is final and wins from any state -- the portal's own attempt may
+ * have been refused while the script's rang and was picked up. Anything else
+ * is only written over "ringing", so a stray late result cannot turn an
+ * answered alert into a failed one. A phone that rang out is recorded and
+ * left at that; a line where nothing rang at all is a notice that did not
+ * happen, and the operator is told.
+ *
+ * Never throws, for the reason recordEmergencyCall does not.
+ */
+export async function recordAlertOutcome(event) {
+  try {
+    const tenantId = Number(event?.tenantId);
+    const uniqueid = clean(event?.uniqueid, 64).replace(/[^A-Za-z0-9._-]/g, '');
+    if (!Number.isInteger(tenantId) || tenantId <= 0 || !uniqueid) return { recorded: false, reason: 'not a call this can place' };
+    const kind = String(event.kind ?? '').trim() === '933' ? '933' : '911';
+    const call = db
+      .prepare(
+        `SELECT * FROM emergency_calls
+          WHERE tenant_id = ? AND uniqueid = ? AND kind = ? AND notify_path = 'extension'
+          ORDER BY id DESC LIMIT 1`,
+      )
+      .get(tenantId, uniqueid, kind);
+    if (!call) return { recorded: false, reason: 'no such call' };
+
+    const result = clean(event.result, 24).toUpperCase().replace(/[^A-Z]/g, '');
+    const set = (status, error) =>
+      db.prepare('UPDATE emergency_calls SET notify_status = ?, notify_error = ? WHERE id = ?').run(status, error, call.id);
+
+    if (result === 'ANSWER') {
+      if (call.notify_status !== 'answered') set('answered', '');
+      return { recorded: true, status: 'answered' };
+    }
+    if (call.notify_status !== 'ringing') return { recorded: false, reason: `already ${call.notify_status}` };
+
+    if (['NOANSWER', 'BUSY', 'CANCEL'].includes(result)) {
+      set('unanswered', `Extension ${call.notify_target} rang and nobody picked up.`);
+      return { recorded: true, status: 'unanswered' };
+    }
+    const error = `Nothing rang on extension ${call.notify_target}: no phone on it could be reached${result ? ` (${result})` : ''}.`;
+    set('failed', error);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    const operator = tenant
+      ? await alertOperator(tenant, call, { target: call.notify_target, path: 'extension', status: 'failed', error })
+      : { alerted: false };
+    return { recorded: true, status: 'failed', operator };
+  } catch (err) {
+    console.error(`[e911] could not record how an alert call ended: ${String(err?.message ?? err)}`);
+    return { recorded: false, error: String(err?.message ?? err) };
+  }
+}
+
+/**
+ * The most recent emergency calls on an account, newest first, for the
+ * Emergency page: the evidence that the notice works, or the record that it
+ * did not.
+ */
+export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
+  const tenant = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(Number(tenantId));
+  return db
+    .prepare(
+      `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location,
+              notify_target, notify_path, notify_status, notify_error,
+              operator_alerted_at, operator_alert_error
+         FROM emergency_calls
+        WHERE tenant_id = ?
+        ORDER BY id DESC LIMIT ?`,
+    )
+    .all(Number(tenantId), Math.min(100, Math.max(1, Math.floor(Number(limit)) || 20)))
+    .map((r) => ({
+      ...r,
+      test: r.kind === '933',
+      // Worded here as well as given raw: the page shows the viewer's own
+      // clock, and the account's is the one the emailed notice carried.
+      at_local: whenIn(r.at, tenant?.timezone),
+    }));
+}

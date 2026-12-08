@@ -62,7 +62,7 @@ describe('the 911 alert is not a shell command anybody can write', () => {
   test('every value known only at call time reaches the shell through FILTER()', () => {
     const line = alertLine();
     assert.ok(line, 'the account has an alert target, so the alert should be in the dialplan');
-    for (const v of ['CALLERID(num)', 'E911_NAME', 'E911_ADDRESS']) {
+    for (const v of ['E911_EXTEN', 'E911_NAME', 'E911_ADDRESS', 'UNIQUEID']) {
       assert.ok(line.includes(`"\${FILTER(A-Za-z0-9 .#/@+_-,\${${v}})}"`), `${v} is not filtered: ${line}`);
     }
     // The old shape, which handed the raw value to sh -c.

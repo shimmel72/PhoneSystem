@@ -12,6 +12,8 @@ import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
+import { recordEmergencyCall, recordAlertOutcome } from './emergency-notice.js';
+import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -804,6 +806,13 @@ export class AmiDriver {
         // key, dialled through, asked for a replay, got it wrong, or said
         // nothing. One row each -- see services/ivrs.js.
         else if (e.UserEvent === 'IvrKey') this.#storeIvrEvent(e);
+        // 911 was dialled, or 933 to test it. The emergency block raises this
+        // as the call is placed; the portal sends the on-site notice, records
+        // the call, and tells the operator when nobody could be told -- see
+        // services/emergency-notice.js.
+        else if (e.UserEvent === EMERGENCY_EVENT) this.#emergencyCall(e);
+        // The call to an alert extension was answered, or rang out.
+        else if (e.UserEvent === EMERGENCY_ALERT_EVENT) this.#alertOutcome(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -883,6 +892,66 @@ export class AmiDriver {
       callerId: e.CallerID ?? '',
       endpoint: e.Endpoint ?? '',
     }).catch(() => {});
+  }
+
+  /**
+   * Somebody dialled 911 (or 933).
+   *
+   * Not awaited, for the reason #ceilingHit is not: this is the AMI event
+   * loop, and a mail server taking its time must not hold up every
+   * registration and call record behind it. The emergency call is not waiting
+   * on this either -- the dialplan raised the event and went straight on to
+   * dial. recordEmergencyCall never throws; the catch is for a future edit.
+   */
+  #emergencyCall(e) {
+    recordEmergencyCall(
+      {
+        tenantId: Number(e.ETenant),
+        kind: e.EKind ?? '',
+        endpoint: e.EEndpoint ?? '',
+        extension: e.EExten ?? '',
+        name: e.EName ?? '',
+        location: e.ELocation ?? '',
+        uniqueid: e.EId ?? '',
+      },
+      { ring: (alert) => this.ringEmergencyAlert(alert) },
+    ).catch(() => {});
+  }
+
+  #alertOutcome(e) {
+    recordAlertOutcome({
+      tenantId: Number(e.ETenant),
+      kind: e.EKind ?? '',
+      uniqueid: e.EId ?? '',
+      result: e.EResult ?? '',
+    }).catch(() => {});
+  }
+
+  /**
+   * Rings the account's alert extension and reads the alert out.
+   *
+   * One call with two ends, both in contexts the dialplan generator writes
+   * (renderEmergencyAlert): the alert line's phones ring, and whoever picks up
+   * is connected to the announcement. Asynchronous -- the switch answers
+   * "queued" at once and the outcome comes back as an event -- because a
+   * manager session that waits for a phone to be answered delivers no other
+   * event until it is.
+   *
+   * The timeout is longer than the ringing the alert context allows, so it is
+   * the dialplan's own timer that ends an unanswered alert and reports it.
+   */
+  async ringEmergencyAlert({ tenantId, kind, from, uniqueid }) {
+    const exten = alertExten({ kind, from, uniqueid });
+    const res = await this.client.action({
+      Action: 'Originate',
+      Channel: `Local/${exten}@${E911_ALERT(tenantId)}`,
+      Context: E911_SAY(tenantId),
+      Exten: exten,
+      Priority: 1,
+      Timeout: 60000,
+      Async: 'true',
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
   }
 
   #onContactStatus(e) {
@@ -1026,6 +1095,11 @@ export class AmiDriver {
   #storeCdr(e) {
     this.cdrsSeen = (this.cdrsSeen ?? 0) + 1;
     this.lastCdrAt = new Date().toISOString();
+    // The on-site 911 alert's own call (renderEmergencyAlert) switches its
+    // record off; this is for a switch that writes one anyway. It is not a
+    // call anybody made, and it is already written down where it belongs --
+    // in emergency_calls -- so it is neither filed nor counted as lost.
+    if (/^e911-(?:alert|say)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return;
     // Accountcode first: it is stamped on the channel by the endpoint (or by
     // from-pstn on the way in) and survives leaving the tenant context, which
     // the context itself does not. The context is kept as a fallback so a
@@ -4944,11 +5018,8 @@ function renderEmergency(tenant) {
   ];
 
   const notify = notifyTarget(tenant.emergency_notify);
-  if (notify) {
-    L.push(
-      ` same => n,System(\${ASTDATADIR}/scripts/notify-911.sh "${notify}" ${shellArg('CALLERID(num)')} ${shellArg('E911_NAME')} ${shellArg('E911_ADDRESS')})`,
-    );
-  } else if (tenant.emergency_notify) {
+  L.push(...onSiteNotice(tenant, '911', notify));
+  if (!notify && tenant.emergency_notify) {
     L.push(` same => n,NoOp(WARNING the on-site alert target is not an email address or an extension -- no alert sent)`);
   }
 
@@ -4966,6 +5037,10 @@ function renderEmergency(tenant) {
     ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
     ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
     ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
+    // The same notice a 911 call sends, marked as a test all the way down, so
+    // an administrator can prove somebody on site is told without placing an
+    // emergency call to find out.
+    ...onSiteNotice(tenant, '933', notify),
     ' same => n,Dial(PJSIP/933@telnyx-emergency,,e)',
     ' same => n,Hangup()',
     '',
@@ -4979,6 +5054,212 @@ function renderEmergency(tenant) {
     L.push(
       '; WARNING: no on-site notification address is set for this account.',
       "; Kari's Law requires someone on site to be alerted when 911 is dialled.",
+      '',
+    );
+  }
+  return L;
+}
+
+/**
+ * Telling somebody on site, as the emergency call is placed (Kari's Law,
+ * 47 CFR 9.16(b)(2)). Two lines, two independent ways out, and neither can
+ * hold the call up.
+ *
+ * The first tells the portal. It is listening on the manager interface (see
+ * the UserEvent case in #onEvent), and it is the half that works on every
+ * install: it sends the notice through the portal's own mail transport or
+ * rings the alert extension, records the call where the account's
+ * administrator can see it, and tells the operator when nobody on site could
+ * be told. Raised for every account, target or no target -- a 911 call that
+ * told nobody is exactly the one that has to be recorded.
+ *
+ * The second runs deploy/asterisk/scripts/notify-911.sh on the switch itself,
+ * for the day the portal is down: it writes the switch's own log, emails
+ * through the host's sendmail where there is one, and rings the alert
+ * extension. It used to be the only path, and on a host with no sendmail it
+ * delivered nothing and said so only in syslog.
+ *
+ * Neither waits. UserEvent() queues a message and returns. The script is
+ * started with a trailing `&`, so the shell it is handed to has exited before
+ * the script has done anything -- and it is TrySystem(), not System():
+ * System() ends the call when the shell reports that it could not run the
+ * command, which is what a switch where the script was never installed
+ * reports. That was a 911 call hung up by its own alert.
+ *
+ * Every call-time value goes through FILTER() -- see shellArg. In the event
+ * that is not about a shell: a UserEvent's fields are separated by commas and
+ * named with a colon, so a registered address of "1 Main St,ETenant: 2" would
+ * otherwise be a second field, naming another account. SHELL_SAFE has neither
+ * character in it.
+ *
+ * `kind` is 911, or 933 for the carrier's read-back test. On a test the
+ * script is given its target last instead of first: a copy of the script
+ * installed before tests were marked reads only the first four arguments and
+ * would send "911 CALL PLACED" for a 933 call. With an empty first argument
+ * it logs and stops.
+ */
+function onSiteNotice(tenant, kind, notify) {
+  const id = Number(tenant.id);
+  const L = [
+    ` same => n,UserEvent(${EMERGENCY_EVENT},ETenant: ${id},EKind: ${kind},` +
+      `EEndpoint: ${eventArg('CHANNEL(endpoint)')},EExten: ${eventArg('E911_EXTEN')},` +
+      `EName: ${eventArg('E911_NAME')},ELocation: ${eventArg('E911_ADDRESS')},EId: ${eventArg('UNIQUEID')})`,
+  ];
+  if (notify) {
+    const values = `${shellArg('E911_EXTEN')} ${shellArg('E911_NAME')} ${shellArg('E911_ADDRESS')} "${id}" ${shellArg('UNIQUEID')}`;
+    L.push(
+      kind === '933'
+        ? ` same => n,TrySystem(\${ASTDATADIR}/scripts/notify-911.sh "" ${values} "933" "${notify}" &)`
+        : ` same => n,TrySystem(\${ASTDATADIR}/scripts/notify-911.sh "${notify}" ${values} "911" &)`,
+    );
+  }
+  return L;
+}
+
+/** The event the emergency block raises for the portal. Handled in #emergencyCall. */
+const EMERGENCY_EVENT = 'EmergencyCall';
+/** The event the alert's own call raises when it is answered, or is not. Handled in #alertOutcome. */
+const EMERGENCY_ALERT_EVENT = 'EmergencyAlert';
+
+/** How long the alert extension rings before the alert gives up and says so. */
+const ALERT_RING_SECONDS = 25;
+
+/** The context that rings the alert extension, and the one that speaks to whoever answers. */
+const E911_ALERT = (tenantId) => `e911-alert-${Number(tenantId)}`;
+const E911_SAY = (tenantId) => `e911-say-${Number(tenantId)}`;
+
+/**
+ * The extension an alert call is placed to, inside the two contexts above:
+ * `<911 or 933>*<extension that dialled>*<the emergency call's unique id>`.
+ *
+ * Everything the alert needs to say rides in the number it is dialled as,
+ * because one of the two things that place this call is the Asterisk command
+ * line (notify-911.sh), which can originate a call and cannot set a variable
+ * on it. The portal dials the same string, so both arrive at the same entry
+ * and one context serves both.
+ */
+export const alertExten = ({ kind, from, uniqueid }) =>
+  `${kind === '933' ? '933' : '911'}*${String(from ?? '').replace(/\D/g, '').slice(0, 10)}*` +
+  String(uniqueid ?? '').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64);
+
+/**
+ * "Ring an extension": the on-site alert as a phone call.
+ *
+ * The account's alert target can be an extension, and until now that could
+ * not work: the script originated a call into a context named e911-alert and
+ * played a sound named custom/e911-alert, and neither existed anywhere. This
+ * is that context, per account, and the announcement is built from prompts in
+ * Asterisk's core sound set -- nothing to record, nothing to install.
+ *
+ * Two contexts, the two ends of one call. `e911-alert-N` rings the alert
+ * line's phones, showing "911 CALL EXT 1001" and calling from 1001 -- so
+ * calling the missed call back reaches the person who dialled, not 911.
+ * `e911-say-N` is what whoever picks up hears: a beep, "nine one one",
+ * "extension", and the digits of the extension that dialled, three times
+ * over. A 933 test says "nine three three" and shows TEST, so nobody runs for
+ * the door.
+ *
+ * Both the portal and the script place this call, so that either alone is
+ * enough -- and TRYLOCK() is what stops the phone ringing twice for one
+ * emergency: the first to arrive holds a lock named after the emergency call
+ * for as long as it rings and talks, and the second finds it taken and ends.
+ * A second 911 call is a different lock and rings in its own right. If the
+ * lock function is not loaded the test reads as not-taken and both ring,
+ * which is the right way round for this to fail.
+ *
+ * The phones are dialled directly, not through the line's own dialplan: Do
+ * Not Disturb, a forward to a mobile and a voicemail greeting are all things
+ * an emergency alert must not be turned away by.
+ *
+ * Whether it was answered is reported back to the portal by event from here,
+ * whichever of the two placed the call, so the record on the Emergency page
+ * says "answered" rather than "the switch was asked to".
+ *
+ * None of this is on the emergency call's own channel. It is a separate call
+ * the switch places while that one is already on its way to the carrier.
+ */
+function renderEmergencyAlert(tenant, appOnLine) {
+  const target = notifyTarget(tenant.emergency_notify);
+  // An email target has no call to place, and no context is written: nothing
+  // dials into one.
+  if (!target || target.includes('@')) return [];
+
+  const id = Number(tenant.id);
+  const line = alertLine(id, target);
+  const app = appOnLine?.get(String(target));
+  const waking = Boolean(app) && wakingApps();
+  // The same rule as the line's own block: beside a desk phone an app is
+  // rung through the leg that waits for it to wake (renderAppLegs).
+  const targets = line.devices.map((d) =>
+    waking && app.hasHandset && d.kind === 'mobile'
+      ? `Local/${d.id}@${APP_LEG(id)}`
+      : `PJSIP/${d.sip_username}`,
+  );
+  const KINDS = [
+    { kind: '911', shows: '911 CALL', what: 'On-site alert -- 911 was dialled' },
+    { kind: '933', shows: 'TEST 933', what: 'On-site alert TEST -- 933 was dialled' },
+  ];
+  const ALERT_ID = '${FILTER(A-Za-z0-9._-,${CUT(EXTEN,*,3)})}';
+  // The alert is the switch talking to the front desk, not a call anybody on
+  // the account made: it has no place in their call history or on a bill.
+  const NOT_A_CALL = ' same => n,Set(CDR_PROP(disable)=1)';
+  const outcome = (kind, result) =>
+    ` same => n,UserEvent(${EMERGENCY_ALERT_EVENT},ETenant: ${id},EKind: ${kind},EId: ${ALERT_ID},EResult: ${result})`;
+
+  const L = ['', `[${E911_ALERT(id)}]  ; rings extension ${target} when 911 is dialled`, ''];
+  for (const { kind, shows, what } of KINDS) {
+    L.push(`exten => _${kind}*.,1,NoOp(${what})`);
+    if (!targets.length) {
+      L.push(
+        NOT_A_CALL,
+        ` same => n,NoOp(WARNING nothing to ring -- ${sanitize(line.problem)})`,
+        outcome(kind, 'CHANUNAVAIL'),
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
+    L.push(
+      NOT_A_CALL,
+      ` same => n,GotoIf($["\${TRYLOCK(${E911_ALERT(id)}-${ALERT_ID})}" = "0"]?dup)`,
+      ' same => n,Set(ALERT_FROM=${FILTER(0-9,${CUT(EXTEN,*,2)})})',
+      ` same => n,Set(CALLERID(name)=${shows})`,
+      ` same => n,ExecIf($["\${ALERT_FROM}" != ""]?Set(CALLERID(name)=${shows} EXT \${ALERT_FROM}))`,
+      ' same => n,ExecIf($["${ALERT_FROM}" != ""]?Set(CALLERID(num)=${ALERT_FROM}))',
+      ...(waking ? [` same => n,Gosub(mobwake-${id},${target},1)`] : []),
+      // Under the thirty seconds the Asterisk command line gives a call it
+      // originates, so that when the script placed this one the ringing ends
+      // here, where it is reported, rather than by the call being dropped.
+      ` same => n,Dial(${targets.join('&')},${ALERT_RING_SECONDS})`,
+      // Only reached when nobody picked up: an answered call ends with the
+      // announcement, on the other end of it.
+      outcome(kind, '${DIALSTATUS}'),
+      ' same => n,Hangup()',
+      ' same => n(dup),NoOp(This emergency call is already ringing the alert by the other path)',
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+
+  L.push(`[${E911_SAY(id)}]  ; what whoever answers the alert hears`, '');
+  for (const { kind, what } of KINDS) {
+    L.push(
+      `exten => _${kind}*.,1,NoOp(${what} -- announcement)`,
+      NOT_A_CALL,
+      ' same => n,Answer()',
+      outcome(kind, 'ANSWER'),
+      ' same => n,Set(ALERT_FROM=${FILTER(0-9,${CUT(EXTEN,*,2)})})',
+      ' same => n,Set(ALERT_TIMES=0)',
+      ' same => n,Wait(1)',
+      // Stock prompts only: beep, the digits, and the word "extension".
+      ' same => n(again),Playback(beep)',
+      ` same => n,SayDigits(${kind})`,
+      ' same => n,ExecIf($["${ALERT_FROM}" != ""]?Playback(extension))',
+      ' same => n,ExecIf($["${ALERT_FROM}" != ""]?SayDigits(${ALERT_FROM}))',
+      ' same => n,Wait(1)',
+      ' same => n,Set(ALERT_TIMES=$[${ALERT_TIMES} + 1])',
+      ' same => n,GotoIf($[${ALERT_TIMES} < 3]?again)',
+      ' same => n,Hangup()',
       '',
     );
   }
@@ -5195,6 +5476,11 @@ function renderEmergencyLocations(tenant) {
     const usable = isDispatchable(loc);
 
     L.push(`exten => ${d.sip_username},1,NoOp(${sanitize(d.label)})`);
+    // Which line this phone is on, for the on-site alert: by the time the
+    // alert is sent the call's own caller id has been replaced with the
+    // carrier's id for the registered location, so "who dialled" has to be
+    // written down here.
+    L.push(` same => n,Set(E911_EXTEN=${sanitize(d.number ?? '')})`);
     if (usable) {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: d.holder ?? d.label }))})`,
@@ -5225,6 +5511,9 @@ function renderEmergencyLocations(tenant) {
   // t), which _. would.
   L.push(
     'exten => _[0-9a-z].,1,NoOp(WARNING emergency call from unknown endpoint ${EXTEN})',
+    // The only thing known about a phone that is not in the table is what it
+    // presented, and this runs before the emergency block rewrites it.
+    ' same => n,Set(E911_EXTEN=${CALLERID(num)})',
     ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
     ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
     ' same => n,Set(E911_FROM_ID=)',
@@ -5305,16 +5594,20 @@ const SHELL_SAFE = 'A-Za-z0-9 .#/@+_-';
 const shellArg = (variable) => `"\${FILTER(${SHELL_SAFE},\${${variable}})}"`;
 
 /**
- * Where the 911 alert goes -- an email address or an extension -- or '' when
- * the stored value is neither in a form that is safe to put on a command
- * line. The API refuses anything else on the way in; this is the same rule at
- * the point of use, for a row saved before it existed.
+ * A call-time value as one field of a UserEvent: the same filter, without the
+ * shell's quotes. What is left has no comma to begin another field and no
+ * colon to name one.
  */
-export const NOTIFY_TARGET = /^(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}|\d{2,10})$/;
-export function notifyTarget(value) {
-  const v = String(value ?? '').trim();
-  return NOTIFY_TARGET.test(v) ? v : '';
-}
+const eventArg = (variable) => `\${FILTER(${SHELL_SAFE},\${${variable}})}`;
+
+/*
+ * Where the 911 alert goes, and the rule for what may be stored as one, live
+ * in lib/emergency-notify.js: the handler that sends the notice, the
+ * Emergency page and the doctor read them too, and none of those should have
+ * to import this generator to ask. Re-exported because the account form
+ * (routes/tenants.js) has always read the rule from here.
+ */
+export { NOTIFY_TARGET, notifyTarget };
 
 /**
  * Voicemail: the mailbox context, and the two contexts the rest of the
@@ -8344,6 +8637,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderRingGroupContexts(tenant, groups));
   L.push(...renderAiReceptionists(tenant, bots));
   L.push(...renderEmergencyLocations(tenant));
+  L.push(...renderEmergencyAlert(tenant, appOnLine));
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));

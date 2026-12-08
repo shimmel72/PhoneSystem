@@ -660,8 +660,8 @@ Two US rules shape this:
   no prefix, and someone on site must be alerted when it happens. The
   generated dialplan puts `exten => 911` first in the context so nothing can
   shadow it, accepts `9911` as well (what the law forbids is *requiring* the
-  prefix), and calls the notification hook when the account has a 911 alert
-  recipient set.
+  prefix), and tells somebody on site as the call is placed — see
+  [The on-site notice](#the-on-site-notice-karis-law) below.
 - **RAY BAUM'S Act §506** (47 CFR 9.8) — what reaches the PSAP must be a
   validated street address plus enough detail to locate the caller. The
   location is compiled into a lookup context keyed by the **endpoint that
@@ -691,12 +691,103 @@ Set `E911_PROVIDER=telnyx` and `TELNYX_API_KEY` to talk to Telnyx; the
 default is a simulator that validates addresses the way an MSAG lookup does
 (rejecting a PO box, or a street with no number) so the screens work without
 credentials. `deploy/asterisk/pjsip-emergency.conf` defines the endpoint the
-dialplan dials, and `deploy/asterisk/scripts/notify-911.sh` is the Kari's Law
-on-site alert — both have to be installed for 911 to work.
+dialplan dials and has to be installed for 911 to work.
+`deploy/asterisk/scripts/notify-911.sh` is the switch's own copy of the
+Kari's Law on-site alert: the portal sends the notice without it, and it is
+worth installing as the way out that still works when the portal is down.
 
 **Test by dialling 933, never 911.** The dialplan generates a 933 entry that
 sends the same headers; Telnyx reads back the number and the address it holds
 for it. If it reads back the wrong address, the registration did not take.
+The same call sends the on-site notice, marked as a test.
+
+#### The on-site notice (Kari's Law)
+
+When 911 is dialled, somebody at the site has to be told, so a person can
+unlock the door and meet the responders. Each account names one place for
+that on its **Emergency (E911)** page — *Send the alert to* — and it is
+either an email address or an extension to ring.
+
+**The portal sends it.** The 911 entry in the dialplan raises an event on the
+manager interface as the call is placed (`UserEvent(EmergencyCall, …)`), and
+the portal, which is already listening there, does the rest
+(`server/src/services/emergency-notice.js`):
+
+- **An email address** gets an email through the portal's own mail transport
+  (the one every other message uses — `MAIL_DRIVER`), in the account's brand.
+  It says who dialled, from which extension and phone, the registered
+  location, and the time in the account's timezone. The subject is
+  `911 CALL PLACED from extension 1001 (Dana Reeves)`.
+- **An extension** is rung. The phones on that line show `911 CALL EXT 1001`
+  and the call comes *from* 1001, so calling the missed call back reaches the
+  person who dialled. Whoever answers hears a beep, "nine one one",
+  "extension", and the digits of the extension that dialled, three times.
+  The announcement is built from prompts in Asterisk's core sound set and
+  the contexts it runs through (`e911-alert-<id>` and `e911-say-<id>`) are
+  generated per account; there is nothing to record or install. The alert
+  rings the line's phones directly, so Do Not Disturb, a forward or a
+  voicemail greeting cannot turn it away. An app that is asleep rings only
+  if push is configured — put a desk phone on the alert extension.
+
+**Nothing about it can hold the emergency call.** Raising the event costs the
+channel nothing, the alert to an extension is a separate call the switch
+places, and the line that runs the script starts it in the background with
+`TrySystem()`. (It used to be `System()`, which ends the call when the script
+is not installed.)
+
+**The switch keeps a second way out.** `notify-911.sh` is still run by the
+dialplan, beside the event, when the account has a target. It writes
+`/var/log/asterisk/e911-notify.log`, emails through the host's own `sendmail`
+if there is one, and rings the alert extension through the same contexts. It
+depends on nothing but the switch. So one 911 call to an email target can
+produce two emails — one from each path, each saying which path sent it — and
+that is the intended trade. An alert extension rings once: whichever path is
+second finds the call already ringing and stops. Nothing installs or updates
+the script; a server keeps the copy it has, and an older copy keeps working
+with the arguments it has always been given:
+
+```bash
+sudo install -D -m 0755 deploy/asterisk/scripts/notify-911.sh /var/lib/asterisk/scripts/notify-911.sh
+```
+
+**Every call is recorded**, in the `emergency_calls` table: the account, the
+extension and phone, the caller name and location the call carried, the time,
+where the notice was sent, by which path, and what became of it — `sent`,
+`ringing`, `answered`, `unanswered`, `no_target` or `failed`, with the mail
+server's or the switch's own words when it failed. (`filed` is the `file`
+mail driver, which writes the message to disk and sends nothing.)
+
+**What the account's administrator sees.** The Emergency page lists the most
+recent 911 calls and 933 tests under *911 calls and tests*, each with who
+dialled, the location that was sent, and the result of the notice. The
+*On-site alert* tile reads *Not working* when the target is an extension the
+account does not have or one with no phone on it. Plain users do not see the
+list.
+
+**What the operator sees.** When 911 is dialled and the account has no alert
+target, or the notice could not be delivered — the mail server refused it, no
+phone on the alert extension could be reached — the portal emails the
+reseller's support address and the platform alert address (`ALERT_EMAIL`, then
+`MAIL_FROM`; the same people an outbound ceiling tells), naming the account,
+what was attempted, what went wrong and how to fix it. At most one such email
+per account per hour (`E911_ALERT_COOLDOWN_MIN`, default 60), counted
+separately for real calls and for tests, so an afternoon of 933 calls is one
+message and does not use up the one a real call is owed. Every call is also a
+line in the portal's log beginning `[e911]`.
+
+**Testing it.** Dial **933** from any phone on the account. The carrier reads
+back the address it holds, and the portal sends the same notice it would send
+for 911 with `TEST ONLY` at the front of the subject (the alert extension
+shows `TEST 933 EXT 1001` and hears "nine three three"). The call then
+appears on the Emergency page as a *933 test* with its result. That is the
+whole proof: if the front desk received the test, they will receive the real
+one.
+
+**Finding the gap before an emergency.** `node scripts/asterisk-doctor.mjs`
+lists every account that has a phone in service and nowhere for its alert to
+go, and says whether the switch's own copy of the script is installed and
+current. It is a warning: a missing target never blocks a phone from being
+added or a call from being placed.
 
 #### 988, 711 and the other three-digit numbers
 
@@ -1842,7 +1933,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}`, `POST /routing/ai-receptionists/:id/sync` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
-| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage` |
+| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage`, `GET /e911/calls` |
 | Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |
 | Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,redeliver,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |

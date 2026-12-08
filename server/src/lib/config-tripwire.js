@@ -15,9 +15,10 @@
  *
  * So the output is checked as a whole, independently of how it was built.
  * The generator emits exactly two things that run a program -- the 911
- * alert script and `mkdir -p` for a recording or fax directory -- and both
- * are matched here in full. Anything else that can run one is a file that
- * is not written, said loudly, and the switch keeps the copy it already has.
+ * alert script (in its 911 and its 933 test form) and `mkdir -p` for a
+ * recording or fax directory -- and each is matched here in full. Anything
+ * else that can run one is a file that is not written, said loudly, and the
+ * switch keeps the copy it already has.
  *
  * Deliberately narrow in what it allows and broad in what it refuses: a new
  * feature that needs a program run has to be added here on purpose, and the
@@ -31,14 +32,24 @@ const FILTERED = (variable) => `"\\$\\{FILTER\\(A-Za-z0-9 \\.#/@\\+_-,\\$\\{${va
 /** A directory the generator creates: a path, with the month folded in for recordings. */
 const DIR = String.raw`(?:[A-Za-z0-9/_.-]|\$\{STRFTIME\(\$\{EPOCH\},UTC,%Y/%m\)\})+`;
 
+/** Where the Kari's Law alert goes: an email address or an extension (notifyTarget). */
+const ALERT_TARGET = String.raw`"(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+|\d{2,10})"`;
+
+/** What the alert script is told about the call: who, where, which account, which call. */
+const ALERT_VALUES =
+  `${FILTERED('E911_EXTEN')} ${FILTERED('E911_NAME')} ${FILTERED('E911_ADDRESS')} "\\d{1,9}" ${FILTERED('UNIQUEID')}`;
+
+const ALERT_SCRIPT = String.raw`^ same => n,TrySystem\(\$\{ASTDATADIR\}/scripts/notify-911\.sh `;
+
 const ALLOWED_SYSTEM_LINES = [
-  // The Kari's Law alert. The target is an email address or an extension
-  // (notifyTarget); every call-time value goes through FILTER().
-  new RegExp(
-    String.raw`^ same => n,System\(\$\{ASTDATADIR\}/scripts/notify-911\.sh ` +
-      String.raw`"(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+|\d{2,10})" ` +
-      `${FILTERED('CALLERID\\(num\\)')} ${FILTERED('E911_NAME')} ${FILTERED('E911_ADDRESS')}\\)$`,
-  ),
+  // The Kari's Law alert, on a 911 call. The target is fixed when the file is
+  // written; every call-time value goes through FILTER(). Started in the
+  // background and with TrySystem(), so nothing about it can hold or end the
+  // emergency call -- see onSiteNotice in services/asterisk.js.
+  new RegExp(`${ALERT_SCRIPT}${ALERT_TARGET} ${ALERT_VALUES} "911" &\\)$`),
+  // The same on a 933 test, where the target comes last so that a script
+  // installed before tests existed sees no target and sends nothing.
+  new RegExp(`${ALERT_SCRIPT}"" ${ALERT_VALUES} "933" ${ALERT_TARGET} &\\)$`),
   // A recording or fax directory, made the first time a month needs one.
   new RegExp(
     String.raw`^ same => n,ExecIf\(\$\["\$\{STAT\(d,(` + DIR + String.raw`)\)\}" = "0"\]\?System\(mkdir -p \1\)\)$`,

@@ -9,6 +9,8 @@ import {
   quoteReminderEmail,
   quoteDecisionEmail,
   ceilingAlertEmail,
+  emergencyNoticeEmail,
+  emergencyNoticeGapEmail,
   invoiceEmail,
   paymentFailedEmail,
   testEmail,
@@ -116,6 +118,24 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outbound ceiling hit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'e911-notice',
+    title: '911 on-site notice',
+    audience: 'The account’s on-site 911 alert address',
+    when: 'Somebody dials 911. Who, from which extension and phone, the registered location and the time, as the call is placed.',
+  },
+  {
+    slug: 'e911-notice-test',
+    title: '911 on-site notice, 933 test',
+    audience: 'The account’s on-site 911 alert address',
+    when: 'Somebody dials 933, the 911 test number. The same notice, marked as a test throughout.',
+  },
+  {
+    slug: 'e911-no-notice',
+    title: '911 dialled, nobody on site told',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'A 911 call (or a 933 test) on an account with no alert target, or whose notice could not be delivered.',
   },
   {
     slug: 'invoice',
@@ -304,6 +324,39 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
             ],
           },
           cap: { ceiling: 20, reason: '24 users, so 20 simultaneous outbound calls' },
+          cooldownMinutes: 60,
+        }),
+      };
+    case 'e911-notice':
+    case 'e911-notice-test':
+      return {
+        to: 'frontdesk@acme.example',
+        ...emergencyNoticeEmail({
+          test: slug === 'e911-notice-test',
+          account: tenant.name,
+          who: 'Dana Reeves',
+          extension: '1001',
+          device: 'Desk phone',
+          callerId: 'Acme Manufacturing - Dana Reeves',
+          location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
+          when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
+          brand: customerBrand,
+        }),
+      };
+    case 'e911-no-notice':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...emergencyNoticeGapEmail({
+          account: tenant.name,
+          tenantId: tenant.id,
+          who: 'Dana Reeves',
+          extension: '1001',
+          device: 'Desk phone',
+          location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
+          when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
+          path: 'none',
+          reason: 'No on-site alert is set, so a 911 call from it tells nobody at the site.',
+          fix: 'Open Emergency (E911) for the account and fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of its phones to prove the alert arrives.',
           cooldownMinutes: 60,
         }),
       };

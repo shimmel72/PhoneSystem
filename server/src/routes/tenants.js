@@ -244,12 +244,13 @@ const tenantSchema = z.object({
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.
   // One place: an email address, or an extension to ring with the spoken
-  // alert -- what notify-911.sh on the switch can deliver to. Checked here
-  // so a typo is a message now rather than a 911 call nobody was told about.
+  // alert -- what the portal's notice and notify-911.sh on the switch can
+  // both deliver to. Checked here so a typo is a message now rather than a
+  // 911 call nobody was told about.
   //
   // Held to the plain characters an address is made of rather than "anything
   // with an @ in it": this is put on a command line on the switch (see
-  // notifyTarget in services/asterisk.js), and `a$(id)@x.co` has an @ in it.
+  // notifyTarget in lib/emergency-notify.js), and `a$(id)@x.co` has an @ in it.
   emergency_notify: z
     .string()
     .trim()

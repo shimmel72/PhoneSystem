@@ -1231,6 +1231,13 @@ call out at all.
 - [ ] Send a fax and receive one; the received one should arrive by email **as
       a PDF**
 - [ ] Send a quote to yourself and accept it from the link
+- [ ] On each account, fill in **Emergency (E911) → Send the alert to** and
+      dial **933** from one of its phones. The carrier reads the registered
+      address back, and the on-site 911 notice goes out marked `TEST ONLY` —
+      to the email address, or by ringing the extension — and is listed on
+      that page with its result. An account that skips this still places 911
+      calls; nobody on site is told, and you are emailed when it happens. See
+      [The on-site notice](../README.md#the-on-site-notice-karis-law)
 - [ ] **Review the tax table** — it ships as 51 unverified estimates and the
       screen says so
 - [ ] **Review the Ohio surcharges** on the same screen — federal USF, state

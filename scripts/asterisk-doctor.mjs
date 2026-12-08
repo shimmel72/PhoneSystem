@@ -142,6 +142,7 @@ const {
 } = await import('../server/src/services/asterisk.js');
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
+const { accountsWithoutNotice } = await import('../server/src/lib/emergency-notify.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
@@ -2943,6 +2944,59 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   if (!holders.length) {
     ok('Service numbers',
       '911, 988 and 711 are answered first on every account, and nothing is numbered over a public service number');
+  }
+}
+
+// Kari's Law: somebody on site is told when 911 is dialled.
+//
+// An account with phones and nowhere for that alert to go still places its
+// 911 calls -- nothing here blocks a phone or a call over it -- and the first
+// anybody hears of the gap is the portal's email to the operator after an
+// emergency. This finds it on a quiet afternoon instead. "Nowhere to go"
+// includes a target that is set and cannot work: an extension the account
+// does not have, or one with no phone on it.
+{
+  const untold = accountsWithoutNotice();
+  if (untold.length) {
+    warn('On-site 911 alert',
+      `${untold.length} account(s) with phones in service would tell nobody on site if 911 were dialled: ` +
+        untold.map((t) => `${t.name} (${t.phones} phone${t.phones === 1 ? '' : 's'}) -- ${t.problem}`).join('; ') +
+        '. The 911 call itself still connects',
+      'For each: open Emergency (E911) for the account and fill in "Send the alert to" with an email ' +
+        'address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one ' +
+        'of its phones -- the alert goes out marked as a test and is listed on that page with its result.');
+  } else {
+    ok('On-site 911 alert', 'every account with a phone in service has somewhere for its 911 alert to go');
+  }
+
+  // The switch's own copy of the alert: the way out that does not need the
+  // portal to be up. Nothing installs it, so on most hosts it is missing or
+  // is the copy somebody installed by hand long ago -- and either way the
+  // portal's notice still goes, which is why this is a warning and no more.
+  // Only asked where there is a switch on this host to have it.
+  if (fs.existsSync(ETC)) {
+    const installed = path.join(process.env.ASTERISK_DATA_DIR || '/var/lib/asterisk', 'scripts', 'notify-911.sh');
+    const shipped = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'scripts', 'notify-911.sh');
+    const install = `sudo install -D -m 0755 ${shipped} ${installed}`;
+    let text = null;
+    try {
+      text = fs.readFileSync(installed, 'utf8');
+    } catch {
+      text = null;
+    }
+    if (text === null) {
+      warn('911 alert fallback',
+        `${installed} is not installed (or cannot be read), so the portal's notice is the only one a ` +
+          '911 call sends -- if the portal is down at that moment, nobody on site is told',
+        install);
+    } else if (!text.includes('e911-say-')) {
+      warn('911 alert fallback',
+        `${installed} is an older copy: it still emails through this host's sendmail, but it cannot ` +
+          'ring an alert extension and sends nothing on a 933 test',
+        install);
+    } else {
+      ok('911 alert fallback', `${installed} is current -- the switch can send the alert without the portal`);
+    }
   }
 }
 

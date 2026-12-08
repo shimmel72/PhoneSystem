@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { noticeState } from '../lib/emergency-notify.js';
 
 /**
  * Emergency calling.
@@ -170,6 +171,10 @@ export function coverage(tenantId) {
   return {
     tenant_id: Number(tenantId),
     emergency_notify: tenant?.emergency_notify ?? '',
+    // Whether the on-site alert has somewhere to go, in a sentence when it
+    // does not. A target that is set is not the same as one that works: an
+    // extension nobody has, or one with no phone on it, rings nothing.
+    notify_problem: devices.length && tenant ? noticeState(tenant).problem : '',
     devices,
     total: devices.length,
     covered: devices.filter((d) => d.dispatchable).length,

@@ -7,6 +7,7 @@ import {
   coverage, locationFor, isDispatchable, isComplete, isProvisioned, formatAddress, callerName, missingFields,
 } from '../services/e911.js';
 import { emergencyProvider } from '../services/telnyx.js';
+import { recentEmergencyCalls } from '../services/emergency-notice.js';
 import { requireCustomerAdmin } from './extensions.js';
 
 export const router = Router();
@@ -52,6 +53,25 @@ router.get(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     res.json({ data: coverage(tenant.id) });
+  }),
+);
+
+/**
+ * The most recent 911 calls and 933 tests on the account, and what became of
+ * the on-site notice for each.
+ *
+ * For the account's administrators and for staff: it is the evidence that
+ * the notice works, and it names who dialled and from where -- which is not
+ * a plain user's to read about a colleague.
+ */
+router.get(
+  '/calls',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    if (req.user.role === 'customer_user') {
+      throw new HttpError(403, 'Only account administrators can see the 911 call record');
+    }
+    res.json({ data: recentEmergencyCalls(tenant.id, { limit: 20 }) });
   }),
 );
 

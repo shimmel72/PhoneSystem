@@ -788,6 +788,168 @@ export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes
   };
 }
 
+// ------------------------------------------------------------ 911 notice ---
+
+/**
+ * Somebody dialled 911: the on-site notice Kari's Law requires.
+ *
+ * Read on a phone by somebody who has to get up and open a door, so the
+ * subject carries the whole of it -- that it happened and which extension --
+ * and the body is who, where, and when in the account's own time. `when` is
+ * already worded. `test` is a 933 call, the carrier's read-back test, and
+ * says so before anything else in the subject, the title and the first
+ * line, because the one thing this must never do is send somebody running
+ * for nothing.
+ *
+ * The last paragraph says which path sent it. The switch sends a notice of
+ * its own where it can, as the way out that does not depend on the portal,
+ * and two messages about one call would otherwise read as two calls.
+ */
+export function emergencyNoticeEmail({
+  test = false, account = '', who = '', extension = '', device = '', callerId = '', location = '',
+  registered = true, when = '', brand = PLATFORM_BRAND,
+}) {
+  const base = baseUrl();
+  const from = extension ? `extension ${extension}` : 'a phone on your system';
+  const person = who ? `${who}${extension ? ` (extension ${extension})` : ''}` : from;
+  const subject = test
+    ? `TEST ONLY: 911 alert check from ${from} (933 was dialled, not 911)`
+    : `911 CALL PLACED from ${from}${who ? ` (${who})` : ''}`;
+  const opening = test
+    ? 'THIS IS A TEST. Somebody dialled 933, the 911 test number, from your phone system. Nobody called 911 and there is nothing to do.'
+    : 'A 911 call was placed from your phone system.';
+  const action = test
+    ? 'This is the notice you would receive if 911 were dialled. If the details below are right, the on-site alert is working.'
+    : 'Someone should meet the responders and direct them to this location.';
+  const unregistered =
+    'This phone has no registered emergency location, so no address went to the 911 centre with the call. ' +
+    'Register it in the portal under Emergency (E911).';
+  const paths =
+    'Sent by the phone system portal as the call was placed. The phone switch sends a notice of its own ' +
+    'where it can, as a backup that does not depend on the portal -- a second message at the same time, ' +
+    'marked as sent by the switch, is about this same call, not another one.';
+
+  const rows = [
+    ['Who', who],
+    ['Extension', extension],
+    ['Phone', device],
+    ['Location', registered ? location : 'NO REGISTERED LOCATION'],
+    ['Time', when],
+    ['Name sent to 911', callerId],
+  ];
+  const lines = [
+    opening,
+    '',
+    ...rows.filter((r) => r[1]).map(([label, value]) => `  ${`${label}:`.padEnd(18)}${value}`),
+    '',
+    action,
+  ];
+  if (!registered) lines.push('', `WARNING: ${unregistered}`);
+  if (base) lines.push('', `Emergency calling in the portal: ${base}/emergency`);
+  lines.push('', paths);
+
+  const body = [
+    callout(test ? 'warning' : 'critical', escapeHtml(opening), { title: test ? 'Test only' : '911 was dialled' }),
+    facts(rows),
+    p(escapeHtml(action)),
+    registered ? '' : callout('warning', escapeHtml(unregistered), { title: 'No registered location' }),
+    base ? button(`${base}/emergency`, 'Open Emergency calling', { color: test ? brand.color : '#b91c1c' }) : '',
+    p(escapeHtml(paths), { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: test ? 'A test of the 911 alert. Nobody called 911.' : `${person}. ${registered ? location : 'No registered location.'}`,
+      eyebrow: test ? '911 alert test' : '911 call',
+      tone: test ? 'warning' : 'critical',
+      title: test ? `Test: 911 alert from ${from}` : `911 was dialled from ${from}`,
+      context: account,
+      body,
+      footer: `Sent to the on-site 911 alert address for ${escapeHtml(account || 'your account')}, as Kari's Law requires.`,
+    }),
+  };
+}
+
+/**
+ * 911 was dialled and nobody on site could be told. To the people who run
+ * the platform, so it speaks as the platform -- the account's own people are
+ * the ones the notice did not reach.
+ *
+ * `reason` is what went wrong in a sentence, `fix` what to do about it. On a
+ * 933 test the gap is the same and the urgency is not, and the subject says
+ * which this is.
+ */
+export function emergencyNoticeGapEmail({
+  test = false, account = '', tenantId, who = '', extension = '', device = '', location = '', registered = true,
+  when = '', target = '', path = 'none', reason = '', fix = '', cooldownMinutes = 60,
+}) {
+  const base = baseUrl();
+  const from = extension ? `extension ${extension}` : 'one of its phones';
+  const subject = test
+    ? `TEST (933): ${account} has no working on-site 911 notice`
+    : `${account}: 911 was dialled and nobody on site was told`;
+  const opening = test
+    ? `Somebody at ${account} dialled 933, the 911 test number, and the on-site notice that a real 911 call would have sent did not go out.`
+    : `A 911 call was placed at ${account} and the on-site notice Kari's Law requires did not go out.`;
+  const tried =
+    path === 'email' ? `Email to ${target}` : path === 'extension' ? `Ringing extension ${target}` : 'Nothing: the account has no alert target';
+  const meaning = test
+    ? 'Nobody was in danger. A real 911 call from this account would have the same result until this is fixed.'
+    : 'The call itself was not affected: it went to the carrier as dialled. What did not happen is anybody at the site being told, so there may be nobody at the door to meet the responders.';
+  const rows = [
+    ['Account', account],
+    ['Dialled from', who ? `${who} (${from})` : from],
+    ['Phone', device],
+    ['Location', registered ? location : 'no registered location'],
+    ['Time', when],
+    ['Notice attempted', tried],
+    ['What went wrong', reason],
+  ];
+  const quiet =
+    `No further email about ${test ? 'tests' : '911 calls'} on this account for ${cooldownMinutes} minutes; ` +
+    'every call is still recorded on its Emergency page.';
+
+  const lines = [
+    opening,
+    '',
+    ...rows.filter((r) => r[1]).map(([label, value]) => `  ${`${label}:`.padEnd(18)}${value}`),
+    '',
+    meaning,
+  ];
+  if (fix) lines.push('', `To fix it: ${fix}`);
+  if (base) lines.push('', `Account:  ${base}/customers/${tenantId}`);
+  lines.push('', quiet);
+
+  const body = [
+    callout(test ? 'warning' : 'critical', escapeHtml(opening), { title: test ? 'Found by a test' : 'Nobody on site was told' }),
+    facts(rows),
+    p(escapeHtml(meaning)),
+    fix ? callout('neutral', escapeHtml(fix), { title: 'To fix it' }) : '',
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+    p(escapeHtml(quiet), { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: reason,
+      eyebrow: test ? '911 notice test' : '911 notice not delivered',
+      tone: test ? 'warning' : 'critical',
+      title: test ? 'The on-site 911 notice is not working' : 'A 911 call told nobody on site',
+      context: account,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
 // ------------------------------------------------------------------- test ---
 
 // ------------------------------------------------------------- invoices ---

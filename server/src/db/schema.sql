@@ -364,6 +364,51 @@ CREATE TABLE IF NOT EXISTS outbound_ceiling_hits (
 );
 CREATE INDEX IF NOT EXISTS idx_ceiling_hits ON outbound_ceiling_hits(tenant_id, at);
 
+-- Every 911 call placed from the platform, and what became of the on-site
+-- notice Kari's Law requires for it (47 CFR 9.16).
+--
+-- Written by the portal when the emergency block of the dialplan raises its
+-- event -- see services/emergency-notice.js. Before this there was no record
+-- in the portal that a 911 call had happened, and whether anybody on site was
+-- told was a line in syslog on the switch, if that. The row is the evidence
+-- either way: who dialled, from where, who was told, by which path, and what
+-- the mail server or the switch said about it.
+--
+-- `kind` is 911, or 933 for the carrier's read-back test, which goes through
+-- the same notice so an administrator can prove it works. `caller_id` is the
+-- name the emergency block sent with the call and `location` the registered
+-- address it held, both as the switch reported them; `caller_name`,
+-- `extension` and `device_label` are the portal's own record of the phone
+-- that dialled. No foreign key to the account, like the table above: this is
+-- a record of something that happened, and it outlives whatever it names.
+CREATE TABLE IF NOT EXISTS emergency_calls (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL,
+  kind          TEXT    NOT NULL DEFAULT '911',   -- '911', or '933' for a test
+  uniqueid      TEXT    NOT NULL DEFAULT '',      -- the call's id on the switch
+  endpoint      TEXT    NOT NULL DEFAULT '',
+  device_id     INTEGER,
+  device_label  TEXT    NOT NULL DEFAULT '',
+  extension     TEXT    NOT NULL DEFAULT '',
+  caller_name   TEXT    NOT NULL DEFAULT '',
+  caller_id     TEXT    NOT NULL DEFAULT '',
+  location      TEXT    NOT NULL DEFAULT '',
+  at            TEXT    NOT NULL DEFAULT (datetime('now')),
+  -- Who was to be told, how, and what came of it. notify_path is 'email',
+  -- 'extension' or 'none'; notify_status is sent, filed, ringing, answered,
+  -- unanswered, no_target or failed, with the reason in notify_error.
+  notify_target TEXT    NOT NULL DEFAULT '',
+  notify_path   TEXT    NOT NULL DEFAULT '',
+  notify_status TEXT    NOT NULL DEFAULT '',
+  notify_error  TEXT    NOT NULL DEFAULT '',
+  -- When the people who run the platform were emailed because the notice
+  -- above did not happen. Most rows carry nothing: the notice worked, or an
+  -- earlier row inside the cooldown already told them.
+  operator_alerted_at  TEXT,
+  operator_alert_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
+
 -- ------------------------------------------------------------ the cluster
 --
 -- Which copies of the portal are running, and which one does the work that

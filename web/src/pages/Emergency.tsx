@@ -44,11 +44,50 @@ type Location = {
 type Coverage = {
   tenant_id: number;
   emergency_notify: string;
+  /** Why the on-site alert would reach nobody, when it would not. Empty when it has somewhere to go. */
+  notify_problem?: string;
   total: number;
   covered: number;
   awaiting_carrier: number;
   devices: { device_id: number; label: string; number: string | null; reason: string | null; dispatchable: boolean }[];
   gaps: { device_id: number; label: string; number: string | null; reason: string }[];
+};
+
+/** One 911 call, or one 933 test, and what became of the on-site notice for it. */
+type EmergencyCall = {
+  id: number;
+  kind: string;
+  test: boolean;
+  at: string;
+  /** The time in the account's own timezone, as the emailed notice carried it. */
+  at_local: string;
+  extension: string;
+  device_label: string;
+  caller_name: string;
+  caller_id: string;
+  location: string;
+  notify_target: string;
+  notify_path: string;
+  notify_status: string;
+  notify_error: string;
+  operator_alerted_at: string | null;
+  operator_alert_error: string;
+};
+
+/**
+ * What happened to the notice, in the words the page uses. "Filed" and
+ * "ringing" are not successes: the first is a mail driver that writes to disk
+ * and sends nothing, the second a phone nobody is yet known to have picked
+ * up -- it becomes "answered" or "rang, not answered" when the switch says.
+ */
+const NOTICE: Record<string, { label: string; tone: 'good' | 'warning' | 'critical' }> = {
+  sent: { label: 'emailed', tone: 'good' },
+  answered: { label: 'answered', tone: 'good' },
+  filed: { label: 'written to disk, not sent', tone: 'warning' },
+  ringing: { label: 'switch asked to ring it', tone: 'warning' },
+  unanswered: { label: 'rang, not answered', tone: 'warning' },
+  no_target: { label: 'nobody told', tone: 'critical' },
+  failed: { label: 'not delivered', tone: 'critical' },
 };
 
 const KINDS: Record<string, string> = {
@@ -92,6 +131,82 @@ export function Emergency() {
     queryFn: () => api<Coverage>(`/e911/coverage${qs(params)}`),
     enabled: ready,
   });
+
+  // The record of 911 calls and 933 tests: who dialled, and whether anybody
+  // on site was told. For administrators and staff -- the server refuses a
+  // plain user, so the question is not asked for one.
+  const { data: calls = [] } = useQuery({
+    queryKey: ['e911-calls', params],
+    queryFn: () => api<EmergencyCall[]>(`/e911/calls${qs(params)}`),
+    enabled: ready && !isPlainUser,
+  });
+
+  const callColumns: Column<EmergencyCall>[] = [
+    {
+      key: 'when',
+      header: 'When',
+      render: (c) => (
+        <div>
+          <p className="text-sm text-slate-800 dark:text-neutral-200">{c.at_local}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">{relative(c.at)}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'kind',
+      header: 'Call',
+      render: (c) =>
+        c.test ? <Badge tone="neutral">933 test</Badge> : <Badge tone="critical">911</Badge>,
+    },
+    {
+      key: 'from',
+      header: 'Dialled from',
+      render: (c) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">
+            {c.caller_name || (c.extension ? `Extension ${c.extension}` : 'Unknown phone')}
+          </p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {[c.caller_name && c.extension ? `ext ${c.extension}` : '', c.device_label].filter(Boolean).join(' · ')}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'location',
+      header: 'Location sent',
+      render: (c) =>
+        c.location && c.location !== 'UNREGISTERED' ? (
+          <span className="text-xs text-slate-700 dark:text-neutral-300">{c.location}</span>
+        ) : (
+          <span className="text-xs font-medium text-red-600 dark:text-red-400">none registered</span>
+        ),
+    },
+    {
+      key: 'notice',
+      header: 'On-site notice',
+      render: (c) => {
+        const said = NOTICE[c.notify_status] ?? { label: c.notify_status || 'not recorded', tone: 'warning' as const };
+        return (
+          <div>
+            <Badge tone={said.tone}>
+              <StatusDot tone={said.tone} />
+              {said.label}
+            </Badge>
+            {c.notify_target && (
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                {c.notify_path === 'extension' ? `extension ${c.notify_target}` : c.notify_target}
+              </p>
+            )}
+            {c.notify_error && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.notify_error}</p>}
+            {c.operator_alerted_at && (
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">Your provider was told.</p>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
 
   const columns: Column<Location>[] = [
     {
@@ -246,8 +361,8 @@ export function Emergency() {
             />
             <StatTile
               label="On-site alert"
-              value={coverage.emergency_notify ? 'Configured' : 'Not set'}
-              tone={coverage.emergency_notify ? 'good' : 'warning'}
+              value={!coverage.emergency_notify ? 'Not set' : coverage.notify_problem ? 'Not working' : 'Configured'}
+              tone={coverage.emergency_notify && !coverage.notify_problem ? 'good' : 'warning'}
               sub={coverage.emergency_notify || "Kari's Law requires someone on site to be told"}
             />
           </div>
@@ -263,7 +378,7 @@ export function Emergency() {
                 <Field
                   label="Send the alert to"
                   className="flex-1"
-                  hint="An email address, or an extension to ring with a spoken alert. Leave blank to switch it off."
+                  hint="An email address, or an extension with a phone on it to ring with a spoken alert. Leave blank to switch it off."
                   error={fieldError(saveNotify.error, 'emergency_notify')}
                 >
                   <Input
@@ -280,12 +395,37 @@ export function Emergency() {
                   {saveNotify.isPending ? 'Saving…' : 'Save'}
                 </Button>
               </div>
+              {coverage.emergency_notify && coverage.notify_problem && (
+                <p className="text-sm text-amber-800 dark:text-amber-300">
+                  This would reach nobody: {coverage.notify_problem}.
+                </p>
+              )}
               <p className="text-xs text-slate-500 dark:text-neutral-400">
-                The alert carries the extension that dialled, the caller's name and the registered address. It goes
-                out as the call is placed, before it connects, and every alert is logged on the switch whether or
-                not it could be delivered.
+                The alert says who dialled, from which extension and phone, the registered address and the time. It
+                goes out as the call is placed, before it connects, and never holds the call up. An email address
+                gets an email; an extension rings showing “911 CALL” and the extension that dialled, and whoever
+                answers hears a beep, “nine one one”, and that extension read out.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                To check it without calling 911, dial <span className="tnum font-medium">933</span> from any phone
+                on the account. The carrier reads the registered address back to you, and the same alert goes out
+                marked as a test. Every 911 call and every test is listed below with what became of its alert.
               </p>
             </div>
+          </Card>
+
+          <Card className="mb-6">
+            <CardHeader
+              title="911 calls and tests"
+              subtitle="Every time 911 or the 933 test number was dialled from this account, and whether somebody on site was told"
+            />
+            <DataTable
+              columns={callColumns}
+              rows={calls}
+              rowKey={(c) => c.id}
+              dense
+              empty="Nobody has dialled 911 or 933 from this account yet. Dial 933 to test the on-site alert."
+            />
           </Card>
 
           {(missing > 0 || !coverage.emergency_notify) && (
