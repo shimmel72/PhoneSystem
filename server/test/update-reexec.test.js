@@ -120,10 +120,12 @@ function fixture(name, script, { mode = 0o755 } = {}) {
      * elsewhere, as ./scripts/update.sh from the checkout, as
      * `bash scripts/update.sh` from the checkout, or from a shell that sets
      * PHONESYSTEM_UPDATE_PULLED to its own process number and `handoff`, and
-     * then execs it. Returns what it said, the copies that got to the build,
-     * and how many times git was asked to pull.
+     * then execs it. With `headUnread`, the first rev-parse fails, as when
+     * where the checkout was before the pull cannot be read. Returns what it
+     * said, the copies that got to the build, and how many times git was
+     * asked to pull.
      */
-    run(args = [], { env = {}, how = 'absolute', handoff } = {}) {
+    run(args = [], { env = {}, how = 'absolute', handoff, headUnread = false } = {}) {
       const [cmd, argv, cwd] = {
         absolute: [path.join(app, 'scripts/update.sh'), args, t],
         dotslash: ['sh', ['-c', 'exec ./scripts/update.sh "$@"', 'sh', ...args], app],
@@ -132,12 +134,16 @@ function fixture(name, script, { mode = 0o755 } = {}) {
           'bash', handoff, ...args], app],
       }[how];
       fs.rmSync(calls, { force: true });
+      const unread = path.join(t, 'rev-parse-failed');
+      fs.rmSync(unread, { force: true });
       const r = spawnSync(cmd, argv, {
         cwd,
         encoding: 'utf8',
         // Handing over for ever would never finish.
         timeout: 30_000,
-        env: { ...gitEnv(), PATH: `${bin}:${process.env.PATH}`, GIT_CALLS: calls, ...env },
+        env: {
+          ...gitEnv(), PATH: `${bin}:${process.env.PATH}`, GIT_CALLS: calls, ...(headUnread ? { GIT_REV_PARSE_FAILS: unread } : {}), ...env,
+        },
       });
       assert.equal(r.error, undefined, String(r.error));
       const asked = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [];
@@ -176,7 +182,14 @@ before(() => {
     'exec "$@"',
   ].join('\n'));
   stand('npm', 'exit 0');
-  stand('git', `printf '%s\\n' "$*" >> "$GIT_CALLS"\nexec ${q(which('git'))} "$@"`);
+  stand('git', [
+    'printf \'%s\\n\' "$*" >> "$GIT_CALLS"',
+    // Once, when asked to, rev-parse fails, as if HEAD could not be read.
+    'if [ -n "${GIT_REV_PARSE_FAILS-}" ] && [ ! -e "$GIT_REV_PARSE_FAILS" ]; then',
+    '  case " $* " in *" rev-parse "*) : > "$GIT_REV_PARSE_FAILS"; echo "fatal: stand-in" >&2; exit 128 ;; esac',
+    'fi',
+    `exec ${q(which('git'))} "$@"`,
+  ].join('\n'));
 });
 
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -193,7 +206,8 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
     assert.deepEqual(r.runs.map((x) => x.name), ['new']);
     assert.equal(r.pulls, 1);
     assert.equal(count(r.stdout, '^The rest of the update'), 1);
-    // The commit before and after, said once, by the copy that carried on.
+    // The commit before and after, said once, by the copy that pulled, and
+    // handed to the one that carried on.
     assert.equal(r.runs[0].before, before);
     assert.equal(r.runs[0].after, f.head());
     assert.equal(count(r.stdout, '^Updated '), 1);
@@ -202,8 +216,15 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
     // The header once, and the hand-over said where it happens.
     assert.equal(count(r.stdout, '^app: '), 1);
     assert.equal(count(r.stdout, '^Pulling\\.\\.\\.$'), 1);
-    assert.match(r.stdout, /^That pull changed \/.*\/app\/scripts\/update\.sh, and the copy running is the one from before it\.\nContinuing the update with the new copy of \/.*\/app\/scripts\/update\.sh, without pulling again\.$/m);
-    assert.ok(r.stdout.indexOf('Continuing') < r.stdout.indexOf('Updated '), r.stdout);
+    assert.match(r.stdout, new RegExp([
+      `^Updated ${before} -> ${f.head()}`,
+      '  [0-9a-f]+ The update gains a step',
+      '',
+      'That pull changed /.*/app/scripts/update\\.sh, and the copy running is the one from before it\\.',
+      'Continuing the update with the new copy of /.*/app/scripts/update\\.sh, without pulling again\\.',
+      '',
+      'The rest of the update, from the new copy\\.$',
+    ].join('\n'), 'm'));
     // Nothing after the hand-over finds it in its environment.
     assert.equal(r.runs[0].handoff, 'unset');
   });
@@ -283,28 +304,62 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
     assert.deepEqual(r.runs.map((x) => [x.name, x.branch]), [['new', 'main']]);
   });
 
+  test('what the pull brought is said by the copy that pulled, whatever the copy it hands over to says', () => {
+    // A copy from before there were hand-overs -- as when update.sh is put
+    // back to one -- knows nothing of PHONESYSTEM_UPDATE_PULLED: it says
+    // what it says, pulls again, and finds nothing new. That is not what
+    // this pull brought, so it has been said before the hand-over.
+    const older = [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"',
+      'BRANCH="${BRANCH:-main}"',
+      "say() { printf '%s\\n' \"$*\"; }",
+      'BEFORE="$(git -C "$APP" rev-parse --short HEAD)"',
+      'git -C "$APP" pull -q --ff-only origin "$BRANCH"',
+      'AFTER="$(git -C "$APP" rev-parse --short HEAD)"',
+      '[ "$BEFORE" != "$AFTER" ] || say "Already at $AFTER -- nothing new on origin/$BRANCH."',
+      '',
+    ].join('\n');
+    const f = fixture('older', copy('old'));
+    const before = f.head();
+    f.push({ 'scripts/update.sh': copy('older', { head: older }) }, 'The update as it was');
+    const r = f.run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.runs.map((x) => x.name), ['older']);
+    assert.equal(count(r.stdout, '^Updated '), 1);
+    assert.match(r.stdout, new RegExp(`^Updated ${before} -> ${f.head()}\\n {2}[0-9a-f]+ The update as it was\\n\\nThat pull changed `, 'm'));
+  });
+
   test('a new copy bash cannot read stops the update, loudly, before anything is built', () => {
     // The mistake is at the end, so bash running the file would have got
     // through the pull and the build before it found it.
     const f = fixture('unreadable', copy('old'));
+    const before = f.head();
     const after = f.push({ 'scripts/update.sh': copy('new', { tail: 'if [ -n "$AFTER" ]; then' }) }, 'A mistake');
     const r = f.run();
     assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stdout, new RegExp(`^Updated ${before} -> ${after.slice(0, 7)}[0-9a-f]*\\n {2}[0-9a-f]+ A mistake$`, 'm'));
     assert.deepEqual(r.runs, [], 'a copy went on to build');
     assert.equal(r.pulls, 1);
     assert.ok(after.startsWith(f.head()), 'the pull did not happen');
     assert.match(r.stdout, /The pull brought a new copy of .*update\.sh, and bash cannot read it:\n {2}.*syntax error/);
     assert.match(r.stdout, new RegExp(`The checkout is at ${f.head()}, but nothing has been built or\\nrestarted`));
-    assert.doesNotMatch(r.stdout, /Continuing|^Updated /m);
+    assert.equal(count(r.stdout, '^Updated '), 1);
+    assert.doesNotMatch(r.stdout, /That pull changed|Continuing/);
   });
 
   test('a new copy that cannot be started stops the update, saying so, rather than on bash\'s word alone', () => {
     // Under set -e bash leaves on a failed exec whatever follows it. The bash
     // that would start the new copy is made one that is not there.
     const f = fixture('no-exec', copy('old', { head: changed('\n  exec "$BASH" "$SELF" "$@"\n', '\n  exec /nonexistent/bash "$SELF" "$@"\n') }));
+    const before = f.head();
     f.push({ 'scripts/update.sh': copy('new') }, 'The update gains a step');
     const r = f.run();
     assert.equal(r.status, 1, r.stdout + r.stderr);
+    // What the pull brought has been said: the update run again finds
+    // nothing new, and would not say it.
+    assert.match(r.stdout, new RegExp(`^Updated ${before} -> ${f.head()}\\n {2}[0-9a-f]+ The update gains a step$`, 'm'));
     assert.match(r.stderr, /^error: could not start the new copy of .*update\.sh\. Nothing has been built or restarted; run the update again/m);
     assert.deepEqual(r.runs, []);
     assert.equal(r.pulls, 1);
@@ -354,19 +409,24 @@ describe('the hand-over is taken only from the copy that pulled', () => {
     const r = f.run(['x'], { how: 'exec with handoff', handoff: before });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.pulls, 0);
-    assert.match(r.stdout, /^Continuing the update with the new copy of .*, without pulling again\.\n\nAlready at /);
+    assert.match(r.stdout, /^Continuing the update with the new copy of .*, without pulling again\.\n\nThe rest of the update/);
+    assert.doesNotMatch(r.stdout, /^(Already at|Updated|Now at) /m);
     assert.deepEqual(r.runs.map((x) => [x.name, x.before, x.handoff, x.args]), [['old', before, 'unset', ['x']]]);
   });
 
-  test('handed "unknown" for the commit before, the update says so rather than asking git for a log from it', () => {
-    // What the copy that pulled hands over when rev-parse could not tell it
-    // where HEAD was. "unknown..abc1234" is not a range git can list, and
-    // the failed log stopped the update between the pull and the build.
+  test('where the checkout was before cannot be read, the update says so, rather than asking git for a log from it', () => {
+    // "unknown..abc1234" is not a range git can list, and a failed log would
+    // stop the update between the pull and the build. The new copy is handed
+    // "unknown" too, and takes it.
     const f = fixture('unknown', copy('old'));
-    const r = f.run([], { how: 'exec with handoff', handoff: 'unknown' });
+    f.push({ 'scripts/update.sh': copy('new') }, 'The update gains a step');
+    const r = f.run([], { headUnread: true });
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, new RegExp(`^Now at ${f.head()}\\. Where the checkout was before could not be read, so what changed is not listed\\.$`, 'm'));
-    assert.deepEqual(r.runs.map((x) => [x.name, x.before, x.after]), [['old', 'unknown', f.head()]]);
+    assert.equal(r.pulls, 1);
+    assert.equal(count(r.stdout, '^Now at '), 1);
+    assert.match(r.stdout, new RegExp(`^Now at ${f.head()}\\. Where the checkout was before could not be read, so what changed is not listed\\.\\n\\nThat pull changed `, 'm'));
+    assert.doesNotMatch(r.stdout, /^Updated /m);
+    assert.deepEqual(r.runs.map((x) => [x.name, x.before, x.after]), [['new', 'unknown', f.head()]]);
   });
 
   test('a branch that is not a branch name is refused before anything is asked of git', () => {

@@ -61,9 +61,10 @@ GIT="$(command -v git || true)"
 # update to the new one (after the pull, where it says why), and tells it in
 # PHONESYSTEM_UPDATE_PULLED that the pull is done: "process:commit", the
 # process it handed over in and what HEAD was before the pull. exec keeps the
-# process, so the number is this one's. The commit goes to git on the command
-# line, so it has to be one, as rev-parse --short writes it -- or "unknown",
-# when that could not be read.
+# process, so the number is this one's. The commit is BEFORE from here on, for
+# a step that wants to know what the pull brought, and it can go to git on the
+# command line, so it has to be one, as rev-parse --short writes it -- or
+# "unknown", when that could not be read.
 #
 # Anything else is refused, before anything is pulled, rather than taken as a
 # reason not to pull: an update that skips the pull and then builds and
@@ -110,6 +111,7 @@ fi
 if [ -n "$PULLED_FROM" ]; then
   BEFORE="$PULLED_FROM"
   say "Continuing the update with the new copy of $SELF, without pulling again."
+  say ""
 else
   BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   say "Pulling..."
@@ -125,6 +127,28 @@ else
   fi
 fi
 AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
+
+# ---- what the pull brought
+#
+# Said once, by the copy that pulled, as soon as it has: it is the one that
+# knows where the checkout was before. Whatever comes after -- a hand-over, a
+# new copy that does not parse and stops the update, a hand-over that fails,
+# or a copy from before there were hand-overs, which pulls again and finds
+# nothing new -- what this pull brought has been said, and the next update,
+# which will find nothing new either, would not say it. A copy handed the
+# update has nothing to add.
+if [ -z "$PULLED_FROM" ]; then
+  say ""
+  if [ "$BEFORE" = "$AFTER" ]; then
+    say "Already at $AFTER -- nothing new on origin/$BRANCH."
+  elif [ "$BEFORE" = unknown ]; then
+    say "Now at $AFTER. Where the checkout was before could not be read, so what changed is not listed."
+  else
+    say "Updated $BEFORE -> $AFTER"
+    asowner "$GIT" -C "$APP" --no-pager log --oneline "$BEFORE..$AFTER" | sed 's/^/  /'
+  fi
+  say ""
+fi
 
 # ---- the rest is the new copy's
 #
@@ -157,7 +181,6 @@ AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
 # copy works on the branch this one pulled, whatever its own default.
 if [ -z "$PULLED_FROM" ] && { [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null < "$SELF" || true)" != "$SELF_SUM" ]; }; then
   if ! PARSED="$("$BASH" -n "$SELF" 2>&1)"; then
-    say ""
     say "The pull brought a new copy of $SELF, and bash cannot read it:"
     printf '%s\n' "$PARSED" | sed 's/^/  /'
     say ""
@@ -166,7 +189,6 @@ if [ -z "$PULLED_FROM" ] && { [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null <
     say "needs fixing before the update can finish."
     exit 1
   fi
-  say ""
   if [ -n "$SELF_SUM" ]; then
     say "That pull changed $SELF, and the copy running is the one from before it."
   else
@@ -184,20 +206,6 @@ if [ -z "$PULLED_FROM" ] && { [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null <
   exec "$BASH" "$SELF" "$@"
   fail "could not start the new copy of $SELF. Nothing has been built or restarted; run the update again, and the new copy runs from the start."
 fi
-
-# ---- what the pull brought
-#
-# Said once, by whichever copy goes on to build.
-say ""
-if [ "$BEFORE" = "$AFTER" ]; then
-  say "Already at $AFTER -- nothing new on origin/$BRANCH."
-elif [ "$BEFORE" = unknown ]; then
-  say "Now at $AFTER. Where the checkout was before could not be read, so what changed is not listed."
-else
-  say "Updated $BEFORE -> $AFTER"
-  asowner "$GIT" -C "$APP" --no-pager log --oneline "$BEFORE..$AFTER" | sed 's/^/  /'
-fi
-say ""
 
 # ---- build
 #
