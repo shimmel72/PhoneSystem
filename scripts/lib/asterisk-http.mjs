@@ -167,7 +167,9 @@ export function sessionsTurnedAway(logText) {
  * What to say, as { level, name, detail, fix } entries in the doctor's form.
  *
  * @param {object} p
- * @param {number} p.limit        sessionLimit()
+ * @param {number} p.limit        sessionLimit() of http.conf, which is what
+ *   Asterisk holds only once its HTTP server has been loaded or reloaded
+ *   since the file last changed
  * @param {boolean} p.configured  whether http.conf sets it at all
  * @param {string} p.file         the http.conf read
  * @param {number|null} p.connections  establishedOn(), or null if unknown
@@ -209,13 +211,27 @@ export function sessionChecks({ limit, configured, file, connections, contacts, 
   }
 
   // What has already happened, which a count taken now can miss: a morning's
-  // peak is over by the time somebody runs this. History rather than state,
-  // so only while the limit it hit is still the limit.
+  // peak is over by the time somebody runs this.
+  //
+  // A lower limit in the log than in the file is not history, or not only:
+  // it is what a change looks like before it is applied. Asterisk reads
+  // sessionlimit when its HTTP server loads, and update.sh raises the line
+  // and leaves the reload for a quiet time, so until somebody reloads, the
+  // file -- and the count above, which goes by it -- says there is room while
+  // Asterisk turns away every app past the old number. Nothing the doctor can
+  // ask says which limit Asterisk holds, so the log's is said, with when.
+  const at = turnedAway?.last ? `, the last at ${turnedAway.last}` : '';
   if (turnedAway && turnedAway.limit === limit) {
     say('warn', 'HTTP sessions',
-      `Asterisk's log says it turned away ${turnedAway.count} connection(s) over its limit of ${limit}` +
-        `${turnedAway.last ? `, the last at ${turnedAway.last}` : ''} -- each an app that could not register`,
+      `Asterisk's log says it turned away ${turnedAway.count} connection(s) over its limit of ${limit}${at} -- ` +
+        'each an app that could not register',
       raise);
+  } else if (turnedAway && turnedAway.limit < limit) {
+    say('warn', 'HTTP sessions',
+      `Asterisk's log says it turned away ${turnedAway.count} connection(s) at a limit of ${turnedAway.limit}${at}, ` +
+        `and ${file} says ${limit} -- unless its HTTP server was reloaded after that, Asterisk is still holding ` +
+        `${turnedAway.limit}, and each app past it cannot register`,
+      'at a quiet time: sudo asterisk -rx \'module reload http\' -- apps reconnect on their own');
   }
 
   // Every session is a thread and a descriptor, and so is a good deal else.

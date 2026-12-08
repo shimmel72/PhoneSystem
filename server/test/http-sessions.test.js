@@ -176,8 +176,24 @@ describe('what the doctor says', () => {
     const said = sessionChecks({ ...base, connections: 10, turnedAway });
     assert.deepEqual(said.map((r) => r.level), ['ok', 'warn']);
     assert.match(said[1].detail, /turned away 3 connection\(s\) over its limit of 100, the last at Dec {2}8 10:00:05/);
-    // Raised since: history, not news.
-    assert.equal(sessionChecks({ ...base, limit: 1000, connections: 10, turnedAway }).length, 1);
+  });
+
+  test('a lower limit in the log than in http.conf may be a raise never applied, and is said so', () => {
+    // update.sh has raised the file to 1000 and left the reload for a quiet
+    // time that has not come. Asterisk still holds 100: the morning's 140
+    // apps fill it, and the file says there is room for ten times that.
+    const turnedAway = { count: 37, limit: 100, last: 'Dec  9 08:14:52' };
+    const said = sessionChecks({ ...base, limit: 1000, connections: 100, contacts: 100, apps: 140, turnedAway });
+    assert.deepEqual(said.map((r) => r.level), ['ok', 'warn']);
+    assert.match(said[1].detail, new RegExp(
+      'turned away 37 connection\\(s\\) at a limit of 100, the last at Dec {2}9 08:14:52, and /etc/asterisk/http\\.conf ' +
+        'says 1000 -- unless its HTTP server was reloaded after that, Asterisk is still holding 100'));
+    // The file is right already; what is missing is Asterisk reading it.
+    assert.equal(said[1].fix, 'at a quiet time: sudo asterisk -rx \'module reload http\' -- apps reconnect on their own');
+
+    // With no timestamp to give, the rest is still said.
+    const [, undated] = sessionChecks({ ...base, limit: 1000, connections: 10, turnedAway: { ...turnedAway, last: null } });
+    assert.match(undated.detail, /at a limit of 100, and \/etc\/asterisk\/http\.conf says 1000/);
   });
 });
 
