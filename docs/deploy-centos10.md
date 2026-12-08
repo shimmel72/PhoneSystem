@@ -798,9 +798,36 @@ deployment quietly running the code it had yesterday. It also prints the
 commit before and after, since a pull that fetched nothing and a pull that
 failed look identical from the outside.
 
-It writes the unit rather than copying it, because the two things that are
-usually wrong on a real host are the two a shipped unit file has to guess:
-**where node lives** and **where the database lives**. A unit whose
+When the pull changes `update.sh` itself, the rest of the update is done by
+the new copy. git puts a new file in place of the old one, and bash would go
+on running the old one it had open — so a step added to the update would
+first run on the update *after* the one that brought it, with nothing to say
+so. It says when it hands over ("That pull changed …/scripts/update.sh" and
+"Continuing the update with the new copy"), and does not pull a second time.
+If the new copy does not parse ("bash cannot read …"), the update stops with
+nothing built or restarted and undoes the pull, so that the next update is
+not that copy; once the copy on origin is mended, run the update again.
+
+An `update.sh` from before the hand-over does not know to hand over, so the
+update that brings it in is still finished by the old copy, without the steps
+that came with it. That is every copy until the hand-over was added, those
+from early December 2026 included, so go by what is in the file rather than
+by its date. Before updating:
+
+```bash
+grep -c PHONESYSTEM_UPDATE_PULLED /opt/phonesystem/app/scripts/update.sh
+```
+
+prints 0 for such a copy. On such a server, run the update twice the first
+time; from then on, once is enough. (After one run the file is already the
+new copy, so the `grep` no longer tells you which copy ran; the output does. A
+pull that lists `scripts/update.sh` among the files it changed, and then goes
+on to "Installing and building..." with no "Continuing the update with the
+new copy" before it, was finished by an old copy: run the update again.)
+
+The installer writes the unit rather than copying it, because the two things
+that are usually wrong on a real host are the two a shipped unit file has to
+guess: **where node lives** and **where the database lives**. A unit whose
 `ExecStart` names an interpreter that is not there fails with `203/EXEC`,
 which systemd reports as `Failed with result 'exit-code'` and nothing about a
 missing interpreter — so the timer looks installed and enabled while every run
@@ -1301,7 +1328,9 @@ sudo /opt/phonesystem/app/scripts/update.sh
 ```
 
 That is the whole thing, and it is the recommended way because it does the
-steps in the order that works. By hand:
+steps in the order that works. (The first time on a server whose `update.sh`
+does not hand over yet — `grep -c PHONESYSTEM_UPDATE_PULLED` on it, before
+updating, prints 0 — run it twice: §7.5 says why.) By hand:
 
 ```bash
 cd /opt/phonesystem/app
