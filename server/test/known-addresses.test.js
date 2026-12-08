@@ -26,7 +26,7 @@ const dbModule = await import('../src/db/index.js');
 dbModule.migrate();
 const { db } = dbModule;
 const {
-  knownAddresses, addressLiteral, contactAddress, REASONS,
+  knownAddresses, devicesByAddress, addressLiteral, contactAddress, REASONS,
   REGISTERED_WINDOW_MS, APP_WINDOW_MS, PROVISIONED_WINDOW_MS,
 } = await import('../src/lib/known-addresses.js');
 const { writeKnownAddresses, formatKnownAddresses, refreshKnownAddresses } = await import(
@@ -199,6 +199,44 @@ describe('which addresses are listed', () => {
     db.prepare('DELETE FROM devices').run();
     device({});
     assert.deepEqual(knownAddresses(now), []);
+  });
+});
+
+describe('the phones behind an address', () => {
+  const now = new Date('2026-12-08T12:00:00Z');
+  const DAY = 24 * 3600_000;
+  const named = (map) => Object.fromEntries([...map].map(([ip, ds]) => [ip, ds.map((d) => d.sip_username)]));
+
+  test('every switched-on device seen there, however long ago, each once', () => {
+    db.prepare('DELETE FROM devices').run();
+    // An office whose phones went quiet months ago -- what a ban does --
+    // still has them named.
+    device({ sip_username: 'acme-1001', label: 'Reception', contact_ip: '198.51.100.5', last_seen_at: ago(now, 200 * DAY),
+      provisioned_ip: '::ffff:198.51.100.5', provisioned_at: ago(now, 200 * DAY) });
+    device({ sip_username: 'acme-app-a', kind: 'mobile', app_seen_ip: '198.51.100.5', app_seen_at: ago(now, 90 * DAY) });
+    device({ sip_username: 'acme-1002', provisioned_ip: '2001:DB8::5', provisioned_at: ago(now, 30 * DAY) });
+    device({ sip_username: 'acme-1004', contact_ip: 'phone.example.com' });
+
+    const byIp = devicesByAddress();
+    assert.deepEqual(named(byIp), { '198.51.100.5': ['acme-1001', 'acme-app-a'], '2001:db8::5': ['acme-1002'] });
+    assert.deepEqual(byIp.get('198.51.100.5')[0], { sip_username: 'acme-1001', label: 'Reception', tenant: 'Acme' });
+  });
+
+  test('a switched-off device names nothing: its address is the jail\'s to ban', () => {
+    db.prepare('DELETE FROM devices').run();
+    // A lost phone switched off in the portal, still trying its old
+    // credentials from home. Banning that address is the jail working, so
+    // it is not an address of ours, and the doctor must not offer to lift it.
+    device({ sip_username: 'acme-1003', kind: 'mobile', status: 'disabled',
+      app_seen_ip: '192.0.2.50', app_seen_at: ago(now, 210 * DAY) });
+    // At an office it shared with a phone that is still on, only that one
+    // is named.
+    device({ sip_username: 'acme-1005', status: 'disabled', contact_ip: '198.51.100.7', last_seen_at: ago(now, DAY) });
+    device({ sip_username: 'acme-1006', contact_ip: '198.51.100.7', last_seen_at: ago(now, DAY) });
+
+    const byIp = devicesByAddress();
+    assert.equal(byIp.has('192.0.2.50'), false);
+    assert.deepEqual(named(byIp), { '198.51.100.7': ['acme-1006'] });
   });
 });
 

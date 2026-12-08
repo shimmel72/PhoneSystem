@@ -313,6 +313,11 @@ describe('our own phones, refused and banned', () => {
   test('the doctor decides both by where our phones have been seen', () => {
     const doctor = read('scripts', 'asterisk-doctor.mjs');
     assert.match(doctor, /for \(const \{ ip, reasons \} of knownAddresses\(\)\) known\.set\(ip, reasons\)/);
+    // The phones behind an address from the same place, which names only
+    // switched-on ones (known-addresses.test.js): an address where only a
+    // switched-off device was seen is not ours, and its ban is not lifted.
+    assert.match(doctor, /byIp = devicesByAddress\(\)/);
+    assert.doesNotMatch(doctor, /FROM devices d JOIN tenants t ON t\.id = d\.tenant_id/);
     assert.match(doctor, /classifyRefusals\(failed, \{ ourAccounts: ours, known: ourAddresses\.known \}\)/);
     assert.match(doctor, /const officeBanned = ourBannedAddresses\(bannedByJail, ours\)/);
     assert.match(doctor, /\$\{unbanCommands\(officeBanned\)\}/);

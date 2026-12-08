@@ -138,7 +138,7 @@ requireMigrated({
 });
 
 const { AmiClient } = await import('../server/src/services/ami.js');
-const { addressLiteral, knownAddresses } = await import('../server/src/lib/known-addresses.js');
+const { addressLiteral, devicesByAddress, knownAddresses } = await import('../server/src/lib/known-addresses.js');
 const { KNOWN_ADDRESSES_FILE } = await import('../server/src/lib/known-addresses-file.js');
 const { parseRegistrarHost, dtmfMode, trunkCodecs, trunkT38, mobileCodecs } = await import(
   '../server/src/lib/sip.js'
@@ -781,41 +781,30 @@ const F2B_EXEMPTIONS = path.join(process.env.FAIL2BAN_ETC || '/etc/fail2ban', 'j
  * `known` is the list the SIP jail is told to leave alone (knownAddresses(),
  * lib/known-addresses.js): addresses a phone registered from or the app used
  * in the last day, or a handset was provisioned from in the last week, each
- * with why. `devices(ip)` is every device ever seen at an address, in any of
- * those ways and however long ago, so an office can still be named after its
- * phones have gone quiet -- which is what a ban does to them.
+ * with why. `devices(ip)` is every switched-on device seen at an address, in
+ * any of those ways and however long ago (devicesByAddress()), so an office
+ * can still be named after its phones have gone quiet -- which is what a ban
+ * does to them. Switched-on only: an address where nothing but a switched-off
+ * device was seen is one whose ban is the jail doing what it should, and
+ * calling it ours had the doctor print the command that lifts it.
  *
  * Empty on a database from before those columns rather than a crash: the
  * schema check says what is missing.
  */
 const ourAddresses = (() => {
   const known = new Map();
-  const byIp = new Map();
+  let byIp = new Map();
   try {
     for (const { ip, reasons } of knownAddresses()) known.set(ip, reasons);
-    const rows = db
-      .prepare(
-        `SELECT d.sip_username, d.label, t.name AS tenant, d.contact_ip, d.app_seen_ip, d.provisioned_ip
-           FROM devices d JOIN tenants t ON t.id = d.tenant_id
-          WHERE d.contact_ip != '' OR d.app_seen_ip != '' OR d.provisioned_ip != ''
-          ORDER BY d.id`,
-      )
-      .all();
-    for (const r of rows) {
-      for (const raw of [r.contact_ip, r.app_seen_ip, r.provisioned_ip]) {
-        const ip = addressLiteral(raw);
-        if (!ip) continue;
-        if (!byIp.has(ip)) byIp.set(ip, new Map());
-        byIp.get(ip).set(r.sip_username, {
-          sip_username: r.sip_username,
-          name: `${r.sip_username} (${r.label ? `${r.label}, ` : ''}${r.tenant})`,
-        });
-      }
-    }
+    byIp = devicesByAddress();
   } catch {
     // See above.
   }
-  return { known, devices: (ip) => [...(byIp.get(ip)?.values() ?? [])] };
+  const name = (d) => `${d.sip_username} (${d.label ? `${d.label}, ` : ''}${d.tenant})`;
+  return {
+    known,
+    devices: (ip) => (byIp.get(ip) ?? []).map((d) => ({ sip_username: d.sip_username, name: name(d) })),
+  };
 })();
 
 // Whether our own phones are left out of the SIP jail's count.
@@ -936,7 +925,8 @@ const ourAddresses = (() => {
       }
     }
 
-    // Ours: listed for the SIP jail now, or seen with a phone on it before.
+    // Ours: listed for the SIP jail now, or seen with a switched-on phone on
+    // it before.
     const ours = new Map();
     for (const ip of banned) {
       const reasons = ourAddresses.known.get(ip) ?? [];

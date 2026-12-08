@@ -33,8 +33,9 @@ import { db } from '../db/index.js';
  * not be on the switch, and its failures are counted like anybody's.
  *
  * The interface is small on purpose, because the doctor reads it too:
- * knownAddresses() for the list, the windows it uses, and the two address
- * helpers the portal writes the columns with.
+ * knownAddresses() for the list, the windows it uses, the two address
+ * helpers the portal writes the columns with, and devicesByAddress() for
+ * naming the phones behind an address.
  */
 
 const HOUR = 60 * 60_000;
@@ -148,4 +149,44 @@ export function knownAddresses(now = new Date()) {
   return [...seen]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([ip, reasons]) => ({ ip, reasons: REASONS.filter((r) => reasons.has(r)) }));
+}
+
+/**
+ * The switched-on devices each address has been seen with, in any of the
+ * three ways above, however long ago.
+ *
+ * Not a list anything is left alone for; knownAddresses() is that. This is
+ * for naming the phones behind an address that is banned or refused, which
+ * the doctor does, and it has no window because a ban is what makes an
+ * office's phones go quiet: by the time somebody asks, every one of them may
+ * be past its window.
+ *
+ * Switched-on only, for the same reason as the list. A switched-off device
+ * that goes on trying from its address is meant to be counted and banned
+ * there, so that address is not an office cut off, and the device is not a
+ * phone of ours to name.
+ *
+ * @returns {Map<string, { sip_username: string, label: string, tenant: string }[]>}
+ *   keyed by address as addressLiteral() spells it, each device once, in the
+ *   order the devices were added
+ */
+export function devicesByAddress() {
+  const rows = db
+    .prepare(
+      `SELECT d.sip_username, d.label, t.name AS tenant, d.contact_ip, d.app_seen_ip, d.provisioned_ip
+         FROM devices d JOIN tenants t ON t.id = d.tenant_id
+        WHERE d.status = 'active' AND (d.contact_ip != '' OR d.app_seen_ip != '' OR d.provisioned_ip != '')
+        ORDER BY d.id`,
+    )
+    .all();
+  const byIp = new Map();
+  for (const r of rows) {
+    for (const raw of [r.contact_ip, r.app_seen_ip, r.provisioned_ip]) {
+      const ip = addressLiteral(raw);
+      if (!ip) continue;
+      if (!byIp.has(ip)) byIp.set(ip, new Map());
+      byIp.get(ip).set(r.sip_username, { sip_username: r.sip_username, label: r.label, tenant: r.tenant });
+    }
+  }
+  return new Map([...byIp].map(([ip, devices]) => [ip, [...devices.values()]]));
 }
