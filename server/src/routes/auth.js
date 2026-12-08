@@ -29,7 +29,7 @@ import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { verifySetupToken } from '../lib/setup-token.js';
-import { assertCanUseApp, deviceForInstall, appConfig } from '../lib/mobile.js';
+import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 
 export const router = Router();
 
@@ -919,6 +919,12 @@ router.post(
     // as one: the password was right, and somebody told "incorrect password"
     // will type it again all afternoon.
     assertCanUseApp(user);
+    // And a phone an administrator switched off is refused here, before a
+    // session exists for it. deviceForInstall() refuses it as well, but on
+    // an account with a second factor it is not reached until the code is
+    // in -- by which time a session has been opened, and the person has
+    // fetched a code, for a sign-in that could never have worked.
+    assertNotSwitchedOff(user, body);
 
     // The second factor, before anything is minted.
     //
@@ -1019,6 +1025,20 @@ router.post(
     // between the two calls, and the answer to "may this login have a phone"
     // must be the one that is true when the credential is handed over.
     assertCanUseApp(req.user);
+
+    // The same goes for a phone switched off between the two calls, and it
+    // is asked before the code rather than left to deviceForInstall() after
+    // it. Accepting the code is what turns the half-signed-in token into a
+    // working one, and it spends a backup code. Refused only after that, the
+    // person would be left holding a session that reaches the rest of the
+    // API, from a sign-in that was refused. Instead the half-signed-in
+    // session ends here, with the sign-in.
+    try {
+      assertNotSwitchedOff(req.user, body);
+    } catch (err) {
+      endSession(req.sessionId, 'signed_out');
+      throw err;
+    }
 
     /*
      * Nothing to check against, said as itself.

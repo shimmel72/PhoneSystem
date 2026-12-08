@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
-  assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall,
+  assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall, switchedOffByAdmin,
 } from '../lib/mobile.js';
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { endSession } from '../lib/sessions.js';
@@ -124,9 +124,24 @@ router.get(
      *
      * Here and not in installFor: signing out, and the other install routes,
      * must still find a switched-off row.
+     *
+     * Said differently for the two ways it happens, because they are undone
+     * differently: a phone its holder signed out of comes back by signing in,
+     * and one an administrator switched off does not -- sign-in refuses it --
+     * so the person has to be told it is them to ask. A row switched off
+     * before anybody recorded which it was gets the sentence that is true of
+     * both.
      */
     if (device.status !== 'active') {
-      throw noLongerHere(req, 'This phone has been switched off on the phone system, so it is no longer signed in here.');
+      throw noLongerHere(
+        req,
+        switchedOffByAdmin(device)
+          ? 'This phone was switched off on the phone system by an administrator, so it is no longer ' +
+              'signed in here. Ask them to switch it back on, then sign in again.'
+          : device.disabled_by === 'signed_out'
+            ? 'This phone was signed out, so it is no longer signed in here. Sign in again to use it.'
+            : 'This phone has been switched off on the phone system, so it is no longer signed in here.',
+      );
     }
     db.prepare(`UPDATE devices SET app_seen_at = datetime('now') WHERE id = ?`).run(device.id);
     res.json({ data: appConfig(req.user, device) });

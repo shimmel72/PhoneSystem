@@ -794,6 +794,15 @@ export const ADDED_COLUMNS = [
   // not registered, and that difference is the whole of "why is my phone not
   // ringing".
   ['devices', 'app_seen_at', 'TEXT'],
+  // Why a device is switched off, while it is: 'signed_out' when the person
+  // signed out on the app, and signing in again is meant to bring it back;
+  // 'admin' when somebody switched it off on the Devices page, and signing in
+  // must not undo that. See deviceForInstall() in lib/mobile.js.
+  //
+  // Empty for every device switched off before this existed. Nobody recorded
+  // why those were, so they keep the behaviour they had: signing in on the
+  // app turns them back on.
+  ['devices', 'disabled_by', "TEXT NOT NULL DEFAULT ''"],
 
   // ---- what a ring group does when nobody picks up, and when everyone is busy
   //
