@@ -48,6 +48,10 @@ import {
   asteriskJails, currentlyBanned, exemptionPrerequisites, failedBansSinceStart, repeatJail, rotationCovers, size as sizeOf,
   unbannableSettings,
 } from './lib/switch-logs.mjs';
+import {
+  certificateChecks, certificateHosts, findLineage, parseCertificate, servedCertificate,
+} from './lib/certificates.mjs';
+import { httpSettings, isTrue, tlsEndpoint } from './lib/asterisk-http.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1459,6 +1463,93 @@ function isKnownWebProxy(address) {
             : `Point ${host} at ${[...switchAddresses][0] ?? 'this machine'}, or set ` +
               'SIP_REGISTRAR_HOST to a name that already does.');
       }
+    }
+  }
+}
+
+// Whether the certificate Asterisk hands out is one a phone will accept.
+//
+// The app's WebSocket on 8089 and desk phones on TLS (5061) are served from a
+// copy of the Let's Encrypt certificate that a certbot deploy hook refreshes.
+// On the live switch the hook copied nothing, ever: the copy ran out with its
+// renewal sitting in /etc/letsencrypt, the socket went on answering, and every
+// app sat on "Registering..." with nothing in Asterisk's log to say why. So
+// the copy's dates, certbot's own newer certificate, the hook that should
+// have copied it, and the certificate Asterisk actually hands out, which stays
+// the old one until it re-reads the file. See scripts/lib/certificates.mjs.
+{
+  const http = httpSettings(readConf(path.join(ETC, 'http.conf')).text);
+  const file = http.tlscertfile || path.join(ETC, 'keys', 'fullchain.pem');
+  const copyRead = readConf(file);
+  // Nothing to say on a switch with no TLS at all.
+  if (isTrue(http.tlsenable) || !copyRead.missing) {
+    const copy = copyRead.text ? parseCertificate(copyRead.text) : null;
+    const copyState = copyRead.missing ? 'missing' : copyRead.denied ? 'denied' : copy ? 'ok' : 'invalid';
+    const registrar = parseRegistrarHost(process.env.SIP_REGISTRAR_HOST || '').host;
+    const hosts = certificateHosts({ registrarHost: registrar, copy });
+
+    const LE = process.env.LETSENCRYPT_DIR || '/etc/letsencrypt';
+    const letsencrypt = { present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null };
+    if (letsencrypt.present) {
+      const lineages = [];
+      try {
+        for (const entry of fs.readdirSync(letsencrypt.live, { withFileTypes: true })) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+          const dir = path.join(letsencrypt.live, entry.name);
+          const read = readConf(path.join(dir, 'fullchain.pem'));
+          if (read.denied) letsencrypt.readable = false;
+          if (read.text) lineages.push({ dir, cert: parseCertificate(read.text) });
+        }
+      } catch (err) {
+        // No live/ at all is nothing renewed yet, not something hidden.
+        if (err.code !== 'ENOENT') letsencrypt.readable = false;
+      }
+      letsencrypt.lineage = findLineage(lineages, hosts);
+    }
+
+    // The name the doctor's fixes and update.sh install it under.
+    const hookPath = path.join(LE, 'renewal-hooks', 'deploy', 'asterisk-keys.sh');
+    const hook = letsencrypt.present
+      ? (() => {
+          let st = null;
+          try {
+            st = fs.statSync(hookPath);
+          } catch {}
+          return {
+            path: hookPath,
+            present: !!st,
+            executable: !!st && (st.mode & 0o111) !== 0,
+            // The one that looked for sip.example.com and so never copied.
+            old: !!st && /SIP_HOST:-sip\.example\.com/.test(readConf(hookPath).text ?? ''),
+          };
+        })()
+      : null;
+
+    // What Asterisk hands out, asked only while it is running: a stopped
+    // switch has been reported already, and every check after it follows.
+    const running = !hasSystemctl() || systemctl('is-active', 'asterisk') === 'active';
+    const at = tlsEndpoint(http);
+    const servername = hosts.find((h) => !h.startsWith('*.')) ?? '';
+    const served = isTrue(http.tlsenable) && running
+      ? {
+          endpoint: `${at.host.includes(':') ? `[${at.host}]` : at.host}:${at.port}`,
+          servername,
+          ...(await servedCertificate({ host: at.host, port: at.port, servername })),
+        }
+      : null;
+
+    const repoHook = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'certbot-deploy-hook.sh');
+    const fixes = {
+      copyNow: hook?.present && hook.executable && !hook.old
+        ? `sudo ${hookPath}`
+        : `sudo PORTAL_ENV=${ENV_FILE} sh ${repoHook}`,
+      update: `sudo ${path.join(import.meta.dirname, 'update.sh')} installs the hook, with this checkout's ` +
+        'server/.env written in, and copies the certificate now if Asterisk\'s is behind',
+      doctor: `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`,
+    };
+    const say = { ok, warn, bad };
+    for (const r of certificateChecks({ now: new Date(), file, copy, copyState, hosts, letsencrypt, hook, served, fixes })) {
+      say[r.level](r.name, r.detail, r.fix);
     }
   }
 }
