@@ -143,6 +143,7 @@ const {
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { accountsWithoutNotice } = await import('../server/src/lib/emergency-notify.js');
+const { providerReport, doctorFindings } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
@@ -2998,6 +2999,25 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
       ok('911 alert fallback', `${installed} is current -- the switch can send the alert without the portal`);
     }
   }
+}
+
+// Carrier features this server is only simulating.
+//
+// Every carrier integration starts on a stand-in driver, and a stand-in looks
+// finished from every screen: the 911 address shows as registered, the number
+// as ordered, the port as complete. On a production server that is the
+// feature silently not happening, and E911 is the one where it matters most
+// -- a phone in service whose 911 call reaches the dispatcher with no
+// address. So that one FAILS once there is an account on the server, and the
+// rest warn: wrong, and not dangerous.
+//
+// The same report the portal prints at start-up and shows platform staff in
+// the banner, so all three name the same providers. The switch connection is
+// left to the AMI check at the end, which says more about it.
+for (const found of doctorFindings(providerReport(), { accounts: tenants.length, skip: ['switch'] })) {
+  if (found.level === 'bad') bad(found.name, found.detail, found.fix);
+  else if (found.level === 'warn') warn(found.name, found.detail, found.fix);
+  else ok(found.name, found.detail);
 }
 
 // Whether anything prices a call, and whether the tax on it was ever worked

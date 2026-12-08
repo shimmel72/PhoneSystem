@@ -6,6 +6,7 @@ import { useReseller } from '../lib/reseller';
 import { Badge, Button, cx, StatusDot } from './ui';
 import { SkywayMark, SkywayWordmark } from './Brand';
 import { useTheme } from '../lib/theme';
+import { SimulatedBanner } from './SimulatedBanner';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -456,6 +457,13 @@ export function Layout() {
             </Button>
           </div>
         </header>
+
+        {/* Carrier features this production server is only simulating, E911
+            first. Above every page rather than on one of them, because the
+            page that would show it is the one nobody has a reason to open.
+            Platform staff only: the component asks nothing and draws nothing
+            for a reseller or a customer. */}
+        <SimulatedBanner />
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-7xl">

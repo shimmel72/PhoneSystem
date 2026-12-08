@@ -20,6 +20,7 @@ import { tar } from '../lib/tar.js';
 import { listAgreements, readAgreement } from '../services/agreements.js';
 import { renderSamples } from '../services/email-samples.js';
 import { isWholesale } from '../services/branding.js';
+import { providerReport } from '../lib/provider-report.js';
 
 export const router = Router();
 
@@ -980,6 +981,31 @@ router.get(
       .type('application/x-tar')
       .set('content-disposition', `attachment; filename="tax-${report.year}.tar"`)
       .send(tar(taxReportFiles(report)));
+  }),
+);
+
+/**
+ * Which carrier features this server is still only simulating.
+ *
+ * What the banner at the top of the operator's console is drawn from: on a
+ * production server, each provider left on its stand-in driver, what that
+ * means for a customer and what to set. `simulated` is empty in demo mode,
+ * off a production server, and once everything is live, and the banner draws
+ * nothing for an empty list.
+ *
+ * The platform operator's alone, and that is the point of it having a route
+ * of its own. /api/health says the same thing and answers only from the
+ * server itself, because how an operator has configured their carrier is not
+ * a reseller's business or a customer's -- and "E911 is simulated" shown to
+ * either would be the operator's problem announced to the people it affects
+ * before the operator had read it. The setting names and what they are set
+ * to are in here; no key or credential is.
+ */
+router.get(
+  '/providers',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    res.json({ data: providerReport() });
   }),
 );
 

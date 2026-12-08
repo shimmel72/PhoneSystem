@@ -1,5 +1,5 @@
 import { mailer, mailDriverRecognised, MAIL_DRIVERS } from '../services/mailer.js';
-import { driverKind } from '../services/asterisk.js';
+import { isProduction, providerReport, warningLine } from './provider-report.js';
 import { pushStatus } from '../services/push-provider.js';
 import { appTransport } from './mobile.js';
 import { db } from '../db/index.js';
@@ -25,16 +25,10 @@ import { baseAddress, processorConfig } from '../services/payment-processor.js';
 
 const DEFAULT_SECRET = 'change-me-before-deploying';
 
-/**
- * True when this is meant to be a real deployment rather than somebody's
- * laptop.
- *
- * Takes the environment rather than reading process.env itself: preflight()
- * is given one, and a helper that ignored it would report a production flag
- * that disagreed with the checks printed beside it.
- */
-export const isProduction = (env = process.env) =>
-  env.NODE_ENV === 'production' || env.DEMO_MODE === 'false';
+// The rule for "is this a real deployment" lives in lib/provider-report.js,
+// beside the report that needs it and that this file reads; it is still
+// exported from here, which is where everything else has always found it.
+export { isProduction };
 
 export function preflight(env = process.env) {
   const unsafe = [];
@@ -177,6 +171,25 @@ export function preflight(env = process.env) {
     );
   }
 
+  // Which carrier features are on their stand-in drivers, on a server that
+  // is meant to be real. Empty anywhere else. Worked out once, here, because
+  // the check just below must not repeat what is said about them further
+  // down.
+  //
+  // Guarded, though the report reads nothing but this environment and has no
+  // reason to fail: these lines are new, they run before the portal listens,
+  // and a fault in a warning must never be why a phone system did not start.
+  let simulated = [];
+  try {
+    simulated = providerReport(env).simulated;
+  } catch (err) {
+    incomplete.push(
+      `Could not work out which carrier providers are simulated (${err.message}). Nothing is wrong ` +
+        'with the server because of this, but the check did not run: read the *_PROVIDER lines in ' +
+        'server/.env by hand.',
+    );
+  }
+
   // A carrier key set, and the portal not using it.
   //
   // NUMBER_PROVIDER defaults to `simulated`, so this combination is what you
@@ -185,7 +198,11 @@ export function preflight(env = process.env) {
   // configured", numbers bought or assigned in the carrier's console never
   // appear, and ordering through the portal hands out invented numbers. None
   // of that raises anything anywhere.
-  if (env.TELNYX_API_KEY && (env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'telnyx') {
+  //
+  // Not said twice: on a production server the simulated-provider lines
+  // further down already name NUMBER_PROVIDER and what to set it to.
+  if (env.TELNYX_API_KEY && (env.NUMBER_PROVIDER || 'simulated').toLowerCase() !== 'telnyx'
+      && !simulated.some((p) => p.key === 'numbers')) {
     incomplete.push(
       `TELNYX_API_KEY is set and NUMBER_PROVIDER is "${env.NUMBER_PROVIDER || 'simulated'}", so the ` +
         'portal is not talking to Telnyx. Numbers assigned at the carrier will never appear here, ' +
@@ -242,19 +259,8 @@ export function preflight(env = process.env) {
     );
   }
 
-  // A production platform quietly writing its texts to a log file.
-  //
-  // Said only where it costs something. A second-factor code that goes to
-  // journalctl instead of a handset is a person who cannot sign in, and the
-  // symptom -- "the text never came" -- points at the carrier rather than at
-  // this.
-  if (isProduction(env) && smsKind === 'simulated' && (env.SMS_PROVIDER || '').trim()) {
-    incomplete.push(
-      'SMS_PROVIDER is simulated in production, so every text is written to the log and none is sent. ' +
-        'Voicemail notifications and second-factor codes will silently go nowhere. Set ' +
-        'SMS_PROVIDER=telnyx, or SMS_PROVIDER=off to say the platform deliberately does not text.',
-    );
-  }
+  // A production platform quietly writing its texts to a log file is said
+  // with the other simulated providers, further down.
 
   // Mobile apps signed in with nothing able to wake them.
   //
@@ -360,7 +366,11 @@ export function preflight(env = process.env) {
     );
   }
 
-  const live = (name) => (env[name] ?? 'simulated').toLowerCase() !== 'simulated';
+  // `||`, as every factory reads these: a line left blank (E911_PROVIDER=) is
+  // the simulated driver, not a live one. Read with `??` it counted as live,
+  // so a blank line with no key refused to start over a provider that was
+  // never going to call the carrier.
+  const live = (name) => (env[name] || 'simulated').toLowerCase() !== 'simulated';
   const anyLive = [
     'E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER', 'NUMBER_PROVIDER',
   ].some(live);
@@ -399,13 +409,24 @@ export function preflight(env = process.env) {
     incomplete.push(registrar.problem);
   }
 
-  // Read exactly the way the factory reads it -- see driverKind(). Comparing
-  // the raw value here while the factory lower-cased it meant a deployment
-  // with ASTERISK_DRIVER=AMI was told it was simulated and then placed real
-  // calls.
-  if (isProduction(env) && driverKind(env) !== 'ami') {
-    incomplete.push('ASTERISK_DRIVER is not "ami", so this is a simulated switch. No real call will be placed.');
-  }
+  // Carrier features still on their stand-in drivers, on a server that is
+  // meant to be real.
+  //
+  // One line each, E911 first. Every one of these is a feature that looks
+  // finished from every screen: the address shows as registered, the number
+  // as ordered, the port as complete. This used to say it for the switch and
+  // for texting only, so a production server could run with E911, caller
+  // name, porting, fax and transcription all simulated and start silently.
+  //
+  // Warnings, every one, and they stay warnings. A server that is taking
+  // calls today on a simulated E911 provider has to be told, loudly; it must
+  // not be stopped, because the phones on it are still somebody's phones.
+  //
+  // The switch is read exactly the way the factory reads it -- see
+  // driverKind(). Comparing the raw value while the factory lower-cased it
+  // meant a deployment with ASTERISK_DRIVER=AMI was told it was simulated and
+  // then placed real calls.
+  for (const provider of simulated) incomplete.push(warningLine(provider));
 
   // Card payments half set up. Off is an ordinary state and says nothing;
   // a key with something wrong beside it is cards that look on and are not.

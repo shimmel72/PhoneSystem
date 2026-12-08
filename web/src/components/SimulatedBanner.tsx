@@ -1,0 +1,157 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { Button, cx } from './ui';
+
+/**
+ * Carrier features this production server is only pretending to perform.
+ *
+ * Every carrier integration starts on a simulated driver, and a simulated one
+ * looks finished from every screen: the 911 address shows as registered, the
+ * number as ordered, the port as complete. Nothing in the portal said which
+ * were real, so a server could take customers with E911 registering nothing.
+ * This says it, at the top of every page, until it is fixed.
+ *
+ * Platform staff only. How the operator has configured their carrier is not a
+ * reseller's business or a customer's, so nobody else's browser asks -- the
+ * query is not enabled for them -- and the route refuses them if one does.
+ */
+
+type Provider = {
+  key: string;
+  name: string;
+  setting: string;
+  /** True for E911: the one where simulated can cost more than money. */
+  serious: boolean;
+  /** How it came to be simulated: which line of server/.env, saying what. */
+  because: string;
+  /** What simulated means for a customer. */
+  meaning: string;
+  /** What to set. */
+  fix: string;
+};
+
+type Report = {
+  /** Empty in demo mode, off a production server, and once all are live. */
+  simulated: Provider[];
+};
+
+/**
+ * Where "hide" is remembered. sessionStorage, deliberately: it ends with the
+ * tab, so the banner is back the next time the portal is opened and keeps
+ * coming back until the setting is changed. A dismissal that outlived the
+ * session would be a way to stop being told.
+ */
+const HIDDEN_KEY = 'phonesystem.simulated.hidden';
+
+/**
+ * What was hidden, and by whom. A provider that becomes simulated later is
+ * news, and a second person signing in on the same tab has not seen any of
+ * it -- so the dismissal only holds for the same person and the same list.
+ */
+const signature = (userId: number, simulated: Provider[]) =>
+  `${userId}:${simulated.map((p) => p.key).join(',')}`;
+
+function readHidden(): string {
+  try {
+    return sessionStorage.getItem(HIDDEN_KEY) ?? '';
+  } catch {
+    // Storage blocked: nothing was hidden, so the banner shows.
+    return '';
+  }
+}
+
+export function SimulatedBanner() {
+  const { user } = useAuth();
+  const isStaff = user?.role === 'super_admin';
+  const [hidden, setHidden] = useState(readHidden);
+
+  const { data } = useQuery({
+    queryKey: ['platform-providers', user?.id],
+    queryFn: () => api<Report>('/platform/providers'),
+    // Never asked for a reseller or a customer.
+    enabled: isStaff,
+    // It changes only when the server is restarted with different settings.
+    staleTime: 5 * 60_000,
+  });
+
+  // A failed request draws nothing: a portal whose API predates this route
+  // answers 404, and a banner about configuration must not become an error
+  // on every page.
+  const simulated = data?.simulated ?? [];
+  if (!user || !isStaff || simulated.length === 0) return null;
+
+  const mine = signature(user.id, simulated);
+  if (hidden === mine) return null;
+
+  const e911 = simulated.find((p) => p.serious);
+  const rest = simulated.filter((p) => !p.serious);
+
+  const hide = () => {
+    setHidden(mine);
+    try {
+      sessionStorage.setItem(HIDDEN_KEY, mine);
+    } catch {
+      // Hidden for this page view at least.
+    }
+  };
+
+  return (
+    <div
+      role="alert"
+      className={cx(
+        'border-b px-4 py-3 text-sm sm:px-6 lg:px-8',
+        // Red when E911 is among them, amber otherwise: the others are wrong,
+        // and that one is dangerous.
+        e911
+          ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-200'
+          : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200',
+      )}
+    >
+      <div className="mx-auto flex max-w-7xl items-start gap-3">
+        <div className="min-w-0 flex-1 space-y-2">
+          {e911 && (
+            <div>
+              <p className="text-base font-semibold">E911 is simulated on this production server</p>
+              <p className="mt-0.5">{e911.meaning}</p>
+              <p className="mt-0.5">
+                <span className="font-medium">{e911.because}.</span> {e911.fix}
+              </p>
+            </div>
+          )}
+
+          {rest.length > 0 && (
+            <div>
+              <p className="font-semibold">
+                {e911 ? 'Also simulated:' : 'Simulated on this production server:'}
+              </p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {rest.map((p) => (
+                  <li key={p.key}>
+                    <span className="font-medium">{p.name}.</span> {p.meaning}{' '}
+                    <span className="opacity-90">{p.fix}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <p className="text-xs opacity-80">
+            Only platform staff see this. To confirm a change took, run{' '}
+            <code className="font-mono">sudo node scripts/asterisk-doctor.mjs</code> on the server.
+          </p>
+        </div>
+
+        <Button
+          size="sm"
+          className="shrink-0 whitespace-nowrap"
+          onClick={hide}
+          title="It comes back the next time the portal is opened, until the settings are changed"
+        >
+          Hide for now
+        </Button>
+      </div>
+    </div>
+  );
+}

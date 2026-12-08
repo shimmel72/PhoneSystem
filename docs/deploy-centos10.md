@@ -1258,6 +1258,65 @@ call out at all.
       only when you mean it: E911 provisioning creates billable records, CNAM
       publishes to the caller-name databases, and porting files real requests
       with a losing carrier for numbers that belong to somebody
+- [ ] **Nothing a customer relies on is still simulated** — the list below
+
+### Carrier providers: nothing left simulated
+
+Every carrier integration starts on a simulated driver, so the demo runs with
+no credentials. A simulated driver looks finished from every screen: a
+simulated E911 registration registers nothing and shows the address as
+registered, and a simulated number order invents a number. Nothing fails, so
+nothing tells you — which is why this is a list to go down rather than
+something to notice. In `server/.env`, with `TELNYX_API_KEY` set beside them:
+
+- [ ] `E911_PROVIDER=telnyx` — **the serious one.** Left simulated, 911
+      addresses are not registered with the carrier and a 911 call would
+      arrive with no location, while the portal shows each address as
+      registered
+- [ ] `NUMBER_PROVIDER=telnyx` — otherwise a number ordered in the portal is
+      invented (555-01xx), and numbers bought at the carrier never appear
+- [ ] `ASTERISK_DRIVER=ami` — otherwise the portal is not connected to the
+      switch, and the calls and registrations it shows are invented
+- [ ] `TRUNK_PROVIDER=telnyx`, or left out so it follows `NUMBER_PROVIDER` —
+      otherwise the carrier connection made for a new account is invented.
+      Trunks whose credentials you entered by hand are not affected
+- [ ] `SMS_PROVIDER=telnyx` — or `off` if this platform does not text.
+      Simulated, every text is written to the log and sign-in codes never
+      arrive. Left out, it means `telnyx` wherever `TELNYX_API_KEY` is set
+- [ ] `PORTING_PROVIDER=telnyx` — otherwise a port request is never sent, and
+      is marked complete on a clock while the number stays where it was
+- [ ] `CNAM_PROVIDER=telnyx` — otherwise a caller-name listing is never
+      submitted
+- [ ] `FAX_PROVIDER=telnyx`, with `TELNYX_FAX_CONNECTION_ID` — otherwise a
+      fax sent from the portal is never dialled
+- [ ] `TRANSCRIPTION_PROVIDER` set to `telnyx`, `openai` or `groq` (or
+      `custom` with `TRANSCRIPTION_URL`) — or `off`. Simulated, voicemail
+      transcripts are invented text
+
+Set `TELNYX_API_KEY` **before or with** the first of these: a carrier provider
+set to `telnyx` with no key is one of the configurations the portal refuses to
+start on. Then `sudo systemctl restart phonesystem`.
+
+Three places tell you what is left, and they read the same list:
+
+- **The banner.** Sign in as the platform administrator. While anything above
+  is simulated on a production server, a banner at the top of every page names
+  each one, E911 first, with the line to set. Only platform staff see it — a
+  reseller or a customer never does. *Hide for now* lasts until the browser
+  tab is closed; the banner goes away for good when the setting is changed.
+  No banner means nothing is simulated.
+- **The doctor.** `sudo node scripts/asterisk-doctor.mjs` **fails** on a
+  simulated E911 provider once there is an account on the server, warns for
+  each of the others, and prints `Carrier providers -- none simulated` when
+  the list is done.
+- **The log.** `journalctl -u phonesystem -b | grep '\[config\]'` shows one
+  warning per simulated provider from the last start. They are warnings: the
+  portal starts regardless, because the phones on it are still somebody's
+  phones.
+
+A server counts as production when `NODE_ENV=production` or `DEMO_MODE=false`
+(§3 sets both). In demo mode none of this is said: the demo is meant to be
+simulated.
 
 ---
 

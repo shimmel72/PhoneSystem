@@ -1945,7 +1945,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Billing | `/billing/{plans,reseller-plans,reseller-earnings,invoices,usage,payment-methods,payments}` |
 | Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}`, `POST /quotes/reminders/run` |
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
-| Carrier | `/platform/{trunks,rate-decks}` |
+| Carrier | `/platform/{trunks,rate-decks}`, `GET /platform/providers` (which carrier features are simulated; platform staff only) |
 | Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes) |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
@@ -1963,6 +1963,19 @@ the phone system down with it. On a laptop everything is a warning: the demo
 has to run with no configuration at all, which is the whole reason those
 defaults exist. `GET /api/health` reports the same counts, so a deployment can
 be checked without reading the logs.
+
+**A production server says which carrier features it is only simulating.**
+Every carrier provider defaults to a simulated driver, and a simulated one
+looks finished from every screen — a simulated E911 registration registers
+nothing and shows the address as registered. So when `NODE_ENV=production` or
+`DEMO_MODE=false` (and not in demo mode), each provider still simulated gets
+one warning at start-up, E911 first and marked `SERIOUS`; platform staff see
+the same list in a banner at the top of every page (`GET
+/api/platform/providers`, refused to resellers and customers), each with the
+line to set; and `scripts/asterisk-doctor.mjs` fails on a simulated E911
+provider once the server has accounts and warns for the rest. None of it stops
+the portal starting. The settings are listed in
+[the go-live checklist](docs/deploy-centos10.md#carrier-providers-nothing-left-simulated).
 
 Unauthenticated routes are rate limited per address — sign-in (20/min), the
 prospect quote link (60/min) and fax document fetches (120/min). The limiter is
