@@ -143,3 +143,34 @@ export function currentlyBanned(jailStatusText) {
   const n = (/Currently banned:\s*(\d+)/.exec(String(jailStatusText ?? '')) || [])[1];
   return n === undefined ? null : Number(n);
 }
+
+/**
+ * The commands that put in place what phonesystem-exemptions.local names, to
+ * go before any fix that copies deploy/fail2ban/jail.d/ by hand.
+ *
+ * That directory holds the .local beside the jails, so a copy of all of it
+ * installs it, and it has both jails ask /usr/local/sbin/phonesystem-f2b-ignore
+ * before they count anything. Without the helper fail2ban logs errors for
+ * every question -- each address in the SIP jail every five minutes, each ban
+ * the repeat jail reads -- and counts the failure anyway. Without the date the
+ * repeat jail counts four weeks of bans from before it was installed, which
+ * is what the .local is there to stop. scripts/update.sh does the same on
+ * every update; this is for a server it has not run on yet.
+ *
+ * The date is written only if there is none, and its directory made only if
+ * it is missing, as the update does: the first date written is the one the
+ * jail was installed on. Looked for through sudo, because whoever pastes this
+ * may not be able to see into the directory, and would then overwrite it.
+ *
+ * The two paths are the ones the .local names, and parameters only so that
+ * the commands can be tried somewhere harmless.
+ */
+export function exemptionPrerequisites(repo, {
+  helper = '/usr/local/sbin/phonesystem-f2b-ignore',
+  since = '/var/lib/phonesystem/repeat-jail-since',
+} = {}) {
+  const dir = since.slice(0, since.lastIndexOf('/'));
+  return `sudo install -m 0755 -o root -g root ${repo}/deploy/bin/phonesystem-f2b-ignore ${helper} && ` +
+    `{ sudo test -f ${since} || { { sudo test -d ${dir} || sudo install -d -m 0755 -o root -g root ${dir}; } && ` +
+    `date +%s | sudo tee ${since} >/dev/null && sudo chmod 0644 ${since}; }; }`;
+}

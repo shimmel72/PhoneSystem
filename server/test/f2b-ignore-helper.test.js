@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { exemptionPrerequisites } from '../../scripts/lib/switch-logs.mjs';
 
 /**
  * The helper fail2ban asks before it counts a failure.
@@ -526,5 +527,71 @@ describe('the update restarts the repeat jail only when its count is wrong', () 
     // leave out.
     const r = runUpdate('no-copy', { installed: undefined });
     assert.ok(r.restarted);
+  });
+});
+
+describe('the doctor\'s fixes put the helper and the date in before the jail files', () => {
+  // Two of its fixes copy deploy/fail2ban/jail.d/ as it is, and that now
+  // includes the .local that has both jails ask the helper. Copied on its
+  // own, every question is an error in fail2ban's log, and the repeat jail
+  // counts four weeks of bans from before it was installed.
+
+  /** The commands, run through stand-ins for sudo and install, into `t`. */
+  function prepare(t) {
+    const helper = path.join(t, 'sbin', 'phonesystem-f2b-ignore');
+    const since = path.join(t, 'lib', 'phonesystem', 'repeat-jail-since');
+    fs.mkdirSync(path.dirname(helper), { recursive: true });
+    const bin = path.join(t, 'bin');
+    if (!fs.existsSync(bin)) {
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, 'sudo'), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(bin, 'install'), `#!/bin/sh\n${installAsAnybody()}\n`, { mode: 0o755 });
+    }
+    const r = spawnSync('sh', ['-c', exemptionPrerequisites(ROOT, { helper, since })], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return { helper, since };
+  }
+
+  test('the helper is installed, and the date written', () => {
+    const t = path.join(dir, 'doctor-fresh');
+    const before = Math.floor(Date.now() / 1000);
+    const { helper, since } = prepare(t);
+    assert.equal(fs.readFileSync(helper, 'utf8'), fs.readFileSync(HELPER, 'utf8'));
+    assert.equal(fs.statSync(helper).mode & 0o777, 0o755);
+    const written = fs.readFileSync(since, 'utf8');
+    assert.match(written, /^\d+\n$/);
+    assert.ok(Number(written) >= before && Number(written) <= before + 60, written);
+    assert.equal(fs.statSync(since).mode & 0o777, 0o644);
+    // And it is a date the helper reads.
+    assert.equal(ask(['since', since, String(Number(written) - 1)]), 0);
+  });
+
+  test('a date already there is the one the jail was installed on, and stays', () => {
+    const t = path.join(dir, 'doctor-again');
+    const { since } = prepare(t);
+    fs.writeFileSync(since, '1765190000\n');
+    // Its directory as somebody left it, which is theirs.
+    fs.chmodSync(path.dirname(since), 0o750);
+    prepare(t);
+    assert.equal(fs.readFileSync(since, 'utf8'), '1765190000\n');
+    fs.rmSync(since);
+    prepare(t);
+    assert.match(fs.readFileSync(since, 'utf8'), /^\d+\n$/);
+    assert.equal(fs.statSync(path.dirname(since)).mode & 0o777, 0o750);
+  });
+
+  test('both fixes that copy jail.d copy it after them, and nothing else copies it', () => {
+    const doctor = fs.readFileSync(path.join(ROOT, 'scripts/asterisk-doctor.mjs'), 'utf8');
+    const copy = 'sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/';
+    assert.equal(doctor.split(copy).length, 2, 'jail.d is copied in one place');
+    const at = doctor.indexOf(copy);
+    const defined = doctor.lastIndexOf('const copyJails = `${exemptionPrerequisites(', at);
+    assert.ok(defined !== -1 && at - defined < 200, 'the copy is not the one that comes after the prerequisites');
+    for (const fix of ['sudo systemctl enable --now fail2ban', 'sudo systemctl restart fail2ban']) {
+      assert.ok(doctor.includes(`\${copyJails} && ${fix}`), fix);
+    }
   });
 });

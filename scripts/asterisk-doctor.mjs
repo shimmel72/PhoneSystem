@@ -45,7 +45,8 @@ import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
 import {
-  asteriskJails, currentlyBanned, failedBansSinceStart, repeatJail, rotationCovers, size as sizeOf, unbannableSettings,
+  asteriskJails, currentlyBanned, exemptionPrerequisites, failedBansSinceStart, repeatJail, rotationCovers, size as sizeOf,
+  unbannableSettings,
 } from './lib/switch-logs.mjs';
 
 /**
@@ -698,13 +699,19 @@ if (sorcery.text) {
     jails = '';
   }
   const jailFile = path.join(import.meta.dirname, '..', 'deploy', 'fail2ban');
+  // jail.d holds phonesystem-exemptions.local beside the jails, and copying
+  // it is only half of installing it: the helper it names and the date it
+  // reads go in first, or every question it asks is an error in fail2ban's
+  // log and the repeat jail counts the bans from before it existed.
+  const copyJails = `${exemptionPrerequisites(path.join(import.meta.dirname, '..'))} && ` +
+    `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/`;
   if (!jails) {
     warn('fail2ban', 'not running, so registration guessing continues unanswered',
       `sudo dnf -y install fail2ban && sudo cp -r ${jailFile}/filter.d/* /etc/fail2ban/filter.d/ && ` +
-        `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl enable --now fail2ban`);
+        `${copyJails} && sudo systemctl enable --now fail2ban`);
   } else if (!/asterisk/i.test(jails)) {
     warn('fail2ban', 'running, but no Asterisk jail is active',
-      `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl restart fail2ban`);
+      `${copyJails} && sudo systemctl restart fail2ban`);
   } else {
     // Active is not the same as working. A jail that inherited
     // `backend = systemd` from jail.conf -- the default on RHEL-family --
