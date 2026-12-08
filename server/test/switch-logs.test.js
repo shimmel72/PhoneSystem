@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  asteriskJails, currentlyBanned, failedBans, failedBansSinceStart, repeatJail, rotationCovers, size, unbannableSettings,
+  asteriskJails, classifyRefusals, currentlyBanned, exemptionProblems, failedBans, failedBansSinceStart, ourBannedAddresses,
+  repeatJail, rotationCovers, size, unbanCommands, unbannableSettings,
 } from '../../scripts/lib/switch-logs.mjs';
 
 /**
@@ -234,5 +235,143 @@ describe('the call trace turns its logging off however it ends', () => {
     for (const on of ['pjsip set logger on', 'rtp set debug on', 'logger add channel']) {
       assert.ok(script.includes(on), on);
     }
+  });
+});
+
+describe('our own phones, refused and banned', () => {
+  // A phone whose credentials the switch does not have is refused exactly
+  // like a scanner: ChallengeResponseFailed, AccountID="<unknown>". The
+  // doctor told them apart by the name asked for, so it called one of our
+  // apps being turned away "ordinary scanning, and the jail is the answer";
+  // and it knew an office only by where desk phones had fetched their
+  // configuration, so an office banned for an app was just another ban.
+  const known = new Map([['203.0.113.7', ['registered', 'app']], ['2001:db8::1', ['provisioned']]]);
+  const ourAccounts = new Set(['acme-1001', 'acme-app-3f9a2b']);
+  const attempt = (event, account, ip) => ({ event, account, ip });
+
+  test('<unknown> refused from an address our phones are on is our phone, not scanning', () => {
+    const r = classifyRefusals([
+      attempt('ChallengeResponseFailed', '<unknown>', '203.0.113.7'),
+      attempt('ChallengeResponseFailed', '<unknown>', '203.0.113.7'),
+      attempt('InvalidPassword', 'acme-1001', '203.0.113.7'),
+      attempt('ChallengeResponseFailed', '<unknown>', '2001:db8::1'),
+    ], { ourAccounts, known });
+    assert.equal(r.scanning, false);
+    assert.deepEqual(r.fromOurAddresses, [
+      { ip: '203.0.113.7', reasons: ['registered', 'app'], count: 3, accounts: ['<unknown>', 'acme-1001'],
+        events: ['ChallengeResponseFailed', 'InvalidPassword'] },
+      { ip: '2001:db8::1', reasons: ['provisioned'], count: 1, accounts: ['<unknown>'], events: ['ChallengeResponseFailed'] },
+    ]);
+    // Said once, as our own phone, not again as a password attack.
+    assert.deepEqual(r.badPwMine, []);
+  });
+
+  test('the same from an address no phone of ours is on is still scanning', () => {
+    const r = classifyRefusals([
+      attempt('ChallengeResponseFailed', '<unknown>', '192.0.2.99'),
+      attempt('InvalidAccountID', '1001', '192.0.2.99'),
+      // Not a refusal of credentials: not ours to explain, from anywhere.
+      attempt('FailedACL', '<unknown>', '203.0.113.7'),
+    ], { ourAccounts, known });
+    assert.equal(r.scanning, true);
+    assert.deepEqual(r.fromOurAddresses, []);
+    assert.deepEqual(r.names, ['<unknown>', '1001']);
+  });
+
+  test('our account named from elsewhere is sorted as before', () => {
+    const r = classifyRefusals([
+      attempt('InvalidAccountID', 'acme-1001', '192.0.2.50'),
+      attempt('ChallengeResponseFailed', 'acme-app-3f9a2b', '192.0.2.51'),
+    ], { ourAccounts, known });
+    assert.equal(r.scanning, false);
+    assert.equal(r.unknownMine.length, 1);
+    assert.equal(r.badPwMine.length, 1);
+    assert.deepEqual(r.fromOurAddresses, []);
+  });
+
+  test('a banned app address is ours, with why, its devices, and every jail it is in', () => {
+    const bannedByJail = new Map([
+      ['phonesystem-asterisk', ['192.0.2.99', '198.51.100.10']],
+      ['phonesystem-repeat', ['198.51.100.10']],
+    ]);
+    const ours = new Map([['198.51.100.10', { reasons: ['app'], devices: ['acme-app-3f9a2b (Dana\'s phone, Acme)'] }]]);
+    const found = ourBannedAddresses(bannedByJail, ours);
+    assert.deepEqual(found, [{
+      ip: '198.51.100.10',
+      jails: ['phonesystem-asterisk', 'phonesystem-repeat'],
+      reasons: ['app'],
+      devices: ['acme-app-3f9a2b (Dana\'s phone, Acme)'],
+    }]);
+    // One unban per jail: lifted in the SIP jail alone, the repeat jail's
+    // ban stays for good.
+    assert.equal(unbanCommands(found),
+      'sudo fail2ban-client set phonesystem-asterisk unbanip 198.51.100.10 && ' +
+      'sudo fail2ban-client set phonesystem-repeat unbanip 198.51.100.10');
+    assert.deepEqual(ourBannedAddresses(new Map([['phonesystem-asterisk', ['192.0.2.99']]]), ours), []);
+  });
+
+  test('the doctor decides both by where our phones have been seen', () => {
+    const doctor = read('scripts', 'asterisk-doctor.mjs');
+    assert.match(doctor, /for \(const \{ ip, reasons \} of knownAddresses\(\)\) known\.set\(ip, reasons\)/);
+    assert.match(doctor, /classifyRefusals\(failed, \{ ourAccounts: ours, known: ourAddresses\.known \}\)/);
+    assert.match(doctor, /const officeBanned = ourBannedAddresses\(bannedByJail, ours\)/);
+    assert.match(doctor, /\$\{unbanCommands\(officeBanned\)\}/);
+    // The old comparison with desk phones' provisioning addresses alone.
+    assert.doesNotMatch(doctor, /banned\.filter\(\(ip\) => provisioned\.includes\(ip\)\)/);
+    // Addresses from the log spelled as the list spells them.
+    assert.match(doctor, /ip: addressLiteral\(m\[3\]\) \|\| m\[3\]/);
+  });
+});
+
+describe('whether the exemption is installed', () => {
+  const healthy = {
+    helper: { path: '/usr/local/sbin/phonesystem-f2b-ignore', exists: true, executable: true },
+    local: { path: '/etc/fail2ban/jail.d/phonesystem-exemptions.local', exists: true },
+    list: { path: '/run/phonesystem/known-addresses', exists: true, ageMs: 40_000 },
+    since: { path: '/var/lib/phonesystem/repeat-jail-since', exists: true },
+    repeatConfigured: true,
+    repo: '/opt/phonesystem/app',
+  };
+  const problems = (change) => exemptionProblems({ ...healthy, ...change });
+
+  test('everything in place: nothing to say', () => {
+    assert.deepEqual(problems({}), []);
+  });
+
+  test('the helper missing behind the .local is broken, with the install', () => {
+    for (const helper of [{ ...healthy.helper, exists: false }, { ...healthy.helper, executable: false }]) {
+      const [p, ...rest] = problems({ helper });
+      assert.deepEqual(rest, []);
+      assert.equal(p.level, 'bad');
+      assert.match(p.what, /each question is an error in fail2ban's log, and the failure is counted anyway/);
+      assert.equal(p.fix, 'sudo install -m 0755 -o root -g root /opt/phonesystem/app/deploy/bin/phonesystem-f2b-ignore ' +
+        '/usr/local/sbin/phonesystem-f2b-ignore');
+    }
+  });
+
+  test('no .local: one warning, whose commands put the helper and the date in first', () => {
+    const [p, ...rest] = problems({ local: { ...healthy.local, exists: false }, helper: { ...healthy.helper, exists: false } });
+    assert.deepEqual(rest, []);
+    assert.equal(p.level, 'warn');
+    assert.match(p.fix, /^sudo \/opt\/phonesystem\/app\/scripts\/update\.sh puts all of it in place; by hand: sudo install -m 0755 /);
+    assert.ok(p.fix.indexOf('repeat-jail-since') < p.fix.indexOf('phonesystem-exemptions.local'));
+    assert.match(p.fix, /reload phonesystem-asterisk && sudo fail2ban-client reload --restart phonesystem-repeat$/);
+  });
+
+  test('a list the portal has stopped writing, or never wrote, is exempting nobody', () => {
+    const [stale] = problems({ list: { ...healthy.list, ageMs: 16 * 60_000 } });
+    assert.equal(stale.level, 'warn');
+    assert.match(stale.what, /last written 16 minutes ago, so the jail believes it for nobody/);
+    assert.deepEqual(problems({ list: { ...healthy.list, ageMs: 14 * 60_000 } }), []);
+    const [missing] = problems({ list: { ...healthy.list, exists: false } });
+    assert.match(missing.what, /is missing: the portal writes it every minute/);
+  });
+
+  test('no date with the repeat jail configured: its count includes bans from before it', () => {
+    const [p] = problems({ since: { ...healthy.since, exists: false } });
+    assert.equal(p.level, 'warn');
+    assert.match(p.fix, /date \+%s \| sudo tee \/var\/lib\/phonesystem\/repeat-jail-since/);
+    assert.match(p.fix, /reload --restart phonesystem-repeat$/);
+    assert.deepEqual(problems({ since: { ...healthy.since, exists: false }, repeatConfigured: false }), []);
   });
 });
