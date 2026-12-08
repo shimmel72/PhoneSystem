@@ -191,6 +191,52 @@ if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ]; then
   fi
 fi
 
+# ---- room for every app's WebSocket
+#
+# deploy/asterisk/http.conf shipped `sessionlimit = 100` and called it a limit
+# per address. It is the whole server's: every connected app holds one session
+# for as long as it is connected, so the hundred-and-first could not open its
+# WebSocket or register. The shipped line, exactly as shipped, is raised to
+# what the file ships now; any other value is somebody's choice and is kept.
+#
+# Not reloaded here: the update has never reloaded Asterisk's modules itself
+# (the sync reloads only what it writes), and a reload of the HTTP server is
+# for a quiet time.
+HTTP_CONF=/etc/asterisk/http.conf
+ASTERISK_PIDFILE=/var/run/asterisk/asterisk.pid
+PROC=/proc
+if [ -f "$HTTP_CONF" ] && grep -qx 'sessionlimit = 100' "$HTTP_CONF"; then
+  HTTP_BACKUP="$HTTP_CONF.$(date +%Y%m%d%H%M%S).bak"
+  cp -p "$HTTP_CONF" "$HTTP_BACKUP"
+  HTTP_TMP="$(mktemp)"
+  sed 's/^sessionlimit = 100$/sessionlimit = 1000/' "$HTTP_CONF" > "$HTTP_TMP"
+  # Into the file that is there, so it keeps its owner, mode and SELinux label.
+  cat "$HTTP_TMP" > "$HTTP_CONF"
+  rm -f "$HTTP_TMP"
+  say "Raised sessionlimit in $HTTP_CONF from 100 to 1000: it is how many apps can be connected"
+  say "at once, not a limit per address. The file as it was is $HTTP_BACKUP."
+  say "Asterisk takes it when its HTTP server reloads; at a quiet time (apps reconnect on their own):"
+  say "  sudo asterisk -rx 'module reload http'"
+  # Each session is a file descriptor in Asterisk, and calls need theirs
+  # too. Read from the running process, which is the limit that applies.
+  AST_PID="$(cat "$ASTERISK_PIDFILE" 2>/dev/null || true)"
+  if ! printf '%s' "$AST_PID" | grep -Eq '^[1-9][0-9]*$'; then
+    AST_PID="$(systemctl show asterisk -p MainPID --value 2>/dev/null || true)"
+  fi
+  NOFILE=""
+  if printf '%s' "$AST_PID" | grep -Eq '^[1-9][0-9]*$'; then
+    NOFILE="$(awk '/^Max open files/ { print $4 }' "$PROC/$AST_PID/limits" 2>/dev/null || true)"
+  fi
+  if printf '%s' "$NOFILE" | grep -Eq '^[0-9]+$' && [ "$NOFILE" -lt 1512 ]; then
+    say "Asterisk may open only $NOFILE files, and each of those sessions is one. Raise that first and"
+    say "restart Asterisk at a quiet moment instead of the reload (a restart drops calls, and takes both):"
+    say "  sudo mkdir -p /etc/systemd/system/asterisk.service.d"
+    say "  printf '[Service]\\nLimitNOFILE=8192\\n' | sudo tee /etc/systemd/system/asterisk.service.d/limits.conf"
+    say "  sudo systemctl daemon-reload && sudo systemctl restart asterisk"
+  fi
+  say ""
+fi
+
 # ---- keep the switch's logs from filling the disk
 #
 # Nothing trims /var/log/asterisk unless something is told to, and a full

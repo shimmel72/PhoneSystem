@@ -12,7 +12,26 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   Asterisk reads endpoints straight out of the portal's database
 - `http.conf` — Asterisk's HTTP server, which exists solely to carry the
   WebSocket the mobile app speaks SIP over. Without it `[transport-wss]` has no
-  listener and the app cannot connect, with nothing in the pjsip log to say so
+  listener and the app cannot connect, with nothing in the pjsip log to say so.
+  Its `sessionlimit` is every connected app at once, not a limit per address:
+  each app's WebSocket holds one session for as long as it is connected, and
+  the app that finds the server full cannot register. It ships at 1000.
+  Each session is a thread and a file descriptor in Asterisk, so Asterisk must
+  be allowed to open comfortably more files than that, with room for every
+  call's sockets. Under systemd the default is often 1024:
+
+  ```bash
+  sudo mkdir -p /etc/systemd/system/asterisk.service.d
+  printf '[Service]\nLimitNOFILE=8192\n' | sudo tee /etc/systemd/system/asterisk.service.d/limits.conf
+  sudo systemctl daemon-reload
+  sudo systemctl restart asterisk      # at a quiet moment: it drops calls
+  cat /proc/$(pidof asterisk)/limits | grep 'open files'
+  ```
+
+  (`maxfiles` in `asterisk.conf` raises it from inside Asterisk instead.)
+  `scripts/update.sh` raises a `sessionlimit = 100` left from the old file,
+  and `asterisk-doctor` reports the sessions in use against the limit and the
+  open-files limit against both
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
 - `confbridge.conf` — the two profiles `Page()` needs (`default_user`,
