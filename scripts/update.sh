@@ -169,42 +169,71 @@ fi
 # nothing to compare, it hands over anyway, which costs nothing: the new
 # copy does not pull.
 #
-# The new copy is read through first. bash reads a script as it runs it, so
-# a copy with a mistake halfway down would do the first half of an update
-# and then stop; this stops before either half, with the pull done and
-# nothing built or restarted. (bash -n runs nothing, a shopt included, so
-# this file has to parse without one.)
+# The file is read through first, changed or not. bash reads a script as it
+# runs it, so a copy with a mistake halfway down would do the first half of an
+# update and then stop; this stops before either half, with nothing built or
+# restarted. (bash -n runs nothing, a shopt included, so this file has to
+# parse without one.) Unchanged, the file is this copy, which may not have
+# come through here -- pulled by hand, say -- and would otherwise run on into
+# its own mistake.
+#
+# And a pull that brought a copy that does not parse is undone. Left in the
+# checkout, that copy is the next update, from the start, and with its
+# mistake above the pull it could never pull the copy that mends it. Put
+# back, the next update is this copy again, which pulls, and stops here
+# again or hands over to the mended one. reset --keep is the pull run
+# backwards: it changes only what the pull changed, and stops rather than
+# lose anything edited in place. Where the checkout cannot be put back --
+# that failed, or where it was is "unknown" -- the update says how to go on
+# by hand.
 #
 # Run by the bash running this, not by the file's first line: under `sudo
 # bash scripts/update.sh` the file need not be executable, and the bash that
 # read it through is the one that runs it. BRANCH goes with it, so the new
 # copy works on the branch this one pulled, whatever its own default.
-if [ -z "$PULLED_FROM" ] && { [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null < "$SELF" || true)" != "$SELF_SUM" ]; }; then
+if [ -z "$PULLED_FROM" ]; then
   if ! PARSED="$("$BASH" -n "$SELF" 2>&1)"; then
-    say "The pull brought a new copy of $SELF, and bash cannot read it:"
+    say "bash cannot read $SELF:"
     printf '%s\n' "$PARSED" | sed 's/^/  /'
     say ""
-    say "So the update stops here. The checkout is at $AFTER, but nothing has been built or"
-    say "restarted: the portal is running what it ran before. The copy on origin/$BRANCH"
-    say "needs fixing before the update can finish."
+    say "So the update stops here, with nothing built or restarted: the portal is running"
+    say "what it ran before."
+    if [ "$BEFORE" != "$AFTER" ] && [ "$BEFORE" != unknown ]; then
+      if PUT_BACK="$(asowner "$GIT" -C "$APP" reset -q --keep "$BEFORE" 2>&1)"; then
+        say "The pull is undone, and the checkout back at $BEFORE: the next update is the copy"
+        say "that ran now, which stops here again until the copy on origin/$BRANCH is mended."
+        say "Once it is, run the update again."
+        exit 1
+      fi
+      say ""
+      say "Putting the checkout back at $BEFORE failed:"
+      printf '%s\n' "$PUT_BACK" | sed 's/^/  /'
+    fi
+    say ""
+    say "The checkout is at $AFTER, and the copy bash cannot read is the one the next"
+    say "update would run, which may stop before it pulls anything. Once the copy on"
+    say "origin/$BRANCH is mended, pull it by hand, and then run the update:"
+    say "  sudo -u $OWNER git -C $APP pull --ff-only origin $BRANCH"
     exit 1
   fi
-  if [ -n "$SELF_SUM" ]; then
-    say "That pull changed $SELF, and the copy running is the one from before it."
-  else
-    say "Whether that pull changed $SELF could not be checked, so the copy there takes over."
+  if [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null < "$SELF" || true)" != "$SELF_SUM" ]; then
+    if [ -n "$SELF_SUM" ]; then
+      say "That pull changed $SELF, and the copy running is the one from before it."
+    else
+      say "Whether that pull changed $SELF could not be checked, so the copy there takes over."
+    fi
+    export PHONESYSTEM_UPDATE_PULLED="$$:$BEFORE"
+    export BRANCH
+    # An exec that fails comes back here, to say where that leaves things
+    # rather than end the update on bash's one line about the file: execfail
+    # lets it come back, and only with -e off. Under -e bash exits from a
+    # failed exec whatever follows it, execfail or not. The new copy sets its
+    # own options.
+    shopt -s execfail
+    set +e
+    exec "$BASH" "$SELF" "$@"
+    fail "could not start the new copy of $SELF. Nothing has been built or restarted; run the update again, and the new copy runs from the start."
   fi
-  export PHONESYSTEM_UPDATE_PULLED="$$:$BEFORE"
-  export BRANCH
-  # An exec that fails comes back here, to say where that leaves things
-  # rather than end the update on bash's one line about the file: execfail
-  # lets it come back, and only with -e off. Under -e bash exits from a
-  # failed exec whatever follows it, execfail or not. The new copy sets its
-  # own options.
-  shopt -s execfail
-  set +e
-  exec "$BASH" "$SELF" "$@"
-  fail "could not start the new copy of $SELF. Nothing has been built or restarted; run the update again, and the new copy runs from the start."
 fi
 
 # ---- build

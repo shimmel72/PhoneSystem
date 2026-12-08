@@ -803,15 +803,18 @@ the new copy. git puts a new file in place of the old one, and bash would go
 on running the old one it had open — so a step added to the update would
 first run on the update *after* the one that brought it, with nothing to say
 so. It says when it hands over ("That pull changed …/scripts/update.sh" and
-"Continuing the update with the new copy"), does not pull a second time, and
-stops, with nothing built or restarted, if the new copy does not parse.
+"Continuing the update with the new copy"), and does not pull a second time.
+If the new copy does not parse ("bash cannot read …"), the update stops with
+nothing built or restarted and undoes the pull, so that the next update is
+not that copy; once the copy on origin is mended, run the update again.
 
 An `update.sh` from before December 2026 does not know to hand over, so the
 update that brings this in is still finished by the old copy, without the
 steps that came with it. On such a server, run the update twice the first
 time; from then on, once is enough. (A pull that lists `scripts/update.sh`
-among the files it changed, with no "Continuing the update with the new copy"
-after it, was finished by an old copy: run the update again.)
+among the files it changed, and then goes on to "Installing and building..."
+with no "Continuing the update with the new copy" before it, was finished by
+an old copy: run the update again.)
 
 The installer writes the unit rather than copying it, because the two things
 that are usually wrong on a real host are the two a shipped unit file has to

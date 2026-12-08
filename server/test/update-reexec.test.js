@@ -188,6 +188,8 @@ before(() => {
     'if [ -n "${GIT_REV_PARSE_FAILS-}" ] && [ ! -e "$GIT_REV_PARSE_FAILS" ]; then',
     '  case " $* " in *" rev-parse "*) : > "$GIT_REV_PARSE_FAILS"; echo "fatal: stand-in" >&2; exit 128 ;; esac',
     'fi',
+    // And GIT_REFUSES, when set, is a command it will not do.
+    'case " $* " in *" ${GIT_REFUSES:-} "*) [ -z "${GIT_REFUSES:-}" ] || { echo "fatal: the stand-in refuses $GIT_REFUSES" >&2; exit 128; } ;; esac',
     `exec ${q(which('git'))} "$@"`,
   ].join('\n'));
 });
@@ -331,7 +333,7 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
     assert.match(r.stdout, new RegExp(`^Updated ${before} -> ${f.head()}\\n {2}[0-9a-f]+ The update as it was\\n\\nThat pull changed `, 'm'));
   });
 
-  test('a new copy bash cannot read stops the update, loudly, before anything is built', () => {
+  test('a new copy bash cannot read stops the update, loudly, before anything is built, and the pull is undone', () => {
     // The mistake is at the end, so bash running the file would have got
     // through the pull and the build before it found it.
     const f = fixture('unreadable', copy('old'));
@@ -342,17 +344,90 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
     assert.match(r.stdout, new RegExp(`^Updated ${before} -> ${after.slice(0, 7)}[0-9a-f]*\\n {2}[0-9a-f]+ A mistake$`, 'm'));
     assert.deepEqual(r.runs, [], 'a copy went on to build');
     assert.equal(r.pulls, 1);
-    assert.ok(after.startsWith(f.head()), 'the pull did not happen');
-    assert.match(r.stdout, /The pull brought a new copy of .*update\.sh, and bash cannot read it:\n {2}.*syntax error/);
-    assert.match(r.stdout, new RegExp(`The checkout is at ${f.head()}, but nothing has been built or\\nrestarted`));
+    assert.match(r.stdout, /^bash cannot read \/.*\/app\/scripts\/update\.sh:\n {2}.*syntax error/m);
+    assert.match(r.stdout, /^So the update stops here, with nothing built or restarted/m);
     assert.equal(count(r.stdout, '^Updated '), 1);
     assert.doesNotMatch(r.stdout, /That pull changed|Continuing/);
+
+    // Put back, with the copy that ran: left there, the one that does not
+    // parse would be the next update.
+    assert.match(r.stdout, new RegExp(`^The pull is undone, and the checkout back at ${before}:`, 'm'));
+    assert.equal(f.head(), before);
+    assert.equal(fs.readFileSync(path.join(f.app, 'scripts/update.sh'), 'utf8'), copy('old'));
+    assert.equal(git(f.app, 'status', '--porcelain'), '');
+
+    // So the update run again stops in the same place...
+    const again = f.run();
+    assert.notEqual(again.status, 0, again.stdout);
+    assert.deepEqual(again.runs, []);
+    assert.equal(again.pulls, 1);
+    assert.equal(f.head(), before);
+
+    // ...until the copy on the origin is mended, and then hands over to it.
+    const mended = f.push({ 'scripts/update.sh': copy('mended') }, 'The mistake mended');
+    const last = f.run();
+    assert.equal(last.status, 0, last.stdout + last.stderr);
+    assert.deepEqual(last.runs.map((x) => [x.name, x.before]), [['mended', before]]);
+    assert.ok(mended.startsWith(f.head()));
+  });
+
+  test('a new copy that could not get as far as the pull is undone, so that the update can pull its mending', () => {
+    // Left in the checkout, it would stop every update before the pull --
+    // including the one that would have brought the copy that mends it.
+    const f = fixture('unreadable-early', copy('old'));
+    const before = f.head();
+    f.push({ 'scripts/update.sh': copy('new', { head: changed('\nesac\n', '\nesca\n') }) }, 'A mistake near the top');
+    const r = f.run();
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.deepEqual(r.runs, []);
+    assert.equal(f.head(), before);
+
+    f.push({ 'scripts/update.sh': copy('mended') }, 'The mistake mended');
+    const again = f.run();
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(again.pulls, 1);
+    assert.deepEqual(again.runs.map((x) => x.name), ['mended']);
+  });
+
+  test('a copy bash cannot read that cannot be undone, or is already there, stops before the build, and says how to go on', () => {
+    const byHand = (f, r) => {
+      assert.notEqual(r.status, 0, r.stdout);
+      assert.deepEqual(r.runs, [], 'a copy went on to build');
+      assert.match(r.stdout, /^bash cannot read \/.*\/app\/scripts\/update\.sh:\n {2}.*syntax error/m);
+      assert.match(r.stdout, new RegExp(`^The checkout is at ${f.head()}, and the copy bash cannot read is the one the next\\nupdate would run`, 'm'));
+      assert.match(r.stdout, /^ {2}sudo -u \S+ git -C \S+ pull --ff-only origin main$/m);
+      assert.ok(r.stdout.includes(` git -C ${f.app} pull --ff-only origin main\n`), r.stdout);
+    };
+    const mistake = { tail: 'if [ -n "$AFTER" ]; then' };
+
+    // Where the checkout was before the pull could not be read, so there is
+    // nowhere to put it back to.
+    const unread = fixture('unreadable-unread', copy('old'));
+    const after = unread.push({ 'scripts/update.sh': copy('new', mistake) }, 'A mistake');
+    const r = unread.run([], { headUnread: true });
+    byHand(unread, r);
+    assert.ok(after.startsWith(unread.head()));
+
+    // Putting it back failed, and the update says what git said.
+    const refused = fixture('unreadable-refused', copy('old'));
+    refused.push({ 'scripts/update.sh': copy('new', mistake) }, 'A mistake');
+    const rr = refused.run([], { env: { GIT_REFUSES: 'reset' } });
+    byHand(refused, rr);
+    assert.match(rr.stdout, /^Putting the checkout back at [0-9a-f]+ failed:\n {2}fatal: the stand-in refuses reset$/m);
+
+    // One already there, that did not come through here -- pulled by hand,
+    // say. With nothing new to pull, it would go on into the build and stop
+    // at its mistake partway through.
+    const there = fixture('unreadable-there', copy('there', mistake));
+    const rt = there.run();
+    byHand(there, rt);
+    assert.equal(rt.pulls, 1);
   });
 
   test('a new copy that cannot be started stops the update, saying so, rather than on bash\'s word alone', () => {
     // Under set -e bash leaves on a failed exec whatever follows it. The bash
     // that would start the new copy is made one that is not there.
-    const f = fixture('no-exec', copy('old', { head: changed('\n  exec "$BASH" "$SELF" "$@"\n', '\n  exec /nonexistent/bash "$SELF" "$@"\n') }));
+    const f = fixture('no-exec', copy('old', { head: changed(' exec "$BASH" "$SELF" "$@"\n', ' exec /nonexistent/bash "$SELF" "$@"\n') }));
     const before = f.head();
     f.push({ 'scripts/update.sh': copy('new') }, 'The update gains a step');
     const r = f.run();
