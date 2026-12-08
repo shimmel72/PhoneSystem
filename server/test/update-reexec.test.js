@@ -76,9 +76,10 @@ function git(cwd, ...args) {
 /**
  * An origin whose scripts/update.sh is `script`, and a deployment cloned
  * from it. push() puts a commit on the origin for the update to pull, and
- * run() runs the deployment's update.sh.
+ * run() runs the deployment's update.sh. `mode` is the file's, in git and so
+ * in every commit pushed after it.
  */
-function fixture(name, script) {
+function fixture(name, script, { mode = 0o755 } = {}) {
   const t = path.join(dir, name);
   const origin = path.join(t, 'origin.git');
   const seed = path.join(t, 'seed');
@@ -90,7 +91,7 @@ function fixture(name, script) {
   git(seed, 'symbolic-ref', 'HEAD', 'refs/heads/main');
   git(seed, 'config', 'user.name', 'Fixture');
   git(seed, 'config', 'user.email', 'fixture@example.test');
-  fs.writeFileSync(path.join(seed, 'scripts/update.sh'), script, { mode: 0o755 });
+  fs.writeFileSync(path.join(seed, 'scripts/update.sh'), script, { mode });
   fs.writeFileSync(path.join(seed, 'README'), 'The deployment.\n');
   git(seed, 'add', '-A');
   git(seed, 'commit', '-q', '-m', 'The deployment as it is');
@@ -254,6 +255,22 @@ describe('a pull that changes update.sh hands the rest of the update to the new 
       assert.ok(!fs.existsSync(path.join(f.app, 'run-by-the-shell')), how);
       assert.ok(!fs.existsSync(path.join(f.t, 'run-by-the-shell')), how);
     }
+  });
+
+  test('under `bash scripts/update.sh`, a file that is not executable is handed over all the same', () => {
+    // The new copy is started by the bash running the old one, not by its
+    // first line, which needs the file executable. Here it is not, in either
+    // commit, as on a checkout whose modes were lost or a mount that is
+    // noexec -- and as root too, which may run no file without an x bit.
+    const args = ['one', 'two words'];
+    const f = fixture('not-executable', copy('old'), { mode: 0o644 });
+    f.push({ 'scripts/update.sh': copy('new') }, 'The update gains a step');
+    assert.match(git(path.join(f.t, 'origin.git'), 'ls-tree', 'main', 'scripts/update.sh'), /^100644 /);
+    const r = f.run(args, { how: 'bash' });
+    assert.equal(fs.statSync(path.join(f.app, 'scripts/update.sh')).mode & 0o111, 0, 'the new copy is executable');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.runs.map((x) => [x.name, x.args]), [['new', args]]);
+    assert.equal(r.pulls, 1);
   });
 
   test('the new copy works on the branch the old one pulled, whatever its own default', () => {
