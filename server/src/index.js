@@ -76,6 +76,7 @@ import { pruneRateLimits } from './middleware/throttle.js';
 import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
 import { trimAuditLog } from './lib/audit.js';
+import { startKnownAddressesFile } from './lib/known-addresses-file.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
@@ -752,6 +753,11 @@ const trimAudit = () => {
 setTimeout(trimAudit, 5_000).unref?.();
 setInterval(trimAudit, 60 * 60_000).unref?.();
 
+// Where our phones are, for this host's SIP jail: written now and every
+// minute, on every node rather than the leader, because fail2ban runs on
+// each host and reads its own copy. See lib/known-addresses-file.js.
+const knownAddressesTimer = startKnownAddressesFile();
+
 // Faster than retention on purpose: a listing going live is a state somebody
 // is actively waiting on, and an hour of the screen saying otherwise is an
 // hour of them thinking it did not work.
@@ -988,6 +994,7 @@ function shutdown(signal) {
   clearInterval(retentionTimer);
   clearInterval(cnamTimer);
   clearInterval(faxTimer);
+  clearInterval(knownAddressesTimer);
 
   // Hand the lease back rather than letting it time out. Without this a
   // planned restart leaves the other node waiting a full lease period before

@@ -8,6 +8,7 @@ import {
 } from '../lib/mobile.js';
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { endSession } from '../lib/sessions.js';
+import { addressLiteral } from '../lib/known-addresses.js';
 
 export const router = Router();
 
@@ -128,7 +129,14 @@ router.get(
     if (device.status !== 'active') {
       throw noLongerHere(req, 'This phone has been switched off on the phone system, so it is no longer signed in here.');
     }
-    db.prepare(`UPDATE devices SET app_seen_at = datetime('now') WHERE id = ?`).run(device.id);
+    // And from where, for the SIP jail: an app asks for this on every
+    // launch, so its address is listed as one of ours before it registers
+    // (lib/known-addresses.js). req.ip, so a forwarded address counts only
+    // from a proxy the portal trusts.
+    db.prepare(
+      `UPDATE devices SET app_seen_at = datetime('now'), app_seen_ip = coalesce(nullif(?, ''), app_seen_ip)
+        WHERE id = ?`,
+    ).run(addressLiteral(req.ip), device.id);
     res.json({ data: appConfig(req.user, device) });
   }),
 );
@@ -268,7 +276,7 @@ router.post(
       req.body,
     );
     assertCanUseApp(req.user);
-    const { device, created } = deviceForInstall(req.user, body);
+    const { device, created } = deviceForInstall(req.user, body, { ip: req.ip });
     audit(req, {
       action: created ? 'mobile.enrolled' : 'mobile.re_enrolled',
       entity: 'device',

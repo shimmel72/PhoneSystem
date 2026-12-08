@@ -656,6 +656,12 @@ CREATE TABLE IF NOT EXISTS devices (
   -- ast_queue_members view below.
   dnd INTEGER NOT NULL DEFAULT 0,
   last_seen_at   TEXT,
+  -- Where the device has been seen from, for the SIP jail's exemption of our
+  -- own phones (lib/known-addresses.js): the registered contact's address,
+  -- and the address the app last reached the portal from. Also in
+  -- ADDED_COLUMNS, for databases made before they existed.
+  contact_ip     TEXT    NOT NULL DEFAULT '',
+  app_seen_ip    TEXT    NOT NULL DEFAULT '',
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 -- ------------------------------------------------------ the keys on a phone

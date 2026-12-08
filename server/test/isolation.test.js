@@ -113,6 +113,9 @@ const env = {
   // created -- so the apply button takes its fallback at once rather than
   // waiting a minute for a sync unit that is not here.
   APPLY_SPOOL: '/dev/null/apply',
+  // Nor the list of phones' addresses for the SIP jail, which on a switch
+  // is the real one.
+  KNOWN_ADDRESSES_FILE: '/dev/null/known-addresses',
   CNAM_SIMULATED_PROPAGATION_SECONDS: '3',
   // The sweep would otherwise race the tests, flipping a listing to live
   // between the assertion that it is pending and the one that it is not.

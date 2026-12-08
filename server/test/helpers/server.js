@@ -73,7 +73,12 @@ export async function startServer({
 
     const proc = spawn(process.execPath, [script], {
       cwd,
-      env: { ...env, PORT: String(port) },
+      // The portal writes its phones' addresses for the SIP jail every
+      // minute, by default to /run/phonesystem -- which on a switch is the
+      // list the jail is reading, and a suite's test addresses do not belong
+      // there. A path under a file cannot be created, so nothing is written
+      // anywhere; a suite that wants the file names its own.
+      env: { KNOWN_ADDRESSES_FILE: '/dev/null/known-addresses', ...env, PORT: String(port) },
       // Piped rather than ignored: the reason a server refused to start is the
       // one thing worth having when it does.
       stdio: ['ignore', 'pipe', 'pipe'],
