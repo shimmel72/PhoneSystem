@@ -808,13 +808,22 @@ If the new copy does not parse ("bash cannot read …"), the update stops with
 nothing built or restarted and undoes the pull, so that the next update is
 not that copy; once the copy on origin is mended, run the update again.
 
-An `update.sh` from before December 2026 does not know to hand over, so the
-update that brings this in is still finished by the old copy, without the
-steps that came with it. On such a server, run the update twice the first
-time; from then on, once is enough. (A pull that lists `scripts/update.sh`
-among the files it changed, and then goes on to "Installing and building..."
-with no "Continuing the update with the new copy" before it, was finished by
-an old copy: run the update again.)
+An `update.sh` from before the hand-over does not know to hand over, so the
+update that brings it in is still finished by the old copy, without the steps
+that came with it. That is every copy until the hand-over was added, those
+from early December 2026 included, so go by what is in the file rather than
+by its date. Before updating:
+
+```bash
+grep -c PHONESYSTEM_UPDATE_PULLED /opt/phonesystem/app/scripts/update.sh
+```
+
+prints 0 for such a copy. On such a server, run the update twice the first
+time; from then on, once is enough. (After one run the file is already the
+new copy, so the `grep` no longer tells you which copy ran; the output does. A
+pull that lists `scripts/update.sh` among the files it changed, and then goes
+on to "Installing and building..." with no "Continuing the update with the
+new copy" before it, was finished by an old copy: run the update again.)
 
 The installer writes the unit rather than copying it, because the two things
 that are usually wrong on a real host are the two a shipped unit file has to
@@ -1320,7 +1329,8 @@ sudo /opt/phonesystem/app/scripts/update.sh
 
 That is the whole thing, and it is the recommended way because it does the
 steps in the order that works. (The first time on a server whose `update.sh`
-is from before December 2026, run it twice: §7.5 says why.) By hand:
+does not hand over yet — `grep -c PHONESYSTEM_UPDATE_PULLED` on it, before
+updating, prints 0 — run it twice: §7.5 says why.) By hand:
 
 ```bash
 cd /opt/phonesystem/app
