@@ -160,6 +160,15 @@ IGNORE_DST=/usr/local/sbin/phonesystem-f2b-ignore
 EXEMPT_SRC="$APP/deploy/fail2ban/jail.d/phonesystem-exemptions.local"
 EXEMPT_DST="$F2B_ETC/jail.d/phonesystem-exemptions.local"
 REPEAT_SINCE=/var/lib/phonesystem/repeat-jail-since
+# What one section of a jail file sets, from its [header] to the next, with
+# the comments and blank lines left out: two copies that differ only in what
+# they say about a setting give the same answer.
+f2b_settings() {
+  awk -v want="[$1]" '
+    /^\[/ { sub(/[[:space:]]+$/, ""); on = ($0 == want); next }
+    on && !/^[[:space:]]*([#;].*)?$/ { print }
+  ' "$2" 2>/dev/null || true
+}
 if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] \
    && [ -f "$IGNORE_SRC" ] && [ -f "$EXEMPT_SRC" ]; then
   F2B_SAID=0
@@ -194,16 +203,29 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] \
       EXEMPT_OLD="$(mktemp)"
       cp -p "$EXEMPT_DST" "$EXEMPT_OLD"
     fi
+    # Whether the repeat jail's count is wrong, which is the only reason to
+    # restart it: the date has just been written, so the count can hold bans
+    # from before it; or what this file tells that jail to leave out has
+    # changed (a server with no copy was told nothing), so the count was made
+    # by the old rule. A comment, or a setting of the SIP jail's, is not a
+    # reason. A restart forgets every ban the jail has counted, and fail2ban
+    # does not read them again -- it carries on from where it had got to in
+    # each log -- so an address one ban short of permanent starts from none.
+    F2B_RESTART_REPEAT="$F2B_NEW_SINCE"
+    if [ "$(f2b_settings phonesystem-repeat "$EXEMPT_SRC")" != \
+         "$(f2b_settings phonesystem-repeat "${EXEMPT_OLD:-/dev/null}")" ]; then
+      F2B_RESTART_REPEAT=1
+    fi
     install -m 0644 -o root -g root "$EXEMPT_SRC" "$EXEMPT_DST"
     F2B_SAID=1
     # Checked before it is taken, as below: one fail2ban refuses is taken
     # back out, and the copy that was there before is put back.
     if fail2ban-client -t >/dev/null 2>&1; then
       if systemctl is-active --quiet fail2ban 2>/dev/null; then
-        # The SIP jail is reloaded, the repeat jail RESTARTED. A reload
-        # keeps what a jail has counted, and for the repeat jail that is the
-        # wrong thing to keep: it can include the bans from before it was
-        # installed, and a reload also reads a newly rotated log as new and
+        # The SIP jail is reloaded, which keeps what it has counted. The
+        # repeat jail is RESTARTED when its count is wrong (above), and
+        # otherwise not touched at all. Never reloaded: a reload would keep
+        # the wrong count, and it also reads a newly rotated log as new and
         # counts its bans a second time (see the note on logpath in
         # phonesystem-repeat.conf). A restart starts its count afresh from
         # here, and the permanent bans it has made are put back from
@@ -211,7 +233,7 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] \
         F2B_OK=1
         fail2ban-client reload phonesystem-asterisk >/dev/null 2>&1 || F2B_OK=0
         F2B_REPEAT=0
-        if fail2ban-client status phonesystem-repeat >/dev/null 2>&1; then
+        if [ "$F2B_RESTART_REPEAT" -eq 1 ] && fail2ban-client status phonesystem-repeat >/dev/null 2>&1; then
           F2B_REPEAT=1
           fail2ban-client reload --restart phonesystem-repeat >/dev/null 2>&1 || F2B_OK=0
         fi
@@ -219,7 +241,10 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] \
           say "The SIP jail no longer counts failures from an address the portal has seen one of its"
           say "phones on ($EXEMPT_DST)."
           say "  sudo $IGNORE_DST known 203.0.113.7; echo \$?    0 means that address is exempt"
-          if [ "$F2B_REPEAT" -eq 1 ] && [ "$F2B_NEW_SINCE" -eq 1 ]; then
+          if [ "$F2B_REPEAT" -eq 1 ]; then
+            if [ "$F2B_NEW_SINCE" -eq 0 ]; then
+              say "What the repeat-offender jail leaves out of its count has changed."
+            fi
             say "The repeat-offender jail was restarted to count from now. Permanent bans it made before"
             say "stand: the portal's Security page lists them, marked permanent, if one is an office's."
           fi

@@ -48,6 +48,19 @@ const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 /** Where a command really is, for a stand-in that wraps it. */
 const real = (cmd) => spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' }).stdout.trim();
 
+/** install, without the -o and -g that only root can give. */
+const installAsAnybody = () => [
+  'n=$#',
+  'while [ "$n" -gt 0 ]; do',
+  '  a=$1; shift; n=$((n - 1))',
+  '  case $a in',
+  '    -o|-g) shift; n=$((n - 1)) ;;',
+  '    *) set -- "$@" "$a" ;;',
+  '  esac',
+  'done',
+  `exec ${q(real('install'))} "$@"`,
+].join('\n');
+
 /** A directory of stand-in commands, each a shell script, to put ahead of PATH. */
 function fakeBin(name, scripts) {
   const bin = path.join(dir, name);
@@ -379,5 +392,139 @@ describe('the jails call it the way it expects', () => {
     const run = (cmd) => spawnSync('/bin/sh', ['-c', cmd], { env: { PATH: process.env.PATH } }).status;
     assert.equal(run(line.replace('<time>', '1765189999.5')), 0);
     assert.equal(run(line), 1);
+  });
+});
+
+describe('the update restarts the repeat jail only when its count is wrong', () => {
+  // scripts/update.sh's part for these files, run as it is, with fail2ban,
+  // systemctl and the system's directories stood in for. Restarting the
+  // repeat jail throws away every ban it has counted, and fail2ban does not
+  // read them again: it carries on from where it had got to in each log. So
+  // a restart is for a count that is wrong, not for every new copy of the
+  // file.
+  const update = fs.readFileSync(path.join(ROOT, 'scripts/update.sh'), 'utf8');
+  const block = update.slice(
+    update.indexOf('# ---- our own phones are not attackers'),
+    update.indexOf('# ---- the third ban is for good'),
+  );
+  const shipped = fs.readFileSync(LOCAL, 'utf8');
+
+  /** The shipped file with one thing in it changed, as an older copy would be. */
+  const variant = (...pairs) => {
+    let text = shipped;
+    for (let i = 0; i < pairs.length; i += 2) {
+      assert.ok(text.includes(pairs[i]), pairs[i]);
+      text = text.replace(pairs[i], pairs[i + 1]);
+    }
+    return text;
+  };
+
+  /**
+   * One update, on a server with `installed` as its copy of the .local (or
+   * none) and the date already written or not. Returns what fail2ban-client
+   * was asked, a call a line, and what the update said.
+   */
+  function runUpdate(name, { installed, since = true }) {
+    const t = path.join(dir, `update-${name}`);
+    for (const d of ['app/deploy/bin', 'app/deploy/fail2ban/jail.d', 'etc/jail.d', 'sbin']) {
+      fs.mkdirSync(path.join(t, d), { recursive: true });
+    }
+    fs.copyFileSync(HELPER, path.join(t, 'app/deploy/bin/phonesystem-f2b-ignore'));
+    fs.copyFileSync(LOCAL, path.join(t, 'app/deploy/fail2ban/jail.d/phonesystem-exemptions.local'));
+    fs.writeFileSync(path.join(t, 'etc/jail.d/phonesystem-asterisk.conf'), '[phonesystem-asterisk]\nenabled = true\n');
+    if (installed !== undefined) fs.writeFileSync(path.join(t, 'etc/jail.d/phonesystem-exemptions.local'), installed);
+    if (since) {
+      fs.mkdirSync(path.join(t, 'lib/phonesystem'), { recursive: true });
+      fs.writeFileSync(path.join(t, 'lib/phonesystem/repeat-jail-since'), '1765190000\n');
+    }
+
+    const log = path.join(t, 'fail2ban-client.log');
+    const bin = fakeBin(`update-${name}-bin`, {
+      // Answers yes to everything: the configuration is good, fail2ban is
+      // running, and so is the repeat jail.
+      'fail2ban-client': `printf '%s\\n' "$*" >> ${q(log)}`,
+      systemctl: 'exit 0',
+      install: installAsAnybody(),
+    });
+
+    let script = block;
+    for (const [from, to] of [
+      ['F2B_ETC=/etc/fail2ban', `F2B_ETC=${q(path.join(t, 'etc'))}`],
+      ['IGNORE_DST=/usr/local/sbin/phonesystem-f2b-ignore', `IGNORE_DST=${q(path.join(t, 'sbin/phonesystem-f2b-ignore'))}`],
+      ['REPEAT_SINCE=/var/lib/phonesystem/repeat-jail-since', `REPEAT_SINCE=${q(path.join(t, 'lib/phonesystem/repeat-jail-since'))}`],
+    ]) {
+      assert.equal(script.split(`\n${from}\n`).length, 2, `the update no longer sets ${from}`);
+      script = script.replace(`\n${from}\n`, `\n${to}\n`);
+    }
+    const r = spawnSync('bash', ['-c', `set -euo pipefail\nsay() { printf '%s\\n' "$*"; }\nAPP=${q(path.join(t, 'app'))}\n${script}`], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+    // Never a reload of everything, and never the repeat jail reloaded
+    // without a restart: a reload after a log rotation counts that week's
+    // bans twice.
+    assert.ok(!calls.includes('reload'), calls.join(' | '));
+    assert.ok(!calls.includes('reload phonesystem-repeat'), calls.join(' | '));
+    return {
+      calls,
+      out: r.stdout,
+      restarted: calls.includes('reload --restart phonesystem-repeat'),
+      sipReloaded: calls.includes('reload phonesystem-asterisk'),
+      installed: fs.readFileSync(path.join(t, 'etc/jail.d/phonesystem-exemptions.local'), 'utf8'),
+    };
+  }
+
+  test('the date just written: restarted, so bans from before it are no longer counted', () => {
+    for (const [name, installed] of [['first', undefined], ['date-only', shipped]]) {
+      const r = runUpdate(name, { installed, since: false });
+      assert.ok(r.sipReloaded, name);
+      assert.ok(r.restarted, name);
+      assert.match(r.out, /repeat-offender jail was restarted to count from now/, name);
+      assert.doesNotMatch(r.out, /leaves out of its count has changed/, name);
+      assert.equal(r.installed, shipped, name);
+    }
+  });
+
+  test('nothing changed: neither jail is touched', () => {
+    const r = runUpdate('unchanged', { installed: shipped });
+    assert.deepEqual(r.calls, []);
+  });
+
+  test('a comment changed, in either section: the SIP jail is reloaded, the repeat jail left alone', () => {
+    const r = runUpdate('comments', {
+      installed: variant(
+        '# OUR OWN PHONES are not counted.', '# Our own phones are left out.',
+        '# BANS FROM BEFORE THIS JAIL EXISTED are not counted.', '# Bans from before this jail are left out.',
+      ),
+    });
+    assert.equal(r.installed, shipped);
+    assert.ok(r.sipReloaded);
+    assert.ok(!r.restarted, r.calls.join(' | '));
+    assert.doesNotMatch(r.out, /restarted/);
+  });
+
+  test('only the SIP jail\'s settings changed: the repeat jail is left alone', () => {
+    const r = runUpdate('sip-only', { installed: variant('max-time=5m', 'max-time=10m') });
+    assert.ok(r.sipReloaded);
+    assert.ok(!r.restarted, r.calls.join(' | '));
+  });
+
+  test('what the repeat jail leaves out changed: restarted, since it counted by the old rule', () => {
+    const r = runUpdate('repeat-changed', {
+      installed: variant('repeat-jail-since "<time>"', 'repeat-jail-since <time>'),
+    });
+    assert.ok(r.restarted);
+    assert.match(r.out, /What the repeat-offender jail leaves out of its count has changed/);
+    assert.match(r.out, /repeat-offender jail was restarted to count from now/);
+  });
+
+  test('no copy before, with the date already written: restarted, since it was counting everything', () => {
+    // The date written by hand, or a copy fail2ban refused and the update
+    // took back out: the jail has been running without being told what to
+    // leave out.
+    const r = runUpdate('no-copy', { installed: undefined });
+    assert.ok(r.restarted);
   });
 });
