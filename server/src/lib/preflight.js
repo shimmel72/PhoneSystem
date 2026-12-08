@@ -1,5 +1,5 @@
 import { mailer, mailDriverRecognised, MAIL_DRIVERS } from '../services/mailer.js';
-import { isProduction, providerReport, warningLine } from './provider-report.js';
+import { isProduction, providerReport, warningLine, e911Unsent, unsentLine } from './provider-report.js';
 import { pushStatus } from '../services/push-provider.js';
 import { appTransport } from './mobile.js';
 import { db } from '../db/index.js';
@@ -180,8 +180,16 @@ export function preflight(env = process.env) {
   // reason to fail: these lines are new, they run before the portal listens,
   // and a fault in a warning must never be why a phone system did not start.
   let simulated = [];
+  // What each provider really is, by the report's key -- or null when the
+  // report could not be worked out, and the older rule below stands in.
+  let states = null;
+  let unsent = null;
   try {
-    simulated = providerReport(env).simulated;
+    const report = providerReport(env);
+    simulated = report.simulated;
+    states = Object.fromEntries(report.providers.map((p) => [p.key, p.state]));
+    // Never throws, and is nothing off a production server with E911 live.
+    unsent = e911Unsent(report, db);
   } catch (err) {
     incomplete.push(
       `Could not work out which carrier providers are simulated (${err.message}). Nothing is wrong ` +
@@ -375,10 +383,23 @@ export function preflight(env = process.env) {
     'E911_PROVIDER', 'CNAM_PROVIDER', 'PORTING_PROVIDER', 'PORTING_DRIVER', 'NUMBER_PROVIDER',
   ].some(live);
 
+  // What is said below, as opposed to what is refused, goes by what the
+  // factories will really run. `live` above calls anything that is not the
+  // word "simulated" a live driver, and the factories call anything that is
+  // not "telnyx" the simulated one -- so NUMBER_PROVIDER=telnix was announced
+  // here as live, billing the account, a few lines above the warning that
+  // phone numbers were simulated. The refusal to start keeps the older rule
+  // on purpose: loosening it would change which servers start, and that is
+  // not something to change in passing.
+  const reallyLive = (key, ...names) => (states ? states[key] === 'live' : names.some(live));
+  const anyReallyLive =
+    reallyLive('e911', 'E911_PROVIDER') || reallyLive('cnam', 'CNAM_PROVIDER') ||
+    reallyLive('porting', 'PORTING_PROVIDER', 'PORTING_DRIVER') || reallyLive('numbers', 'NUMBER_PROVIDER');
+
   // Buying numbers is the one carrier action that spends money on a single
   // click, so a deployment configured to do it for real says so at boot
   // rather than only in the dialog that does it.
-  if (live('NUMBER_PROVIDER')) {
+  if (reallyLive('numbers', 'NUMBER_PROVIDER')) {
     incomplete.push(
       'NUMBER_PROVIDER is live: searching shows real numbers and ordering one bills the account.',
     );
@@ -386,7 +407,7 @@ export function preflight(env = process.env) {
   if (anyLive && !env.TELNYX_API_KEY) {
     unsafe.push('A carrier provider is set to a live driver but TELNYX_API_KEY is unset — every call will fail.');
   }
-  if (anyLive && !env.TELNYX_PUBLIC_KEY) {
+  if (anyReallyLive && !env.TELNYX_PUBLIC_KEY) {
     incomplete.push(
       'A live carrier provider is configured but TELNYX_PUBLIC_KEY is unset, so inbound webhooks ' +
         'cannot be verified and are refused. Port and CNAM updates will only arrive on the sweep.',
@@ -426,6 +447,12 @@ export function preflight(env = process.env) {
   // driverKind(). Comparing the raw value while the factory lower-cased it
   // meant a deployment with ASTERISK_DRIVER=AMI was told it was simulated and
   // then placed real calls.
+  //
+  // First of them, when there are any: 911 addresses registered while E911
+  // was simulated, on a server where it is live now. That is the one state
+  // in which every line below has gone quiet and the phones set up before
+  // the change are no better off -- see e911Unsent().
+  if (unsent?.addresses > 0) incomplete.push(unsentLine(unsent));
   for (const provider of simulated) incomplete.push(warningLine(provider));
 
   // Card payments half set up. Off is an ordinary state and says nothing;

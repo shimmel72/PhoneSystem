@@ -20,7 +20,7 @@ import { tar } from '../lib/tar.js';
 import { listAgreements, readAgreement } from '../services/agreements.js';
 import { renderSamples } from '../services/email-samples.js';
 import { isWholesale } from '../services/branding.js';
-import { providerReport } from '../lib/provider-report.js';
+import { providerReport, e911Unsent } from '../lib/provider-report.js';
 
 export const router = Router();
 
@@ -1000,12 +1000,20 @@ router.get(
  * either would be the operator's problem announced to the people it affects
  * before the operator had read it. The setting names and what they are set
  * to are in here; no key or credential is.
+ *
+ * `e911_unsent` is beside the list rather than in it, because it is what is
+ * left when the list is empty: 911 addresses registered while E911 was
+ * simulated, which going live did not send. Without it the banner went away
+ * at the moment the setting was corrected, with every address saved before
+ * then still unknown to the carrier. It names accounts, which is one more
+ * reason this is the operator's alone.
  */
 router.get(
   '/providers',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    res.json({ data: providerReport() });
+    const report = providerReport();
+    res.json({ data: { ...report, e911_unsent: e911Unsent(report, db) } });
   }),
 );
 

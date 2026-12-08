@@ -1985,8 +1985,12 @@ one warning at start-up, E911 first and marked `SERIOUS`; platform staff see
 the same list in a banner at the top of every page (`GET
 /api/platform/providers`, refused to resellers and customers), each with the
 line to set; and `scripts/asterisk-doctor.mjs` fails on a simulated E911
-provider once the server has accounts and warns for the rest. None of it stops
-the portal starting. The settings are listed in
+provider once the server has accounts and warns for the rest. Setting E911
+live sends nothing saved before it: 911 addresses registered while it was
+simulated still show as registered, so all three go on reporting them, by
+account, until each has been registered again. `GET /api/health` calls a
+provider live only when its real driver runs, so a misspelt setting reads
+`live: false`. None of it stops the portal starting. The settings are listed in
 [the go-live checklist](docs/deploy-centos10.md#carrier-providers-nothing-left-simulated).
 
 Unauthenticated routes are rate limited per address — sign-in (20/min), the

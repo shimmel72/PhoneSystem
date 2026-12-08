@@ -33,9 +33,8 @@ const run = promisify(execFile);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-report-'));
 process.env.DB_PATH = path.join(scratch, 'unit.db');
 
-const { providerReport, simulatedWarnings, doctorFindings, isProduction } = await import(
-  '../src/lib/provider-report.js'
-);
+const { providerReport, simulatedWarnings, doctorFindings, isProduction, e911Unsent, unsentLine, warningLine } =
+  await import('../src/lib/provider-report.js');
 const preflightModule = await import('../src/lib/preflight.js');
 const { preflight } = preflightModule;
 
@@ -568,15 +567,308 @@ describe('what the doctor makes of it', () => {
   test('the doctor runs it, against the accounts in service', () => {
     const doctor = fs.readFileSync(path.join(REPO, 'scripts', 'asterisk-doctor.mjs'), 'utf8');
     assert.match(doctor, /await import\('\.\.\/server\/src\/lib\/provider-report\.js'\)/);
-    assert.match(
-      doctor,
-      /doctorFindings\(providerReport\(\), \{ accounts: tenants\.length, skip: \['switch'\] \}\)/,
-    );
+    assert.match(doctor, /const report = providerReport\(\);/);
+    assert.match(doctor, /doctorFindings\(report, \{\s+accounts: tenants\.length,\s+skip: \['switch'\],/);
+    // With the addresses going live left behind, counted in the database the
+    // doctor already has open.
+    assert.match(doctor, /e911Unsent: e911Unsent\(report, db\),/);
     // And a finding marked bad is reported as a failure, which is what makes
     // the doctor exit non-zero.
     assert.match(doctor, /if \(found\.level === 'bad'\) bad\(found\.name, found\.detail, found\.fix\);/);
     // The accounts it counts are the ones still in service.
     assert.match(doctor, /FROM tenants WHERE status != 'cancelled'/);
+  });
+});
+
+/**
+ * What going live leaves behind.
+ *
+ * The advice for a simulated E911 provider was one line: set it to telnyx and
+ * restart. Followed to the letter, the provider list empties, the banner
+ * goes, the doctor prints "none simulated" -- and every address registered
+ * before then is still one the carrier was never sent, shown as registered
+ * because the simulated driver's id is still on the row. These pin that the
+ * advice says so, and that all three places keep counting those addresses
+ * until each has been registered again.
+ */
+describe('addresses registered while E911 was simulated', () => {
+  const E911_LIVE = { ...PROD, TELNYX_API_KEY: 'KEY-not-a-real-one', E911_PROVIDER: 'telnyx' };
+  let db;
+
+  before(async () => {
+    const database = await import('../src/db/index.js');
+    db = database.db;
+    database.migrate();
+    db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'Northwind','northwind')").run();
+    const tenant = db.prepare('INSERT INTO tenants (id,reseller_id,name,slug,sip_domain,status) VALUES (?,1,?,?,?,?)');
+    tenant.run(1, 'Acme', 'acme', 'a.x', 'active');
+    tenant.run(2, 'Globex', 'globex', 'g.x', 'active');
+    tenant.run(3, 'Closed Co', 'closed', 'c.x', 'cancelled');
+    const device = db.prepare("INSERT INTO devices (tenant_id,label,sip_username,sip_password) VALUES (?,?,?,'pw')");
+    const location = db.prepare(
+      `INSERT INTO e911_locations (tenant_id,device_id,street,city,state,postal_code,status,
+                                   provider,provider_endpoint_id,sip_from_id)
+       VALUES (?,?,'1 Main St','Cleveland','OH','44101',?,?,?,?)`,
+    );
+    const add = (tenantId, label, status, provider, endpoint) => {
+      const id = device.run(tenantId, label, `u-${tenantId}-${label}`).lastInsertRowid;
+      location.run(tenantId, id, status, provider, endpoint, endpoint ? `from-${label}` : '');
+    };
+    // Registered by the simulated driver: the ordinary case.
+    add(1, 'desk', 'verified', 'simulated', 'sim-ep-desk');
+    // Tried again once live and refused by the carrier: the row now carries
+    // the carrier's name, and the simulated driver's id is still on it.
+    add(1, 'lobby', 'rejected', 'telnyx', 'sim-ep-lobby');
+    // Really registered.
+    add(1, 'boardroom', 'verified', 'telnyx', '3fa85f64-5717-4562-b3fc-2c963f66afa6');
+    // Saved and never registered, and one whose address changed since: the
+    // portal already shows both as not registered.
+    add(1, 'kitchen', 'unverified', '', '');
+    add(1, 'warehouse', 'unverified', 'simulated', '');
+    add(2, 'front', 'verified', 'simulated', 'sim-ep-front');
+    // No phones in service.
+    add(3, 'old', 'verified', 'simulated', 'sim-ep-old');
+  });
+
+  after(() => {
+    // Left as it was found, for the suites below that read this database.
+    for (const table of ['e911_locations', 'devices', 'tenants', 'resellers']) db.prepare(`DELETE FROM ${table}`).run();
+  });
+
+  test('the advice for E911 says the setting alone does not register anything', () => {
+    const e911 = one(PROD, 'e911');
+    assert.match(e911.afterwards, /register every 911 address again/);
+    assert.match(e911.afterwards, /"Save & register with carrier"/);
+    assert.match(e911.afterwards, /never sent to the carrier, and changing this setting does not send it/);
+    // It follows the setting and the key, in every place that prints the fix.
+    const line = warningLine(e911);
+    assert.ok(line.indexOf('Set E911_PROVIDER=telnyx') < line.indexOf('TELNYX_API_KEY at the same time'));
+    assert.ok(line.indexOf('TELNYX_API_KEY at the same time') < line.indexOf('register every 911 address again'));
+    assert.match(simulatedWarnings(PROD)[0], /register every 911 address again/);
+    const found = doctorFindings(providerReport(PROD), { accounts: 1 }).find((f) => f.name === 'Simulated: E911');
+    assert.match(found.fix, /register every 911 address again/);
+  });
+
+  test('and the same is said of numbers, ports and caller-name listings', () => {
+    for (const key of ['numbers', 'porting', 'cnam']) {
+      assert.match(one(PROD, key).afterwards, /while this was simulated/, key);
+      assert.match(warningLine(one(PROD, key)), /while this was simulated/, key);
+    }
+    // The ones with nothing to redo say nothing more than they did.
+    for (const key of ['switch', 'trunks', 'sms', 'fax', 'transcription']) {
+      const p = one(PROD, key);
+      assert.equal(p.afterwards, '', key);
+      assert.ok(warningLine(p).endsWith(p.fix), key);
+    }
+  });
+
+  test('with E911 live they are counted, by account', () => {
+    const found = e911Unsent(providerReport(E911_LIVE), db);
+    assert.equal(found.addresses, 3);
+    assert.deepEqual(found.accounts, [
+      { id: 1, name: 'Acme', addresses: 2 },
+      { id: 2, name: 'Globex', addresses: 1 },
+    ]);
+    assert.match(found.detail, /^3 911 address\(es\) on 2 account\(s\) were registered while E911 was simulated/);
+    assert.match(found.detail, /the portal still shows each as registered/);
+    assert.match(found.detail, /Acme \(2\), Globex \(1\)\.$/);
+    assert.match(found.fix, /"Save & register with carrier"/);
+    assert.match(found.fix, /"Check with carrier"/);
+    assert.equal(found.problem, '');
+    // A cancelled account has no phones in service to register.
+    assert.doesNotMatch(found.detail, /Closed Co/);
+  });
+
+  test('an address registered again is no longer counted', () => {
+    db.prepare("UPDATE e911_locations SET provider='telnyx', provider_endpoint_id='real-1' WHERE provider_endpoint_id='sim-ep-front'").run();
+    try {
+      const found = e911Unsent(providerReport(E911_LIVE), db);
+      assert.equal(found.addresses, 2);
+      assert.deepEqual(found.accounts.map((a) => a.name), ['Acme']);
+    } finally {
+      db.prepare("UPDATE e911_locations SET provider='simulated', provider_endpoint_id='sim-ep-front' WHERE provider_endpoint_id='real-1'").run();
+    }
+  });
+
+  test('while E911 is still simulated the provider line says it, and this adds nothing', () => {
+    for (const env of [PROD, { ...PROD, E911_PROVIDER: 'simulated' }, { ...PROD, TELNYX_API_KEY: 'k', E911_PROVIDER: 'telnix' }]) {
+      const found = e911Unsent(providerReport(env), db);
+      assert.equal(found.addresses, 0, JSON.stringify(env));
+      assert.deepEqual(found.accounts, []);
+    }
+  });
+
+  test('on a laptop, in the demo and under the test runner simulated registrations are what is meant to be there', () => {
+    for (const env of [
+      { TELNYX_API_KEY: 'k', E911_PROVIDER: 'telnyx' },
+      { DEMO_MODE: 'true', TELNYX_API_KEY: 'k', E911_PROVIDER: 'telnyx' },
+      { ...E911_LIVE, NODE_TEST_CONTEXT: 'child-v8' },
+    ]) {
+      assert.equal(e911Unsent(providerReport(env), db).addresses, 0, JSON.stringify(env));
+    }
+  });
+
+  test('it never throws: a database it cannot read is a problem named, not a server that did not start', () => {
+    const broken = { prepare() { throw new Error('no such table: e911_locations'); } };
+    let found;
+    assert.doesNotThrow(() => { found = e911Unsent(providerReport(E911_LIVE), broken); });
+    assert.equal(found.addresses, 0);
+    assert.equal(found.problem, 'no such table: e911_locations');
+    assert.doesNotThrow(() => e911Unsent(providerReport(E911_LIVE), null));
+    assert.doesNotThrow(() => e911Unsent(null, db));
+    assert.doesNotThrow(() => e911Unsent(undefined, undefined));
+  });
+
+  test('a long list of accounts is cut short and says how many more', () => {
+    const many = {
+      prepare: () => ({ all: () => Array.from({ length: 15 }, (_, i) => ({ id: i + 1, name: `Account ${i + 1}`, addresses: 1 })) }),
+    };
+    const found = e911Unsent(providerReport(E911_LIVE), many);
+    assert.equal(found.addresses, 15);
+    assert.equal(found.accounts.length, 15);
+    assert.match(found.detail, /Account 12 \(1\), and 3 more\.$/);
+    assert.doesNotMatch(found.detail, /Account 13/);
+  });
+
+  test('start-up says it, first, and still starts', () => {
+    const SAFE = { ...E911_LIVE, JWT_SECRET: 'x'.repeat(48), CORS_ORIGIN: 'https://portal.example.com' };
+    const res = preflight(SAFE);
+    assert.deepEqual(res.unsafe, []);
+    const lines = res.incomplete.filter((l) => /never been sent to the carrier/.test(l));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0], unsentLine(e911Unsent(providerReport(SAFE), db)));
+    assert.match(lines[0], /^SERIOUS -- 3 911 address\(es\) on 2 account\(s\)/);
+    assert.match(lines[0], /"Save & register with carrier"/);
+    // Ahead of the providers still simulated: it is the E911 line now.
+    const firstProvider = res.incomplete.findIndex((l) => /is simulated on a production server/.test(l));
+    assert.ok(firstProvider > res.incomplete.indexOf(lines[0]));
+    assert.ok(!res.incomplete.some((l) => /E911 is SIMULATED/.test(l)));
+
+    // Not said while E911 is simulated, in the demo, or to a test's server.
+    for (const env of [
+      { ...SAFE, E911_PROVIDER: 'simulated' },
+      { JWT_SECRET: 'x'.repeat(48), DEMO_MODE: 'true', TELNYX_API_KEY: 'k', E911_PROVIDER: 'telnyx' },
+      { ...SAFE, NODE_TEST_CONTEXT: 'child-v8' },
+    ]) {
+      assert.ok(!preflight(env).incomplete.some((l) => /never been sent to the carrier/.test(l)), JSON.stringify(env));
+    }
+  });
+
+  test('the doctor fails on them, first, naming the accounts -- beside "none simulated"', () => {
+    const report = providerReport({ ...PROD, ...LIVE });
+    const findings = doctorFindings(report, { accounts: 3, e911Unsent: e911Unsent(report, db) });
+    assert.deepEqual(findings.map((f) => f.level), ['bad', 'ok']);
+    assert.equal(findings[0].name, 'E911 addresses never sent to the carrier');
+    assert.match(findings[0].detail, /Acme \(2\), Globex \(1\)/);
+    assert.match(findings[0].fix, /"Save & register with carrier"/);
+    assert.match(findings[1].detail, /none simulated/);
+
+    // With other providers still simulated it is one more finding, and the
+    // only failure.
+    const partly = providerReport(E911_LIVE);
+    const mixed = doctorFindings(partly, { accounts: 3, e911Unsent: e911Unsent(partly, db) });
+    assert.equal(mixed[0].level, 'bad');
+    assert.equal(mixed.filter((f) => f.level === 'bad').length, 1);
+    assert.equal(mixed.filter((f) => f.level === 'warn').length, partly.simulated.length);
+    assert.ok(partly.simulated.length > 0);
+  });
+
+  test('the doctor says so when it could not count, and is unchanged when there are none', () => {
+    const report = providerReport({ ...PROD, ...LIVE });
+    const unread = doctorFindings(report, {
+      accounts: 3,
+      e911Unsent: e911Unsent(report, { prepare() { throw new Error('database is locked'); } }),
+    });
+    assert.deepEqual(unread.map((f) => f.level), ['warn', 'ok']);
+    assert.match(unread[0].detail, /could not be counted \(database is locked\)/);
+
+    const none = { prepare: () => ({ all: () => [] }) };
+    assert.deepEqual(
+      doctorFindings(report, { accounts: 3, e911Unsent: e911Unsent(report, none) }),
+      doctorFindings(report, { accounts: 3 }),
+    );
+    // Off a production server the doctor's one line is all there is.
+    const laptop = providerReport({});
+    assert.deepEqual(
+      doctorFindings(laptop, { accounts: 3, e911Unsent: e911Unsent(laptop, db) }).map((f) => f.level),
+      ['ok'],
+    );
+  });
+});
+
+/**
+ * A provider line that is neither "telnyx" nor "simulated" -- a misspelling.
+ * Every factory runs the simulated driver for it and the report says so; two
+ * older readers called it live, so one start-up log announced
+ * NUMBER_PROVIDER as live and billing a few lines above the warning that
+ * phone numbers were simulated.
+ */
+describe('a misspelt provider is not announced as live', () => {
+  const SAFE = { ...PROD, JWT_SECRET: 'x'.repeat(48), CORS_ORIGIN: 'https://portal.example.com' };
+  const KEYED = { ...SAFE, TELNYX_API_KEY: 'KEY123', TELNYX_PUBLIC_KEY: 'k' };
+
+  test('start-up does not call misspelt numbers live beside the line calling them simulated', () => {
+    for (const typed of ['telnix', 'Telnyx ', 'twilio']) {
+      const { incomplete, unsafe } = preflight({ ...KEYED, NUMBER_PROVIDER: typed });
+      assert.deepEqual(unsafe, [], typed);
+      assert.ok(!incomplete.some((l) => /NUMBER_PROVIDER is live/.test(l)), typed);
+      assert.equal(incomplete.filter((l) => /Phone numbers is simulated on a production server/.test(l)).length, 1, typed);
+    }
+  });
+
+  test('and still says it when they really are', () => {
+    for (const typed of ['telnyx', 'TELNYX']) {
+      const { incomplete } = preflight({ ...KEYED, NUMBER_PROVIDER: typed });
+      assert.equal(incomplete.filter((l) => /NUMBER_PROVIDER is live: searching shows real numbers/.test(l)).length, 1, typed);
+      assert.ok(!incomplete.some((l) => /Phone numbers is simulated/.test(l)), typed);
+    }
+    // Off a production server too: the line was never a production-only one.
+    const laptop = preflight({ JWT_SECRET: 'x'.repeat(48), TELNYX_API_KEY: 'k', NUMBER_PROVIDER: 'telnyx' }).incomplete;
+    assert.equal(laptop.filter((l) => /NUMBER_PROVIDER is live/.test(l)).length, 1);
+  });
+
+  test('the missing webhook key is only raised for a provider that will really receive webhooks', () => {
+    const noWebhookKey = { ...SAFE, TELNYX_API_KEY: 'KEY123' };
+    const said = (env) => preflight(env).incomplete.filter((l) => /TELNYX_PUBLIC_KEY is unset/.test(l)).length;
+    assert.equal(said({ ...noWebhookKey, CNAM_PROVIDER: 'telnix' }), 0);
+    assert.equal(said({ ...noWebhookKey, CNAM_PROVIDER: 'telnyx' }), 1);
+    assert.equal(said({ ...noWebhookKey, PORTING_DRIVER: 'telnyx' }), 1);
+    assert.equal(said(noWebhookKey), 0);
+  });
+
+  test('what refuses to start is exactly what refused before', () => {
+    // Deliberately left on its older rule: a misspelt provider with no key is
+    // still refused, as it always was. Loosening that changes which servers
+    // start, and is not something to change beside a wording fix.
+    const refused = (env) => preflight(env).unsafe.filter((l) => /TELNYX_API_KEY is unset/.test(l)).length;
+    assert.equal(refused({ ...SAFE, E911_PROVIDER: 'telnyx' }), 1);
+    assert.equal(refused({ ...SAFE, E911_PROVIDER: 'telnix' }), 1);
+    assert.equal(refused({ ...SAFE, E911_PROVIDER: 'simulated' }), 0);
+    assert.equal(refused({ ...SAFE, E911_PROVIDER: '' }), 0);
+    assert.equal(refused({ ...KEYED, E911_PROVIDER: 'telnix' }), 0);
+  });
+
+  test('if the report cannot be worked out, the older reading still stands in', () => {
+    const hostile = { toString() { throw new Error('unreadable'); } };
+    const { incomplete, unsafe } = preflight({ ...KEYED, NUMBER_PROVIDER: 'telnyx', FAX_PROVIDER: hostile });
+    assert.deepEqual(unsafe, []);
+    assert.equal(incomplete.filter((l) => /NUMBER_PROVIDER is live/.test(l)).length, 1);
+  });
+
+  test('/api/health takes live from the report, in the shape it always had', () => {
+    const index = fs.readFileSync(path.join(ROOT, 'src', 'index.js'), 'utf8');
+    assert.match(index, /import \{ providerReport \} from '\.\/lib\/provider-report\.js';/);
+    assert.match(index, /const live = states \? states\[provider\] === 'live' : mode !== 'simulated';/);
+    assert.match(index, /return \{ mode, live, configured: mode === 'simulated' \|\| key \};/);
+    for (const line of [
+      "e911: of('e911', 'E911_PROVIDER'),",
+      "cnam: of('cnam', 'CNAM_PROVIDER'),",
+      "porting: of('porting', 'PORTING_PROVIDER', 'PORTING_DRIVER'),",
+      "numbers: of('numbers', 'NUMBER_PROVIDER'),",
+    ]) assert.ok(index.includes(line), line);
+    // And each name it asks for is one the report has.
+    const keys = providerReport({}).providers.map((p) => p.key);
+    for (const key of ['e911', 'cnam', 'porting', 'numbers']) assert.ok(keys.includes(key), key);
   });
 });
 
@@ -587,6 +879,9 @@ describe('what the doctor makes of it', () => {
 describe('a production server with every provider simulated', () => {
   let proc;
   let demo;
+  // The same server after its operator followed the advice for E911 -- and
+  // mistyped the line for numbers while they were there.
+  let live;
   let dir;
   const tokens = {};
 
@@ -641,12 +936,23 @@ describe('a production server with every provider simulated', () => {
            mk.run('tech@x.com','Theo Marsh',pw,'reseller_tech',1,null);
            mk.run('admin@acme.com','Talia Moreau',pw,'customer_admin',1,1);
            mk.run('user@acme.com','Dana Whitfield',pw,'customer_user',1,1);
+           // Two phones whose 911 addresses were registered the only way this
+           // server has ever been able to: by the simulated driver.
+           const phone = db.prepare("INSERT INTO devices (tenant_id,label,sip_username,sip_password) VALUES (1,?,?,'pw')");
+           const where = db.prepare(\`INSERT INTO e911_locations
+               (tenant_id,device_id,street,city,state,postal_code,status,provider,provider_endpoint_id,sip_from_id)
+             VALUES (1,?,'1 Main St','Cleveland','OH','44101','verified','simulated',?,?)\`);
+           for (const label of ['desk','lobby']) {
+             const id = phone.run(label, 'acme-' + label).lastInsertRowid;
+             where.run(id, 'sim-ep-' + label, 'sim-from-' + label);
+           }
            migrate();`,
         ],
         { cwd: ROOT, env: { ...process.env, DB_PATH: dbPath }, stdio: 'pipe' },
       );
     seed(path.join(dir, 'production.db'));
     seed(path.join(dir, 'demo.db'));
+    seed(path.join(dir, 'live.db'));
 
     const common = {
       JWT_SECRET: 'a'.repeat(48),
@@ -664,7 +970,7 @@ describe('a production server with every provider simulated', () => {
     // keeps other suites' servers quiet. This server is the one that is meant
     // to look like a real host, so it is started without it.
     const { NODE_TEST_CONTEXT: _mark, ...unmarked } = process.env;
-    [proc, demo] = await Promise.all([
+    [proc, demo, live] = await Promise.all([
       startServer({
         cwd: ROOT,
         env: { ...unmarked, ...common, DB_PATH: path.join(dir, 'production.db'), NODE_ENV: 'production', DEMO_MODE: 'false' },
@@ -672,6 +978,23 @@ describe('a production server with every provider simulated', () => {
       startServer({
         cwd: ROOT,
         env: { ...unmarked, ...common, DB_PATH: path.join(dir, 'demo.db'), NODE_ENV: '', DEMO_MODE: 'true' },
+      }),
+      startServer({
+        cwd: ROOT,
+        env: {
+          ...unmarked,
+          ...common,
+          DB_PATH: path.join(dir, 'live.db'),
+          NODE_ENV: 'production',
+          DEMO_MODE: 'false',
+          TELNYX_API_KEY: 'KEY-not-a-real-one',
+          TELNYX_PUBLIC_KEY: 'not-a-real-one-either',
+          // Nothing here has a reason to call the carrier, and this is where
+          // it would go if something did: nowhere.
+          TELNYX_API_URL: 'http://127.0.0.1:9',
+          E911_PROVIDER: 'telnyx',
+          NUMBER_PROVIDER: 'telnix',
+        },
       }),
     ]);
 
@@ -689,6 +1012,7 @@ describe('a production server with every provider simulated', () => {
   after(() => {
     proc?.stop();
     demo?.stop();
+    live?.stop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -744,6 +1068,94 @@ describe('a production server with every provider simulated', () => {
     assert.equal(res.body.data.demo, true);
     assert.deepEqual(res.body.data.simulated, []);
     assert.doesNotMatch(demo.output.join(''), /simulated on a production server/i);
+    // Simulated registrations are what the demo is made of.
+    assert.equal(res.body.data.e911_unsent.addresses, 0);
+    assert.doesNotMatch(demo.output.join(''), /never been sent to the carrier/);
+  });
+
+  test('while E911 is simulated its own line covers the addresses, with what to do after', async () => {
+    const res = await providers(proc.base, tokens.staff);
+    assert.equal(res.body.data.e911_unsent.addresses, 0);
+    assert.match(res.body.data.simulated[0].afterwards, /register every 911 address again/);
+    const log = proc.output.join('');
+    assert.doesNotMatch(log, /never been sent to the carrier\. E911 is live now/);
+    assert.match(log, /SERIOUS -- E911 is SIMULATED.*Then register every 911 address again/);
+  });
+
+  test('once E911 is live, the addresses registered before then are still reported', async () => {
+    // The moment this exists for: the setting is right, the provider list no
+    // longer has E911 in it, and nothing has changed for either phone.
+    const log = live.output.join('');
+    assert.doesNotMatch(log, /REFUSING TO START/);
+    assert.doesNotMatch(log, /E911 is SIMULATED/);
+    const lines = log.split('\n').filter((l) => /\[config\].*never been sent to the carrier/.test(l));
+    assert.equal(lines.length, 1, log);
+    assert.match(lines[0], /\[config\] SERIOUS -- 2 911 address\(es\) on 1 account\(s\) were registered while E911 was simulated/);
+    assert.match(lines[0], /Acme \(2\)\./);
+
+    const staff = await login(live.base, 'super@x.com');
+    const res = await providers(live.base, staff);
+    assert.equal(res.status, 200, res.body.error);
+    const { data } = res.body;
+    assert.ok(!data.simulated.some((p) => p.key === 'e911'));
+    assert.equal(data.providers.find((p) => p.key === 'e911').state, 'live');
+    assert.equal(data.e911_unsent.addresses, 2);
+    assert.deepEqual(data.e911_unsent.accounts, [{ id: 1, name: 'Acme', addresses: 2 }]);
+    assert.match(data.e911_unsent.detail, /the portal still shows each as registered/);
+    assert.match(data.e911_unsent.fix, /"Save & register with carrier"/);
+    assert.doesNotMatch(JSON.stringify(res.body), /KEY-not-a-real-one|not-a-real-one-either|ami-secret/);
+
+    // Which accounts are affected is the operator's to know, and nobody
+    // else's.
+    for (const [email, door] of [['rs@x.com', 'login'], ['admin@acme.com', 'login'], ['user@acme.com', 'app/login']]) {
+      const refused = await providers(live.base, await login(live.base, email, door));
+      assert.equal(refused.status, 403, email);
+      assert.doesNotMatch(JSON.stringify(refused.body), /Acme|unsent|carrier/);
+    }
+  });
+
+  test('and they stop being reported as each one is registered with the real carrier', async () => {
+    // What "Save & register with carrier" leaves on the row, written the way
+    // the route writes it.
+    execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE e911_locations SET provider='telnyx', provider_endpoint_id='real-ep-1', sip_from_id='real-from-1' WHERE provider_endpoint_id='sim-ep-desk'").run();`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: path.join(dir, 'live.db') }, stdio: 'pipe' },
+    );
+    const res = await providers(live.base, await login(live.base, 'super@x.com'));
+    assert.equal(res.body.data.e911_unsent.addresses, 1);
+    assert.match(res.body.data.e911_unsent.detail, /^1 911 address\(es\) on 1 account\(s\)/);
+  });
+
+  test('/api/health calls a provider live only when its real driver runs', async () => {
+    const health = async (base) => (await (await fetch(`${base}/health`)).json()).providers;
+
+    // NUMBER_PROVIDER=telnix: the simulated driver runs, and this used to
+    // answer live: true beside a banner saying phone numbers were simulated.
+    const mistyped = await health(live.base);
+    assert.deepEqual(mistyped.numbers, { mode: 'telnix', live: false, configured: true });
+    assert.deepEqual(mistyped.e911, { mode: 'telnyx', live: true, configured: true });
+    assert.deepEqual(mistyped.cnam, { mode: 'simulated', live: false, configured: true });
+    assert.deepEqual(mistyped.porting, { mode: 'simulated', live: false, configured: true });
+    // And start-up no longer says both things about the one setting.
+    const log = live.output.join('');
+    assert.doesNotMatch(log, /NUMBER_PROVIDER is live/);
+    assert.match(log, /Phone numbers is simulated on a production server: NUMBER_PROVIDER is "telnix", which is not a driver this portal has/);
+
+    // The rest of the answer is as it was.
+    const simulated = await health(proc.base);
+    for (const key of ['e911', 'cnam', 'porting', 'numbers']) {
+      assert.deepEqual(simulated[key], { mode: 'simulated', live: false, configured: true }, key);
+    }
+    assert.deepEqual(Object.keys(simulated), [
+      'telnyx_key', 'telnyx_webhook_key', 'e911', 'cnam', 'porting', 'numbers', 'fax', 'mail', 'public_base_url',
+    ]);
+    assert.deepEqual(simulated.fax, { mode: 'simulated' });
   });
 });
 
@@ -756,7 +1168,7 @@ describe('the banner', () => {
     // Nobody else's browser even asks...
     assert.match(banner, /enabled: isStaff,/);
     // ...and nothing is drawn for them, or when there is nothing to say.
-    assert.match(banner, /if \(!user \|\| !isStaff \|\| simulated\.length === 0\) return null;/);
+    assert.match(banner, /if \(!user \|\| !isStaff \|\| \(simulated\.length === 0 && !unsent\)\) return null;/);
     // No other role is let in by name.
     assert.doesNotMatch(banner, /reseller_admin|reseller_tech|customer_admin|customer_user/);
   });
@@ -782,7 +1194,30 @@ describe('the banner', () => {
     // And the dismissal is for this person and this list: a provider that
     // becomes simulated later is shown again.
     assert.match(banner, /if \(hidden === mine\) return null;/);
-    assert.match(banner, /`\$\{userId\}:\$\{simulated\.map\(\(p\) => p\.key\)\.join\(','\)\}`/);
+    assert.match(banner, /`\$\{userId\}:\$\{simulated\.map\(\(p\) => p\.key\)\.join\(','\)\}\$\{unsent > 0 \? ':e911-unsent' : ''\}`/);
+  });
+
+  test('stays after E911 is live while addresses registered before then were never sent', () => {
+    // The moment the setting is corrected is the moment the list is empty.
+    // A banner that went with it would be an all-clear for phones nothing
+    // had changed for.
+    assert.match(banner, /const unsent = data\?\.e911_unsent && data\.e911_unsent\.addresses > 0 \? data\.e911_unsent : null;/);
+    assert.match(banner, /\{unsent && \(/);
+    assert.match(banner, /911 addresses on this server were never sent to the carrier/);
+    assert.match(banner, /\{unsent\.detail\}/);
+    assert.match(banner, /\{unsent\.fix\}/);
+    // Red, like E911 itself.
+    assert.match(banner, /e911 \|\| unsent\s+\? 'border-red-200/);
+    // And hiding it holds while there are any, not per address: each one
+    // registered again must not bring it back.
+    assert.match(banner, /signature\(user\.id, simulated, unsent\?\.addresses \?\? 0\)/);
+    // Still the one staff-only route, and still nothing for anybody else.
+    assert.equal(banner.match(/api</g).length, 1);
+  });
+
+  test('says what changing the setting does not do', () => {
+    assert.match(banner, /\{e911\.afterwards && <p className="mt-0\.5">\{e911\.afterwards\}<\/p>\}/);
+    assert.match(banner, /\{p\.afterwards \? ` \$\{p\.afterwards\}` : ''\}/);
   });
 
   test('puts E911 first and apart from the rest', () => {
@@ -812,6 +1247,21 @@ describe('the deployment guide', () => {
     // that needs it.
     assert.match(goLive, /`E911_PROVIDER=telnyx` — \*\*the serious one\.\*\*/);
     assert.match(goLive, /Set `TELNYX_API_KEY` \*\*before or with\*\*/);
+  });
+
+  test('says that going live sends nothing saved before, and how to register it again', () => {
+    assert.match(goLive, /\*\*Every 911 address saved before that change is registered again\.\*\*/);
+    assert.match(goLive, /\*Save & register with carrier\*/);
+    assert.match(goLive, /\*Check with\s+carrier\*/);
+    assert.match(goLive, /E911 addresses never sent to the carrier/);
+    // No banner used to be offered as proof that nothing was simulated, which
+    // was untrue of every address saved before the setting was changed.
+    assert.doesNotMatch(goLive, /No banner means nothing is simulated/);
+    assert.match(goLive, /does\s+not vouch for numbers, ports or caller-name listings/);
+
+    const example = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8');
+    assert.match(example, /Going live sends nothing that was saved before/);
+    assert.match(example, /"Save & register with carrier"/);
   });
 
   test('the example configuration says where a simulated provider is reported', () => {

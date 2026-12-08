@@ -14,6 +14,7 @@ import { authenticate, requireCapability, requireMfaComplete } from './middlewar
 import { attachScope } from './middleware/scope.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
+import { providerReport } from './lib/provider-report.js';
 import { applyServerTimeouts } from './lib/server-timeouts.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
@@ -180,17 +181,34 @@ app.use('/api', auditEveryChange());
  */
 const providerHealth = () => {
   const key = Boolean(process.env.TELNYX_API_KEY);
-  const of = (...names) => {
+  // `live` is what the service will really run, from the one report that is
+  // held to the factories. It used to be "anything that is not the word
+  // simulated", and the factories run the simulated driver for anything that
+  // is not "telnyx" -- so E911_PROVIDER=telnix answered live: true here while
+  // start-up and the staff banner said E911 was simulated. `mode` is still
+  // what the line says, so a misspelling reads as itself beside live: false.
+  //
+  // Guarded, and falling back to the older rule: load balancers and the
+  // container health check read this answer, and it must not fail over a
+  // report.
+  let states = null;
+  try {
+    states = Object.fromEntries(providerReport().providers.map((p) => [p.key, p.state]));
+  } catch {
+    states = null;
+  }
+  const of = (provider, ...names) => {
     const mode = (names.map((n) => process.env[n]).find(Boolean) || 'simulated').toLowerCase();
-    return { mode, live: mode !== 'simulated', configured: mode === 'simulated' || key };
+    const live = states ? states[provider] === 'live' : mode !== 'simulated';
+    return { mode, live, configured: mode === 'simulated' || key };
   };
   return {
     telnyx_key: key ? 'set' : 'missing',
     telnyx_webhook_key: process.env.TELNYX_PUBLIC_KEY ? 'set' : 'missing',
-    e911: of('E911_PROVIDER'),
-    cnam: of('CNAM_PROVIDER'),
-    porting: of('PORTING_PROVIDER', 'PORTING_DRIVER'),
-    numbers: of('NUMBER_PROVIDER'),
+    e911: of('e911', 'E911_PROVIDER'),
+    cnam: of('cnam', 'CNAM_PROVIDER'),
+    porting: of('porting', 'PORTING_PROVIDER', 'PORTING_DRIVER'),
+    numbers: of('numbers', 'NUMBER_PROVIDER'),
     fax: { mode: (process.env.FAX_PROVIDER || 'simulated').toLowerCase() },
     // Whether a received fax can actually be emailed on. Worth reporting for
     // the same reason as the rest: a fax line with a delivery address looks

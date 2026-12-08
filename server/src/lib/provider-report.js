@@ -93,6 +93,13 @@ function telnyxOrSimulated(env, ...names) {
  * what to put in server/.env. Both are written to be read by the operator at
  * the moment they find out, not by somebody who knows the code.
  *
+ * `afterwards` is what changing the setting does not do. Whatever was saved
+ * while a provider was simulated stays as the stand-in left it -- shown as
+ * registered, ordered or complete, and never sent -- and going live sends
+ * none of it. Advice that stopped at "set this and restart" would be followed
+ * to the letter and leave every existing 911 address where it was, with
+ * nothing simulated left to warn about.
+ *
  * `keyNeeded` says what a missing TELNYX_API_KEY does once the provider is
  * live: `refuses` for the four preflight will not start without one, `needed`
  * for the rest, which start and then fail at the carrier.
@@ -109,6 +116,10 @@ const PROVIDERS = [
       '911 addresses are not registered with the carrier, so a 911 call would arrive with no ' +
       'location -- while the portal shows each address as registered.',
     fix: 'Set E911_PROVIDER=telnyx in server/.env and restart the portal.',
+    afterwards:
+      'Then register every 911 address again -- Emergency (E911), each phone, "Save & register with ' +
+      'carrier". An address saved while E911 was simulated was never sent to the carrier, and ' +
+      'changing this setting does not send it.',
     keyNeeded: 'refuses',
   },
   {
@@ -121,6 +132,9 @@ const PROVIDERS = [
       'A number ordered in the portal is invented (555-01xx) and nobody can call it, and numbers ' +
       'bought at the carrier never appear here.',
     fix: 'Set NUMBER_PROVIDER=telnyx in server/.env and restart the portal.',
+    afterwards:
+      'A number ordered while this was simulated is still an invented one afterwards: changing the ' +
+      'setting does not replace it.',
     keyNeeded: 'refuses',
   },
   {
@@ -198,6 +212,9 @@ const PROVIDERS = [
       'A port request is never sent to the carrier: it moves through its stages on a clock and ' +
       'is marked complete, and the number never moves.',
     fix: 'Set PORTING_PROVIDER=telnyx in server/.env and restart the portal.',
+    afterwards:
+      'A port filed while this was simulated was never sent, whatever stage it shows: changing the ' +
+      'setting does not send it.',
     keyNeeded: 'refuses',
   },
   {
@@ -210,6 +227,9 @@ const PROVIDERS = [
       'A caller-name listing is never submitted: the portal shows it as registered, and the ' +
       'people a customer calls see whatever they saw before.',
     fix: 'Set CNAM_PROVIDER=telnyx in server/.env and restart the portal.',
+    afterwards:
+      'A listing saved while this was simulated was never submitted: changing the setting does not ' +
+      'submit it.',
     keyNeeded: 'refuses',
   },
   {
@@ -325,6 +345,8 @@ export function providerReport(env = process.env) {
       // it would turn a warning into an outage, so the key is named wherever
       // it is missing.
       fix: provider.fix + (provider.keyNeeded && !keyed ? ` ${KEY_FIRST[provider.keyNeeded]}` : ''),
+      // What is still to do once the setting is changed. Empty for most.
+      afterwards: provider.afterwards ?? '',
     };
   });
 
@@ -342,14 +364,92 @@ export function providerReport(env = process.env) {
  * marked, because it is the one somebody has to act on today.
  */
 export const warningLine = (p) =>
-  p.serious
+  (p.serious
     ? `SERIOUS -- ${p.name} is SIMULATED on a production server: ${p.because}. ${p.meaning} ${p.fix}`
-    : `${p.name} is simulated on a production server: ${p.because}. ${p.meaning} ${p.fix}`;
+    : `${p.name} is simulated on a production server: ${p.because}. ${p.meaning} ${p.fix}`) +
+  (p.afterwards ? ` ${p.afterwards}` : '');
 
 /** One line per simulated provider, E911 first. */
 export function simulatedWarnings(env = process.env) {
   return providerReport(env).simulated.map(warningLine);
 }
+
+/**
+ * 911 addresses the portal shows as registered that the carrier has never
+ * been sent: saved while E911 was simulated, on a server where it is live
+ * now.
+ *
+ * Going live does not go back over anything. The simulated driver handed
+ * each address an id of its own making (sim-ep-...), the row kept it, and
+ * every screen that asks "is this registered" asks only whether an id is
+ * there. So the moment E911_PROVIDER is corrected is the moment the banner
+ * goes, the doctor passes and start-up falls silent -- with every phone that
+ * was set up before then exactly where it was. This is the count that keeps
+ * all three talking until each address has been registered again.
+ *
+ * Nothing unless this is a production server with E911 live: while it is
+ * still simulated the provider line already says so, and on a laptop or in
+ * the demo simulated registrations are what is meant to be there.
+ *
+ * A row counts when it holds an endpoint id and either the row says the
+ * simulated driver made it or the id is one of that driver's. The second
+ * half matters: a registration retried and refused by the real carrier
+ * records the carrier's name on the row and leaves the old id in place.
+ * Accounts that have been cancelled have no phones in service and are left
+ * out.
+ *
+ * Takes the database handle rather than importing one, so the doctor and the
+ * portal each read the database they already have open. Read-only, and it
+ * never throws: start-up calls it, and a table missing before the first
+ * migration is `problem`, not a server that did not start.
+ */
+const NO_UNSENT = Object.freeze({ addresses: 0, accounts: [], detail: '', fix: '', problem: '' });
+
+/** How many account names a sentence carries before it says "and N more". */
+const NAMED = 12;
+
+export function e911Unsent(report, db) {
+  try {
+    if (!report?.applies) return NO_UNSENT;
+    if (report.providers.find((p) => p.key === 'e911')?.state !== 'live') return NO_UNSENT;
+
+    const accounts = db
+      .prepare(
+        `SELECT t.id, t.name, count(*) AS addresses
+           FROM e911_locations l
+           JOIN tenants t ON t.id = l.tenant_id
+          WHERE l.provider_endpoint_id != ''
+            AND (l.provider = 'simulated' OR l.provider_endpoint_id LIKE 'sim-%')
+            AND t.status != 'cancelled'
+          GROUP BY t.id
+          ORDER BY t.id`,
+      )
+      .all();
+    const addresses = accounts.reduce((sum, a) => sum + a.addresses, 0);
+    if (!addresses) return NO_UNSENT;
+
+    const named = accounts.slice(0, NAMED).map((a) => `${a.name} (${a.addresses})`).join(', ');
+    const more = accounts.length > NAMED ? `, and ${accounts.length - NAMED} more` : '';
+    return {
+      addresses,
+      accounts,
+      detail:
+        `${addresses} 911 address(es) on ${accounts.length} account(s) were registered while E911 was ` +
+        'simulated and have never been sent to the carrier. E911 is live now, and that did not send ' +
+        'them: the portal still shows each as registered, and a 911 call from those phones would ' +
+        `arrive without its address. Accounts: ${named}${more}.`,
+      fix:
+        'For each account: open Emergency (E911), open each phone\'s location and choose "Save & ' +
+        'register with carrier". "Check with carrier" on a location shows what the carrier holds for it.',
+      problem: '',
+    };
+  } catch (err) {
+    return { ...NO_UNSENT, problem: String(err?.message ?? err) };
+  }
+}
+
+/** The line the log gets at start-up for them. Marked, like E911's own. */
+export const unsentLine = (unsent) => `SERIOUS -- ${unsent.detail} ${unsent.fix}`;
 
 /**
  * The same report as the doctor's findings.
@@ -363,8 +463,35 @@ export function simulatedWarnings(env = process.env) {
  * `accounts` is how many accounts are in service. `skip` leaves a provider to
  * a check that already covers it; the doctor reports the switch connection
  * itself, further down, with more to say about it.
+ *
+ * `e911Unsent` is what e911Unsent() found: 911 addresses registered while
+ * E911 was simulated, on a server where it is live now. That fails whatever
+ * else is true, and is listed first, because it is the case where every
+ * provider line below reads as finished and the phones are exactly as
+ * unprotected as before.
  */
-export function doctorFindings(report, { accounts = 0, skip = [] } = {}) {
+export function doctorFindings(report, { accounts = 0, skip = [], e911Unsent: unsent = null } = {}) {
+  return [...unsentFindings(unsent), ...providerFindings(report, { accounts, skip })];
+}
+
+function unsentFindings(unsent) {
+  if (unsent?.addresses > 0) {
+    return [{ level: 'bad', name: 'E911 addresses never sent to the carrier', detail: unsent.detail, fix: unsent.fix }];
+  }
+  if (unsent?.problem) {
+    return [{
+      level: 'warn',
+      name: 'E911 addresses never sent to the carrier',
+      detail:
+        `could not be counted (${unsent.problem}), so this did not check whether any 911 address was ` +
+        'registered while E911 was simulated',
+      fix: 'Open Emergency (E911) for an account, open a phone\'s location and choose "Check with carrier".',
+    }];
+  }
+  return [];
+}
+
+function providerFindings(report, { accounts, skip }) {
   if (!report.applies) {
     // Said with its reason, because the doctor reads server/.env and a
     // server marked as production somewhere else -- the systemd unit, say --
@@ -401,7 +528,7 @@ export function doctorFindings(report, { accounts = 0, skip = [] } = {}) {
       detail:
         `${p.because}. ${p.meaning}` +
         (failing ? ` ${accounts} account(s) are in service on this server.` : ''),
-      fix: p.fix,
+      fix: p.fix + (p.afterwards ? ` ${p.afterwards}` : ''),
     };
   });
 }

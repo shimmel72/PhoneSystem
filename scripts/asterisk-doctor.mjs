@@ -143,7 +143,7 @@ const {
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { accountsWithoutNotice } = await import('../server/src/lib/emergency-notify.js');
-const { providerReport, doctorFindings } = await import('../server/src/lib/provider-report.js');
+const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
@@ -3016,10 +3016,24 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
 // The same report the portal prints at start-up and shows platform staff in
 // the banner, so all three name the same providers. The switch connection is
 // left to the AMI check at the end, which says more about it.
-for (const found of doctorFindings(providerReport(), { accounts: tenants.length, skip: ['switch'] })) {
-  if (found.level === 'bad') bad(found.name, found.detail, found.fix);
-  else if (found.level === 'warn') warn(found.name, found.detail, found.fix);
-  else ok(found.name, found.detail);
+//
+// And what is left once E911 has been set right: the addresses registered
+// while it was simulated. Going live does not send them, the portal goes on
+// showing each as registered, and "none simulated" on its own would be an
+// all-clear given at the moment nothing had changed for those phones. That
+// FAILS too, naming the accounts, until each address is registered again.
+{
+  const report = providerReport();
+  const findings = doctorFindings(report, {
+    accounts: tenants.length,
+    skip: ['switch'],
+    e911Unsent: e911Unsent(report, db),
+  });
+  for (const found of findings) {
+    if (found.level === 'bad') bad(found.name, found.detail, found.fix);
+    else if (found.level === 'warn') warn(found.name, found.detail, found.fix);
+    else ok(found.name, found.detail);
+  }
 }
 
 // Whether anything prices a call, and whether the tax on it was ever worked

@@ -13,6 +13,11 @@ import { Button, cx } from './ui';
  * were real, so a server could take customers with E911 registering nothing.
  * This says it, at the top of every page, until it is fixed.
  *
+ * And it goes on saying it after the setting is corrected, for as long as
+ * there are 911 addresses that were registered while E911 was simulated:
+ * going live does not send those, and a banner that disappeared with the
+ * setting would be an all-clear for phones nothing had changed for.
+ *
  * Platform staff only. How the operator has configured their carrier is not a
  * reseller's business or a customer's, so nobody else's browser asks -- the
  * query is not enabled for them -- and the route refuses them if one does.
@@ -30,11 +35,28 @@ type Provider = {
   meaning: string;
   /** What to set. */
   fix: string;
+  /** What changing the setting does not do. Absent from an older server. */
+  afterwards?: string;
+};
+
+/**
+ * 911 addresses registered while E911 was simulated, on a server where it is
+ * live now. The carrier was never sent them and the portal shows each as
+ * registered.
+ */
+type Unsent = {
+  addresses: number;
+  /** How many, on which accounts, and why it matters. */
+  detail: string;
+  /** What to do about each. */
+  fix: string;
 };
 
 type Report = {
   /** Empty in demo mode, off a production server, and once all are live. */
   simulated: Provider[];
+  /** Absent from a server that predates it. */
+  e911_unsent?: Unsent;
 };
 
 /**
@@ -50,8 +72,11 @@ const HIDDEN_KEY = 'phonesystem.simulated.hidden';
  * news, and a second person signing in on the same tab has not seen any of
  * it -- so the dismissal only holds for the same person and the same list.
  */
-const signature = (userId: number, simulated: Provider[]) =>
-  `${userId}:${simulated.map((p) => p.key).join(',')}`;
+const signature = (userId: number, simulated: Provider[], unsent: number) =>
+  // Whether there are unsent addresses, not how many: the count falls as
+  // they are registered again, and each one fixed must not bring the banner
+  // back.
+  `${userId}:${simulated.map((p) => p.key).join(',')}${unsent > 0 ? ':e911-unsent' : ''}`;
 
 function readHidden(): string {
   try {
@@ -80,9 +105,10 @@ export function SimulatedBanner() {
   // answers 404, and a banner about configuration must not become an error
   // on every page.
   const simulated = data?.simulated ?? [];
-  if (!user || !isStaff || simulated.length === 0) return null;
+  const unsent = data?.e911_unsent && data.e911_unsent.addresses > 0 ? data.e911_unsent : null;
+  if (!user || !isStaff || (simulated.length === 0 && !unsent)) return null;
 
-  const mine = signature(user.id, simulated);
+  const mine = signature(user.id, simulated, unsent?.addresses ?? 0);
   if (hidden === mine) return null;
 
   const e911 = simulated.find((p) => p.serious);
@@ -102,9 +128,9 @@ export function SimulatedBanner() {
       role="alert"
       className={cx(
         'border-b px-4 py-3 text-sm sm:px-6 lg:px-8',
-        // Red when E911 is among them, amber otherwise: the others are wrong,
-        // and that one is dangerous.
-        e911
+        // Red when E911 is among them, or when its addresses were never
+        // sent; amber otherwise: the others are wrong, and that is dangerous.
+        e911 || unsent
           ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-200'
           : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200',
       )}
@@ -118,6 +144,17 @@ export function SimulatedBanner() {
               <p className="mt-0.5">
                 <span className="font-medium">{e911.because}.</span> {e911.fix}
               </p>
+              {e911.afterwards && <p className="mt-0.5">{e911.afterwards}</p>}
+            </div>
+          )}
+
+          {unsent && (
+            <div>
+              <p className="text-base font-semibold">
+                911 addresses on this server were never sent to the carrier
+              </p>
+              <p className="mt-0.5">{unsent.detail}</p>
+              <p className="mt-0.5">{unsent.fix}</p>
             </div>
           )}
 
@@ -130,7 +167,10 @@ export function SimulatedBanner() {
                 {rest.map((p) => (
                   <li key={p.key}>
                     <span className="font-medium">{p.name}.</span> {p.meaning}{' '}
-                    <span className="opacity-90">{p.fix}</span>
+                    <span className="opacity-90">
+                      {p.fix}
+                      {p.afterwards ? ` ${p.afterwards}` : ''}
+                    </span>
                   </li>
                 ))}
               </ul>

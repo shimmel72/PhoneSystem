@@ -1273,6 +1273,12 @@ something to notice. In `server/.env`, with `TELNYX_API_KEY` set beside them:
       addresses are not registered with the carrier and a 911 call would
       arrive with no location, while the portal shows each address as
       registered
+- [ ] **Every 911 address saved before that change is registered again.**
+      Changing the setting sends nothing: an address saved while E911 was
+      simulated was never sent to the carrier, and the portal goes on showing
+      it as registered. For each account open *Emergency (E911)*, open each
+      phone's location and choose *Save & register with carrier*. *Check with
+      carrier* on a location shows what the carrier really holds for it
 - [ ] `NUMBER_PROVIDER=telnyx` — otherwise a number ordered in the portal is
       invented (555-01xx), and numbers bought at the carrier never appear
 - [ ] `ASTERISK_DRIVER=ami` — otherwise the portal is not connected to the
@@ -1297,6 +1303,13 @@ Set `TELNYX_API_KEY` **before or with** the first of these: a carrier provider
 set to `telnyx` with no key is one of the configurations the portal refuses to
 start on. Then `sudo systemctl restart phonesystem`.
 
+Going live does not go back over anything. Whatever was done while a provider
+was simulated stays as the stand-in left it: a 911 address shown as registered
+that the carrier never received, a number that was invented, a port marked
+complete that never moved, a caller-name listing that was never submitted. The
+911 addresses are the ones that matter and the ones the portal counts for you
+— see below. The rest have to be ordered, filed or submitted again.
+
 Three places tell you what is left, and they read the same list:
 
 - **The banner.** Sign in as the platform administrator. While anything above
@@ -1304,15 +1317,20 @@ Three places tell you what is left, and they read the same list:
   each one, E911 first, with the line to set. Only platform staff see it — a
   reseller or a customer never does. *Hide for now* lasts until the browser
   tab is closed; the banner goes away for good when the setting is changed.
-  No banner means nothing is simulated.
+  Once E911 is live it stays, in red, for as long as any 911 address is still
+  one registered while E911 was simulated, and names the accounts. No banner
+  means no provider is simulated and no 911 address is left that way; it does
+  not vouch for numbers, ports or caller-name listings made while theirs were.
 - **The doctor.** `sudo node scripts/asterisk-doctor.mjs` **fails** on a
   simulated E911 provider once there is an account on the server, warns for
   each of the others, and prints `Carrier providers -- none simulated` when
-  the list is done.
+  the list is done. With E911 live it also **fails** on
+  `E911 addresses never sent to the carrier`, listing each account and how
+  many, until every one has been registered again.
 - **The log.** `journalctl -u phonesystem -b | grep '\[config\]'` shows one
-  warning per simulated provider from the last start. They are warnings: the
-  portal starts regardless, because the phones on it are still somebody's
-  phones.
+  warning per simulated provider from the last start, and one for 911
+  addresses never sent to the carrier. They are warnings: the portal starts
+  regardless, because the phones on it are still somebody's phones.
 
 A server counts as production when `NODE_ENV=production` or `DEMO_MODE=false`
 (§3 sets both). In demo mode none of this is said: the demo is meant to be
