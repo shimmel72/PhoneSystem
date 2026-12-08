@@ -51,7 +51,10 @@ import {
 import {
   certificateChecks, certificateHosts, findLineage, parseCertificate, servedCertificate,
 } from './lib/certificates.mjs';
-import { httpSettings, isTrue, tlsEndpoint } from './lib/asterisk-http.mjs';
+import {
+  establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
+  tlsEndpoint, websocketContacts,
+} from './lib/asterisk-http.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1463,6 +1466,69 @@ function isKnownWebProxy(address) {
             : `Point ${host} at ${[...switchAddresses][0] ?? 'this machine'}, or set ` +
               'SIP_REGISTRAR_HOST to a name that already does.');
       }
+    }
+  }
+}
+
+// Whether Asterisk's HTTP server has room for every app.
+//
+// Each connected app's WebSocket is one HTTP session for as long as it is
+// connected, and Asterisk holds sessionlimit of them in all -- not per
+// address, which is what the shipped http.conf said of its 100. The app that
+// finds the server full is closed straight after the TLS handshake and cannot
+// register, with nothing in the pjsip log. So the limit against what is in use
+// now (connections on the HTTP ports, from /proc/net/tcp, and WebSocket
+// contacts), against the apps switched on, and against what Asterisk's log
+// says it already turned away; and Asterisk's open-files limit against it,
+// since each session is a descriptor and a thread. Before the certificate
+// check below, whose own connection to 8089 would otherwise be counted.
+{
+  const file = path.join(ETC, 'http.conf');
+  const read = readConf(file);
+  if (read.text) {
+    const http = httpSettings(read.text);
+    const limit = sessionLimit(http);
+    const procTcp = ['/proc/net/tcp', '/proc/net/tcp6'].map((f) => readConf(f).text).filter((t) => t !== undefined);
+    const connections = procTcp.length ? establishedOn(procTcp, [tlsEndpoint(http).port, plainPort(http)]) : null;
+    // The app endpoints by name, because the CLI cuts a long contact URI
+    // short and its transport parameter goes with it.
+    const wsAors = new Set(
+      db.prepare("SELECT sip_username AS n FROM devices WHERE transport = 'transport-wss' AND sip_username != ''")
+        .all().map((r) => r.n),
+    );
+    const listed = asteriskCli('pjsip show contacts');
+    const contacts = listed && !/No such command|Unable to connect/i.test(listed) ? websocketContacts(listed, wsAors) : null;
+    const apps = db.prepare("SELECT count(*) AS n FROM devices WHERE status = 'active' AND transport = 'transport-wss'").get().n;
+    // The running process's limit is the one that applies, whatever a unit
+    // file now says.
+    const pid = (() => {
+      for (const f of ['/run/asterisk/asterisk.pid', '/var/run/asterisk/asterisk.pid']) {
+        const n = (readConf(f).text ?? '').trim();
+        if (/^[1-9]\d*$/.test(n)) return n;
+      }
+      const n = hasSystemctl() ? systemctl('show', 'asterisk', '-p', 'MainPID', '--value') : '';
+      return /^[1-9]\d*$/.test(n) ? n : null;
+    })();
+    const nofile = pid ? openFileLimit(readConf(`/proc/${pid}/limits`).text) : null;
+    const logTail = (() => {
+      try {
+        const name = path.join(LOG_DIR, 'messages');
+        const { size } = fs.statSync(name);
+        const fd = fs.openSync(name, 'r');
+        const buf = Buffer.alloc(Math.min(size, 4 * 1024 * 1024));
+        fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+        fs.closeSync(fd);
+        return buf.toString('utf8');
+      } catch {
+        return '';
+      }
+    })();
+    const say = { ok, warn, bad };
+    for (const r of sessionChecks({
+      limit, configured: 'sessionlimit' in http, file, connections, contacts, apps, nofile,
+      turnedAway: sessionsTurnedAway(logTail),
+    })) {
+      say[r.level](r.name, r.detail, r.fix);
     }
   }
 }
