@@ -29,6 +29,8 @@ type Device = {
   codecs: string;
   max_contacts: number;
   status: string;
+  /** Who switched it off: 'admin', 'signed_out', or '' when on or not recorded. */
+  disabled_by: string;
   last_seen_at: string | null;
   user_name: string | null;
   user_email: string | null;
@@ -66,8 +68,12 @@ const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
  * install's identity, and deleting it made signing back in mint a second
  * device. So a disabled app install is the ordinary aftermath of somebody
  * pressing sign out, not a fault.
+ *
+ * Unless an administrator switched it off, which is recorded since sign-in
+ * stopped undoing it. One switched off before that was recorded is shown as
+ * signed out, which is how signing in still treats it.
  */
-const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled';
+const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' && d.disabled_by !== 'admin';
 
 /**
  * Whether this device gets its SIP credential without anybody typing it.
@@ -167,13 +173,22 @@ export function Devices() {
       // it cannot register, it is not dialled -- but this one was switched
       // off by the person holding it, by signing out, and the row survives
       // so that signing back in is the same install rather than a second.
-      return { tone: 'neutral', label: 'signed out', hint: 'Nobody is signed in on this install.' };
+      return {
+        tone: 'neutral',
+        label: 'signed out',
+        hint: 'Signed out on the phone: nobody is signed in on this install. Signing in on it switches it back on.',
+      };
     }
     if (d.status === 'disabled') {
       return {
         tone: 'neutral',
         label: 'switched off',
-        hint: 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
+        // An app install says who, because its holder cannot undo this one by
+        // signing in -- the app is refused -- and the person they ask will
+        // look here.
+        hint: isAppInstall(d)
+          ? 'Switched off by an administrator: it is not dialled, and signing in on the app is refused. Edit it to switch it back on.'
+          : 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
       };
     }
     if (registrations.isError) {
@@ -276,7 +291,7 @@ export function Devices() {
                 would be a plain untruth, and app_seen_at is the same stamp
                 either way -- the last time the app was heard from. */}
             {isAppInstall(d) && d.app_seen_at
-              ? ` · ${isSignedOut(d) ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
+              ? ` · ${d.status === 'disabled' ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
               : ''}
           </p>
         </div>
@@ -378,10 +393,12 @@ export function Devices() {
               Not asked of a signed-out install: its push token is destroyed at
               sign-out, so the warning would be true of every one of them and
               would send somebody chasing a push fault that is just a handset
-              nobody is signed in on.
+              nobody is signed in on. Nor of one an administrator switched off,
+              which is not dialled, so whether it could be woken is beside the
+              point.
             */}
             {isAppInstall(d) &&
-              !isSignedOut(d) &&
+              d.status !== 'disabled' &&
               (d.push_status === 'active' ? (
                 <Badge tone="good">can be woken</Badge>
               ) : d.push_status === 'rejected' ? (

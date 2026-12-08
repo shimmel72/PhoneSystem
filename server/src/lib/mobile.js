@@ -134,6 +134,70 @@ function nextSipUsername(slug) {
 export const appTransport = () => process.env.MOBILE_TRANSPORT || 'transport-tls';
 
 /**
+ * What the app says on its sign-in screen to somebody whose phone an
+ * administrator switched off. The app shows it as it is, so it says what to
+ * do: "refused" alone sends people to type their password again.
+ */
+export const SWITCHED_OFF_BY_ADMIN =
+  'This phone was switched off on the phone system by an administrator. ' +
+  'Ask them to switch it back on, then sign in again.';
+
+/**
+ * Whether a device is off because somebody switched it off on the Devices
+ * page, as against its holder signing out on the app.
+ *
+ * Only 'admin' counts. A row switched off before disabled_by existed has ''
+ * and nobody knows which it was, so it keeps the behaviour every such row
+ * always had -- signing in turns it back on -- rather than locking people out
+ * of phones on the strength of a guess.
+ */
+export const switchedOffByAdmin = (device) =>
+  device?.status === 'disabled' && device.disabled_by === 'admin';
+
+/**
+ * The install this sign-in is about, if it has been here before.
+ *
+ * One lookup for deviceForInstall and assertNotSwitchedOff, so the refusal
+ * can never be asked of a different row from the one sign-in would turn on.
+ */
+function findInstall(user, installId) {
+  return installId
+    ? db
+        .prepare('SELECT * FROM devices WHERE tenant_id = ? AND install_id = ?')
+        .get(user.tenant_id, installId)
+    : // No identifier: fall back to this person's single app install, so an
+      // app that has not implemented one still works rather than minting a
+      // device per sign-in. Documented as the lesser path -- with two
+      // handsets and no identifier, they share one credential and evict each
+      // other's registration.
+      db
+        .prepare(
+          `SELECT * FROM devices WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
+             AND install_id = '' ORDER BY id LIMIT 1`,
+        )
+        .get(user.tenant_id, user.id);
+}
+
+const cleanInstallId = (installId) => String(installId ?? '').trim().slice(0, 64);
+
+/**
+ * Refuses a sign-in on a phone an administrator switched off.
+ *
+ * deviceForInstall refuses it too; this is for the sign-in routes to ask
+ * before they have done anything a refusal would have to undo -- before a
+ * session is opened for a second-factor challenge, and before a code is
+ * accepted, which marks the session as through and spends a backup code. An
+ * install that belongs to somebody else is left to deviceForInstall's own
+ * refusal, which says that instead.
+ */
+export function assertNotSwitchedOff(user, { install_id } = {}) {
+  const existing = findInstall(user, cleanInstallId(install_id));
+  if (existing && (!existing.user_id || existing.user_id === user.id) && switchedOffByAdmin(existing)) {
+    throw new HttpError(403, SWITCHED_OFF_BY_ADMIN);
+  }
+}
+
+/**
  * The install's device row, made if this is the first time.
  *
  * `install_id` is what makes this idempotent. Signing in twice on one handset
@@ -148,7 +212,7 @@ export const appTransport = () => process.env.MOBILE_TRANSPORT || 'transport-tls
  */
 export function deviceForInstall(user, { install_id, label, platform } = {}, seen = {}) {
   const tenantId = user.tenant_id;
-  const installId = String(install_id ?? '').trim().slice(0, 64);
+  const installId = cleanInstallId(install_id);
   const seenIp = addressLiteral(seen.ip);
 
   /**
@@ -166,21 +230,7 @@ export function deviceForInstall(user, { install_id, label, platform } = {}, see
    */
   assertHoldsLine(user.id, tenantId, { doing: 'sign in on the app' });
 
-  const existing = installId
-    ? db
-        .prepare('SELECT * FROM devices WHERE tenant_id = ? AND install_id = ?')
-        .get(tenantId, installId)
-    : // No identifier: fall back to this person's single app install, so an
-      // app that has not implemented one still works rather than minting a
-      // device per sign-in. Documented as the lesser path -- with two
-      // handsets and no identifier, they share one credential and evict each
-      // other's registration.
-      db
-        .prepare(
-          `SELECT * FROM devices WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
-             AND install_id = '' ORDER BY id LIMIT 1`,
-        )
-        .get(tenantId, user.id);
+  const existing = findInstall(user, installId);
 
   if (existing) {
     // An install belonging to somebody else at the same company is not this
@@ -188,6 +238,18 @@ export function deviceForInstall(user, { install_id, label, platform } = {}, see
     // identifier, and the answer is a refusal rather than a re-assignment.
     if (existing.user_id && existing.user_id !== user.id) {
       throw new HttpError(409, 'That installation is already signed in as somebody else.');
+    }
+    // Switched off on the Devices page: the administrator's decision, and
+    // not the person's to reverse by signing in. This used to set the row
+    // back to active like any other, so switching off a phone lasted only
+    // until its holder next opened the app. Refused before anything below
+    // touches the row or asks the switch to sync -- the install stays as the
+    // administrator left it, credential and all.
+    //
+    // A phone its holder signed out of is the other kind of switched off,
+    // and signing in is exactly what brings that one back.
+    if (switchedOffByAdmin(existing)) {
+      throw new HttpError(403, SWITCHED_OFF_BY_ADMIN);
     }
     // An install nobody holds -- its login was deleted, or moved to the
     // staff table at an upgrade, which leaves devices.user_id empty -- is
@@ -206,7 +268,7 @@ export function deviceForInstall(user, { install_id, label, platform } = {}, see
     // and the ones already in people's pockets would stay in clear forever
     // with nothing on any screen saying so.
     db.prepare(
-      `UPDATE devices SET extension_id = ?, transport = ?, status = 'active',
+      `UPDATE devices SET extension_id = ?, transport = ?, status = 'active', disabled_by = '',
               user_id = coalesce(user_id, ?), app_seen_at = datetime('now'),
               app_seen_ip = coalesce(nullif(?, ''), app_seen_ip)
         WHERE id = ?`,
@@ -359,8 +421,15 @@ function evictOldestInstalls(user, tenantId) {
       // opened in a month, was the one retired. It then stopped ringing, and
       // its refused REGISTERs counted against the office's address in the
       // SIP jail.
+      //
+      // An install an administrator switched off is neither counted nor
+      // retired. It cannot ring and is not a credential anybody has lost
+      // track of -- somebody decided about it -- and retiring it would erase
+      // that decision: the same handset could then sign in again as an
+      // install nobody had switched off.
       `SELECT id, label, status FROM devices
         WHERE tenant_id = ? AND user_id = ? AND kind = 'mobile'
+          AND NOT (status = 'disabled' AND disabled_by = 'admin')
         ORDER BY (status = 'active') DESC,
                  max(coalesce(app_seen_at, ''), coalesce(last_seen_at, ''), created_at) DESC, id DESC`,
     )
@@ -403,12 +472,22 @@ function evictOldestInstalls(user, tenantId) {
  *
  * Signing back in reactivates it and hands over the new password, because the
  * app re-fetches its configuration on every launch.
+ *
+ * Recorded as signed out, which is what tells sign-in it may do that. Except
+ * on a phone an administrator had already switched off: an app told it is no
+ * longer signed in here signs itself out, and if that turned the
+ * administrator's decision into the person's own, the very next sign-in
+ * would undo it.
  */
 export function signOutInstall(device) {
   const done = db.transaction(() => {
     db.prepare('DELETE FROM push_tokens WHERE device_id = ?').run(device.id);
     db.prepare(
-      `UPDATE devices SET status = 'disabled', sip_password = ? WHERE id = ?`,
+      `UPDATE devices
+          SET disabled_by = CASE WHEN status = 'disabled' AND disabled_by = 'admin'
+                                 THEN 'admin' ELSE 'signed_out' END,
+              status = 'disabled', sip_password = ?
+        WHERE id = ?`,
     ).run(encrypt(sipSecret()), device.id);
   });
   done();
