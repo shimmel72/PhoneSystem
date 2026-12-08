@@ -32,6 +32,8 @@ const env = {
   API_RATE_LIMIT: '60',
   AUDIT_LOG_FILE: path.join(dir, 'audit.log'),
   APPLY_SPOOL: '/dev/null/apply',
+  // Not the switch's real list for its SIP jail: nowhere at all.
+  KNOWN_ADDRESSES_FILE: '/dev/null/known-addresses',
   NUMBER_SWEEP_MINUTES: '0',
 };
 delete env.NODE_PATH;
