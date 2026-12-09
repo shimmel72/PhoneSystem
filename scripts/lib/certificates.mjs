@@ -340,6 +340,23 @@ const RELOAD_WHY = '(the deploy hook is for the portal\'s nginx, which serves th
 /** A lineage's name, which is its directory's in live/ and its renewal configuration's. */
 const lineageName = (dir) => dir.split('/').filter(Boolean).pop();
 
+/**
+ * Of `lineages`, the one with every name lineage `l` has that runs out last,
+ * later than `l` does; null when there is none. Most often `l` issued again
+ * under a name of its own, as the fixes here do when certbot cannot renew it
+ * where it is -- findLineage() has turned to that one for Asterisk already.
+ */
+export function supersededBy(l, lineages) {
+  if (!l?.cert?.names.length) return null;
+  let best = null;
+  for (const m of lineages ?? []) {
+    if (!m?.cert || m.dir === l.dir || m.cert.notAfter <= l.cert.notAfter) continue;
+    if (!l.cert.names.every((n) => covers(m.cert, n))) continue;
+    if (!best || m.cert.notAfter > best.cert.notAfter) best = m;
+  }
+  return best;
+}
+
 /** Why certbot will not renew a lineage, in a few words; null when it will, or when that is not known. */
 function renewalTrouble(renewal) {
   switch (renewal?.state) {
@@ -364,8 +381,14 @@ function renewalTrouble(renewal) {
  * Issued again, a lineage needs a name of its own: certbot will not make one
  * whose live/ or archive/ directory is there already, which it is for a
  * lineage with no renewal configuration. `taken` is the names in live/.
+ *
+ * And then the old one is still there, never renewed. `newer` is the lineage
+ * that has every name it has and runs out later (supersededBy()), when there
+ * is one: the old one is then left over, and what to do is take it away once
+ * nothing points at it -- not issue it again, which would only leave another
+ * like it, and the same warning, the next time.
  */
-function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] }) {
+function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [], newer = null }) {
   const { dir, cert, renewal } = lineage;
   if (!renewal || renewal.state === 'ok') return null;
   const name = lineageName(dir);
@@ -413,6 +436,24 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
     }
     if (asterisks) detail += ' -- when it runs out, every app sits on "Registering..."';
   }
+
+  // How to take it away once nothing uses it. certbot delete finds a lineage
+  // by its renewal configuration: with none it refuses, and with one it
+  // cannot read it removes that and stops, leaving live/ and archive/.
+  const archive = /\/live\/[^/]+\/*$/.test(dir) ? dir.replace(/\/live\/([^/]+)\/*$/, '/archive/$1') : null;
+  const remove = reissue
+    ? `sudo rm -r ${[dir, archive, renewal.state === 'invalid' ? renewal.file : null].filter(Boolean).join(' ')}`
+    : `sudo certbot delete --cert-name ${name}`;
+  if (newer && !asterisks) {
+    detail += `. ${newer.dir} has every name it has and runs out later, on ${day(newer.cert.notAfter)}, so this one ` +
+      'is left over: whatever still points at it runs out with it';
+    return {
+      level: 'warn',
+      detail,
+      fix: `point anything that still uses it at ${newer.dir} -- sudo grep -rl ${dir}/ /etc/nginx lists nginx's ` +
+        `files that do -- then take it away:\n${remove}`,
+    };
+  }
   if (!asterisks) {
     detail += `. It is not Asterisk's, but if it is the portal's, nobody can sign in${expired ? '' : ' once it runs out'}`;
   }
@@ -456,7 +497,7 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
     fix.push(`then point whatever serves it at ${dir.replace(/[^/]+\/*$/, fresh)} -- for the portal's nginx, its ` +
       'ssl_certificate and ssl_certificate_key -- and sudo systemctl reload nginx');
   }
-  if (!asterisks && !reissue) fix.push(`Or, if nothing uses it any more: sudo certbot delete --cert-name ${name}`);
+  if (!asterisks) fix.push(`Or, if nothing uses it any more: ${remove}`);
   if (byHand || reissue) fix.push(OTHER_DNS);
   return { level: asterisks && overdue ? 'bad' : 'warn', detail, fix: fix.join('\n') };
 }
@@ -630,7 +671,8 @@ export function certificateChecks({ now = new Date(), file, copy, copyState, hos
     // Each that could be read, whether or not they all could.
     for (const other of letsencrypt.lineages ?? []) {
       if (other.dir === lineage?.dir) continue;
-      const r = renewalProblem({ lineage: other, now, asterisks: false, fixes, restart, taken });
+      const newer = supersededBy(other, letsencrypt.lineages);
+      const r = renewalProblem({ lineage: other, now, asterisks: false, fixes, restart, taken, newer });
       if (r) say(r.level, 'Certificate renewal', r.detail, r.fix);
     }
   }

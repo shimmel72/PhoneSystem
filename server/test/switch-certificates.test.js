@@ -8,7 +8,7 @@ import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import {
   EXPIRING_DAYS, certificateChecks, certificateHosts, copyNowCommand, covers, findLineage, parseCertificate,
-  parseRenewalConf, renewalConfig, renewalDue, servedCertificate,
+  parseRenewalConf, renewalConfig, renewalDue, servedCertificate, supersededBy,
 } from '../../scripts/lib/certificates.mjs';
 import { HOW, daysFromNow, makeCertificate, renewalConf } from './helpers/certificates.js';
 
@@ -551,6 +551,53 @@ describe('what the doctor says about how they renew', () => {
       `failure": it cannot read ${RENEWAL}/${SIP}\\.conf either \\(line \\d+ is neither a setting nor a section: oops\\)`));
   });
 
+  test('issued again under a name of its own, the old lineage is left over: taken away, not issued a third time', () => {
+    // The fix above, followed: certbot certonly --cert-name <SIP>-0001. The
+    // new lineage is Asterisk's now, and the old one is still in live/.
+    const fresh = lineageOf(`${SIP}-0001`, { names: [SIP], from: daysFromNow(-1), until: daysFromNow(89) }, HOW.cloudflare);
+    const leftOver = (how, read) => {
+      const old = lineageOf(SIP, { from: daysFromNow(-70), until: daysFromNow(20) }, how, read);
+      const lineages = [old, fresh];
+      assert.equal(findLineage(lineages, [SIP]), fresh);
+      assert.equal(supersededBy(old, lineages), fresh);
+      const results = check({ copy: fresh.cert, lineage: fresh, lineages });
+      assert.deepEqual(levels(results), ['ok TLS certificate', 'ok Certificate renewal', 'warn Certificate renewal']);
+      return results[2];
+    };
+    const missing = leftOver(null, { missing: true });
+    assert.match(missing.detail, new RegExp(`^certbot renew never renews /etc/letsencrypt/live/${SIP}: .*\\. ` +
+      `/etc/letsencrypt/live/${SIP}-0001 has every name it has and runs out later, on ${ymd(fresh.cert.notAfter)}, so ` +
+      'this one is left over: whatever still points at it runs out with it$'));
+    assert.doesNotMatch(missing.detail, /portal's/);
+    // certbot delete refuses a lineage with no renewal configuration.
+    assert.deepEqual(missing.fix.split('\n'), [
+      `point anything that still uses it at /etc/letsencrypt/live/${SIP}-0001 -- sudo grep -rl ` +
+        `/etc/letsencrypt/live/${SIP}/ /etc/nginx lists nginx's files that do -- then take it away:`,
+      `sudo rm -r /etc/letsencrypt/live/${SIP} /etc/letsencrypt/archive/${SIP}`,
+    ]);
+    // With one it cannot read, it removes that and stops, so all three go.
+    assert.equal(leftOver([...HOW.cloudflare, 'oops']).fix.split('\n')[1],
+      `sudo rm -r /etc/letsencrypt/live/${SIP} /etc/letsencrypt/archive/${SIP} ${RENEWAL}/${SIP}.conf`);
+    // One it can read, certbot delete takes away whole.
+    assert.equal(leftOver(HOW.manual).fix.split('\n')[1], `sudo certbot delete --cert-name ${SIP}`);
+
+    // One with a name the newer one lacks is nobody's leftover -- it may be
+    // the portal's -- and is mended, with the way to take it away besides.
+    const wider = lineageOf('wider.test', { names: [SIP, 'portal.cloud.test'], from: daysFromNow(-70), until: daysFromNow(20) },
+      null, { missing: true });
+    assert.equal(supersededBy(wider, [wider, fresh]), null);
+    const [, , mend] = check({ copy: fresh.cert, lineage: fresh, lineages: [wider, fresh] });
+    assert.match(mend.detail, /if it is the portal's, nobody can sign in/);
+    const steps = mend.fix.split('\n');
+    assert.ok(steps.some((l) => l.startsWith('sudo certbot certonly --cert-name wider.test-0001 ')), mend.fix);
+    assert.ok(steps.includes('Or, if nothing uses it any more: sudo rm -r /etc/letsencrypt/live/wider.test ' +
+      '/etc/letsencrypt/archive/wider.test'), mend.fix);
+    // Nor is one that runs out after the other, or one whose names are not known.
+    const later = lineageOf(`${SIP}-0002`, { names: [SIP], until: daysFromNow(200) }, null, { missing: true });
+    assert.equal(supersededBy(later, [later, fresh]), null);
+    assert.equal(supersededBy({ ...later, cert: null }, [later, fresh]), null);
+  });
+
   test('a renewal configuration that cannot be read is asked about as root, not called broken', () => {
     const hidden = lineageOf(SIP, { until: daysFromNow(5) }, null, { denied: true });
     const results = check({ copy: hidden.cert, lineage: hidden });
@@ -635,6 +682,10 @@ describe('what the doctor says about how they renew', () => {
       l.includes(` ${RELOAD} -d cloud.test`)), again.join('\n'));
     assert.ok(again.includes('then point whatever serves it at /etc/letsencrypt/live/cloud.test-0001 -- for the ' +
       'portal\'s nginx, its ssl_certificate and ssl_certificate_key -- and sudo systemctl reload nginx'), again.join('\n'));
+    // And taken away instead, when nothing uses it: certbot delete stops at a
+    // renewal configuration it cannot read, after removing it.
+    assert.ok(again.includes('Or, if nothing uses it any more: sudo rm -r /etc/letsencrypt/live/cloud.test ' +
+      `/etc/letsencrypt/archive/cloud.test ${RENEWAL}/cloud.test.conf`), again.join('\n'));
   });
 
   test('the guide the fixes point to has the section, in 7.9, with the same commands', () => {
