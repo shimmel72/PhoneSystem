@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { daysFromNow, makeCertificate } from './helpers/certificates.js';
+import { parseCertificate } from '../../scripts/lib/certificates.mjs';
+import { HOW, daysFromNow, makeCertificate, renewalConf } from './helpers/certificates.js';
 
 /**
  * The hook that gives Asterisk its copy of the Let's Encrypt certificate.
@@ -257,9 +258,10 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
   /**
    * One update on a server from server(), whose app checkout has the hook
    * and a server/.env saying `envText`. `asterisk: false` is a host with no
-   * /etc/asterisk.
+   * /etc/asterisk. `renewal` is certbot's renewal configurations, as
+   * { lineage: text }.
    */
-  function runUpdate(s, { envText = `SIP_REGISTRAR_HOST=${SIP}\n`, asterisk = true } = {}) {
+  function runUpdate(s, { envText = `SIP_REGISTRAR_HOST=${SIP}\n`, asterisk = true, renewal = {} } = {}) {
     const app = path.join(s.t, 'app');
     fs.mkdirSync(path.join(app, 'deploy/asterisk'), { recursive: true });
     fs.mkdirSync(path.join(app, 'server'), { recursive: true });
@@ -269,6 +271,10 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
     if (!fs.existsSync(le)) {
       fs.mkdirSync(le);
       fs.symlinkSync(s.live, path.join(le, 'live'));
+    }
+    for (const [lineage, text] of Object.entries(renewal)) {
+      fs.mkdirSync(path.join(le, 'renewal'), { recursive: true });
+      fs.writeFileSync(path.join(le, 'renewal', `${lineage}.conf`), text);
     }
     const etcAsterisk = path.join(s.t, asterisk ? 'etc-asterisk' : 'no-asterisk');
     if (asterisk) {
@@ -366,5 +372,91 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
     });
     const r = runUpdate(s);
     assert.match(r.stdout, /certbot's own certificate in .* has expired as well/);
+  });
+
+  test('a certificate issued by hand with --manual is said loudly, with the way to make it renew, and the update goes on', () => {
+    // The live switch after the hook was mended: certbot had never renewed
+    // its certificate, because it could not.
+    const s = server('update-manual', [['cloud.test', { names: [SIP], from: daysFromNow(-106), until: daysFromNow(-16) }]], {
+      keys: { names: [SIP], from: daysFromNow(-106), until: daysFromNow(-16) },
+    });
+    const ends = parseCertificate(fs.readFileSync(path.join(s.live, 'cloud.test', 'fullchain.pem'), 'utf8')).notAfter;
+    const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', HOW.manual) } });
+    const said = r.stdout;
+    assert.match(said, /certbot CANNOT RENEW the switch's certificate, in .*\/live\/cloud\.test\./);
+    assert.match(said, /It was issued with certbot --manual, a DNS record put in by hand, and .*renewal\/cloud\.test\.conf\n/);
+    assert.match(said, /names no --manual-auth-hook\. It ran out on \d{4}-\d{2}-\d{2}, and every certbot renew/);
+    assert.ok(said.includes(`ran out on ${ends.toISOString().slice(0, 10)}`), said);
+    assert.match(said, /Until it is renewed, every app sits on "Registering\.\.\."/);
+    assert.match(said, new RegExp(`${r.hook.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} copies the renewal to Asterisk`));
+    for (const line of [
+      '  sudo dnf install python3-certbot-dns-cloudflare    (from EPEL)',
+      '    dns_cloudflare_api_token = <token>; then sudo chmod 0600 /etc/letsencrypt/cloudflare.ini',
+      '  sudo certbot reconfigure --cert-name cloud.test -a dns-cloudflare \\',
+      '    --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini --dns-cloudflare-propagation-seconds 30',
+      '  sudo certbot renew',
+    ]) {
+      assert.ok(said.split('\n').includes(line), `${line}\n---\n${said}`);
+    }
+    assert.match(said, /certbot-dns-\* plugin: docs\/deploy-centos10\.md, 7\.9/);
+    assert.match(said, new RegExp(`sudo node ${r.app.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/scripts/asterisk-doctor\.mjs`));
+    // Why certbot is not renewing it is known, so the general advice to go
+    // and find out is not given beside it.
+    assert.doesNotMatch(said, /read what it says/);
+    // The update went on: the hook is installed and the copy refreshed all
+    // the same (runUpdate has checked the exit status).
+    assert.ok(fs.existsSync(r.hook));
+
+    // Still due to be said on the next update, and on every one after it.
+    assert.match(runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', HOW.manual) } }).stdout, /CANNOT RENEW/);
+  });
+
+  test('before it runs out, it is said with the date it will', () => {
+    const s = server('update-manual-early', [['cloud.test', { names: [SIP], from: daysFromNow(-20), until: daysFromNow(70) }]]);
+    fs.mkdirSync(s.keys, { recursive: true });
+    fs.copyFileSync(path.join(s.live, 'cloud.test', 'fullchain.pem'), path.join(s.keys, 'fullchain.pem'));
+    const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', HOW.manual) } });
+    assert.match(r.stdout, /It runs out on \d{4}-\d{2}-\d{2}, and every certbot renew from a month before that fails on it/);
+    assert.match(r.stdout, /When it runs out, every app sits on "Registering\.\.\."/);
+    assert.doesNotMatch(r.stdout, /Copied/);
+  });
+
+  test('a certificate certbot renews by itself is not mentioned, however its configuration is written', () => {
+    const s = server('update-renews', [
+      ['cloud.test', { names: [SIP], until: daysFromNow(60) }],
+      // The portal's, issued by hand. Not the switch's, so not the update's
+      // to talk about; the doctor warns of it.
+      ['portal', { names: ['portal.cloud.test'], until: daysFromNow(60) }],
+    ]);
+    fs.mkdirSync(s.keys, { recursive: true });
+    fs.copyFileSync(path.join(s.live, 'cloud.test', 'fullchain.pem'), path.join(s.keys, 'fullchain.pem'));
+    runUpdate(s);
+    for (const how of [
+      HOW.cloudflare,
+      HOW.manualWithHook,
+      // Quoted, commented and indented as configobj allows.
+      ['  authenticator = "manual"   # by hand once', '\'manual_auth_hook\' = \'/usr/local/bin/dns auth.sh\''],
+    ]) {
+      const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', how), portal: renewalConf('portal', HOW.manual) } });
+      assert.equal(r.stdout, '', `${how.join(' / ')}:\n${r.stdout}`);
+    }
+    // And the ones that do not renew, written the same ways.
+    for (const how of [
+      [...HOW.manual, 'manual_auth_hook = None'],
+      ['authenticator = manual # by hand', 'manual_auth_hook =   # never set'],
+      // A subsection's settings are not [renewalparams]'.
+      ['authenticator = \'manual\'', '[[not.these]]', 'manual_auth_hook = /not/this/one.sh'],
+    ]) {
+      const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', how) } });
+      assert.match(r.stdout, /certbot CANNOT RENEW/, how.join(' / '));
+    }
+  });
+
+  test('no renewal configuration to read: nothing is said by the update, which leaves that to the doctor', () => {
+    const s = server('update-no-renewal-conf', [['cloud.test', { names: [SIP], until: daysFromNow(60) }]]);
+    fs.mkdirSync(s.keys, { recursive: true });
+    fs.copyFileSync(path.join(s.live, 'cloud.test', 'fullchain.pem'), path.join(s.keys, 'fullchain.pem'));
+    assert.match(runUpdate(s).stdout, /^Installed [^\n]*\n\n$/);
+    assert.equal(runUpdate(s).stdout, '');
   });
 });

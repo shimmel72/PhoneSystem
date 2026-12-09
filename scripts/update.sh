@@ -280,6 +280,13 @@ fi
 # missing, expired, or older than certbot's is refreshed now, rather than at
 # the next renewal up to two months away.
 #
+# And it says, loudly, when certbot cannot renew that certificate at all. The
+# same switch's certificates had been issued with `certbot certonly --manual`,
+# somebody putting a DNS record in by hand, which certbot cannot do for
+# itself: every `certbot renew` failed on them from the day they were due,
+# there was never a renewal for the hook to copy, and nothing here noticed.
+# The update goes on regardless -- nothing in it depends on the certificate.
+#
 # Only on the switch. A portal-only host has /etc/letsencrypt for its own web
 # certificate and no Asterisk to give one to, and certbot runs every hook in
 # renewal-hooks/deploy on every renewal -- so the hook installed there would
@@ -291,6 +298,39 @@ HOOK_DST="$LE_ETC/renewal-hooks/deploy/asterisk-keys.sh"
 # When a certificate expires, in seconds since the epoch; 0 if unreadable.
 cert_end() {
   date -d "$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed -n 's/^notAfter=//p')" +%s 2>/dev/null || echo 0
+}
+# One setting, $1, from the [renewalparams] section of certbot's renewal
+# configuration $2, which says how the certificate was issued and so how
+# certbot renews it. certbot reads the file with configobj: `key = value`,
+# # comments on their own line or after a value that is not quoted, a value
+# in quotes or not. Empty when it is not set.
+renewal_param() {
+  awk -v key="$1" '
+    { sub(/\r$/, "") }
+    /^[[:space:]]*(#|$)/ { next }
+    /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); sub(/#.*$/, "", section); next }
+    section == "[renewalparams]" && /=/ {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      name = line
+      sub(/[[:space:]]*=.*$/, "", name)
+      gsub(/^["\047]|["\047]$/, "", name)
+      if (name != key) next
+      value = line
+      sub(/^[^=]*=[[:space:]]*/, "", value)
+      q = substr(value, 1, 1)
+      if (q == "\"" || q == "\047") {
+        value = substr(value, 2)
+        end = index(value, q)
+        if (end) value = substr(value, 1, end - 1)
+      } else {
+        sub(/[[:space:]]*#.*$/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+      }
+      found = value
+    }
+    END { print found }
+  ' "$2"
 }
 if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ] && [ -d "$(dirname "$ASTERISK_KEYS_DIR")" ]; then
   HOOK_TMP="$(mktemp)"
@@ -321,6 +361,22 @@ if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ] && [ -d "$(dirname "$ASTERISK_KEYS_DIR
   # copies by.
   if LINEAGE="$(LETSENCRYPT_LIVE="$LE_ETC/live" ASTERISK_KEYS="$ASTERISK_KEYS_DIR" \
                 "$HOOK_DST" --lineage 2>"$HOOK_ERR")"; then
+    # Whether certbot can renew it. Issued with --manual and no
+    # --manual-auth-hook, it cannot: certbot renews non-interactively, even
+    # run from a terminal, and the manual plugin will not start that way
+    # without a hook. certbot reads "None" back as no hook at all.
+    CERT_NAME="$(basename "$LINEAGE")"
+    RENEWAL_CONF="$LE_ETC/renewal/$CERT_NAME.conf"
+    MANUAL=""
+    if [ -r "$RENEWAL_CONF" ]; then
+      case "$(renewal_param authenticator "$RENEWAL_CONF")" in
+        manual | *:manual)
+          AUTH_HOOK="$(renewal_param manual_auth_hook "$RENEWAL_CONF")"
+          if [ -z "$AUTH_HOOK" ] || [ "$AUTH_HOOK" = None ]; then MANUAL=1; fi
+          ;;
+      esac
+    fi
+
     STALE=""
     if [ ! -f "$CERT_COPY" ]; then
       STALE="Asterisk had no copy"
@@ -340,10 +396,39 @@ if [ -d "$LE_ETC" ] && [ -f "$HOOK_SRC" ] && [ -d "$(dirname "$ASTERISK_KEYS_DIR
         say "Asterisk's copy of the certificate needs replacing ($STALE), and copying it failed:"
         sed 's/^/  /' "$HOOK_ERR"
       fi
-      if ! openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
+      # Why, when that is known, is said below.
+      if [ -z "$MANUAL" ] && ! openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
         say "certbot's own certificate in $LINEAGE has expired as well, so certbot is not renewing it:"
         say "  sudo certbot renew    and read what it says"
       fi
+      say ""
+    fi
+
+    if [ -n "$MANUAL" ]; then
+      ENDS="$(date -u -d "@$(cert_end "$LINEAGE/fullchain.pem")" +%Y-%m-%d 2>/dev/null || echo 'an unknown date')"
+      if openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
+        WHEN="It runs out on $ENDS, and every certbot renew from a month before that fails on it."
+        THEN="When it runs out, every app sits on \"Registering...\" and desk phones on TLS cannot connect."
+      else
+        WHEN="It ran out on $ENDS, and every certbot renew for a month before that failed on it."
+        THEN="Until it is renewed, every app sits on \"Registering...\" and desk phones on TLS cannot connect."
+      fi
+      say "------------------------------------------------------------------------------------------"
+      say "certbot CANNOT RENEW the switch's certificate, in $LINEAGE."
+      say "It was issued with certbot --manual, a DNS record put in by hand, and $RENEWAL_CONF"
+      say "names no --manual-auth-hook. $WHEN"
+      say "$THEN"
+      say "With DNS at Cloudflare, have certbot prove the name itself from now on:"
+      say "  sudo dnf install python3-certbot-dns-cloudflare    (from EPEL)"
+      say "  a Cloudflare API token that can edit DNS in the one zone, in /etc/letsencrypt/cloudflare.ini as"
+      say "    dns_cloudflare_api_token = <token>; then sudo chmod 0600 /etc/letsencrypt/cloudflare.ini"
+      say "  sudo certbot reconfigure --cert-name $CERT_NAME -a dns-cloudflare \\"
+      say "    --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini --dns-cloudflare-propagation-seconds 30"
+      say "  sudo certbot renew"
+      say "$HOOK_DST copies the renewal to Asterisk; TLS on 5061 takes it when Asterisk restarts."
+      say "Another DNS provider has its own certbot-dns-* plugin: docs/deploy-centos10.md, 7.9,"
+      say "\"A certificate that renews itself\". The host's other certificates: sudo node $APP/scripts/asterisk-doctor.mjs"
+      say "------------------------------------------------------------------------------------------"
       say ""
     fi
   else
