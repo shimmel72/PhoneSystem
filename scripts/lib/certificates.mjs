@@ -505,10 +505,11 @@ export function certificateChecks({ now = new Date(), file, copy, copyState, hos
           `then ${fixes.copyNow}`);
     }
 
-    // Whether certbot can renew the switch's certificate at all.
-    const problem = letsencrypt.readable && lineage
-      ? renewalProblem({ lineage, now, asterisks: true, fixes, restart, taken })
-      : null;
+    // Whether certbot can renew the switch's certificate at all. Asked of
+    // the lineage found even when some other one in live/ could not be read:
+    // this one's own files were, and the copy's line above already points
+    // here when the answer is no.
+    const problem = lineage ? renewalProblem({ lineage, now, asterisks: true, fixes, restart, taken }) : null;
     if (problem) say(problem.level, 'Certificate renewal', problem.detail, problem.fix);
 
     if (hook && ours) {
@@ -537,12 +538,11 @@ export function certificateChecks({ now = new Date(), file, copy, copyState, hos
 
     // And every other certificate on the host. Not the switch's, so a
     // warning at most; but one may be the portal's, issued the same way.
-    if (letsencrypt.readable) {
-      for (const other of letsencrypt.lineages ?? []) {
-        if (other.dir === lineage?.dir) continue;
-        const r = renewalProblem({ lineage: other, now, asterisks: false, fixes, restart, taken });
-        if (r) say(r.level, 'Certificate renewal', r.detail, r.fix);
-      }
+    // Each that could be read, whether or not they all could.
+    for (const other of letsencrypt.lineages ?? []) {
+      if (other.dir === lineage?.dir) continue;
+      const r = renewalProblem({ lineage: other, now, asterisks: false, fixes, restart, taken });
+      if (r) say(r.level, 'Certificate renewal', r.detail, r.fix);
     }
   }
 

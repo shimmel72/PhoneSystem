@@ -482,6 +482,23 @@ describe('what the doctor says about how they renew', () => {
     assert.match(results[0].fix, /certbot renews thirty days ahead/);
   });
 
+  test('another lineage in live/ that could not be read does not hide why the switch\'s cannot renew', () => {
+    // live/ listed, the switch's lineage read, some other one's fullchain.pem
+    // refused: the doctor still found the switch's, and its copy's line
+    // points to "Certificate renewal" -- which has to be there.
+    const lineage = lineageOf(SIP, { from: daysFromNow(-106), until: daysFromNow(-16) }, HOW.manual);
+    const portal = lineageOf('cloud.test', { from: daysFromNow(-100), until: daysFromNow(-10) }, HOW.manual);
+    const results = check({ copy: lineage.cert, lineage, lineages: [lineage, portal], readable: false });
+    assert.match(results[0].fix, /see "Certificate renewal" below/);
+    const renewal = named(results, 'Certificate renewal');
+    assert.deepEqual(renewal.map((r) => r.level), ['warn', 'bad', 'warn'], renewal.map((r) => r.detail).join('\n'));
+    assert.match(renewal[0].detail, /could not read \/etc\/letsencrypt\/live -- run this as root/);
+    assert.match(renewal[1].detail, new RegExp(`^certbot cannot renew /etc/letsencrypt/live/${SIP} by itself`));
+    assert.ok(renewal[1].fix.split('\n').includes(RECONFIGURE), renewal[1].fix);
+    // And the other lineage that was read is judged as well.
+    assert.match(renewal[2].detail, /^certbot cannot renew \/etc\/letsencrypt\/live\/cloud\.test by itself/);
+  });
+
   test('every other certificate on the host: a warning at most, even run out, with the portal named', () => {
     const sip = lineageOf(SIP, { until: daysFromNow(70) }, HOW.cloudflare);
     const portal = lineageOf('cloud.test', { from: daysFromNow(-100), until: daysFromNow(-10) }, HOW.manual);
