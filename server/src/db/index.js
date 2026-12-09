@@ -848,6 +848,18 @@ export const ADDED_COLUMNS = [
   ['push_tokens', 'last_wake_missed_at', 'TEXT'],
   // When the app last handed the token over itself; see savePushToken.
   ['push_tokens', 'confirmed_at', 'TEXT'],
+  // What became of a 911 call, or a 933 test, itself -- beside what became of
+  // its on-site notice, which is all the row used to say. Here as well as in
+  // the schema because the table shipped before these did. Empty on every
+  // existing row, which the Emergency page reads as "not known": nothing
+  // recorded whether those calls connected, and saying they did would be a
+  // guess. See recordEmergencyCallFailure in services/emergency-notice.js.
+  ['emergency_calls', 'call_outcome', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_status', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_cause', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_alerted_at', 'TEXT'],
+  ['emergency_calls', 'call_alert_error', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

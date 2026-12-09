@@ -405,7 +405,24 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   -- above did not happen. Most rows carry nothing: the notice worked, or an
   -- earlier row inside the cooldown already told them.
   operator_alerted_at  TEXT,
-  operator_alert_error TEXT NOT NULL DEFAULT ''
+  operator_alert_error TEXT NOT NULL DEFAULT '',
+  -- What became of the call itself, which is a different question from the
+  -- notice above and used not to be asked. call_outcome is '' when nothing is
+  -- known -- every row written before this was recorded, and every call the
+  -- switch did not report on -- and 'failed' when the switch said that no
+  -- attempt connected it. 'retried' is a call the carrier refused as the
+  -- phone is registered, which the switch then offered again as an
+  -- unregistered caller: a fault, and not a call known to have failed.
+  -- call_status and call_cause are what the attempt reported on ended with
+  -- (Asterisk's DIALSTATUS and hangup cause), call_reason the same in plain
+  -- words. call_alerted_at is when the people who run the platform were
+  -- emailed about it.
+  call_outcome     TEXT NOT NULL DEFAULT '',
+  call_status      TEXT NOT NULL DEFAULT '',
+  call_cause       TEXT NOT NULL DEFAULT '',
+  call_reason      TEXT NOT NULL DEFAULT '',
+  call_alerted_at  TEXT,
+  call_alert_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
 

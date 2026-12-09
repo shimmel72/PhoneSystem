@@ -53,7 +53,11 @@ type Coverage = {
   gaps: { device_id: number; label: string; number: string | null; reason: string }[];
 };
 
-/** One 911 call, or one 933 test, and what became of the on-site notice for it. */
+/**
+ * One 911 call, or one 933 test: what became of the on-site notice for it,
+ * and -- a separate question -- whether the switch reported that the call
+ * itself failed to connect.
+ */
 type EmergencyCall = {
   id: number;
   kind: string;
@@ -72,6 +76,18 @@ type EmergencyCall = {
   notify_error: string;
   operator_alerted_at: string | null;
   operator_alert_error: string;
+  /**
+   * 'failed' when the switch said no attempt connected the call. 'retried'
+   * when the carrier refused it as the phone is registered and the switch
+   * offered it again as an unregistered caller, with no failure reported
+   * since. Empty for everything else, which is "not known" and never
+   * "connected": the switch reports a call that failed, and nothing reports
+   * one that got through. Absent from a server that has not been updated yet.
+   */
+  call_outcome?: string;
+  /** Why, in plain words. */
+  call_reason?: string;
+  call_alerted_at?: string | null;
 };
 
 /**
@@ -180,6 +196,53 @@ export function Emergency() {
           <span className="text-xs text-slate-700 dark:text-neutral-300">{c.location}</span>
         ) : (
           <span className="text-xs font-medium text-red-600 dark:text-red-400">none registered</span>
+        ),
+    },
+    {
+      // Beside the notice and not folded into it. The notice goes out as the
+      // call is placed, so "emailed" or "answered" in the next column says
+      // nothing about whether the call itself got through -- and for a while
+      // that column was the only thing here, on calls that had all failed.
+      key: 'call',
+      header: 'The call itself',
+      render: (c) =>
+        c.call_outcome === 'failed' ? (
+          <div>
+            <p className="text-sm font-bold tracking-wide text-red-700 dark:text-red-400">
+              THE CALL DID NOT CONNECT
+            </p>
+            {c.call_reason && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.call_reason}</p>}
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              {c.call_alerted_at
+                ? 'Your provider was told.'
+                : c.test
+                  ? 'A real 911 call from this phone would fail the same way. Tell your provider.'
+                  : 'Tell your provider now.'}
+            </p>
+          </div>
+        ) : c.call_outcome === 'retried' ? (
+          // Not a failure and not a success. The switch says this before its
+          // last attempt and nothing after one that connects, so what is
+          // known is the refusal -- and that is a fault whatever came next.
+          <div>
+            <p className="text-sm font-bold tracking-wide text-red-700 dark:text-red-400">
+              REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS
+            </p>
+            {c.call_reason && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.call_reason}</p>}
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              {c.test ? 'This test is a fail, whatever the carrier then read back. ' : ''}
+              {c.call_alerted_at ? 'Your provider was told.' : 'Tell your provider.'}
+            </p>
+          </div>
+        ) : (
+          <div>
+            <p className="text-xs font-medium text-slate-600 dark:text-neutral-300">not known</p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              {c.test
+                ? 'No failure was reported. What the carrier said on the call is the result.'
+                : 'No failure was reported.'}
+            </p>
+          </div>
         ),
     },
     {
@@ -408,8 +471,16 @@ export function Emergency() {
               </p>
               <p className="text-xs text-slate-500 dark:text-neutral-400">
                 To check it without calling 911, dial <span className="tnum font-medium">933</span> from any phone
-                on the account. The carrier reads the registered address back to you, and the same alert goes out
-                marked as a test. Every 911 call and every test is listed below with what became of its alert.
+                on the account. The same alert goes out marked as a test, and every 911 call and every test is
+                listed below with what became of its alert.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                The alert arriving does not mean the call connected. A 933 test has passed only when the carrier’s
+                recording reads back your callback number and the right address{' '}
+                <span className="font-medium">and</span> says that emergency routing is active. If it says the phone
+                is unregistered or that routing is inactive, that is a fail even when the address is right — and so
+                is a call that ends at once or shows “not found”. Tell your provider; do not rely on 911 from that
+                phone until a test passes.
               </p>
             </div>
           </Card>
@@ -417,8 +488,42 @@ export function Emergency() {
           <Card className="mb-6">
             <CardHeader
               title="911 calls and tests"
-              subtitle="Every time 911 or the 933 test number was dialled from this account, and whether somebody on site was told"
+              subtitle="Every time 911 or the 933 test number was dialled from this account, whether the phone system reported that the call failed to connect, and whether somebody on site was told"
             />
+            {/* The newest call is the state of things now: when it failed, say
+                so above the table, where it cannot be scrolled past. An older
+                failure followed by a call with none reported is history, and
+                stays in its row. */}
+            {calls[0]?.call_outcome === 'failed' && (
+              <div className="border-b border-red-200 bg-red-50 px-5 py-4 dark:border-red-900 dark:bg-red-950/40">
+                <p className="text-sm font-bold text-red-800 dark:text-red-300">
+                  THE CALL DID NOT CONNECT — the last {calls[0].test ? '933 test' : '911 call'} from this account did
+                  not reach the emergency service.
+                </p>
+                {calls[0].call_reason && (
+                  <p className="mt-1 text-sm text-red-700 dark:text-red-300">{calls[0].call_reason}</p>
+                )}
+                <p className="mt-1 text-sm text-red-700 dark:text-red-300">
+                  Until a 933 test passes, do not rely on 911 from this phone system: use a mobile phone in an
+                  emergency, and tell your provider.
+                </p>
+              </div>
+            )}
+            {calls[0]?.call_outcome === 'retried' && (
+              <div className="border-b border-red-200 bg-red-50 px-5 py-4 dark:border-red-900 dark:bg-red-950/40">
+                <p className="text-sm font-bold text-red-800 dark:text-red-300">
+                  THE CARRIER REFUSED THIS PHONE AS REGISTERED — the last {calls[0].test ? '933 test' : '911 call'} from
+                  this account was offered again without its registered address.
+                </p>
+                {calls[0].call_reason && (
+                  <p className="mt-1 text-sm text-red-700 dark:text-red-300">{calls[0].call_reason}</p>
+                )}
+                <p className="mt-1 text-sm text-red-700 dark:text-red-300">
+                  Until a 933 test passes, a 911 call from that phone does not carry its address: say where you are
+                  as soon as the call is answered, and tell your provider.
+                </p>
+              </div>
+            )}
             <DataTable
               columns={callColumns}
               rows={calls}
@@ -432,7 +537,7 @@ export function Emergency() {
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
                 title="Gaps to close"
-                subtitle="A 911 call from these devices still connects — it just carries no address"
+                subtitle="A 911 call from these devices is still placed — it just carries no address"
               />
               <div className="px-5 py-4">
                 {!coverage.emergency_notify && (

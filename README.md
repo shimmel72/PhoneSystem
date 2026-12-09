@@ -637,10 +637,14 @@ suite or room needed to find them inside the building.
 **Telnyx does the actual 911 delivery**, via *dynamic emergency endpoints*:
 one endpoint per device, pre-registered with an address and a callback
 number. Telnyx returns a `sip_from_id` and a `sip_geolocation_id`, and the
-dialplan puts those in `P-Asserted-Identity` and `Geolocation` on the INVITE
-to `911@sip.telnyx.com`. That is why locations are per device — Telnyx's
-static E911 keys an address to a *phone number*, which cannot distinguish a
-desk phone from a home softphone sharing one.
+call to `911` carries them: the `sip_from_id` as the caller id, which the
+trunk sends as `From` and `P-Asserted-Identity`, and the
+`sip_geolocation_id` in a `Geolocation` header — see
+[The road to the carrier](#the-road-to-the-carrier-and-what-happens-when-there-is-none)
+for exactly what is sent on which road, and what has not been proven yet.
+That is why locations are per device — Telnyx's static E911 keys an address
+to a *phone number*, which cannot distinguish a desk phone from a home
+softphone sharing one.
 
 **Recording an address is not the same as registering it.** An address typed
 into the portal that the carrier has never seen will not reach a PSAP, so the
@@ -671,10 +675,16 @@ Two US rules shape this:
   registered to the device it was dialled from — not to the number it rings
   as, which cannot answer "where is this caller".
 
-A device with no registered location **still connects** — refusing to place a
-911 call would be far worse — but it is tagged `UNREGISTERED` so the gap is
-visible to the carrier and in the logs rather than passing silently.
-`/e911/coverage` lists every device that would send nothing.
+A device with no registered location **is still dialled through** — refusing
+to place a 911 call would be far worse — but it is tagged `UNREGISTERED` so
+the gap is visible in the logs and on the Emergency page rather than passing
+silently. It presents the number its ordinary outside calls present (the
+line's own, or the account's), never an empty caller id: Telnyx answers a call
+with no caller id with 404, and connects one from a real number it holds no
+address for as an *unregistered* emergency call, which reaches a person who
+has to ask where the caller is. An account that holds no number at all has
+nothing to present. `/e911/coverage` lists every device that would send no
+location.
 
 Unlike plans or extension assignment, **a plain user may change the location
 of their own devices**: they are the one who moves, and making them file a
@@ -692,16 +702,123 @@ after an incident is what the system held at the time of the call.
 Set `E911_PROVIDER=telnyx` and `TELNYX_API_KEY` to talk to Telnyx; the
 default is a simulator that validates addresses the way an MSAG lookup does
 (rejecting a PO box, or a street with no number) so the screens work without
-credentials. `deploy/asterisk/pjsip-emergency.conf` defines the endpoint the
-dialplan dials and has to be installed for 911 to work.
+credentials. 911 leaves by the account's own carrier trunk, which the portal
+generates; `deploy/asterisk/pjsip-emergency.conf` is an optional dedicated
+endpoint, needed only by an account that has no trunk of its own, and worse
+than nothing when installed with the placeholder credentials it ships with.
 `deploy/asterisk/scripts/notify-911.sh` is the switch's own copy of the
 Kari's Law on-site alert: the portal sends the notice without it, and it is
 worth installing as the way out that still works when the portal is down.
 
 **Test by dialling 933, never 911.** The dialplan generates a 933 entry that
-sends the same headers; Telnyx reads back the number and the address it holds
-for it. If it reads back the wrong address, the registration did not take.
-The same call sends the on-site notice, marked as a test.
+takes the same road and sends the same things. **A pass is Telnyx reading
+back the phone's callback number and the right address, and saying that
+emergency routing is active.** Anything else is a fail: the wrong address, no
+address, the right address described as *unregistered* or with routing
+*inactive*, or a call that ends at once. The same call sends the on-site
+notice, marked as a test — and the notice arriving proves the notice, not the
+call.
+
+#### The road to the carrier, and what happens when there is none
+
+911 and 933 are dialled as those digits, never through the outbound context
+that ordinary calls use. Each account's entry tries, in order:
+
+1. **`telnyx-emergency`** — a dedicated endpoint an operator may install by
+   hand from `deploy/asterisk/pjsip-emergency.conf`. It is first because it
+   always was, and nothing ahead of that first `Dial()` has changed.
+2. **The account's own carrier trunk** (`trunk-<id>`), when the first attempt
+   ended with `CHANUNAVAIL` or `CONGESTION` — the endpoint is not on the
+   switch, the carrier could not be reached, or it turned the call away at
+   the door. A switch with no `telnyx-emergency` at all fails that first
+   attempt at once, without sending anything, and goes straight on. A call
+   the carrier took and answered `BUSY` or left unanswered is not placed
+   twice.
+3. **The same trunk once more, as an unregistered caller**, when the carrier
+   itself *refused* the call as the phone is registered — the trunk attempt
+   ended `CHANUNAVAIL` with any cause but 3 (nothing was sent) or 18 (the
+   carrier never replied). This time the call presents the number the line's
+   ordinary calls do, and no location id. It exists because what a registered
+   phone presents is the unproven part (below): without it, registering a
+   phone could be the thing that stops its 911 call, while the unregistered
+   phone on the next desk — which presents a plain number — gets through. A
+   call that connects this way reaches a national centre that has to ask the
+   caller where they are, and Telnyx bills it as an unregistered call; that
+   is a worse call than a registered one and a far better one than none. A
+   phone with no registered address has already presented its plain number
+   and is not offered a third time.
+
+An account with no trunk of its own has only the first road, exactly as
+before. **The portal does not write `telnyx-emergency` itself**: two PJSIP
+objects of one name make Asterisk refuse the whole PJSIP configuration —
+every phone and trunk — and the portal cannot see an endpoint somebody
+installed by hand, so generating one would risk the entire switch to fix one
+call. Using the trunk the portal already generates adds no object at all.
+
+**What the carrier is sent.** The caller id is the device's `sip_from_id`, so
+it travels as `From` and — built by the trunk from the caller id
+(`send_pai`), never added by hand, because a hand-added one arrives twice or
+not at all — as `P-Asserted-Identity`. On the trunk attempt a pre-dial
+handler adds a `Geolocation` header on the carrier's leg holding the device's
+`sip_geolocation_id` and nothing else, the way Telnyx's example writes it,
+when the device has one. The older lines that add headers on
+the *calling phone's* channel are still in the entry and still do nothing:
+a header added there does not travel to the carrier's leg. They were left
+because removing them changes lines ahead of the first `Dial()` for no gain.
+So the hand-installed `telnyx-emergency` road sends no `Geolocation` header.
+
+> **Not proven against Telnyx.** Telnyx's current example for dynamic E911
+> shows the callback number in `From`, the `sip_from_id` in
+> `P-Asserted-Identity` and the id in `Geolocation`. This sends the
+> `sip_from_id` in both, because the switch builds one from the other and
+> making them differ safely needs a call trace nobody has yet. Until a 933
+> call from a registered phone reads the right address back, treat the
+> location as unproven — and when it does not, a SIP trace of that 933 call
+> is what Telnyx support will ask for.
+
+**When no road connects, it is said — four times.** The lines after the last
+`Dial()` run only when nothing answered:
+
+- the switch logs an `ERROR` naming the account, the phone, and what each
+  attempt ended with (`could not connect 911 from …`);
+- it raises `UserEvent(EmergencyCallFailed, …)`, every call-time value
+  filtered, and the portal writes the outcome on that call's row;
+- the account's Emergency page shows **THE CALL DID NOT CONNECT** beside the
+  notice's own result, with the reason in plain words — *the switch has no
+  emergency trunk it can use*, *the carrier answered 404 — this phone's number
+  or address is not enabled for emergency calls there*, and so on;
+- the operator is emailed at once (below).
+
+A call nothing was reported about reads **not known**, never *connected*: the
+switch reports failures, and the absence of one is not proof of a
+conversation.
+
+**When the carrier refuses a phone as registered, that is said too** — before
+the third attempt, because a call that then connects leaves no line to say it
+from. The switch logs a `WARNING` (`was refused by the carrier as registered`)
+and raises `UserEvent(EmergencyCallRetried, …)`; the row's outcome becomes
+`retried`; the Emergency page shows **REFUSED AS REGISTERED — OFFERED AGAIN
+WITHOUT THE ADDRESS** with the carrier's answer in words; and the operator is
+emailed on the same terms as a failure — every time for 911, once per
+cooldown for 933 tests. If the third attempt fails as well, the failure
+replaces it on the row within the second and its own email follows. On a 933
+test this outcome is a **fail** whatever the carrier then reads back: it
+means a real 911 call from that phone would not carry its address.
+
+**Finding it before anybody dials.** `sudo node scripts/asterisk-doctor.mjs`
+asks the switch which endpoints it has and puts an **Emergency calling** line
+first among its 911 checks. It **fails** with
+`911 CALLS FROM THIS SYSTEM WILL NOT CONNECT`, naming each account, when an
+account's roads are all missing from the switch, not being answered by the
+carrier, or installed with the placeholder credentials; and it only warns
+when it cannot ask the switch at all. The sync prints the same headline as a
+`WARNING` — which `--quiet` does not silence — on **every run for as long as
+an account has no road**, whether or not that run changed anything. So it is
+in `journalctl -u phonesystem-sync` every minute until it is fixed, and in
+what `update.sh` prints whichever run happened to write the new files. (A
+switch on which every account has a road says so once, on a run that
+reloaded it, and is not repeated.) Both check the switch's side only. That
+the carrier *accepts* the call is something only 933 proves.
 
 #### The on-site notice (Kari's Law)
 
@@ -761,7 +878,14 @@ extension and phone, the caller name and location the call carried, the time,
 where the notice was sent, by which path, and what became of it — `sent`,
 `ringing`, `answered`, `unanswered`, `no_target` or `failed`, with the mail
 server's or the switch's own words when it failed. (`filed` is the `file`
-mail driver, which writes the message to disk and sends nothing.)
+mail driver, which writes the message to disk and sends nothing.) The call
+itself is recorded beside that, separately, because one says nothing about
+the other: `call_outcome` is `failed` when the switch reported that no road
+connected it, with the dial status, the cause and the reason in words;
+`retried` when the carrier refused it as registered and the switch offered it
+again as an unregistered caller with no failure reported since; and empty —
+*not known* — otherwise, including for every call made before this was
+recorded.
 
 The name and the address are shown **as they were registered**. What the
 switch reports on the event has lost its hyphens, commas, apostrophes and
@@ -776,7 +900,9 @@ punctuation.
 
 **What the account's administrator sees.** The Emergency page lists the most
 recent 911 calls and 933 tests under *911 calls and tests*, each with who
-dialled, the location that was sent, and the result of the notice. The
+dialled, the location that was sent, what became of the call itself — **THE
+CALL DID NOT CONNECT** and why, or *not known* — and the result of the
+notice. The
 *On-site alert* tile reads *Not working* when the target is an extension the
 account does not have or one with no phone on it. Plain users do not see the
 list.
@@ -792,19 +918,30 @@ separately for real calls and for tests, so an afternoon of 933 calls is one
 message and does not use up the one a real call is owed. Every call is also a
 line in the portal's log beginning `[e911]`.
 
+**A 911 call that did not connect is emailed every time**, to the same
+people, under the subject `<account>: A 911 CALL DID NOT CONNECT`, with what
+the switch said and what to do. No cooldown applies to it — there is no
+number of failed 911 calls it is right to stay quiet about. A failed **933**
+test is emailed once per account per cooldown, counted apart from the notice
+emails above, so a morning spent testing a broken route is one message and
+the real call that follows is still told.
+
 **Testing it.** Dial **933** from any phone on the account. The carrier reads
 back the address it holds, and the portal sends the same notice it would send
 for 911 with `TEST ONLY` at the front of the subject (the alert extension
 shows `TEST 933 EXT 1001` and hears "nine three three"). The call then
 appears on the Emergency page as a *933 test* with its result. That is the
-whole proof: if the front desk received the test, they will receive the real
-one.
+whole proof of the *notice*: if the front desk received the test, they will
+receive the real one. The proof of the *call* is what the carrier says on the
+line — the callback number, the right address, and that emergency routing is
+active.
 
 **Finding the gap before an emergency.** `node scripts/asterisk-doctor.mjs`
 lists every account that has a phone in service and nowhere for its alert to
 go, and says whether the switch's own copy of the script is installed and
 current. It is a warning: a missing target never blocks a phone from being
-added or a call from being placed.
+added or a call from being placed. (Whether the call has a road to the
+carrier is its own line, **Emergency calling**, and that one fails.)
 
 #### 988, 711 and the other three-digit numbers
 

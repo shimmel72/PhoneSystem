@@ -3427,14 +3427,19 @@ describe('E911 carrier provisioning', () => {
     assert.match(plan, /Dial\(PJSIP\/911@telnyx-emergency/);
   });
 
-  test('an unregistered device still reaches 911, with empty ids', async () => {
+  test('an unregistered device still reaches 911, with no location id and a number to call back', async () => {
     const res = await fetch(`${BASE}/system/config/dialplan`, {
       headers: { authorization: `Bearer ${tokens.acme}` },
     });
     const plan = await res.text();
-    // Never block a 911 call -- but do not pretend to have a location.
-    assert.match(plan, /Set\(E911_FROM_ID=\)/);
-    assert.match(plan, /WARNING no registered location for/);
+    // Never block a 911 call -- but do not pretend to have a location. What
+    // it presents is the account's number, as an ordinary call would: the
+    // carrier answers a call with no caller id at all with 404.
+    assert.match(
+      plan,
+      /Set\(E911_ADDRESS=UNREGISTERED\)\n same => n,Set\(E911_FROM_ID=\+1\d{10}\)\n same => n,Set\(E911_GEO_ID=\)\n same => n,NoOp\(WARNING no registered location for/,
+    );
+    assert.doesNotMatch(plan, /Set\(E911_FROM_ID=\)/);
   });
 });
 

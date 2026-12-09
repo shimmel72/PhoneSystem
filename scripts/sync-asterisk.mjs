@@ -51,7 +51,9 @@ const {
   renderVoicemailConf,
   renderParkingConf,
   wakeableInstalls,
+  emergencyRouteAccounts,
 } = await import('../server/src/services/asterisk.js');
+const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
@@ -637,6 +639,9 @@ if (!wrote && !removed && !forceReload) {
   log('  If the switch is still wrong, the files are not the problem -- it may not have read');
   log(`  them at all. ${doctorPath()} checks that, and`);
   log('  --reload makes the switch re-read them whether or not anything changed.\n');
+  // Nothing was written, and whether 911 has a road is still asked: it is a
+  // fact about the switch, not about this run. See reportEmergencyRoute.
+  if (!noReload) reportEmergencyRoute({ standing: true });
 } else if (noReload) {
   log(`\n  ${wrote} written, ${removed} removed`);
   if (reloads.length) log(`  not reloading: ${reloads.join(', ')}\n`);
@@ -702,6 +707,75 @@ if (!wrote && !removed && !forceReload) {
     }
   }
   log(`\n  ${wrote} written, ${removed} removed, ${reloads.length} reload(s)\n`);
+  reportEmergencyRoute({ settling: reloads.includes('module reload res_pjsip.so') });
+}
+
+/**
+ * Whether 911 has a road off the switch, asked of the switch as it is
+ * running now.
+ *
+ * The files this script writes name the endpoints a 911 call is offered to,
+ * and writing them says nothing about whether the switch has those endpoints.
+ * On the first production server it had neither the one the entry named nor
+ * anything saying so: the sync reported every file written and every reload
+ * done, and every 911 call failed. This is the place update.sh prints, so it
+ * is said here -- loudly, and not silenced by --quiet, for the reason the
+ * push warning above is not.
+ *
+ * Asked on every run, changed or not, and the doctor asks the same question
+ * whenever it is run (lib/emergency-route.js decides both). It was first
+ * asked only on a run that reloaded something, which is the one run nobody
+ * is certain to read: the timer fires every minute, so after an update the
+ * run that wrote the new dialplan is as likely to be the timer's as
+ * update.sh's own -- and update.sh then printed "no changes" and not a word
+ * about 911, and no later run said it again. An account whose 911 calls
+ * cannot leave the switch is a standing fault, not news about one run, so it
+ * is said for as long as it is true, as the push warning above is.
+ *
+ * On an unchanged run (`standing`) only that fault is printed. A switch on
+ * which every account has a road says so once, when it is reloaded, and is
+ * not repeated into the journal every minute.
+ *
+ * A carrier that is merely not answering yet is not reported straight after
+ * the SIP stack was reloaded (`settling`) -- its first qualify may not have
+ * come back.
+ *
+ * It changes nothing and fails nothing: two questions the switch answers by
+ * reading, like the `manager show user` every run already asks. A switch
+ * that does not answer is passed over in silence, and so is any fault in
+ * asking it: the configuration has been written and reloaded either way, and
+ * that result must not be turned into a failure by a check.
+ */
+function reportEmergencyRoute({ settling = false, standing = false } = {}) {
+  try {
+    const ask = (cmd) => execFileSync('asterisk', ['-rx', cmd], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      // A switch too busy to answer a question in a few seconds is not kept
+      // waiting on, every minute, by a run that has nothing else to do.
+      timeout: standing ? 5_000 : 15_000,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    const listing = ask('pjsip list endpoints');
+    const verdict = emergencyRouteVerdict(emergencyRouteAccounts(), {
+      listing,
+      detail: /Endpoint:\s+<Endpoint/.test(listing) ? ask(`pjsip show endpoint ${EMERGENCY_ENDPOINT}`) : '',
+      settling,
+    });
+    if (verdict.level === 'bad' || (verdict.level === 'warn' && !standing)) {
+      console.error(
+        `\n  WARNING  ${verdict.headline}` +
+          (verdict.detail ? `\n           ${verdict.detail}.` : '') +
+          `\n           ${verdict.fix}` +
+          `\n           ${doctorPath()} says the same in full.\n`,
+      );
+    } else if (verdict.level === 'ok' && !standing) {
+      log(`  911          ${verdict.headline}.`);
+      if (verdict.detail) log(`               ${verdict.detail}.\n`);
+    }
+  } catch {
+    // No switch on this host, or it would not answer. Nothing to say here.
+  }
 }
 
 // `#exec` in any file Asterisk reads runs a program at load, and it only

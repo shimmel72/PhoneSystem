@@ -49,7 +49,7 @@ import {
   failedBansSinceStart, ourBannedAddresses, repeatJail, rotationCovers, size as sizeOf, unbanCommands, unbannableSettings,
 } from './lib/switch-logs.mjs';
 import {
-  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, servedCertificate,
+  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, renewalConfig, servedCertificate,
 } from './lib/certificates.mjs';
 import {
   establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
@@ -149,13 +149,14 @@ const { opusSupport, offersOpus, opusOnly, codecList, ATTRIBUTE_MODULE } = await
 );
 const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
-  renderParkingConf, outboundTrunkFor, driverKind,
+  renderParkingConf, outboundTrunkFor, driverKind, emergencyRouteAccounts,
 } = await import('../server/src/services/asterisk.js');
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { accountsWithoutNotice, ALERT_FUNCTIONS, alertFunctionsMissing } = await import(
   '../server/src/lib/emergency-notify.js'
 );
+const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
@@ -456,7 +457,7 @@ if (hasSystemctl()) {
         bad('SIP transports', 'Asterisk has no SIP transport configured, so it is not listening on any ' +
           'port and no registration can reach it',
           'sudo cp deploy/asterisk/pjsip-transports.conf /etc/asterisk/pjsip.d/00-transports.conf && ' +
-            'sudo asterisk -rx "pjsip reload"');
+            'sudo asterisk -rx "module reload res_pjsip.so"');
       } else {
         ok('SIP transports', `${lines.length} transport(s) loaded`);
         // Devices put on the alternate UDP port (for a router's SIP ALG) need
@@ -1677,7 +1678,10 @@ function isKnownWebProxy(address) {
 // app sat on "Registering..." with nothing in Asterisk's log to say why. So
 // the copy's dates, certbot's own newer certificate, the hook that should
 // have copied it, and the certificate Asterisk actually hands out, which stays
-// the old one until it re-reads the file. See scripts/lib/certificates.mjs.
+// the old one until it re-reads the file. And whether certbot can renew each
+// certificate on the host at all, from its renewal configuration: the switch's
+// had been issued by hand with --manual, and every renewal failed on it until
+// it ran out. See scripts/lib/certificates.mjs.
 {
   const http = httpSettings(readConf(path.join(ETC, 'http.conf')).text);
   const file = http.tlscertfile || path.join(ETC, 'keys', 'fullchain.pem');
@@ -1690,22 +1694,32 @@ function isKnownWebProxy(address) {
     const hosts = certificateHosts({ registrarHost: registrar, copy });
 
     const LE = process.env.LETSENCRYPT_DIR || '/etc/letsencrypt';
-    const letsencrypt = { present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null };
+    // Where certbot keeps how it renews each lineage: renewal/<name>.conf for
+    // live/<name>. Overridable on its own, like the hook's LETSENCRYPT_LIVE.
+    const RENEWAL = process.env.LETSENCRYPT_RENEWAL || path.join(LE, 'renewal');
+    const letsencrypt = {
+      present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null, lineages: [],
+    };
     if (letsencrypt.present) {
-      const lineages = [];
       try {
         for (const entry of fs.readdirSync(letsencrypt.live, { withFileTypes: true })) {
           if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
           const dir = path.join(letsencrypt.live, entry.name);
           const read = readConf(path.join(dir, 'fullchain.pem'));
           if (read.denied) letsencrypt.readable = false;
-          if (read.text) lineages.push({ dir, cert: parseCertificate(read.text) });
+          if (!read.text) continue;
+          const conf = path.join(RENEWAL, `${entry.name}.conf`);
+          letsencrypt.lineages.push({
+            dir,
+            cert: parseCertificate(read.text),
+            renewal: renewalConfig({ file: conf, ...readConf(conf) }),
+          });
         }
       } catch (err) {
         // No live/ at all is nothing renewed yet, not something hidden.
         if (err.code !== 'ENOENT') letsencrypt.readable = false;
       }
-      letsencrypt.lineage = findLineage(lineages, hosts);
+      letsencrypt.lineage = findLineage(letsencrypt.lineages, hosts);
     }
 
     // The name the doctor's fixes and update.sh install it under.
@@ -3302,6 +3316,36 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   }
 }
 
+// Whether a 911 call has anywhere to go.
+//
+// First of the emergency checks, because it is the one the others take for
+// granted. The 911 entry of every account dials endpoints by name, and
+// nothing ever asked the switch whether it had them: on the first production
+// server it did not, every 911 and 933 call ended at once with "Not Found",
+// and every check here passed. Ordinary calls worked, so nothing looked
+// wrong, and the on-site notice went out as though the call had been placed.
+//
+// So the switch is asked which endpoints it has, and each account's 911 entry
+// is read against the answer (lib/emergency-route.js; the sync asks the same
+// question after it reloads). A FAIL here means an emergency call from the
+// accounts named reaches nobody. What it cannot say is that the carrier
+// accepts the call -- only a 933 test does -- and every wording says so.
+//
+// A switch that does not answer is a warning and not a failure: that it is
+// stopped is reported above, in its own words, and "911 will not connect"
+// printed for every restart would be read once and never again.
+{
+  const listing = asteriskCli('pjsip list endpoints');
+  const verdict = emergencyRouteVerdict(emergencyRouteAccounts(), {
+    listing,
+    detail: /Endpoint:\s+<Endpoint/.test(listing) ? asteriskCli(`pjsip show endpoint ${EMERGENCY_ENDPOINT}`) : '',
+  });
+  const said = [verdict.headline, verdict.detail].filter(Boolean).join('. ');
+  if (verdict.level === 'bad') bad('Emergency calling', said, verdict.fix);
+  else if (verdict.level === 'ok') ok('Emergency calling', said);
+  else warn('Emergency calling', said, verdict.fix);
+}
+
 // Kari's Law: somebody on site is told when 911 is dialled.
 //
 // An account with phones and nowhere for that alert to go still places its
@@ -3316,7 +3360,8 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
     warn('On-site 911 alert',
       `${untold.length} account(s) with phones in service would tell nobody on site if 911 were dialled: ` +
         untold.map((t) => `${t.name} (${t.phones} phone${t.phones === 1 ? '' : 's'}) -- ${t.problem}`).join('; ') +
-        '. The 911 call itself still connects',
+        '. The 911 call itself is not held up by this -- whether it has a road to the carrier is the ' +
+        '"Emergency calling" line above',
       'For each: open Emergency (E911) for the account and fill in "Send the alert to" with an email ' +
         'address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one ' +
         'of its phones -- the alert goes out marked as a test and is listed on that page with its result.');
@@ -4352,7 +4397,8 @@ function report() {
   console.log('\nSkyway <-> Asterisk\n');
   for (const r of results) {
     console.log(`[${mark[r.level]}] ${r.name}${r.detail ? ` -- ${r.detail}` : ''}`);
-    if (r.fix && r.level !== 'ok') console.log(`           fix: ${r.fix}`);
+    // A fix of several steps is given a line each, under the first.
+    if (r.fix && r.level !== 'ok') console.log(`           fix: ${r.fix.replace(/\n/g, `\n${' '.repeat(16)}`)}`);
   }
   const bads = results.filter((r) => r.level === 'bad').length;
   const warns = results.filter((r) => r.level === 'warn').length;

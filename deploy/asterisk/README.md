@@ -43,7 +43,33 @@ Drop-in fragments for a switch driven by this portal. Full explanation in
   on 8089 goes on answering, and every app sits on "Registering...". The
   WebSocket takes a new copy at the hook's `module reload http`; TLS on 5061
   only when Asterisk restarts. The doctor compares the copy, certbot's
-  certificate and the one actually served
+  certificate and the one actually served.
+
+  The hook copies a renewal; it cannot make one. A certificate issued with
+  `certbot certonly --manual` (a TXT record put in DNS by hand) is never
+  renewed: `certbot renew` fails on it with "An authentication script must be
+  provided with --manual-auth-hook" from the day it is due until it runs out.
+  Issue the SIP host's certificate with a DNS plugin instead. With DNS at
+  Cloudflare: `sudo dnf install python3-certbot-dns-cloudflare` (EPEL); an API
+  token from *My Profile → API Tokens → Create Token*, the *Edit zone DNS*
+  template, limited to the one zone; `dns_cloudflare_api_token = <token>` in
+  `/etc/letsencrypt/cloudflare.ini`, root's, mode 0600; then
+
+  ```bash
+  sudo certbot certonly -a dns-cloudflare \
+    --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+    --dns-cloudflare-propagation-seconds 30 -d sip.example.com
+  ```
+
+  For one already issued by hand, `sudo certbot reconfigure --cert-name
+  <its name>` with the same `-a dns-cloudflare ...` options, then
+  `sudo certbot renew`. Other DNS providers have their own `certbot-dns-*`
+  plugins; `--standalone` (HTTP-01) works only with port 80 on the switch open
+  to the internet. Never `--manual` without hooks. `sudo certbot renew
+  --dry-run` shows that every certificate renews; the details are in
+  [docs/deploy-centos10.md](../../docs/deploy-centos10.md), §7.9, *A
+  certificate that renews itself*. The doctor fails the switch's certificate
+  when it was issued by hand and is due, and `scripts/update.sh` says so
 - `extensions.conf` — the `from-pstn` entry context that hands inbound calls to
   the tenant that owns the dialled number
 - `confbridge.conf` — the two profiles `Page()` needs (`default_user`,
