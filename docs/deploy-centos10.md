@@ -1319,8 +1319,14 @@ call out at all.
       in from the addresses already on file (`--dry-run` first if you want to
       look). Run it as root: `server/.env` is not world-readable, so as
       yourself the script cannot find the database and refuses
-- [ ] Back up `/opt/phonesystem/data` — the SQLite file, and the recording,
-      voicemail and fax trees if they live there
+- [ ] **Backups** — `update.sh` installs a nightly one
+      (`phonesystem-backup.timer`), and the doctor's *Backups* lines say what
+      it still needs from you: the key bundle copied off this server,
+      somewhere named for recordings and voicemail (they are **not** backed
+      up until you name it), and a second place for the bundles. Then prove
+      one restores — `sudo node scripts/restore.mjs verify --latest` — and
+      rehearse the rebuild once before the first customer. All of it is in
+      [backup-restore.md](backup-restore.md)
 - [ ] Set `E911_PROVIDER` / `CNAM_PROVIDER` / `PORTING_PROVIDER` to `telnyx`
       only when you mean it: E911 provisioning creates billable records, CNAM
       publishes to the caller-name databases, and porting files real requests
@@ -1454,5 +1460,7 @@ sudo systemctl restart phonesystem
 > the old bundle — which is why both of these are server-side.
 
 Migrations run on boot and are idempotent; new columns are added in place.
-Take a copy of the SQLite file first anyway — it is one file, and the cost of
-having it is nothing next to the cost of wanting it.
+Take a backup first anyway — `sudo systemctl start phonesystem-backup`, which
+is safe with the portal running — because the cost of having it is nothing
+next to the cost of wanting it. [backup-restore.md](backup-restore.md) says
+how to go back to it.

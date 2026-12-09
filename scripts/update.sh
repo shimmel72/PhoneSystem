@@ -628,6 +628,83 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] && [ ! -f "$
   say ""
 fi
 
+# ---- a backup every night
+#
+# Nothing used to take a copy of the database: losing this one server lost
+# every customer's configuration, voicemail and billing history. So the timer
+# that runs scripts/backup.mjs each night is put in place here, where it
+# cannot be a step somebody skipped (docs/backup-restore.md has what it
+# keeps and how to get it back).
+#
+# The units are the repository's, with where this checkout and node really
+# are written into them, and are put back whenever they differ -- a setting
+# of your own belongs in a drop-in (systemctl edit phonesystem-backup), which
+# this never touches. The timer is switched on once, when it is first
+# installed. Switched off since, it stays off: that is somebody's decision,
+# and the doctor says so.
+#
+# No backup is taken now. The first is the timer's, tonight: an update is not
+# the moment to find out how long a first backup takes.
+#
+# And none of it can fail the update. A server with no backup timer is where
+# every server was yesterday; an update that stopped here would leave the
+# switch without the configuration the next step pushes.
+BACKUP_UNITS=/etc/systemd/system
+BACKUP_SRC="$APP/deploy/systemd"
+if [ -d "$BACKUP_UNITS" ] && [ -f "$BACKUP_SRC/phonesystem-backup.service" ] && [ -f "$BACKUP_SRC/phonesystem-backup.timer" ] \
+   && [ -f "$APP/scripts/backup.mjs" ] && systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+  # node, by the path the unit will run it by. Beside npm, when sudo's PATH
+  # does not have it.
+  BACKUP_NODE="$(command -v node || true)"
+  if [ -z "$BACKUP_NODE" ] && [ -x "$(dirname "$NPM")/node" ]; then
+    BACKUP_NODE="$(dirname "$NPM")/node"
+  fi
+  BACKUP_NEW=0
+  BACKUP_CHANGED=0
+  BACKUP_OK=1
+  [ -f "$BACKUP_UNITS/phonesystem-backup.timer" ] || BACKUP_NEW=1
+  # Both paths go into a unit file through sed, so they have to be paths and
+  # nothing sed or systemd would read as more than that.
+  if [ -n "$BACKUP_NODE" ] && ! printf '%s\n%s\n' "$APP" "$BACKUP_NODE" | grep -Evq '^/[A-Za-z0-9_./-]+$'; then
+    for BACKUP_UNIT in phonesystem-backup.service phonesystem-backup.timer; do
+      BACKUP_TMP="$(mktemp)"
+      sed -e "s|/opt/phonesystem/app|$APP|g" -e "s|/usr/bin/node|$BACKUP_NODE|g" "$BACKUP_SRC/$BACKUP_UNIT" > "$BACKUP_TMP" || BACKUP_OK=0
+      if [ "$BACKUP_OK" -eq 1 ] && ! cmp -s "$BACKUP_TMP" "$BACKUP_UNITS/$BACKUP_UNIT"; then
+        if install -m 0644 -o root -g root "$BACKUP_TMP" "$BACKUP_UNITS/$BACKUP_UNIT" 2>/dev/null; then
+          BACKUP_CHANGED=1
+        else
+          BACKUP_OK=0
+        fi
+      fi
+      rm -f "$BACKUP_TMP"
+    done
+  else
+    BACKUP_OK=0
+  fi
+  if [ "$BACKUP_OK" -eq 1 ] && [ "$BACKUP_CHANGED" -eq 1 ]; then
+    command -v restorecon >/dev/null 2>&1 \
+      && restorecon -F "$BACKUP_UNITS/phonesystem-backup.service" "$BACKUP_UNITS/phonesystem-backup.timer" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [ "$BACKUP_OK" -eq 0 ]; then
+    say "The nightly backup timer could NOT be installed, so nothing is backing this server up."
+    say "  $APP/deploy/systemd/phonesystem-backup.service says how to install it by hand."
+    say ""
+  elif [ "$BACKUP_NEW" -eq 1 ]; then
+    if systemctl enable --now phonesystem-backup.timer >/dev/null 2>&1; then
+      say "Installed a nightly backup (phonesystem-backup.timer). The first one is taken tonight; to take one now:"
+      say "  sudo systemctl start phonesystem-backup"
+      say "It keeps its copies on this server until you name somewhere else for them, and does not copy"
+      say "recordings or voicemail until you say where to. Both, and how to restore, are in:"
+      say "  $APP/docs/backup-restore.md"
+    else
+      say "Installed the nightly backup's units, but the timer did not start. Nothing is backing this server up until it does:"
+      say "  sudo systemctl enable --now phonesystem-backup.timer"
+    fi
+    say ""
+  fi
+fi
+
 # ---- push to the switch
 #
 # The last step, and the one that makes any of the above visible on a phone.

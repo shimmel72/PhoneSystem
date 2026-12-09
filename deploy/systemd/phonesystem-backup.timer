@@ -1,0 +1,23 @@
+# Take a backup every night.
+#
+# Enable this, not the .service: the service is the one run, the timer is
+# what makes it nightly.
+
+[Unit]
+Description=Back up the PhoneSystem portal every night
+Documentation=file:///opt/phonesystem/app/docs/backup-restore.md
+
+[Timer]
+# A quarter past three by this server's clock, when the fewest calls are up.
+# Not between two and three: on the night the clocks go forward that hour
+# does not happen.
+OnCalendar=*-*-* 03:15:00
+# And not on the dot. Every server that runs this would otherwise open its
+# connection to the same offsite machine in the same second.
+RandomizedDelaySec=45min
+# A night the server was switched off for is made up when it next starts,
+# rather than waited a day for.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,53 @@
+# Take the nightly backup.
+#
+# Started by phonesystem-backup.timer, and by hand when a backup is wanted
+# now:   sudo systemctl start phonesystem-backup
+#
+# scripts/update.sh installs both units, with the two paths below replaced by
+# where this checkout and node really are. By hand:
+#   sudo cp deploy/systemd/phonesystem-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonesystem-backup.timer
+# -- and check that WorkingDirectory and ExecStart match the checkout and
+# `command -v node`: a unit naming an interpreter that is not there fails
+# with 203/EXEC, into a journal nobody reads.
+
+[Unit]
+Description=Back up the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/docs/backup-restore.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/backup.mjs
+
+# Root, because what it reads is root's or the service account's and nobody
+# else's: server/.env, data/secret.key, /etc/asterisk. And what it writes --
+# the key bundle above all -- is to be readable by root alone.
+#
+# Not the sync unit's sandbox, deliberately. This one has to reach another
+# machine when an offsite target is set, so it keeps its network; rsync runs
+# ssh with root's own key and rclone reads root's own configuration, so it
+# keeps /root; and where it writes is the owner's choice in server/.env, so
+# there is no fixed list of paths to allow. `full` leaves it unable to write
+# /usr, /boot or /etc, which is everything it only ever reads.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+# rclone looks for its configuration under $HOME, which a system service
+# does not otherwise have.
+Environment=HOME=/root
+
+# A backup must never be why a call breaks up: it runs behind everything
+# else, for both processor and disk.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# The first copy of years of recordings to a slow disk takes hours. The
+# sends to another machine have their own, shorter limits in the script.
+TimeoutStartSec=12h

@@ -19,20 +19,7 @@ import fs from 'node:fs';
 export function loadEnv(file) {
   if (!fs.existsSync(file)) return {};
 
-  const parsed = {};
-  // Split on either ending. Splitting on "\n" alone leaves a "\r" on every
-  // line of a file edited on Windows, and that is not the cosmetic problem it
-  // sounds like: "." does not match "\r" in a JavaScript regex and "$"
-  // without /m matches only the end of the string, so the pattern below fails
-  // on every single line and the entire file is silently ignored. A key that
-  // is plainly there reads as unset.
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    if (line.trimStart().startsWith('#')) continue;
-    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-    if (!m) continue;
-    // Later lines win, matching dotenv.
-    parsed[m[1]] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
-  }
+  const parsed = parseEnv(fs.readFileSync(file, 'utf8'));
 
   for (const [key, value] of Object.entries(parsed)) {
     // A real value already exported wins, so `KEY=... node script.mjs` still
@@ -40,6 +27,31 @@ export function loadEnv(file) {
     // deliberately, and letting it shadow the file is the same silent failure
     // in a different costume.
     if (!process.env[key]) process.env[key] = value;
+  }
+  return parsed;
+}
+
+/**
+ * What a .env holds, and nothing done with it.
+ *
+ * For the script that reads a server/.env which is not this server's -- the
+ * copy inside a backup -- and must not have that file's DB_PATH become its
+ * own.
+ */
+export function parseEnv(text) {
+  const parsed = {};
+  // Split on either ending. Splitting on "\n" alone leaves a "\r" on every
+  // line of a file edited on Windows, and that is not the cosmetic problem it
+  // sounds like: "." does not match "\r" in a JavaScript regex and "$"
+  // without /m matches only the end of the string, so the pattern below fails
+  // on every single line and the entire file is silently ignored. A key that
+  // is plainly there reads as unset.
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.trimStart().startsWith('#')) continue;
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    // Later lines win, matching dotenv.
+    parsed[m[1]] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
   }
   return parsed;
 }

@@ -102,7 +102,9 @@ Asterisk attached. Point it at a real switch by setting `ASTERISK_DRIVER=ami`
 Putting it on a real server: [docs/deploy-centos10.md](docs/deploy-centos10.md)
 walks through CentOS Stream 10 (or Alma/Rocky/RHEL 10) with Asterisk 22 —
 systemd, nginx and TLS, SELinux, spool permissions, and what to check before
-you take live calls. [docs/postgres-migration.md](docs/postgres-migration.md)
+you take live calls. [docs/backup-restore.md](docs/backup-restore.md) is what
+is backed up every night, what is not, and how to rebuild the server from a
+backup. [docs/postgres-migration.md](docs/postgres-migration.md)
 covers moving the data to PostgreSQL, which is what realtime needs.
 
 Handing somebody a phone that configures itself:
@@ -2015,6 +2017,24 @@ provider live only when its real driver runs, so a misspelt setting reads
 `live: false`. None of it stops the portal starting. The settings are listed in
 [the go-live checklist](docs/deploy-centos10.md#carrier-providers-nothing-left-simulated).
 
+**A production server backs itself up every night, and says what that does
+not cover.** `scripts/update.sh` installs `phonesystem-backup.timer`, which
+runs `scripts/backup.mjs`: a snapshot of the database taken through SQLite
+while the portal runs and kept only once it passes the integrity check, with
+the audit log and the server's hand-installed settings, in
+`/var/backups/phonesystem`; and, in a different place, the encryption key and
+`server/.env`, without which the stored SIP passwords and sealed recordings in
+that database cannot be read. Fourteen daily and eight weekly copies are kept,
+and a backup that would leave the disk too full is refused. Three things are
+the owner's to decide and are reported by the backup and by
+`scripts/asterisk-doctor.mjs` until they are: a copy of the key off the server,
+a destination for recordings, voicemail and faxes (`BACKUP_MEDIA_DIR` — they
+are not backed up without one), and a second machine or bucket for the
+bundles (`BACKUP_OFFSITE_RSYNC`, `BACKUP_OFFSITE_RCLONE`).
+`scripts/restore.mjs verify --latest` proves a backup restores without
+touching the server, and `restore` puts one back. The runbook, with the
+rebuild on a blank server, is [docs/backup-restore.md](docs/backup-restore.md).
+
 Unauthenticated routes are rate limited per address — sign-in (20/min), the
 prospect quote link (60/min) and fax document fetches (120/min). The limiter is
 **in-memory and counts per process**, so two instances behind a balancer allow
@@ -2065,7 +2085,9 @@ scripts/init-db.mjs  an empty production database (schema, no demo data)
 scripts/create-admin.mjs   the first platform login on a fresh install
 scripts/db-to-postgres.mjs SQLite -> PostgreSQL schema and data
 scripts/sync-asterisk.mjs  push config into /etc/asterisk and reload
-deploy/systemd/      units for the portal and the config sync timer
+scripts/backup.mjs   the nightly backup: database, key (apart), media, offsite
+scripts/restore.mjs  prove a backup restores (verify), and restore one
+deploy/systemd/      units for the portal, the config sync timer and the backup
 docs/                Asterisk integration and deployment guides, screenshots
 deploy/              Dockerfile (Node 24), compose, sample Asterisk config
 .github/workflows/   CI: Node 24 + Python 3, doctor, tests, build

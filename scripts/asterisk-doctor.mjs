@@ -55,6 +55,7 @@ import {
   establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
   tlsEndpoint, websocketContacts,
 } from './lib/asterisk-http.mjs';
+import { backupChecks, backupSettings, readStatus } from './lib/backup.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1818,6 +1819,61 @@ function isKnownWebProxy(address) {
       'Restart the portal -- the migration encrypts them at start.');
   } else if (encrypted) {
     ok('Credentials at rest', `${encrypted} credential(s) encrypted`);
+  }
+}
+
+// Backups: whether there is a copy of any of this anywhere, and whether it
+// could be restored.
+//
+// There was none. Nothing took a copy of the database, so losing this one
+// server lost every customer's configuration, voicemail and billing history,
+// and nothing said so. scripts/backup.mjs takes one each night and writes
+// down what it did; this reads that, because the bundles themselves are
+// root's and the doctor is often run as the service account. What is said
+// for each state is decided in scripts/lib/backup.mjs, where it is tested.
+{
+  const settings = backupSettings({ env: process.env, serverDir: path.join(import.meta.dirname, '..', 'server') });
+  const read = readStatus(settings.statusFile);
+  const timer = {};
+  if (hasSystemctl()) {
+    const enabled = systemctl('is-enabled', 'phonesystem-backup.timer');
+    const active = systemctl('is-active', 'phonesystem-backup.timer');
+    timer.installed = !!enabled && !/not-found|No such file/i.test(enabled);
+    timer.active = active === 'active';
+    timer.state = enabled === 'disabled' ? 'switched off' : active;
+    // When it was installed: no backup yet is a fault two days after that,
+    // and only something to know the afternoon of the update that brought it.
+    try {
+      timer.since = fs.statSync('/etc/systemd/system/phonesystem-backup.timer').mtime;
+    } catch {}
+  }
+  // Whether the file the status names is still there. A directory this user
+  // may not look in is "cannot tell", not "gone".
+  let present = null;
+  if (read.status?.lastGood?.file) {
+    try {
+      fs.statSync(read.status.lastGood.file);
+      present = true;
+    } catch (err) {
+      present = err.code === 'ENOENT' ? false : null;
+    }
+  }
+  const say = { ok, warn, bad };
+  for (const r of backupChecks({
+    now: new Date(),
+    systemd: hasSystemctl(),
+    timer,
+    read,
+    present,
+    settings,
+    say: {
+      backup: path.join(import.meta.dirname, 'backup.mjs'),
+      update: `sudo ${path.join(import.meta.dirname, 'update.sh')}`,
+      doc: path.join(import.meta.dirname, '..', 'docs', 'backup-restore.md'),
+      doctor: `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`,
+    },
+  })) {
+    say[r.level](r.name, r.detail, r.fix);
   }
 }
 
