@@ -80,7 +80,12 @@ RuntimeDirectoryMode=0755
 `RuntimeDirectory=` creates `/run/phonesystem` owned by the service account,
 exempts it from `ProtectSystem=`, and removes it when the portal stops — which
 is what you want for requests that are meaningless once nobody is waiting on
-them. Then:
+them. The portal also keeps `/run/phonesystem/known-addresses` there: the
+addresses its phones have been seen on, rewritten every minute, which the SIP
+jail's `phonesystem-f2b-ignore` reads so as not to count those phones'
+failures (see `deploy/fail2ban/jail.d/phonesystem-exemptions.local`). Without
+the directory the portal says so once at start, and the jail counts every
+phone as it did before. Then:
 
 ```bash
 sudo systemctl daemon-reload

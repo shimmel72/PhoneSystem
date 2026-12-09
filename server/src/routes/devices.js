@@ -68,7 +68,7 @@ router.get(
       .prepare(
         `SELECT d.id, d.tenant_id, d.user_id, d.extension_id, d.label, d.kind, d.vendor,
                 d.model, d.mac_address, d.serial_number, d.transport, d.codecs, d.max_contacts,
-                d.status,
+                d.status, d.disabled_by,
                 d.last_seen_at, d.created_at, d.sip_username, d.phone_model_id,
                 d.install_id, d.app_seen_at,
                 u.name AS user_name, u.email AS user_email,
@@ -326,8 +326,8 @@ router.post(
       .prepare(
         `INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, vendor, model,
                               phone_model_id, mac_address, serial_number, sip_username, sip_password,
-                              web_password, transport, codecs, max_contacts, status)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                              web_password, transport, codecs, max_contacts, status, disabled_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenant.id,
@@ -356,6 +356,9 @@ router.post(
         body.codecs ?? deviceCodecs(),
         body.max_contacts ?? 1,
         body.status ?? 'active',
+        // Added switched off by whoever added it, which is an administrator:
+        // a plain user cannot get this far.
+        body.status === 'disabled' ? 'admin' : '',
       );
 
     audit(req, {
@@ -423,6 +426,17 @@ router.patch(
               ? String(body[key] ?? '').trim()
               : body[key],
       );
+    }
+    // Who switched it off, recorded only when this edit is what did it. The
+    // edit form echoes the whole record back, so renaming an app install its
+    // holder signed out of arrives carrying status 'disabled' -- and reading
+    // that as an administrator's decision would lock the person out of a
+    // phone nobody meant to switch off. See deviceForInstall() in
+    // lib/mobile.js, which refuses to sign in on one an administrator did
+    // switch off. Switching it on clears it, whoever switched it off.
+    if (allowed.includes('status') && body.status !== undefined) {
+      if (body.status === 'active') sets.push("disabled_by = ''");
+      else if (device.status !== 'disabled') sets.push("disabled_by = 'admin'");
     }
     // Handing a phone to somebody else moves which line it rings, in the same
     // write. Left to a later step it would be a window -- however short -- in
@@ -846,7 +860,7 @@ function publicDevice(id) {
     .prepare(
       `SELECT id, tenant_id, user_id, extension_id, label, kind, vendor, model, phone_model_id,
               mac_address, serial_number, sip_username, transport, codecs, max_contacts, status,
-              created_at
+              disabled_by, created_at
          FROM devices WHERE id = ?`,
     )
     .get(id);

@@ -266,11 +266,12 @@ ReadOnlyPaths=/var/spool/asterisk
 # database, reported as saved, and never reach the switch.
 ReadWritePaths=/var/spool/asterisk/voicemail
 
-# Where the portal leaves unban requests for the root helper (§7.9). systemd
-# creates this owned by the service account and exempts it from
-# ProtectSystem=strict, which would otherwise make /run read-only along with
-# everything else. Removed again when the portal stops, which is right for a
-# request nobody is waiting on any more.
+# Where the portal leaves unban requests for the root helper (§7.9), and the
+# list of its phones' addresses the SIP jail reads. systemd creates this
+# owned by the service account and exempts it from ProtectSystem=strict,
+# which would otherwise make /run read-only along with everything else.
+# Removed again when the portal stops, which is right for a request nobody is
+# waiting on any more, and for a list nobody is keeping current.
 RuntimeDirectory=phonesystem
 RuntimeDirectoryMode=0755
 
@@ -797,9 +798,36 @@ deployment quietly running the code it had yesterday. It also prints the
 commit before and after, since a pull that fetched nothing and a pull that
 failed look identical from the outside.
 
-It writes the unit rather than copying it, because the two things that are
-usually wrong on a real host are the two a shipped unit file has to guess:
-**where node lives** and **where the database lives**. A unit whose
+When the pull changes `update.sh` itself, the rest of the update is done by
+the new copy. git puts a new file in place of the old one, and bash would go
+on running the old one it had open — so a step added to the update would
+first run on the update *after* the one that brought it, with nothing to say
+so. It says when it hands over ("That pull changed …/scripts/update.sh" and
+"Continuing the update with the new copy"), and does not pull a second time.
+If the new copy does not parse ("bash cannot read …"), the update stops with
+nothing built or restarted and undoes the pull, so that the next update is
+not that copy; once the copy on origin is mended, run the update again.
+
+An `update.sh` from before the hand-over does not know to hand over, so the
+update that brings it in is still finished by the old copy, without the steps
+that came with it. That is every copy until the hand-over was added, those
+from early December 2026 included, so go by what is in the file rather than
+by its date. Before updating:
+
+```bash
+grep -c PHONESYSTEM_UPDATE_PULLED /opt/phonesystem/app/scripts/update.sh
+```
+
+prints 0 for such a copy. On such a server, run the update twice the first
+time; from then on, once is enough. (After one run the file is already the
+new copy, so the `grep` no longer tells you which copy ran; the output does. A
+pull that lists `scripts/update.sh` among the files it changed, and then goes
+on to "Installing and building..." with no "Continuing the update with the
+new copy" before it, was finished by an old copy: run the update again.)
+
+The installer writes the unit rather than copying it, because the two things
+that are usually wrong on a real host are the two a shipped unit file has to
+guess: **where node lives** and **where the database lives**. A unit whose
 `ExecStart` names an interpreter that is not there fails with `203/EXEC`,
 which systemd reports as `Failed with result 'exit-code'` and nothing about a
 missing interpreter — so the timer looks installed and enabled while every run
@@ -881,6 +909,17 @@ sudo restorecon -Rv /etc/asterisk
 The `00-` prefix matters: `pjsip.d` is read in filename order, and an endpoint
 naming a transport that has not been defined yet fails to load.
 
+On the switch, with a Let's Encrypt certificate, `scripts/update.sh` installs
+`deploy/asterisk/certbot-deploy-hook.sh` as
+`/etc/letsencrypt/renewal-hooks/deploy/asterisk-keys.sh`, which copies each
+renewal of the certificate for `SIP_REGISTRAR_HOST` into `/etc/asterisk/keys`;
+and when Asterisk's copy is missing, expired or older than certbot's, the
+update copies the current one there itself. The app's WebSocket on 8089 picks
+a new copy up at once, the TLS transport on 5061 only when Asterisk restarts.
+A host with no `/etc/asterisk` (the portal on its own) gets no hook: certbot
+would run it after every renewal of the portal's own certificate, with nothing
+to copy to.
+
 Nothing more is needed in `server/.env`: once a TLS transport exists, new
 devices are issued on TLS and the provisioning details the portal shows carry
 5061. `SIP_DEFAULT_TRANSPORT` is the override, not the switch — set it only to
@@ -940,12 +979,36 @@ The one control that acts on traffic already arriving.
 
 ```bash
 sudo dnf -y install fail2ban
+sudo install -m 0755 -o root -g root \
+  deploy/bin/phonesystem-f2b-ignore /usr/local/sbin/phonesystem-f2b-ignore
+sudo install -d -m 0755 /var/lib/phonesystem
+date +%s | sudo tee /var/lib/phonesystem/repeat-jail-since
 sudo cp deploy/fail2ban/filter.d/* /etc/fail2ban/filter.d/
 sudo cp deploy/fail2ban/jail.d/*   /etc/fail2ban/jail.d/
 sudo vi /etc/fail2ban/jail.d/phonesystem-asterisk.conf   # add your office IP to ignoreip
+sudo fail2ban-client -t
 sudo systemctl enable --now fail2ban
 sudo fail2ban-client status phonesystem-asterisk
 ```
+
+**Our own phones are not counted.** A handset whose credentials the switch
+does not have — its endpoint not written yet, its secret rotated under it, an
+app signed in a moment before the switch heard about it — fails exactly the
+way a scanner does, and eight of those in an hour used to ban the office it
+was in. The portal writes every address it has seen one of its phones on
+(registered in the last day, the app signed in or opened in the last day, a
+configuration fetched in the last week) to `/run/phonesystem/known-addresses`
+every minute, and `jail.d/phonesystem-exemptions.local` has the SIP jail ask
+`phonesystem-f2b-ignore` before it counts a failure from one of them. A list
+nobody has written for fifteen minutes is believed for nobody. The cost is
+that a scanner on the same address as a working phone — the same office, or a
+carrier's shared address — is not counted by the SIP jail either; SIP secrets
+here are long random strings, so that is a small price for not banning
+offices. The same file has the repeat jail leave out bans logged before
+`/var/lib/phonesystem/repeat-jail-since`. `scripts/update.sh` installs and
+refreshes both, writes the date if it is missing, and leaves the `.conf`
+files alone. The portal needs `RuntimeDirectory=phonesystem` (§4) to write
+the list.
 
 **First make sure Asterisk writes security events at all.** They are their own
 log level and a stock `logger.conf` routes none of them anywhere, so the jail
@@ -1028,15 +1091,19 @@ sudo fail2ban-client status phonesystem-repeat
 
 To change the number of chances, edit `maxretry` in
 `/etc/fail2ban/jail.d/phonesystem-repeat.conf` and reload. Four weeks is the
-window because that is how much of its own log fail2ban keeps by default, and
-so how far back the count can be rebuilt after a restart.
+window because that is how much of its own log fail2ban keeps by default.
+What the jail has counted lives in memory: a restart forgets the bans in the
+logs it had already read, and a *reload* after the weekly rotation counts the
+week just rotated out a second time, so restart fail2ban rather than
+reloading it after a rotation. `phonesystem-repeat.conf` has the detail.
 
 A permanent ban does not expire, so a wrong one has to be lifted by somebody:
 an office whose handset sat on a stale password three times in a month is out
 until it is. The portal's **Security** page lists it, marked permanent, with
 **Unban**; from the shell it is `sudo fail2ban-client unban 203.0.113.7`. Then
 add the site's address to `ignoreip` in **both** jail files, so it cannot
-happen again. The doctor fails if a carrier's address, or one a phone
+happen again — a phone the portal has seen is already left out, but one it has
+not, or anything on that address that is not a phone, is not. The doctor fails if a carrier's address, or one a phone
 provisioned from, is in either jail.
 
 Check the filter matches your log before trusting it — a filter that matches
@@ -1345,7 +1412,9 @@ sudo /opt/phonesystem/app/scripts/update.sh
 ```
 
 That is the whole thing, and it is the recommended way because it does the
-steps in the order that works. By hand:
+steps in the order that works. (The first time on a server whose `update.sh`
+does not hand over yet — `grep -c PHONESYSTEM_UPDATE_PULLED` on it, before
+updating, prints 0 — run it twice: §7.5 says why.) By hand:
 
 ```bash
 cd /opt/phonesystem/app

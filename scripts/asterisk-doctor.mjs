@@ -45,8 +45,16 @@ import { srtpRequired } from '../server/src/lib/sip.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
 import {
-  asteriskJails, currentlyBanned, failedBansSinceStart, repeatJail, rotationCovers, size as sizeOf, unbannableSettings,
+  REPEAT_JAIL, asteriskJails, classifyRefusals, currentlyBanned, exemptionPrerequisites, exemptionProblems,
+  failedBansSinceStart, ourBannedAddresses, repeatJail, rotationCovers, size as sizeOf, unbanCommands, unbannableSettings,
 } from './lib/switch-logs.mjs';
+import {
+  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, servedCertificate,
+} from './lib/certificates.mjs';
+import {
+  establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
+  tlsEndpoint, websocketContacts,
+} from './lib/asterisk-http.mjs';
 
 /**
  * Whether systemd is here *and answering*.
@@ -130,6 +138,8 @@ requireMigrated({
 });
 
 const { AmiClient } = await import('../server/src/services/ami.js');
+const { addressLiteral, devicesByAddress, knownAddresses } = await import('../server/src/lib/known-addresses.js');
+const { KNOWN_ADDRESSES_FILE } = await import('../server/src/lib/known-addresses-file.js');
 const { parseRegistrarHost, dtmfMode, trunkCodecs, trunkT38, mobileCodecs } = await import(
   '../server/src/lib/sip.js'
 );
@@ -703,13 +713,19 @@ if (sorcery.text) {
     jails = '';
   }
   const jailFile = path.join(import.meta.dirname, '..', 'deploy', 'fail2ban');
+  // jail.d holds phonesystem-exemptions.local beside the jails, and copying
+  // it is only half of installing it: the helper it names and the date it
+  // reads go in first, or every question it asks is an error in fail2ban's
+  // log and the repeat jail counts the bans from before it existed.
+  const copyJails = `${exemptionPrerequisites(path.join(import.meta.dirname, '..'))} && ` +
+    `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/`;
   if (!jails) {
     warn('fail2ban', 'not running, so registration guessing continues unanswered',
       `sudo dnf -y install fail2ban && sudo cp -r ${jailFile}/filter.d/* /etc/fail2ban/filter.d/ && ` +
-        `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl enable --now fail2ban`);
+        `${copyJails} && sudo systemctl enable --now fail2ban`);
   } else if (!/asterisk/i.test(jails)) {
     warn('fail2ban', 'running, but no Asterisk jail is active',
-      `sudo cp -r ${jailFile}/jail.d/* /etc/fail2ban/jail.d/ && sudo systemctl restart fail2ban`);
+      `${copyJails} && sudo systemctl restart fail2ban`);
   } else {
     // Active is not the same as working. A jail that inherited
     // `backend = systemd` from jail.conf -- the default on RHEL-family --
@@ -761,6 +777,83 @@ if (sorcery.text) {
   }
 }
 
+// The file that has fail2ban's jails leave our own phones out (below).
+const F2B_EXEMPTIONS = path.join(process.env.FAIL2BAN_ETC || '/etc/fail2ban', 'jail.d', 'phonesystem-exemptions.local');
+
+/**
+ * Where our own phones have been seen.
+ *
+ * `known` is the list the SIP jail is told to leave alone (knownAddresses(),
+ * lib/known-addresses.js): addresses a phone registered from or the app used
+ * in the last day, or a handset was provisioned from in the last week, each
+ * with why. `devices(ip)` is every switched-on device seen at an address, in
+ * any of those ways and however long ago (devicesByAddress()), so an office
+ * can still be named after its phones have gone quiet -- which is what a ban
+ * does to them. Switched-on only: an address where nothing but a switched-off
+ * device was seen is one whose ban is the jail doing what it should, and
+ * calling it ours had the doctor print the command that lifts it.
+ *
+ * Empty on a database from before those columns rather than a crash: the
+ * schema check says what is missing.
+ */
+const ourAddresses = (() => {
+  const known = new Map();
+  let byIp = new Map();
+  try {
+    for (const { ip, reasons } of knownAddresses()) known.set(ip, reasons);
+    byIp = devicesByAddress();
+  } catch {
+    // See above.
+  }
+  const name = (d) => `${d.sip_username} (${d.label ? `${d.label}, ` : ''}${d.tenant})`;
+  return {
+    known,
+    devices: (ip) => (byIp.get(ip) ?? []).map((d) => ({ sip_username: d.sip_username, name: name(d) })),
+  };
+})();
+
+// Whether our own phones are left out of the SIP jail's count.
+//
+// deploy/fail2ban/jail.d/phonesystem-exemptions.local has both jails ask a
+// root helper before they count anything: the SIP jail whether the address is
+// in the list the portal writes every minute, the repeat jail whether a ban
+// was logged before the date it was installed. Each piece missing undoes it
+// quietly -- no list, and nobody is exempt; no date, and the repeat jail counts
+// four weeks of bans from before it existed -- and the helper missing behind
+// the .local is worse than none, an error in fail2ban's log for every
+// failure, each counted anyway. update.sh puts every piece in place; this says
+// which one a server is missing, on one where this repository's SIP jail is.
+{
+  const F2B_ETC = process.env.FAIL2BAN_ETC || '/etc/fail2ban';
+  if (fs.existsSync(path.join(F2B_ETC, 'jail.d', 'phonesystem-asterisk.conf'))) {
+    const stat = (file) => {
+      try {
+        return fs.statSync(file);
+      } catch {
+        return null;
+      }
+    };
+    const helperPath = '/usr/local/sbin/phonesystem-f2b-ignore';
+    const helper = stat(helperPath);
+    const list = stat(KNOWN_ADDRESSES_FILE());
+    const sincePath = '/var/lib/phonesystem/repeat-jail-since';
+    const repeatConfigured = fs.existsSync(path.join(F2B_ETC, 'jail.d', 'phonesystem-repeat.conf'));
+    const problems = exemptionProblems({
+      helper: { path: helperPath, exists: !!helper, executable: !!helper && (helper.mode & 0o111) !== 0 },
+      local: { path: F2B_EXEMPTIONS, exists: fs.existsSync(F2B_EXEMPTIONS) },
+      list: { path: KNOWN_ADDRESSES_FILE(), exists: !!list, ageMs: list ? Date.now() - list.mtimeMs : 0 },
+      since: { path: sincePath, exists: fs.existsSync(sincePath) },
+      repeatConfigured,
+      repo: path.join(import.meta.dirname, '..'),
+    });
+    for (const p of problems) (p.level === 'bad' ? bad : warn)('Our phones exempt', p.what, p.fix);
+    if (!problems.length) {
+      ok('Our phones exempt', `the SIP jail leaves out the ${ourAddresses.known.size} address(es) the portal ` +
+        `lists${repeatConfigured ? ', and the repeat jail does not count bans from before it was installed' : ''}`);
+    }
+  }
+}
+
 // Who is currently banned, and whether any of them should not be.
 //
 // "Is it catching attackers" and "is it catching anybody else" are separate
@@ -771,7 +864,11 @@ if (sorcery.text) {
 // arrived -- the switch simply goes quiet.
 //
 // Checked against what the portal already knows: the hosts its trunks point
-// at, and the addresses phones fetched their configuration from.
+// at, and every address its phones have been seen on (above) -- registered
+// from, used by the app, or provisioned from. It used to be the last of those
+// only, which a desk phone does once at boot and an app never does, so an
+// office banned for an app it had never provisioned a handset from was
+// reported as ordinary bans.
 {
   const jailList = (() => {
     try {
@@ -800,11 +897,13 @@ if (sorcery.text) {
   }
 
   // Everybody any of them has banned: a carrier's address is as banned in
-  // one jail as in another.
-  const banned = [...new Set(banJails.flatMap((jail) => {
+  // one jail as in another. Kept per jail as well, because lifting a ban is
+  // per jail, and one left in the repeat jail is for good.
+  const bannedByJail = new Map(banJails.map((jail) => {
     const line = (fail2banStatus(jail).match(/Banned IP list:\s*(.*)/) || [])[1] ?? '';
-    return line.trim().split(/\s+/).filter(Boolean);
-  }))];
+    return [jail, line.trim().split(/\s+/).filter(Boolean)];
+  }));
+  const banned = [...new Set([...bannedByJail.values()].flat())];
 
   if (!jailName) {
     // The check above already said the jail is missing.
@@ -831,13 +930,18 @@ if (sorcery.text) {
       }
     }
 
-    const provisioned = db
-      .prepare("SELECT DISTINCT provisioned_ip AS ip FROM devices WHERE provisioned_ip != ''")
-      .all()
-      .map((d) => d.ip);
+    // Ours: listed for the SIP jail now, or seen with a switched-on phone on
+    // it before.
+    const ours = new Map();
+    for (const ip of banned) {
+      const reasons = ourAddresses.known.get(ip) ?? [];
+      const devices = ourAddresses.devices(ip);
+      if (!reasons.length && !devices.length) continue;
+      ours.set(ip, { reasons: reasons.length ? reasons : ['seen before'], devices: devices.map((d) => d.name) });
+    }
 
     const carrierBanned = banned.filter((ip) => carrierIps.has(ip));
-    const officeBanned = banned.filter((ip) => provisioned.includes(ip));
+    const officeBanned = ourBannedAddresses(bannedByJail, ours);
 
     if (carrierBanned.length) {
       bad('fail2ban bans',
@@ -848,17 +952,25 @@ if (sorcery.text) {
           `${repeat ? ` and ${repeat}.conf` : ''} so it cannot happen again`);
     }
     if (officeBanned.length) {
+      const exempt = fs.existsSync(F2B_EXEMPTIONS);
       bad('fail2ban bans',
-        `${officeBanned.length} address(es) that phones provisioned from are banned: ${officeBanned.join(', ')} -- ` +
-          'those handsets cannot register',
-        `sudo fail2ban-client unban ${officeBanned.join(' ')} && ` +
-          'add the site to ignoreip. A handset left on a stale password after a provisioning ' +
-          'change fails repeatedly and gets the whole office banned with it' +
-          `${repeat ? ' -- and after the third time in four weeks, for good.' : '.'}`);
+        `${officeBanned.length} address(es) our own phones are on are banned: ` +
+          officeBanned.slice(0, 5).map((e) =>
+            `${e.ip} (${e.reasons.join(', ')}` +
+              `${e.devices.length ? `: ${e.devices.slice(0, 3).join(', ')}${e.devices.length > 3 ? ', …' : ''}` : ''}` +
+              `) in ${e.jails.join(' and ')}`).join('; ') +
+          `${officeBanned.length > 5 ? `; and ${officeBanned.length - 5} more` : ''} -- every phone there is cut off from the switch`,
+        `${unbanCommands(officeBanned)}. ` +
+          (exempt
+            ? 'The SIP jail leaves an address alone while the portal lists it, so this is a ban from before that, ' +
+              'or one where no phone has been seen for a day; "Our own phones refused", when it is there, says which.'
+            : `Then stop it happening again: sudo ${path.join(import.meta.dirname, 'update.sh')} has the SIP jail ` +
+              'leave out every address the portal has seen its phones on.') +
+          (officeBanned.some((e) => e.jails.includes(REPEAT_JAIL)) ? ` A ban in ${REPEAT_JAIL} lasts until it is lifted.` : ''));
     }
     if (!carrierBanned.length && !officeBanned.length) {
       ok('fail2ban bans',
-        `${banned.length} banned, none of them a carrier address or a site a phone provisioned from`);
+        `${banned.length} banned, none of them a carrier address or an address our phones are on`);
     }
   }
 }
@@ -1216,6 +1328,15 @@ if (sorcery.text) {
      *                                    after a provisioning change. Both
      *                                    need somebody to look.
      *
+     * And the name is not always there to go by. With identify_by=username,
+     * auth_username a phone whose endpoint is missing is refused as
+     * ChallengeResponseFailed with AccountID="<unknown>" -- InvalidAccountID
+     * only after five unidentified requests in five seconds -- which is
+     * exactly what a scanner's guess looks like. So where it came from
+     * decides first: a refusal from an address the portal has seen one of
+     * its phones on (lib/known-addresses.js, the list the SIP jail leaves
+     * alone) is our own phone being turned away, whatever it asked for.
+     *
      * Only the tail is read. These files reach gigabytes -- the check above
      * exists because of it -- and the answer from the last few megabytes is
      * the same answer.
@@ -1247,7 +1368,9 @@ if (sorcery.text) {
       ...sample.matchAll(
         /SecurityEvent="([^"]+)"[^\n]*?AccountID="([^"]*)"[^\n]*?RemoteAddress="[^"\/]*\/[^"\/]*\/([^"\/]+)\//g,
       ),
-    ].map((m) => ({ event: m[1], account: m[2], ip: m[3] }));
+    ]
+      // Spelled as the portal's list spells addresses, so the two compare.
+      .map((m) => ({ event: m[1], account: m[2], ip: addressLiteral(m[3]) || m[3] }));
 
     const FAILURES = new Set([
       'InvalidAccountID', 'ChallengeResponseFailed', 'InvalidPassword',
@@ -1259,14 +1382,14 @@ if (sorcery.text) {
       ok('SIP attempts', `nothing failed in the last ${(Math.min(SAMPLE, 1e12) / MB).toFixed(0)}MB of ${present[0]}`);
     } else {
       const addresses = new Set(failed.map((a) => a.ip));
-      const names = [...new Set(failed.map((a) => a.account).filter(Boolean))];
 
       // Ours, by the name the switch was asked for. Devices are endpoints
       // named by sip_username; a trunk is trunk-<id>.
       const ours = new Set(
         db.prepare("SELECT sip_username AS n FROM devices WHERE sip_username != ''").all().map((r) => r.n),
       );
-      const mine = names.filter((n) => ours.has(n));
+      const { fromOurAddresses, unknownMine, badPwMine, names, scanning } =
+        classifyRefusals(failed, { ourAccounts: ours, known: ourAddresses.known });
 
       // Who, so a ban has an address and a persistent offender is visible.
       const per = new Map();
@@ -1280,10 +1403,29 @@ if (sorcery.text) {
         `${failed.length} refused from ${addresses.size} address(es) against ${names.length} name(s); `
           + `busiest: ${worst.join(', ')}`);
 
-      // The two that are not scanning.
-      const unknownMine = failed.filter((a) => a.event === 'InvalidAccountID' && ours.has(a.account));
-      const badPwMine = failed.filter((a) => a.event !== 'InvalidAccountID' && ours.has(a.account));
-
+      // The ones that are not scanning. First by where they came from.
+      if (fromOurAddresses.length) {
+        const said = fromOurAddresses.slice(0, 3).map((e) => {
+          const devices = ourAddresses.devices(e.ip).map((d) => d.name);
+          // What Asterisk logs for an endpoint it does not have.
+          const asked = e.accounts.map((a) => (a === '<unknown>' ? '"<unknown>", an endpoint the switch does not have' : a));
+          return `${e.count} from ${e.ip} (${e.reasons.join(', ')}` +
+            `${devices.length ? `: ${devices.slice(0, 3).join(', ')}${devices.length > 3 ? ', …' : ''}` : ''}), ` +
+            `asking for ${asked.slice(0, 3).join(', ')}${asked.length > 3 ? ', …' : ''}`;
+        });
+        const named = [...new Set(fromOurAddresses.flatMap((e) => ourAddresses.devices(e.ip).map((d) => d.sip_username)))];
+        bad('Our own phones refused',
+          `${said.join('; ')}${fromOurAddresses.length > 3 ? `; and ${fromOurAddresses.length - 3} more address(es)` : ''} -- `
+            + 'addresses our own phones are on, so this is one of them being turned away, not scanning',
+          `Check the phones there: one whose endpoint is missing from the switch (sudo asterisk -rx "pjsip show endpoint `
+            + `${named[0] ?? '<name>'}" says Unable to find; then sudo systemctl start phonesystem-sync), one whose `
+            + 'secret was rotated under it (re-provision the handset, or sign the app out and in again), or an old '
+            + 'app build still trying stale credentials (update it). '
+            + (fs.existsSync(F2B_EXEMPTIONS)
+              ? 'The SIP jail leaves these addresses alone while the portal lists them.'
+              : 'Until the SIP jail is told to leave our addresses alone (see "Our phones exempt"), eight of these '
+                + 'in an hour ban the address, and every phone on it, for a day.'));
+      }
       if (unknownMine.length) {
         const who = [...new Set(unknownMine.map((a) => a.account))];
         bad('Our own phones refused',
@@ -1301,13 +1443,14 @@ if (sorcery.text) {
           'Check whether that phone is registered. If it is, this is somebody else and the address '
             + 'below belongs in a ban; if it is not, re-provision it.');
       }
-      if (!mine.length) {
+      if (scanning) {
         // Worth stating rather than leaving as the absence of a warning: it is
         // the difference between "you are being scanned, which every public
         // switch is" and "something of yours is failing".
         ok('SIP attempts',
           `none of the names asked for exist here (${names.slice(0, 6).join(', ')}`
-            + `${names.length > 6 ? ', …' : ''}) -- ordinary scanning, and the jail above is the answer`);
+            + `${names.length > 6 ? ', …' : ''}) and none came from an address our phones are on -- `
+            + 'ordinary scanning, and the jail above is the answer');
       }
     }
   }
@@ -1457,6 +1600,154 @@ function isKnownWebProxy(address) {
             : `Point ${host} at ${[...switchAddresses][0] ?? 'this machine'}, or set ` +
               'SIP_REGISTRAR_HOST to a name that already does.');
       }
+    }
+  }
+}
+
+// Whether Asterisk's HTTP server has room for every app.
+//
+// Each connected app's WebSocket is one HTTP session for as long as it is
+// connected, and Asterisk holds sessionlimit of them in all -- not per
+// address, which is what the shipped http.conf said of its 100. The app that
+// finds the server full is closed straight after the TLS handshake and cannot
+// register, with nothing in the pjsip log. So the limit against what is in use
+// now (connections on the HTTP ports, from /proc/net/tcp, and WebSocket
+// contacts), against the apps switched on, and against what Asterisk's log
+// says it already turned away; and Asterisk's open-files limit against it,
+// since each session is a descriptor and a thread. Before the certificate
+// check below, whose own connection to 8089 would otherwise be counted.
+{
+  const file = path.join(ETC, 'http.conf');
+  const read = readConf(file);
+  if (read.text) {
+    const http = httpSettings(read.text);
+    const limit = sessionLimit(http);
+    const procTcp = ['/proc/net/tcp', '/proc/net/tcp6'].map((f) => readConf(f).text).filter((t) => t !== undefined);
+    const connections = procTcp.length ? establishedOn(procTcp, [tlsEndpoint(http).port, plainPort(http)]) : null;
+    // The app endpoints by name, because the CLI cuts a long contact URI
+    // short and its transport parameter goes with it.
+    const wsAors = new Set(
+      db.prepare("SELECT sip_username AS n FROM devices WHERE transport = 'transport-wss' AND sip_username != ''")
+        .all().map((r) => r.n),
+    );
+    const listed = asteriskCli('pjsip show contacts');
+    const contacts = listed && !/No such command|Unable to connect/i.test(listed) ? websocketContacts(listed, wsAors) : null;
+    const apps = db.prepare("SELECT count(*) AS n FROM devices WHERE status = 'active' AND transport = 'transport-wss'").get().n;
+    // The running process's limit is the one that applies, whatever a unit
+    // file now says.
+    const pid = (() => {
+      for (const f of ['/run/asterisk/asterisk.pid', '/var/run/asterisk/asterisk.pid']) {
+        const n = (readConf(f).text ?? '').trim();
+        if (/^[1-9]\d*$/.test(n)) return n;
+      }
+      const n = hasSystemctl() ? systemctl('show', 'asterisk', '-p', 'MainPID', '--value') : '';
+      return /^[1-9]\d*$/.test(n) ? n : null;
+    })();
+    const nofile = pid ? openFileLimit(readConf(`/proc/${pid}/limits`).text) : null;
+    const logTail = (() => {
+      try {
+        const name = path.join(LOG_DIR, 'messages');
+        const { size } = fs.statSync(name);
+        const fd = fs.openSync(name, 'r');
+        const buf = Buffer.alloc(Math.min(size, 4 * 1024 * 1024));
+        fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+        fs.closeSync(fd);
+        return buf.toString('utf8');
+      } catch {
+        return '';
+      }
+    })();
+    const say = { ok, warn, bad };
+    for (const r of sessionChecks({
+      limit, configured: 'sessionlimit' in http, file, connections, contacts, apps, nofile,
+      turnedAway: sessionsTurnedAway(logTail),
+    })) {
+      say[r.level](r.name, r.detail, r.fix);
+    }
+  }
+}
+
+// Whether the certificate Asterisk hands out is one a phone will accept.
+//
+// The app's WebSocket on 8089 and desk phones on TLS (5061) are served from a
+// copy of the Let's Encrypt certificate that a certbot deploy hook refreshes.
+// On the live switch the hook copied nothing, ever: the copy ran out with its
+// renewal sitting in /etc/letsencrypt, the socket went on answering, and every
+// app sat on "Registering..." with nothing in Asterisk's log to say why. So
+// the copy's dates, certbot's own newer certificate, the hook that should
+// have copied it, and the certificate Asterisk actually hands out, which stays
+// the old one until it re-reads the file. See scripts/lib/certificates.mjs.
+{
+  const http = httpSettings(readConf(path.join(ETC, 'http.conf')).text);
+  const file = http.tlscertfile || path.join(ETC, 'keys', 'fullchain.pem');
+  const copyRead = readConf(file);
+  // Nothing to say on a switch with no TLS at all.
+  if (isTrue(http.tlsenable) || !copyRead.missing) {
+    const copy = copyRead.text ? parseCertificate(copyRead.text) : null;
+    const copyState = copyRead.missing ? 'missing' : copyRead.denied ? 'denied' : copy ? 'ok' : 'invalid';
+    const registrar = parseRegistrarHost(process.env.SIP_REGISTRAR_HOST || '').host;
+    const hosts = certificateHosts({ registrarHost: registrar, copy });
+
+    const LE = process.env.LETSENCRYPT_DIR || '/etc/letsencrypt';
+    const letsencrypt = { present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null };
+    if (letsencrypt.present) {
+      const lineages = [];
+      try {
+        for (const entry of fs.readdirSync(letsencrypt.live, { withFileTypes: true })) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+          const dir = path.join(letsencrypt.live, entry.name);
+          const read = readConf(path.join(dir, 'fullchain.pem'));
+          if (read.denied) letsencrypt.readable = false;
+          if (read.text) lineages.push({ dir, cert: parseCertificate(read.text) });
+        }
+      } catch (err) {
+        // No live/ at all is nothing renewed yet, not something hidden.
+        if (err.code !== 'ENOENT') letsencrypt.readable = false;
+      }
+      letsencrypt.lineage = findLineage(lineages, hosts);
+    }
+
+    // The name the doctor's fixes and update.sh install it under.
+    const hookPath = path.join(LE, 'renewal-hooks', 'deploy', 'asterisk-keys.sh');
+    const hook = letsencrypt.present
+      ? (() => {
+          let st = null;
+          try {
+            st = fs.statSync(hookPath);
+          } catch {}
+          return {
+            path: hookPath,
+            present: !!st,
+            executable: !!st && (st.mode & 0o111) !== 0,
+            // The one that looked for sip.example.com and so never copied.
+            old: !!st && /SIP_HOST:-sip\.example\.com/.test(readConf(hookPath).text ?? ''),
+          };
+        })()
+      : null;
+
+    // What Asterisk hands out, asked only while it is running: a stopped
+    // switch has been reported already, and every check after it follows.
+    const running = !hasSystemctl() || systemctl('is-active', 'asterisk') === 'active';
+    const at = tlsEndpoint(http);
+    const servername = hosts.find((h) => !h.startsWith('*.')) ?? '';
+    const served = isTrue(http.tlsenable) && running
+      ? {
+          endpoint: `${at.host.includes(':') ? `[${at.host}]` : at.host}:${at.port}`,
+          servername,
+          ...(await servedCertificate({ host: at.host, port: at.port, servername })),
+        }
+      : null;
+
+    const repoHook = path.join(import.meta.dirname, '..', 'deploy', 'asterisk', 'certbot-deploy-hook.sh');
+    const fixes = {
+      copyNow: copyNowCommand(hook, { envFile: ENV_FILE, repoHook }),
+      update: `sudo ${path.join(import.meta.dirname, 'update.sh')} installs the hook, with this checkout's ` +
+        'server/.env written in, and copies the certificate now if Asterisk\'s is behind',
+      doctor: `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`,
+    };
+    const say = { ok, warn, bad };
+    for (const r of certificateChecks({ now: new Date(), file, copy, copyState, hosts, letsencrypt, hook, served, fixes })) {
+      say[r.level](r.name, r.detail, r.fix);
     }
   }
 }

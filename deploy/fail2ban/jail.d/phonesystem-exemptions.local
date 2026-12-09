@@ -1,0 +1,85 @@
+# fail2ban: what the two phonesystem jails leave out of their counts.
+#
+# This file belongs to the repository, not to you. scripts/update.sh copies
+# it to /etc/fail2ban/jail.d/phonesystem-exemptions.local on every update and
+# overwrites the copy that is there, so a change made to it on the server
+# lasts until the next update. Put your own settings in the .conf files
+# beside it, which are yours and which nothing overwrites.
+#
+# fail2ban reads every jail.d/*.conf first and every jail.d/*.local after,
+# and a .local changes only the settings it names. So these lines are added
+# to the jails as you configured them, and everything else -- maxretry,
+# bantime, ignoreip, the action -- is whatever your .conf says.
+#
+# Both lines call one helper, which has to be installed for them to mean
+# anything:
+#   sudo install -m 0755 -o root -g root \
+#     deploy/bin/phonesystem-f2b-ignore /usr/local/sbin/phonesystem-f2b-ignore
+# Without it fail2ban logs an error for each failure and counts it, which is
+# what the jails did before this file existed.
+
+[phonesystem-asterisk]
+
+# OUR OWN PHONES are not counted.
+#
+# A handset whose credentials the switch does not have -- its endpoint not
+# written yet, its secret rotated under it, an app signed in a moment before
+# the switch heard about it -- fails exactly the way a scanner does. Asterisk
+# logs ChallengeResponseFailed with AccountID="<unknown>" for both, and there
+# is nothing in the line to tell them apart. Eight of those in an hour and
+# the address the phone is on is banned on every port for a day; that address
+# is usually an office's, so one misconfigured handset took every phone there
+# off the switch, and three times in four weeks took them off for good.
+#
+# The portal does know the difference: it has seen its phones register, the
+# apps sign in, the desk phones fetch their configuration. It writes those
+# addresses to /run/phonesystem/known-addresses every minute, and the helper
+# answers "ignore" for an address that is in it. Registrations and app
+# sign-ins count for a day after they were last seen, configuration fetches
+# for a week, and only for a device that is switched on. If the portal stops
+# writing the list for fifteen minutes, it is believed for nobody.
+#
+# The trade-off, said plainly: a scanner on the same address as a working
+# phone -- the same office, or a mobile carrier's shared CGNAT address -- is
+# not counted here either. That is acceptable because guessing is not how
+# anybody gets in: SIP secrets here are long random strings, not something a
+# few thousand tries will find. The repeat jail still counts that address's
+# bans from every other jail, the portal's own sign-in throttles still apply,
+# and a scanner on an address no phone of ours is using is banned exactly as
+# before.
+#
+# Cached per address for five minutes, so a scanner's thousands of attempts
+# cost one check each five minutes rather than one each. The other side of
+# the cache: an address first seen failing just before a phone on it signed
+# in can go on being counted for up to five minutes after the portal lists
+# it. The app tries refused credentials at most twice in an hour, so that
+# costs a failure or two, not the eight it takes.
+ignorecommand = /usr/local/sbin/phonesystem-f2b-ignore known <ip>
+ignorecache   = key="<ip>", max-count=1000, max-time=5m
+
+[phonesystem-repeat]
+
+# BANS FROM BEFORE THIS JAIL EXISTED are not counted.
+#
+# The first time fail2ban reads a log it has no position for, it starts a
+# whole findtime back -- four weeks, for this jail. Installed on a server
+# that had been banning for a month, it counted every ban of that month,
+# including ones from an earlier SIP jail whose bans never reached the
+# firewall (see the note on banaction in phonesystem-asterisk.conf), and an
+# address with three of those was banned for good the moment it was
+# switched on.
+#
+# /var/lib/phonesystem/repeat-jail-since holds the moment it was installed,
+# in seconds since the epoch; the helper answers "ignore" for a ban logged
+# before it. scripts/update.sh writes it once, before the jail is first
+# loaded, and never again. By hand, the same, before the first reload:
+#   sudo install -d -m 0755 /var/lib/phonesystem
+#   date +%s | sudo tee /var/lib/phonesystem/repeat-jail-since
+# Without the file every ban is counted, as before.
+#
+# No cache: the answer depends on when each ban was logged, not on who was
+# banned. <time> is quoted because fail2ban also asks when it restores its
+# bans at start, without a time to give, and hands the tag over as it is --
+# unquoted, the shell would read <time> as a redirection and fail2ban would
+# log an error for every permanent ban each time it starts.
+ignorecommand = /usr/local/sbin/phonesystem-f2b-ignore since /var/lib/phonesystem/repeat-jail-since "<time>"

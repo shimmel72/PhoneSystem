@@ -41,6 +41,7 @@ import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
+import { contactAddress } from '../lib/known-addresses.js';
 
 /**
  * Asterisk integration.
@@ -1004,8 +1005,18 @@ export class AmiDriver {
     // Whether it answers right now is the live question, held in memory --
     // qualify across a large estate would otherwise be a database write per
     // phone per minute.
+    //
+    // And where it was seen from, which is what lets the SIP jail leave this
+    // phone's address alone (lib/known-addresses.js). Every handset endpoint
+    // has rewrite_contact=yes, so the contact's address is the one the
+    // REGISTER arrived from. A contact under a host name says nothing about
+    // that and leaves the last address in place.
     if (registered) {
-      db.prepare(`UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?`).run(device.id);
+      const ip = contactAddress(e.Uri || e.URI || '');
+      db.prepare(
+        `UPDATE devices SET last_seen_at = datetime('now'), contact_ip = coalesce(nullif(?, ''), contact_ip)
+          WHERE id = ?`,
+      ).run(ip, device.id);
     }
 
     if (!registered) this.contacts.delete(aor);

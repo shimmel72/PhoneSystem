@@ -218,6 +218,7 @@ have a desk phone.
 | A platform or reseller staff login | `403` — no company, no line |
 | Wrong password | `401 Email or password is incorrect` |
 | Disabled login | `403 This account is disabled` |
+| An install an administrator switched off on the Devices page | `403 This phone was switched off on the phone system by an administrator…` — at the password step, and again at `/auth/mobile/verify` if it was switched off in between. Nothing is changed and no session is left open |
 
 The `403`s say what is wrong in words a person can act on. They are **not**
 credential failures and the app must not present them as one — somebody told
@@ -385,6 +386,18 @@ So the row stays and the access goes:
 Signing back in with the same `install_id` reactivates the row and returns the
 new password — the app re-fetches its configuration on every launch, so there is
 nothing for it to do about the rotation.
+
+**Switched off by an administrator is different.** The Devices page can switch
+an install off too (`PATCH /api/devices/:id` with `status: "disabled"`), and
+that decision sticks: `devices.disabled_by` records `admin` rather than
+`signed_out`, and sign-in — `/auth/mobile/login`, `/auth/mobile/verify` and
+`/api/mobile/enroll` — refuses the install with a `403` whose sentence the app
+shows as it is, until somebody switches it back on. `GET /api/mobile/config`
+says which of the two it was. Signing out of an install that is already
+switched off leaves it switched off, and the per-person cap neither counts nor
+retires one. Installs switched off before this was recorded have an empty
+`disabled_by` and still come back on sign-in, because nobody knows which kind
+they were.
 
 **Send the same `install_id` you signed in with.** That is the whole of what
 keeps one handset one device. An app that generates a fresh one per sign-in is

@@ -794,6 +794,23 @@ export const ADDED_COLUMNS = [
   // not registered, and that difference is the whole of "why is my phone not
   // ringing".
   ['devices', 'app_seen_at', 'TEXT'],
+  // Where this device has actually been seen from, so the SIP jail can tell
+  // our own phones from a scanner -- see lib/known-addresses.js. contact_ip
+  // is the address of its registered contact, written when the switch reports
+  // it registered; app_seen_ip is the address the app last reached the
+  // portal from, written beside app_seen_at. Empty is never seen, or seen
+  // only under a host name.
+  ['devices', 'contact_ip', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'app_seen_ip', "TEXT NOT NULL DEFAULT ''"],
+  // Why a device is switched off, while it is: 'signed_out' when the person
+  // signed out on the app, and signing in again is meant to bring it back;
+  // 'admin' when somebody switched it off on the Devices page, and signing in
+  // must not undo that. See deviceForInstall() in lib/mobile.js.
+  //
+  // Empty for every device switched off before this existed. Nobody recorded
+  // why those were, so they keep the behaviour they had: signing in on the
+  // app turns them back on.
+  ['devices', 'disabled_by', "TEXT NOT NULL DEFAULT ''"],
 
   // ---- what a ring group does when nobody picks up, and when everyone is busy
   //

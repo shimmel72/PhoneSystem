@@ -689,6 +689,12 @@ CREATE TABLE IF NOT EXISTS devices (
   codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
   status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
+  -- Who switched it off, while it is off: 'signed_out' (the person, on the
+  -- app; signing in brings it back) or 'admin' (somebody on the Devices page;
+  -- signing in is refused until they switch it back on). Empty on a device
+  -- that is on, and on one switched off before this was recorded -- which
+  -- signing in still brings back, as it always did.
+  disabled_by    TEXT    NOT NULL DEFAULT '',
   -- No longer read. It made an app ring instead of the desk phone beside it,
   -- or not at all; every device on a line now rings, and an app's own Do Not
   -- Disturb (dnd, below) is what silences it. Kept so an older app that still
@@ -701,6 +707,12 @@ CREATE TABLE IF NOT EXISTS devices (
   -- ast_queue_members view below.
   dnd INTEGER NOT NULL DEFAULT 0,
   last_seen_at   TEXT,
+  -- Where the device has been seen from, for the SIP jail's exemption of our
+  -- own phones (lib/known-addresses.js): the registered contact's address,
+  -- and the address the app last reached the portal from. Also in
+  -- ADDED_COLUMNS, for databases made before they existed.
+  contact_ip     TEXT    NOT NULL DEFAULT '',
+  app_seen_ip    TEXT    NOT NULL DEFAULT '',
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 -- ------------------------------------------------------ the keys on a phone
