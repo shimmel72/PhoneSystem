@@ -245,6 +245,12 @@ const LINEAGE_FILES = ['cert', 'privkey', 'chain', 'fullchain'];
  *   invalid     one certbot cannot use either, so it skips the lineage as a
  *               "parse failure" on every renewal; `problem` says why
  *   unreadable  one this could not read, which says nothing about certbot
+ *
+ * And, when they are set, what a renewal is handed to: `installer`, a
+ * plugin that puts the certificate in its server and reloads it (nginx, for
+ * one issued with certbot --nginx), and `deployHook`, a command run after
+ * each renewal of this lineage (written as renew_hook). One issued with
+ * certonly has neither, and whatever serves it goes on serving the old one.
  */
 export function renewalConfig({ file, text, missing, denied, error }) {
   if (missing) return { file, state: 'missing' };
@@ -263,15 +269,22 @@ export function renewalConfig({ file, text, missing, denied, error }) {
   // An older certbot wrote some plugins' names with where they came from in
   // front, as in certbot-dns-cloudflare:dns-cloudflare. And it reads "None"
   // back as no value at all.
+  const set = (v) => (v && v !== 'None' ? v : undefined);
   const manual = /(^|:)manual$/.test(authenticator);
-  const hook = manual && params.manual_auth_hook && params.manual_auth_hook !== 'None' ? params.manual_auth_hook : '';
+  const hook = manual ? set(params.manual_auth_hook) : undefined;
+  const handedTo = {
+    installer: set(params.installer),
+    deployHook: set(params.renew_hook) ?? set(params.deploy_hook),
+  };
   // Before any of that is tried, certbot asks whether the lineage is to be
   // renewed at all, reading autorenew as configobj's as_bool does.
   if (/^(false|no|off|0)$/i.test(params.autorenew ?? '')) {
-    return { file, state: 'disabled', autorenew: params.autorenew, byHand: manual && !hook, authenticator, renewBefore };
+    return {
+      file, state: 'disabled', autorenew: params.autorenew, byHand: manual && !hook, authenticator, renewBefore, ...handedTo,
+    };
   }
-  if (manual && !hook) return { file, state: 'manual', authenticator, renewBefore };
-  return { file, state: 'ok', authenticator, how: hook ? `manual, with ${hook}` : authenticator, renewBefore };
+  if (manual && !hook) return { file, state: 'manual', authenticator, renewBefore, ...handedTo };
+  return { file, state: 'ok', authenticator, how: hook ? `manual, with ${hook}` : authenticator, renewBefore, ...handedTo };
 }
 
 const UNIT = { s: 1000, mi: 60_000, h: 60 * 60_000, d: DAY, w: 7 * DAY, mo: 30 * DAY, y: 365 * DAY };
@@ -311,6 +324,18 @@ const DNS_SETUP = [
 ];
 const OTHER_DNS = 'Another DNS provider has its own certbot-dns-* plugin: docs/deploy-centos10.md, 7.9, ' +
   '"A certificate that renews itself"';
+
+/**
+ * For a lineage that is not Asterisk's -- the portal's, as like as not --
+ * when nothing in its renewal configuration hands a renewal on. nginx serves
+ * the certificate it read until it is reloaded, and certbot reloads it only
+ * through an installer, which a certificate issued with certonly does not
+ * have: without this, the renewal a fix makes possible would never reach it,
+ * and the portal's certificate would run out in nginx all the same.
+ */
+export const RELOAD_NGINX = "--deploy-hook 'systemctl reload nginx'";
+const RELOAD_WHY = '(the deploy hook is for the portal\'s nginx, which serves the certificate it read until it is ' +
+  'reloaded; nothing else would reload it after a renewal. Another server: its own reload command)';
 
 /** A lineage's name, which is its directory's in live/ and its renewal configuration's. */
 const lineageName = (dir) => dir.split('/').filter(Boolean).pop();
@@ -392,6 +417,10 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
     detail += `. It is not Asterisk's, but if it is the portal's, nobody can sign in${expired ? '' : ' once it runs out'}`;
   }
 
+  // Asterisk's gets each renewal from the hook in renewal-hooks/deploy. Any
+  // other is handed on only by an installer or a deploy hook of its own, so
+  // one with neither is given a hook by the same command that mends it.
+  const reload = !asterisks && !renewal.installer && !renewal.deployHook ? ` ${RELOAD_NGINX}` : '';
   const fix = [];
   if (disabled) {
     // certbot has no option that turns it back on: reconfigure keeps it.
@@ -401,23 +430,31 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
   if (byHand) {
     fix.push(`${disabled ? 'and, ' : ''}with DNS at Cloudflare, so that certbot proves the name itself from now on:`,
       ...DNS_SETUP);
-    fix.push(`sudo certbot reconfigure --cert-name ${name} ${DNS_CLOUDFLARE}`);
+    fix.push(`sudo certbot reconfigure --cert-name ${name} ${DNS_CLOUDFLARE}${reload}`);
+    if (reload) fix.push(RELOAD_WHY);
+  } else if (disabled && reload) {
+    fix.push(`sudo certbot reconfigure --cert-name ${name}${reload}`, RELOAD_WHY);
   }
+  let fresh = null;
   if (reissue) {
     fix.push('issue it again, with DNS at Cloudflare, and certbot keeps a renewal configuration it can use:',
       ...DNS_SETUP);
-    let fresh = 1;
-    const free = () => `${name}-${String(fresh).padStart(4, '0')}`;
-    while (taken.includes(free())) fresh++;
-    fix.push(`sudo certbot certonly --cert-name ${free()} ${DNS_CLOUDFLARE} ` +
-      (cert?.names ?? [name]).map((n) => `-d ${n}`).join(' '));
+    let n = 1;
+    const free = () => `${name}-${String(n).padStart(4, '0')}`;
+    while (taken.includes(free())) n++;
+    fresh = free();
+    fix.push(`sudo certbot certonly --cert-name ${fresh} ${DNS_CLOUDFLARE}${reload} ` +
+      (cert?.names ?? [name]).map((d) => `-d ${d}`).join(' '));
+    if (reload) fix.push(RELOAD_WHY);
   } else if (overdue) {
+    // The deploy hook or the installer hands this renewal on, as every one after it.
     fix.push('sudo certbot renew');
   }
-  if (overdue || reissue) {
-    fix.push(asterisks
-      ? `${fixes.copyNow}; ${restart}`
-      : 'then reload whatever serves it -- for the portal\'s nginx, sudo systemctl reload nginx');
+  if (asterisks && (overdue || reissue)) fix.push(`${fixes.copyNow}; ${restart}`);
+  if (!asterisks && reissue) {
+    // Under a name of its own, the new one is in a directory of its own.
+    fix.push(`then point whatever serves it at ${dir.replace(/[^/]+\/*$/, fresh)} -- for the portal's nginx, its ` +
+      'ssl_certificate and ssl_certificate_key -- and sudo systemctl reload nginx');
   }
   if (!asterisks && !reissue) fix.push(`Or, if nothing uses it any more: sudo certbot delete --cert-name ${name}`);
   if (byHand || reissue) fix.push(OTHER_DNS);

@@ -254,6 +254,7 @@ const ymd = (d) => d.toISOString().slice(0, 10);
 const RENEWAL = '/etc/letsencrypt/renewal';
 const RECONFIGURE = `sudo certbot reconfigure --cert-name ${SIP} -a dns-cloudflare ` +
   '--dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini --dns-cloudflare-propagation-seconds 30';
+const RELOAD = '--deploy-hook \'systemctl reload nginx\'';
 let made = 0;
 /**
  * A lineage as the doctor reads it: live/<name>'s certificate, valid as
@@ -356,7 +357,9 @@ describe('reading certbot\'s renewal configuration', () => {
   test('how certbot renews it: by itself, or not at all, and why', () => {
     const file = `${RENEWAL}/${SIP}.conf`;
     const read = (how, opts) => renewalConfig({ file, text: renewalConf(SIP, how, opts) });
-    assert.deepEqual(read(HOW.manual), { file, state: 'manual', authenticator: 'manual', renewBefore: undefined });
+    assert.deepEqual(read(HOW.manual), {
+      file, state: 'manual', authenticator: 'manual', renewBefore: undefined, installer: undefined, deployHook: undefined,
+    });
     assert.equal(read(HOW.manualWithHook).state, 'ok');
     assert.equal(read(HOW.manualWithHook).how, 'manual, with /usr/local/bin/dns-auth.sh');
     // certbot reads "None" back as nothing; an empty one is nothing too.
@@ -369,10 +372,17 @@ describe('reading certbot\'s renewal configuration', () => {
     // before anything is tried, however the names are proved.
     assert.deepEqual(read(['authenticator = standalone', 'autorenew = False']), {
       file, state: 'disabled', autorenew: 'False', byHand: false, authenticator: 'standalone', renewBefore: undefined,
+      installer: undefined, deployHook: undefined,
     });
     assert.equal(read([...HOW.manual, 'autorenew = off']).byHand, true);
     assert.equal(read([...HOW.manualWithHook, 'autorenew = 0']).byHand, false);
     assert.equal(read([...HOW.cloudflare, 'autorenew = True']).state, 'ok');
+    // What a renewal is handed to: certbot --nginx's installer, or a deploy
+    // hook, which certbot writes as renew_hook.
+    assert.equal(read(['authenticator = nginx', 'installer = nginx']).installer, 'nginx');
+    assert.equal(read([...HOW.manual, 'installer = None']).installer, undefined);
+    assert.equal(read([...HOW.manual, 'renew_hook = systemctl reload nginx']).deployHook, 'systemctl reload nginx');
+    assert.equal(read([...HOW.manual, 'deploy_hook = /usr/local/bin/reload.sh']).deployHook, '/usr/local/bin/reload.sh');
 
     // What certbot itself skips, each as a parse failure.
     assert.match(renewalConfig({ file, text: renewalConf(SIP, ['x']) }).problem, /neither a setting nor a section/);
@@ -582,14 +592,49 @@ describe('what the doctor says about how they renew', () => {
     assert.match(other.detail, /^certbot cannot renew \/etc\/letsencrypt\/live\/cloud\.test by itself/);
     assert.match(other.detail, /It ran out on .*\(10 days ago\).*It is not Asterisk's, but if it is the portal's, nobody can sign in$/);
     const steps = other.fix.split('\n');
-    assert.ok(steps.includes(RECONFIGURE.replace(`--cert-name ${SIP}`, '--cert-name cloud.test')), other.fix);
-    assert.ok(steps.includes('sudo certbot renew'), other.fix);
-    assert.ok(steps.some((l) => /reload whatever serves it .*sudo systemctl reload nginx/.test(l)), other.fix);
+    // Issued with certonly, it has no installer to reload nginx after a
+    // renewal; the deploy hook goes into its renewal configuration with the
+    // DNS plugin, and the renewal reloads nginx itself.
+    const reconfigure = `${RECONFIGURE.replace(`--cert-name ${SIP}`, '--cert-name cloud.test')} ${RELOAD}`;
+    assert.ok(steps.includes(reconfigure), other.fix);
+    assert.match(steps[steps.indexOf(reconfigure) + 1], /^\(the deploy hook is for the portal's nginx, which serves the certificate it read until it is reloaded/);
+    assert.equal(steps[steps.indexOf(reconfigure) + 2], 'sudo certbot renew', other.fix);
     assert.ok(steps.includes('Or, if nothing uses it any more: sudo certbot delete --cert-name cloud.test'), other.fix);
     // Nothing about Asterisk in a fix for somebody else's certificate.
     assert.ok(!other.fix.includes(HOOK), other.fix);
     // One whose certificate could not be read is still said, without dates.
     assert.match(odd.detail, /odd\.test by itself: .*names no --manual-auth-hook\. It is not Asterisk's/);
+  });
+
+  test('the portal\'s, mended before it is due: the fix still leaves nginx a reload for each renewal', () => {
+    const sip = lineageOf(SIP, { until: daysFromNow(70) }, HOW.cloudflare);
+    const mend = (how) => {
+      const portal = lineageOf('cloud.test', { from: daysFromNow(-20), until: daysFromNow(70) }, how);
+      const results = check({ copy: sip.cert, lineage: sip, lineages: [sip, portal] });
+      assert.deepEqual(levels(results), ['ok TLS certificate', 'ok Certificate renewal', 'warn Certificate renewal']);
+      return results[2].fix.split('\n');
+    };
+    const reconfigure = RECONFIGURE.replace(`--cert-name ${SIP}`, '--cert-name cloud.test');
+    const steps = mend(HOW.manual);
+    assert.ok(steps.includes(`${reconfigure} ${RELOAD}`), steps.join('\n'));
+    assert.ok(!steps.includes('sudo certbot renew'), 'nothing is due');
+    // One that has an installer (certbot --nginx) or a deploy hook already
+    // keeps it: a --deploy-hook would put a hook of its own in its place.
+    for (const extra of ['installer = nginx', 'renew_hook = /usr/local/bin/reload-portal.sh']) {
+      const kept = mend([...HOW.manual, extra]);
+      assert.ok(kept.includes(reconfigure), `${extra}:\n${kept.join('\n')}`);
+      assert.ok(!kept.join('\n').includes('--deploy-hook'), `${extra}:\n${kept.join('\n')}`);
+    }
+    // Turned off with --no-autorenew, proved some other way: the hook is put
+    // in with a reconfigure of its own.
+    const off = mend(['authenticator = standalone', 'autorenew = False']);
+    assert.ok(off.includes(`sudo certbot reconfigure --cert-name cloud.test ${RELOAD}`), off.join('\n'));
+    // Issued again under a name of its own, nginx has to be pointed at it.
+    const again = mend([...HOW.cloudflare, 'oops']);
+    assert.ok(again.some((l) => l.startsWith('sudo certbot certonly --cert-name cloud.test-0001 ') &&
+      l.includes(` ${RELOAD} -d cloud.test`)), again.join('\n'));
+    assert.ok(again.includes('then point whatever serves it at /etc/letsencrypt/live/cloud.test-0001 -- for the ' +
+      'portal\'s nginx, its ssl_certificate and ssl_certificate_key -- and sudo systemctl reload nginx'), again.join('\n'));
   });
 
   test('the guide the fixes point to has the section, in 7.9, with the same commands', () => {
@@ -607,6 +652,7 @@ describe('what the doctor says about how they renew', () => {
       'sudo certbot certonly -a dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini ' +
         '--dns-cloudflare-propagation-seconds 30 -d sip.example.com',
       RECONFIGURE.replace(SIP, 'sip.example.com'),
+      `${RECONFIGURE.replace(SIP, 'example.com')} ${RELOAD}`,
       'certbot-dns-<provider>',
       '--standalone',
       'sudo certbot renew --dry-run',

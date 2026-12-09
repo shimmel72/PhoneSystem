@@ -1010,6 +1010,29 @@ on the original command line — the apex, often. `certbot renew` then renews
 whatever is due, and the hook copies the switch's to Asterisk; TLS on 5061
 takes it when Asterisk restarts.
 
+**The portal's certificate**, if it was issued by hand too, is mended the same
+way, with one thing more. The hook copies only the switch's certificate, and
+nothing else reloads nginx after a renewal: a certificate issued with
+`certonly` has no installer, as one from `certbot --nginx` does, and nginx
+goes on serving the certificate it read at its last start or reload until that
+runs out — the same failure as the switch's, one step further on. So give the
+lineage a deploy hook of its own as it is reconfigured, which certbot keeps in
+its renewal configuration and runs after each renewal of it:
+
+```bash
+sudo certbot reconfigure --cert-name example.com -a dns-cloudflare \
+  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+  --dns-cloudflare-propagation-seconds 30 \
+  --deploy-hook 'systemctl reload nginx'
+```
+
+certbot asks whether to run the hook during its dry run; either answer will
+do. Leave `--deploy-hook` off a lineage whose renewal configuration says
+`installer = nginx`, which certbot reloads nginx through already, or has a
+`renew_hook` (what certbot calls a saved deploy hook), which the one given
+would replace. `asterisk-doctor` gives the command for each lineage as its
+renewal configuration stands.
+
 **Another DNS provider** has its own plugin, `certbot-dns-<provider>`: Route 53,
 DigitalOcean, Google Cloud DNS, Linode, OVH, RFC 2136 for a BIND server of your
 own, and others. `dnf search certbot-dns` lists the ones EPEL packages; the
