@@ -505,6 +505,29 @@ describe('what the doctor says about how they renew', () => {
     assert.match(odd.detail, /odd\.test by itself: .*names no --manual-auth-hook\. It is not Asterisk's/);
   });
 
+  test('the guide the fixes point to has the section, in 7.9, with the same commands', () => {
+    const guide = fs.readFileSync(path.join(ROOT, 'docs/deploy-centos10.md'), 'utf8');
+    const from = guide.indexOf('\n## 7.9 ');
+    const section = guide.slice(from, guide.indexOf('\n## ', from + 1));
+    const at = section.indexOf('\n#### A certificate that renews itself\n');
+    assert.ok(from !== -1 && at !== -1, 'docs/deploy-centos10.md 7.9 has no "A certificate that renews itself"');
+    const text = section.slice(at).replace(/\\\n\s*/g, '');
+    for (const words of [
+      'sudo dnf -y install python3-certbot-dns-cloudflare',
+      'Edit zone DNS',
+      'dns_cloudflare_api_token = <the token>',
+      'sudo install -m 0600 -o root -g root /dev/null /etc/letsencrypt/cloudflare.ini',
+      'sudo certbot certonly -a dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini ' +
+        '--dns-cloudflare-propagation-seconds 30 -d sip.example.com',
+      RECONFIGURE.replace(SIP, 'sip.example.com'),
+      'certbot-dns-<provider>',
+      '--standalone',
+      'sudo certbot renew --dry-run',
+    ]) {
+      assert.ok(text.includes(words), words);
+    }
+  });
+
   test('the doctor reads renewal/<name>.conf for each lineage in live/, and fixes of several steps a line each', () => {
     const doctor = fs.readFileSync(path.join(ROOT, 'scripts/asterisk-doctor.mjs'), 'utf8');
     assert.match(doctor, /const RENEWAL = process\.env\.LETSENCRYPT_RENEWAL \|\| path\.join\(LE, 'renewal'\);/);
