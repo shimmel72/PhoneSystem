@@ -456,7 +456,7 @@ if (hasSystemctl()) {
         bad('SIP transports', 'Asterisk has no SIP transport configured, so it is not listening on any ' +
           'port and no registration can reach it',
           'sudo cp deploy/asterisk/pjsip-transports.conf /etc/asterisk/pjsip.d/00-transports.conf && ' +
-            'sudo asterisk -rx "pjsip reload"');
+            'sudo asterisk -rx "module reload res_pjsip.so"');
       } else {
         ok('SIP transports', `${lines.length} transport(s) loaded`);
         // Devices put on the alternate UDP port (for a router's SIP ALG) need

@@ -410,10 +410,13 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   -- notice above and used not to be asked. call_outcome is '' when nothing is
   -- known -- every row written before this was recorded, and every call the
   -- switch did not report on -- and 'failed' when the switch said that no
-  -- attempt connected it. call_status and call_cause are what the last
-  -- attempt ended with (Asterisk's DIALSTATUS and hangup cause), call_reason
-  -- the same in plain words. call_alerted_at is when the people who run the
-  -- platform were emailed about it.
+  -- attempt connected it. 'retried' is a call the carrier refused as the
+  -- phone is registered, which the switch then offered again as an
+  -- unregistered caller: a fault, and not a call known to have failed.
+  -- call_status and call_cause are what the attempt reported on ended with
+  -- (Asterisk's DIALSTATUS and hangup cause), call_reason the same in plain
+  -- words. call_alerted_at is when the people who run the platform were
+  -- emailed about it.
   call_outcome     TEXT NOT NULL DEFAULT '',
   call_status      TEXT NOT NULL DEFAULT '',
   call_cause       TEXT NOT NULL DEFAULT '',

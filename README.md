@@ -732,6 +732,19 @@ that ordinary calls use. Each account's entry tries, in order:
    attempt at once, without sending anything, and goes straight on. A call
    the carrier took and answered `BUSY` or left unanswered is not placed
    twice.
+3. **The same trunk once more, as an unregistered caller**, when the carrier
+   itself *refused* the call as the phone is registered — the trunk attempt
+   ended `CHANUNAVAIL` with any cause but 3 (nothing was sent) or 18 (the
+   carrier never replied). This time the call presents the number the line's
+   ordinary calls do, and no location id. It exists because what a registered
+   phone presents is the unproven part (below): without it, registering a
+   phone could be the thing that stops its 911 call, while the unregistered
+   phone on the next desk — which presents a plain number — gets through. A
+   call that connects this way reaches a national centre that has to ask the
+   caller where they are, and Telnyx bills it as an unregistered call; that
+   is a worse call than a registered one and a far better one than none. A
+   phone with no registered address has already presented its plain number
+   and is not offered a third time.
 
 An account with no trunk of its own has only the first road, exactly as
 before. **The portal does not write `telnyx-emergency` itself**: two PJSIP
@@ -778,6 +791,18 @@ A call nothing was reported about reads **not known**, never *connected*: the
 switch reports failures, and the absence of one is not proof of a
 conversation.
 
+**When the carrier refuses a phone as registered, that is said too** — before
+the third attempt, because a call that then connects leaves no line to say it
+from. The switch logs a `WARNING` (`was refused by the carrier as registered`)
+and raises `UserEvent(EmergencyCallRetried, …)`; the row's outcome becomes
+`retried`; the Emergency page shows **REFUSED AS REGISTERED — OFFERED AGAIN
+WITHOUT THE ADDRESS** with the carrier's answer in words; and the operator is
+emailed on the same terms as a failure — every time for 911, once per
+cooldown for 933 tests. If the third attempt fails as well, the failure
+replaces it on the row within the second and its own email follows. On a 933
+test this outcome is a **fail** whatever the carrier then reads back: it
+means a real 911 call from that phone would not carry its address.
+
 **Finding it before anybody dials.** `sudo node scripts/asterisk-doctor.mjs`
 asks the switch which endpoints it has and puts an **Emergency calling** line
 first among its 911 checks. It **fails** with
@@ -785,10 +810,13 @@ first among its 911 checks. It **fails** with
 account's roads are all missing from the switch, not being answered by the
 carrier, or installed with the placeholder credentials; and it only warns
 when it cannot ask the switch at all. The sync prints the same headline as a
-`WARNING` — which `--quiet` does not silence, so it is in the journal and in
-what `update.sh` prints — on any run that reloaded the switch. Both check the
-switch's side only. That the carrier *accepts* the call is something only 933
-proves.
+`WARNING` — which `--quiet` does not silence — on **every run for as long as
+an account has no road**, whether or not that run changed anything. So it is
+in `journalctl -u phonesystem-sync` every minute until it is fixed, and in
+what `update.sh` prints whichever run happened to write the new files. (A
+switch on which every account has a road says so once, on a run that
+reloaded it, and is not repeated.) Both check the switch's side only. That
+the carrier *accepts* the call is something only 933 proves.
 
 #### The on-site notice (Kari's Law)
 
@@ -851,9 +879,11 @@ server's or the switch's own words when it failed. (`filed` is the `file`
 mail driver, which writes the message to disk and sends nothing.) The call
 itself is recorded beside that, separately, because one says nothing about
 the other: `call_outcome` is `failed` when the switch reported that no road
-connected it, with the dial status, the cause and the reason in words, and
-empty — *not known* — otherwise, including for every call made before this
-was recorded.
+connected it, with the dial status, the cause and the reason in words;
+`retried` when the carrier refused it as registered and the switch offered it
+again as an unregistered caller with no failure reported since; and empty —
+*not known* — otherwise, including for every call made before this was
+recorded.
 
 The name and the address are shown **as they were registered**. What the
 switch reports on the event has lost its hyphens, commas, apostrophes and

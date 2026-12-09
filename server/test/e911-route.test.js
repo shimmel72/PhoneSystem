@@ -26,6 +26,9 @@ import path from 'node:path';
  *   - the registered location rides the trunk attempt from a pre-dial handler
  *     that cannot end the call;
  *   - a phone with no registered address presents a number, not nothing;
+ *   - a registered phone the carrier refuses as registered is offered once
+ *     more as that number, so registering a phone cannot be what stops its
+ *     call -- and the portal is told it happened, whichever way it then went;
  *   - a call no road connected is logged, reported, recorded on its row,
  *     shown on the page and emailed to the operator -- every 911, and a
  *     failed 933 test once per cooldown;
@@ -366,7 +369,9 @@ describe('the road a 911 call leaves by', () => {
         assert.deepEqual(pbx.emergencyRoutes(1), ['telnyx-emergency', trunk]);
         const lines = block(pbx.renderDialplan(1), number);
         const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-        assert.equal(dials.length, 2);
+        // Three: the endpoint an operator may have installed, the trunk, and
+        // the trunk once more as an unregistered caller (below).
+        assert.equal(dials.length, 3);
         const second = lines[dials[1]];
         assert.equal(
           second,
@@ -383,9 +388,160 @@ describe('the road a 911 call leaves by', () => {
           assert.match(app(l), /^(?:NoOp|Set)\(/, `${number} runs something between its attempts: ${l}`);
         }
         // And the entry still ends in the report and one Hangup.
-        assert.deepEqual(lines.slice(dials[1] + 1).map((l) => (REPORT.test(l) ? 'report' : l)), ['report', 'report', ' same => n,Hangup()']);
+        assert.deepEqual(lines.slice(dials[2] + 1).map((l) => (REPORT.test(l) ? 'report' : l)), ['report', 'report', ' same => n,Hangup()']);
       });
     }
+
+    // ---- the last resort: the trunk again, as an unregistered caller ----
+
+    /** What Asterisk makes of `"a" = "b" & "c" != "d" & ...` once its variables are filled in. */
+    const holds = (expression, variables) =>
+      expression.split(' & ').every((term) => {
+        const filled = term.replace(/\$\{([A-Z0-9_]+)\}/g, (_, name) => variables[name] ?? '');
+        const parts = /^"([^"]*)" (!?=) "([^"]*)"$/.exec(filled);
+        assert.ok(parts, `not a comparison this test can work out: ${term}`);
+        return parts[2] === '=' ? parts[1] === parts[3] : parts[1] !== parts[3];
+      });
+    const WHEN = '$["${E911_PLAIN}" = "1"]?';
+    const lastResort = (number) => {
+      const lines = block(pbx.renderDialplan(1), number);
+      const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
+      return { lines, dials, between: lines.slice(dials[1] + 1, dials[2]), third: lines[dials[2]] };
+    };
+
+    for (const number of ['911', '933']) {
+      test(`${number} refused as registered is offered once more by the trunk, as the number the line's ordinary calls present`, () => {
+        const { between, third } = lastResort(number);
+        assert.equal(third, ` same => n,ExecIf(${WHEN}Dial(PJSIP/${number}@${trunk},,b(e911-out-1^s^1)))`);
+        // Decided once, on the first line after the trunk attempt...
+        assert.match(between[0], /^ same => n,Set\(E911_PLAIN=\$\{IF\(\$\[.*\]\?1:0\)\}\)$/);
+        // ...and every line after it runs on that one answer, or not at all.
+        for (const l of between.slice(1)) {
+          assert.ok(app(l).startsWith(`ExecIf(${WHEN}`), `${number}: a line of the last resort is not under its one condition: ${l}`);
+          // Nothing that can end, hold or refuse a call: a Set, a log line, an event.
+          assert.match(app(l).slice(`ExecIf(${WHEN}`.length), /^(?:Set|Log|UserEvent)\(/, l);
+        }
+        const run = between.slice(1).map((l) => app(l).slice(`ExecIf(${WHEN}`.length, -1));
+        // The caller id becomes the plain number, and the location id is
+        // cleared so the pre-dial handler adds no header for it.
+        assert.ok(run.includes('Set(CALLERID(num)=${E911_CALLBACK})'));
+        assert.ok(run.includes('Set(__E911_SEND_GEO=)'));
+        // The portal is told before the Dial: after a call that connects
+        // there is no line to tell it from.
+        const told = run.findIndex((l) => l.startsWith('UserEvent(EmergencyCallRetried,'));
+        assert.ok(told >= 0 && told < run.indexOf('Set(CALLERID(num)=${E911_CALLBACK})'));
+        assert.match(run.find((l) => l.startsWith('Log(')), new RegExp(
+          `^Log\\(WARNING,Skyway: tenant-1 ${number} from \\$\\{CHANNEL\\(endpoint\\)\\} was refused by the carrier as registered -- ` +
+          `\\$\\{DIALSTATUS\\} cause \\$\\{HANGUPCAUSE\\} -- offering it again by ${trunk} as an unregistered caller\\)$`,
+        ));
+        // What the trunk answered is kept for the report before it is overwritten.
+        assert.ok(run.includes('Set(E911_TRUNK_STATUS=${DIALSTATUS})') && run.includes('Set(E911_TRUNK_CAUSE=${HANGUPCAUSE})'));
+        // Never through [outbound], and never anything but the bare digits.
+        assert.doesNotMatch(third, /outbound|PJSIP\/\+|PJSIP\/1?9[13][13]\d/);
+      });
+    }
+
+    test('the last resort is taken only after the carrier itself refused the call as registered', () => {
+      const line = lastResort('911').between[0];
+      const expression = line.slice(line.indexOf('$[') + 2, line.indexOf(']?1:0'));
+      const taken = (DIALSTATUS, HANGUPCAUSE, E911_CALLBACK = '+16145550100') =>
+        holds(expression, { DIALSTATUS, HANGUPCAUSE, E911_CALLBACK });
+      // The carrier answered and turned the call down: 404, 401/403, another 4xx, a 500.
+      for (const cause of ['1', '21', '127', '38', '28']) assert.equal(taken('CHANUNAVAIL', cause), true, `cause ${cause}`);
+      // The trunk is not on the switch, or its carrier is not answering:
+      // nothing was sent, so nothing was refused.
+      assert.equal(taken('CHANUNAVAIL', '3'), false);
+      // The carrier never replied: the caller has waited half a minute already.
+      assert.equal(taken('CHANUNAVAIL', '18'), false);
+      // Anything else the trunk attempt can end with, and a first attempt the
+      // carrier took (after which the trunk is not tried and the status stays).
+      for (const [status, cause] of [['CONGESTION', '34'], ['BUSY', '17'], ['NOANSWER', '19'], ['CANCEL', '16'], ['ANSWER', '16'], ['', ''], ['INVALIDARGS', '0']]) {
+        assert.equal(taken(status, cause), false, `${status || 'no status'} must not be offered again`);
+      }
+      // A phone with no plain number to fall back to -- it has no registered
+      // address and presented that number already, or the account holds none.
+      assert.equal(taken('CHANUNAVAIL', '1', ''), false);
+      // The expression is comparisons joined by "and", nothing a stray value
+      // could regroup: every variable inside quotes, no "or", no brackets.
+      assert.doesNotMatch(expression, /[|()]/);
+      assert.doesNotMatch(expression.replace(/"\$\{[A-Z0-9_]+\}"/g, '""'), /\$\{/);
+    });
+
+    test('the plain number is written beside the ids of a registered phone, and only where there is a last resort', () => {
+      const table = (plan, tenantId, endpoint) => block(context(plan, `e911-loc-${tenantId}`), endpoint);
+      const plan = pbx.renderDialplan(1);
+      // The number acme-1001's ordinary calls present, as [cid-1] chooses it.
+      assert.ok(table(plan, 1, 'acme-1001').includes(' same => n,Set(E911_CALLBACK=+16145550100)'));
+      assert.ok(table(plan, 1, 'acme-1001').includes(' same => n,Set(E911_FROM_ID=from1)'), 'the registered id is what it presents first');
+      db.prepare("UPDATE extensions SET outbound_cid = '+16145550199' WHERE id = 10").run();
+      const own = pbx.renderDialplan(1);
+      db.prepare("UPDATE extensions SET outbound_cid = '' WHERE id = 10").run();
+      assert.ok(table(own, 1, 'acme-1001').includes(' same => n,Set(E911_CALLBACK=+16145550199)'));
+      // A phone with no registered address already presents that number: it
+      // has nothing further to fall back to, and no line saying it has.
+      assert.ok(!table(plan, 1, 'acme-1002').some((l) => l.includes('E911_CALLBACK')));
+      assert.ok(!table(plan, 1, '_[0-9a-z].').some((l) => l.includes('E911_CALLBACK')));
+      // Every line of the table is still a NoOp, a Set or the Return.
+      for (const l of context(plan, 'e911-loc-1').split('\n').filter((x) => x.startsWith(' same'))) {
+        assert.match(app(l), /^(?:NoOp|Set)\(|^Return\(\)$/, l);
+      }
+
+      // Nothing but a telephone number is written as one.
+      const held = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = 1 ORDER BY id').all();
+      db.prepare('DELETE FROM dids WHERE id = ?').run(held[1].id);
+      db.prepare('UPDATE dids SET e164 = ? WHERE id = ?').run('+1614)\nexten => 911,1,Hangup(', held[0].id);
+      const hostile = pbx.renderDialplan(1);
+      db.prepare('UPDATE dids SET e164 = ? WHERE id = ?').run(held[0].e164, held[0].id);
+      db.prepare(`INSERT INTO dids (id, reseller_id, tenant_id, e164, status) VALUES (?, 1, 1, ?, 'active')`).run(held[1].id, held[1].e164);
+      assert.ok(table(hostile, 1, 'acme-1001').includes(' same => n,Set(E911_CALLBACK=)'));
+      assert.equal(hostile.split('\n').filter((l) => /^exten => 911,/.test(l)).length, 1);
+      assert.deepEqual(shellEscapes(hostile), []);
+
+      // An account with one road has no last resort, and nothing of it in its file.
+      db.prepare("UPDATE trunks SET status = 'disabled' WHERE owner_type = 'tenant' AND owner_id = 1").run();
+      const single = pbx.renderDialplan(1);
+      db.prepare("UPDATE trunks SET status = 'registered' WHERE owner_type = 'tenant' AND owner_id = 1").run();
+      for (const text of [single, pbx.renderDialplan(2), pbx.renderDialplan(3)]) {
+        assert.doesNotMatch(text, /E911_CALLBACK|E911_PLAIN|E911_TRUNK_|EmergencyCallRetried|EPlain|ETrunk/);
+      }
+    });
+
+    test('the event that says it was offered again is filtered like the others, field for field', () => {
+      for (const number of ['911', '933']) {
+        const { lines, between } = lastResort(number);
+        const line = between.find((l) => l.includes('UserEvent(EmergencyCallRetried,'));
+        const inner = app(line).slice(`ExecIf(${WHEN}`.length, -1);
+        const fields = inner.slice(inner.indexOf('ETenant:'), -1).split(/,(?=E[A-Z][A-Za-z]+: )/);
+        assert.deepEqual(fields.map((f) => f.split(': ')[0]), ['ETenant', 'EKind', 'EId', 'EStatus', 'ECause', 'EBy', 'EEndpoint', 'EDevice']);
+        const value = Object.fromEntries(fields.map((f) => [f.split(': ')[0], f.slice(f.indexOf(': ') + 2)]));
+        assert.equal(value.ETenant, '1');
+        assert.equal(value.EKind, number);
+        assert.equal(value.EBy, trunk);
+        assert.equal(value.EId, F('UNIQUEID'));
+        assert.equal(value.EStatus, F('DIALSTATUS'));
+        assert.equal(value.ECause, F('HANGUPCAUSE'));
+        assert.equal(value.EEndpoint, F('CHANNEL(endpoint)'));
+        assert.equal(value.EDevice, '${FILTER(0-9,${E911_DEVICE})}');
+        const announced = lines.find((l) => l.includes('UserEvent(EmergencyCall,'));
+        assert.ok(announced.includes(`EId: ${value.EId})`), 'the two events would carry different ids for one call');
+        assert.doesNotMatch(inner.replace(/\$\{FILTER\([^)]*\$\{[^}]*\}\)\}/g, ''), /\$\{/, 'an unfiltered value on the event');
+        // ExecIf() splits what it runs at a colon outside parentheses, and an
+        // event is all colons: they are inside the UserEvent's own, and no
+        // filtered value can carry a parenthesis to unbalance them.
+        const allowed = F('X').slice('${FILTER('.length, F('X').indexOf(','));
+        assert.doesNotMatch(allowed, /[():"\[\]\\]/);
+      }
+      // Whatever the account is called, none of it is on these lines: a name
+      // is the one typed value that could unbalance what ExecIf() is handed.
+      db.prepare("UPDATE tenants SET name = ? WHERE id = 1").run('Acme) : b(x^y^1 "${EVIL}",(');
+      const plan = pbx.renderDialplan(1);
+      db.prepare("UPDATE tenants SET name = 'Acme' WHERE id = 1").run();
+      const lines = block(plan, '911');
+      const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
+      assert.equal(dials.length, 3);
+      assert.deepEqual(lines.slice(dials[1] + 1, dials[2] + 1), lastResort('911').lines.slice(dials[1] + 1, dials[2] + 1));
+      assert.deepEqual(shellEscapes(plan), []);
+    });
 
     test('the second attempt is made only after a status that can mean the carrier was never reached', () => {
       const line = block(pbx.renderDialplan(1), '911').find((l) => l.includes(`@${trunk}`));
@@ -443,7 +599,7 @@ describe('the road a 911 call leaves by', () => {
     });
 
     test('the report is filtered like the event that announced the call, field for field', () => {
-      for (const [tenantId, extra] of [[1, ['EFirst', 'EFirstStatus', 'EFirstCause']], [3, []]]) {
+      for (const [tenantId, extra] of [[1, ['EFirst', 'EFirstStatus', 'EFirstCause', 'EPlain', 'ETrunkStatus', 'ETrunkCause']], [3, []]]) {
         for (const number of ['911', '933']) {
           const lines = block(pbx.renderDialplan(tenantId), number);
           const line = lines.find((l) => l.includes('UserEvent(EmergencyCallFailed,'));
@@ -468,6 +624,11 @@ describe('the road a 911 call leaves by', () => {
           if (tenantId === 1) {
             assert.equal(value.EFirstStatus, F('E911_FIRST_STATUS'));
             assert.equal(value.EFirstCause, F('E911_FIRST_CAUSE'));
+            // Whether the trunk was tried a second time, and what it had
+            // answered the first: a digit, and two filtered values.
+            assert.equal(value.EPlain, '${FILTER(0-9,${E911_PLAIN})}');
+            assert.equal(value.ETrunkStatus, F('E911_TRUNK_STATUS'));
+            assert.equal(value.ETrunkCause, F('E911_TRUNK_CAUSE'));
           }
           const announced = lines.find((l) => l.includes('UserEvent(EmergencyCall,'));
           assert.ok(announced.includes(`EId: ${value.EId})`), 'the two events would carry different ids for one call');
@@ -487,7 +648,10 @@ describe('the road a 911 call leaves by', () => {
       // With two roads it names what the first attempt ended with too.
       assert.match(
         block(pbx.renderDialplan(1), '911').find((l) => l.includes('Log(ERROR,')),
-        /-- \$\{DIALSTATUS\} cause \$\{HANGUPCAUSE\} -- first attempt by telnyx-emergency: \$\{E911_FIRST_STATUS\} cause \$\{E911_FIRST_CAUSE\}\)$/,
+        new RegExp(
+          '-- \\$\\{DIALSTATUS\\} cause \\$\\{HANGUPCAUSE\\} -- first attempt by telnyx-emergency: \\$\\{E911_FIRST_STATUS\\} cause \\$\\{E911_FIRST_CAUSE\\}' +
+            ` -- offered again as an unregistered caller: \\$\\{E911_PLAIN\\} -- refused as registered by ${trunk}: \\$\\{E911_TRUNK_STATUS\\} cause \\$\\{E911_TRUNK_CAUSE\\}\\)$`,
+        ),
       );
     });
 
@@ -589,6 +753,9 @@ describe('the road a 911 call leaves by', () => {
       assert.match(said('CHANUNAVAIL', '1'), /the carrier answered 404 -- this phone's number or address is not enabled for emergency calls there/i);
       assert.match(said('CHANUNAVAIL', '21'), /the carrier refused the call \(401 or 403\)/i);
       assert.match(said('CHANUNAVAIL', '18'), /the carrier did not reply/i);
+      // Asterisk's cause for a 4xx it has no other name for -- what a carrier
+      // that cannot read a header answers with.
+      assert.match(said('CHANUNAVAIL', '127'), /rejected the call as the switch sent it \(a 4xx reply other than 404, 401 or 403\)/);
       assert.match(said('CONGESTION', '34'), /could not be reached \(a network or DNS fault\), or it answered that it is unavailable \(503\)/);
       assert.match(said('BUSY', '17'), /answered busy/);
       assert.match(said('NOANSWER', '19'), /nobody answered/);
@@ -728,6 +895,255 @@ describe('the road a 911 call leaves by', () => {
     });
   });
 
+  // ------------------------------- refused as registered, offered again ---
+
+  describe('when the carrier refuses a call as the phone is registered', () => {
+    const retried = (over = {}) => ({
+      tenantId: 1, kind: '911', uniqueid: id(), endpoint: 'acme1001', deviceId: '100',
+      status: 'CHANUNAVAIL', cause: '1', by: trunk, ...over,
+    });
+    const refusedMails = () => smtp.state.accepted.filter((m) => /REFUSED/.test(header(m.raw, 'Subject')));
+    const placedThenRetried = async (call = {}, retry = {}) => {
+      const first = placed(call);
+      await notice.recordEmergencyCall(first);
+      const out = await notice.recordEmergencyCallRetry(
+        retried({ tenantId: first.tenantId, kind: first.kind, uniqueid: first.uniqueid, ...retry }),
+      );
+      return { ...out, uniqueid: first.uniqueid };
+    };
+
+    test('the row says it was refused and offered again, and neither that it connected nor that it failed', async () => {
+      const out = await placedThenRetried();
+      assert.equal(out.recorded, true);
+      assert.equal(rows(1).length, 1, 'a second row for one call');
+      const [row] = rows(1);
+      assert.equal(row.call_outcome, 'retried');
+      assert.equal(row.call_status, 'CHANUNAVAIL');
+      assert.equal(row.call_cause, '1');
+      assert.match(row.call_reason, /^The carrier refused this call as the phone is registered \(by trunk-\d+\): the carrier answered 404 -- this phone's number or address is not enabled for emergency calls there \(CHANUNAVAIL, cause 1\)\./);
+      assert.match(row.call_reason, /The switch offered it again by the same trunk, presenting the line's own number and no registered address\./);
+      assert.match(row.call_reason, /Nothing has reported that attempt failing\./);
+      assert.match(row.call_reason, /a national centre that is not given the address/);
+      assert.doesNotMatch(row.call_reason, /DID NOT CONNECT|the call connected|did not connect/i);
+      // The notice's own result is untouched by it.
+      assert.equal(row.notify_status, 'sent');
+
+      // The page's list carries it under its own outcome.
+      const [latest] = notice.recentEmergencyCalls(1);
+      assert.equal(latest.call_outcome, 'retried');
+      assert.ok(latest.call_alerted_at);
+
+      // And the operator is told, in words that do not say the call failed.
+      assert.equal(refusedMails().length, 1);
+      assert.equal(header(refusedMails()[0].raw, 'Subject'), 'Acme: A 911 CALL WAS REFUSED AS REGISTERED and offered again without its address');
+      assert.deepEqual([...refusedMails()[0].to].sort(), ['ops@skyway.example.com', 'support@reseller.example.com']);
+      assert.equal(failureMails().length, 0);
+
+      // What to do names the registration, the test that proves it, and the guide.
+      const { fix } = notice.callRetry(retried());
+      assert.match(fix, /Save & register/);
+      assert.match(fix, /dial 933 \(never 911\)/);
+      assert.match(fix, /"Emergency calls: the road to the carrier" in docs\/deploy-centos10\.md/);
+    });
+
+    test('through the manager interface, from the lines the switch really runs: refused, offered again, and then failed as well', async () => {
+      const call = placed();
+      await notice.recordEmergencyCall(call);
+      const lines = block(pbx.renderDialplan(1), '911');
+      // The line is ExecIf(...?UserEvent(...)): one closing parenthesis more than the event's own.
+      const told = lines.find((l) => l.includes('UserEvent(EmergencyCallRetried,')).slice(0, -1);
+      const first = raisedAs(told, {
+        UNIQUEID: call.uniqueid, DIALSTATUS: 'CHANUNAVAIL', HANGUPCAUSE: '1', 'CHANNEL(endpoint)': 'acme-1001', E911_DEVICE: '100',
+      });
+      assert.equal(first.UserEvent, 'EmergencyCallRetried');
+      assert.equal(first.EBy, trunk);
+      const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+      try {
+        driver.client.emit('event', first);
+        await until(() => rows(1).find((r) => r.call_outcome === 'retried' && r.call_alerted_at), 'the refusal to be recorded');
+        assert.equal(rows(1)[0].call_cause, '1');
+        assert.equal(failureMails().length, 0);
+
+        // The last attempt fails too: the report that follows is the later
+        // and the worse news, and replaces what the row said.
+        const report = raisedAs(lines.find((l) => l.includes('UserEvent(EmergencyCallFailed,')), {
+          UNIQUEID: call.uniqueid, DIALSTATUS: 'CHANUNAVAIL', HANGUPCAUSE: '21',
+          E911_FIRST_STATUS: 'CHANUNAVAIL', E911_FIRST_CAUSE: '3', E911_PLAIN: '1',
+          E911_TRUNK_STATUS: 'CHANUNAVAIL', E911_TRUNK_CAUSE: '1', 'CHANNEL(endpoint)': 'acme-1001', E911_DEVICE: '100',
+        });
+        assert.equal(report.EPlain, '1');
+        driver.client.emit('event', report);
+        await until(() => rows(1).find((r) => r.call_outcome === 'failed') && failureMails().length === 1, 'the failure to replace it');
+      } finally {
+        driver.client.close();
+      }
+      assert.equal(rows(1).length, 1);
+      const [row] = rows(1);
+      assert.equal(row.call_status, 'CHANUNAVAIL');
+      assert.equal(row.call_cause, '21');
+      assert.match(row.call_reason, /^Tried by two roads, and then again as an unregistered caller\. First telnyx-emergency: the switch has no emergency trunk it can use/);
+      assert.match(row.call_reason, /Then the account's own carrier trunk \(trunk-\d+\), as the phone is registered: the carrier answered 404 [^.]* \(CHANUNAVAIL, cause 1\)\./);
+      assert.match(row.call_reason, /Then the same trunk again, presenting the line's own number and no registered address: the carrier refused the call \(401 or 403\) [^.]*\(CHANUNAVAIL, cause 21\)\.$/);
+      // A real call: both messages are sent, the second saying the worse thing.
+      assert.equal(refusedMails().length, 1);
+      assert.equal(header(failureMails()[0].raw, 'Subject'), 'Acme: A 911 CALL DID NOT CONNECT');
+    });
+
+    test('a call that was not offered a third time is reported exactly as it was before', () => {
+      const two = {
+        status: 'CHANUNAVAIL', cause: '1', by: 'trunk-9', first: 'telnyx-emergency', firstStatus: 'CHANUNAVAIL', firstCause: '3',
+      };
+      const plainly = notice.callFailure(two).reason;
+      assert.match(plainly, /^Tried by two roads\. First telnyx-emergency: /);
+      // What the switch writes when it did not: a 0, and two empty values.
+      assert.equal(notice.callFailure({ ...two, plain: '0', trunkStatus: '', trunkCause: '' }).reason, plainly);
+      // Only the one value counts, and only with what the trunk had answered.
+      for (const plain of ['yes', 'true', '11', ' ', null, undefined, {}, ['1']]) {
+        assert.equal(notice.callFailure({ ...two, plain, trunkStatus: 'CHANUNAVAIL', trunkCause: '1' }).reason, plainly, String(plain));
+      }
+      assert.equal(notice.callFailure({ ...two, plain: '1' }).reason, plainly);
+      assert.match(
+        notice.callFailure({ ...two, cause: '21', plain: '1', trunkStatus: 'CHANUNAVAIL', trunkCause: '1' }).reason,
+        /^Tried by two roads, and then again as an unregistered caller\./,
+      );
+      // Three sentences of the longest kind still fit on the row whole.
+      const long = notice.callFailure({
+        status: 'CHANUNAVAIL', cause: '21', by: 'trunk-123456', first: 'telnyx-emergency', firstStatus: 'CONGESTION', firstCause: '34',
+        plain: '1', trunkStatus: 'CHANUNAVAIL', trunkCause: '21',
+      }).reason;
+      assert.match(long, /\(CHANUNAVAIL, cause 21\)\.$/);
+    });
+
+    test('a failure that arrived first stands, and the same report twice records and emails once', async () => {
+      const call = placed();
+      await notice.recordEmergencyCall(call);
+      await notice.recordEmergencyCallFailure(failed({ uniqueid: call.uniqueid }));
+      const late = await notice.recordEmergencyCallRetry(retried({ uniqueid: call.uniqueid }));
+      assert.equal(late.recorded, false);
+      assert.equal(late.reason, 'already recorded');
+      assert.equal(rows(1)[0].call_outcome, 'failed');
+      assert.equal(refusedMails().length, 0);
+
+      const once = await placedThenRetried();
+      const again = await notice.recordEmergencyCallRetry(retried({ uniqueid: once.uniqueid }));
+      assert.equal(again.recorded, false);
+      assert.equal(again.reason, 'already recorded');
+      assert.equal(rows(1).length, 2);
+      assert.equal(refusedMails().length, 1);
+    });
+
+    test('a refusal for a call the portal never heard announced is still recorded, and says no notice went', async () => {
+      const out = await notice.recordEmergencyCallRetry(retried());
+      assert.equal(out.recorded, true);
+      const [row] = rows(1);
+      assert.equal(row.call_outcome, 'retried');
+      assert.equal(row.endpoint, 'acme-1001');
+      assert.equal(row.extension, '1001');
+      assert.equal(row.notify_status, 'failed');
+      assert.match(row.notify_error, /was not told when this call was placed/);
+      assert.equal(refusedMails().length, 1);
+    });
+
+    test('another account\'s id cannot mark this account\'s call, and a test does not mark the real call', async () => {
+      const call = placed();
+      await notice.recordEmergencyCall(call);
+      await notice.recordEmergencyCallRetry(retried({ tenantId: 2, uniqueid: call.uniqueid }));
+      assert.equal(rows(1)[0].call_outcome, '', "account 1's call was marked by an event naming account 2");
+      const [theirs] = rows(2);
+      assert.equal(theirs.call_outcome, 'retried');
+      assert.equal(theirs.device_id, null);
+
+      await notice.recordEmergencyCallRetry(retried({ uniqueid: call.uniqueid, kind: '933' }));
+      assert.deepEqual(rows(1).map((r) => [r.kind, r.call_outcome]), [['911', ''], ['933', 'retried']]);
+    });
+
+    test('hostile and missing values reach the row as a status, a number and a name, or not at all, and nothing throws', async () => {
+      const call = placed();
+      await notice.recordEmergencyCall(call);
+      const out = await notice.recordEmergencyCallRetry({
+        tenantId: 1,
+        kind: '911',
+        uniqueid: `${call.uniqueid}\r\nETenant: 2`,
+        status: 'CHANUNAVAIL\r\nBcc: x@evil.example<script>',
+        cause: '1; DROP TABLE emergency_calls',
+        by: { toString() { throw new Error('no'); } },
+        endpoint: 'acme-1001\nX: y',
+        deviceId: '100 OR 1=1',
+      });
+      assert.equal(out.recorded, true);
+      const mine = rows(1);
+      assert.equal(mine[0].call_outcome, '', 'an id with a line break in it is no call\'s id');
+      const made = mine.at(-1);
+      assert.match(made.call_status, /^[A-Z]{0,20}$/);
+      assert.match(made.call_cause, /^\d{0,3}$/);
+      assert.doesNotMatch(made.call_reason, /[<>\r\n]|script|DROP|evil/);
+      assert.doesNotMatch(made.uniqueid, /[\r\n :]/);
+      const mail = refusedMails().at(-1).raw;
+      assert.equal(header(mail, 'Subject'), 'Acme: A 911 CALL WAS REFUSED AS REGISTERED and offered again without its address');
+      assert.doesNotMatch(mail.split('\r\n\r\n')[0], /evil\.example/);
+
+      db.prepare('DELETE FROM emergency_calls').run();
+      smtp.state.accepted.length = 0;
+      const throwing = { get tenantId() { throw new Error('boom'); } };
+      for (const event of [undefined, null, {}, 'x', 7, { tenantId: 'abc' }, { tenantId: -1 }, { tenantId: 999, uniqueid: 'u' }, throwing]) {
+        assert.equal((await notice.recordEmergencyCallRetry(event)).recorded, false);
+      }
+      assert.equal(db.prepare('SELECT count(*) AS n FROM emergency_calls').get().n, 0);
+      assert.equal(smtp.state.accepted.length, 0);
+      const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+      try {
+        assert.doesNotThrow(() => driver.client.emit('event', { Event: 'UserEvent', UserEvent: 'EmergencyCallRetried' }));
+        assert.doesNotThrow(() => driver.client.emit('event', { Event: 'UserEvent', UserEvent: 'EmergencyCallRetried', ETenant: {}, EId: [] }));
+      } finally {
+        driver.client.close();
+      }
+    });
+
+    test('a real call is emailed every time; tests share the one message per cooldown that failed tests have', async () => {
+      for (let i = 0; i < 3; i++) await placedThenRetried();
+      assert.equal(refusedMails().length, 3);
+      assert.equal(rows(1).filter((r) => r.call_alerted_at).length, 3);
+
+      smtp.state.accepted.length = 0;
+      for (let i = 0; i < 3; i++) await placedThenRetried({ kind: '933' });
+      assert.equal(rows(1).filter((r) => r.kind === '933' && r.call_outcome === 'retried').length, 3, 'every one is on its row');
+      assert.equal(refusedMails().length, 1);
+      assert.equal(header(refusedMails()[0].raw, 'Subject'), 'TEST (933): Acme -- the carrier REFUSED the 911 test call as registered');
+      // A test that fails outright inside the same hour is recorded, not emailed again.
+      const failedTest = await placedThenFailed({ kind: '933' });
+      assert.equal(failedTest.recorded, true);
+      assert.equal(failedTest.operator.alerted, false);
+      // And none of it uses up what a real call is owed.
+      assert.equal((await placedThenFailed()).operator.alerted, true);
+    });
+
+    test('the message says what is known, what to do, and never that the call connected or that it failed', () => {
+      const real = templates.emergencyCallFailedEmail({
+        retried: true, account: 'Acme', tenantId: 1, extension: '1001', when: 'now', location: '1 Main St',
+        reason: 'The carrier refused this call as the phone is registered.', fix: 'Register the phone again.',
+      });
+      assert.equal(real.subject, 'Acme: A 911 CALL WAS REFUSED AS REGISTERED and offered again without its address');
+      assert.match(real.text, /REFUSED IT AS THE PHONE IS REGISTERED/);
+      assert.match(real.text, /offered it again as an unregistered caller/);
+      assert.match(real.text, /What the switch said:\s+The carrier refused this call as the phone is registered\./);
+      assert.match(real.text, /To fix it: Register the phone again\./);
+      assert.match(real.text, /If that last attempt connected, .* if it did not, a second message follows this one/);
+      assert.match(real.text, /Every 911 call the carrier refuses as registered is emailed, with no limit/);
+      const trial = templates.emergencyCallFailedEmail({ retried: true, test: true, account: 'Acme', tenantId: 1, reason: 'x', cooldownMinutes: 45 });
+      assert.equal(trial.subject, 'TEST (933): Acme -- the carrier REFUSED the 911 test call as registered');
+      assert.match(trial.text, /This is a failed test even if the carrier then answered/);
+      assert.match(trial.text, /for 45 minutes/);
+      for (const mail of [real, trial]) {
+        assert.doesNotMatch(`${mail.subject}\n${mail.text}\n${mail.html}`, /DID NOT CONNECT|did not connect\b|the call connected|call was connected/);
+      }
+      // The message for a call that did fail is word for word what it was.
+      const failedMail = templates.emergencyCallFailedEmail({ account: 'Acme', tenantId: 1, reason: 'x' });
+      assert.equal(failedMail.subject, 'Acme: A 911 CALL DID NOT CONNECT');
+      assert.match(failedMail.text, /Every 911 call that does not connect is emailed, with no limit; each is recorded on the account's Emergency page\./);
+      assert.match(failedMail.html, /The call did not connect/);
+    });
+  });
+
   // ------------------------------------------------ telling the operator ---
 
   describe('the email to the people who run the platform', () => {
@@ -858,6 +1274,19 @@ describe('the road a 911 call leaves by', () => {
       assert.match(page, /calls\[0\]\?\.call_outcome === 'failed'/);
     });
 
+    test('says when the carrier refused a phone as registered, as a fault and not as a call that got through', () => {
+      assert.match(page, /c\.call_outcome === 'retried'/);
+      assert.match(page, /REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS/);
+      assert.match(page, /This test is a fail, whatever the carrier then read back/);
+      // Above the table as well when it is the newest call.
+      assert.match(page, /calls\[0\]\?\.call_outcome === 'retried'/);
+      assert.match(page, /THE CARRIER REFUSED THIS PHONE AS REGISTERED/);
+      assert.match(page, /say where you are\s+as soon as the call is answered/);
+      // Its reason is printed in both places, as a failure's is.
+      assert.equal(page.split('{c.call_reason}').length - 1, 2);
+      assert.equal(page.split('{calls[0].call_reason}').length - 1, 2);
+    });
+
     test('never shows a call as connected because its notice went out', () => {
       // A call with no failure reported is "not known" -- there is no word
       // for success here because nothing reports one.
@@ -911,6 +1340,60 @@ describe('the road a 911 call leaves by', () => {
       assert.match(sample, /DO NOT INSTALL IT WITH THE PLACEHOLDERS BELOW/);
     });
 
+    test('they say what the last resort is, that it is a fail on a test, and that the sync warns on every run', () => {
+      const step = guide.slice(guide.indexOf('### Emergency calls: the road to the carrier'), guide.indexOf('## 9. Before you take real calls'));
+      assert.match(step, /The same trunk once more, \*\*as an unregistered caller\*\*/);
+      assert.match(step, /Only when the carrier itself \*\*refused\*\* the call as the phone is registered/);
+      // The words on the page are the words in the guide, so one can be found from the other.
+      const headline = 'REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS';
+      assert.ok(fs.readFileSync(path.join(REPO, 'web', 'src', 'pages', 'Emergency.tsx'), 'utf8').includes(headline));
+      assert.ok(step.includes(`**${headline}**`));
+      assert.match(step, /\*\*A fail\*\*, whatever was read back/);
+      assert.match(step, /a 933 call from a\s+registered phone that passes is the gate/);
+      assert.match(step, /Telnyx bills such a call as unregistered/);
+      assert.match(readme, /\*\*The same trunk once more, as an unregistered caller\*\*/);
+      assert.match(readme, /`UserEvent\(EmergencyCallRetried, …\)`/);
+      // The sync's warning is a standing one, and nothing still says otherwise.
+      assert.match(step, /on every run for as long as an account has no\s+road/);
+      assert.match(readme, /on \*\*every run for as long as\s+an account has no road\*\*/);
+      assert.doesNotMatch(step + readme, /(?:after|on) any run that reloaded the switch/);
+    });
+
+    test('every reload the reader is told to run is a command Asterisk has', () => {
+      // `pjsip reload` reads like one and is not: Asterisk 22 answers "No such
+      // command" to it, with exit status 0, and loads nothing. Somebody who
+      // typed real credentials into the sample file and then ran it would
+      // have an endpoint on disk and none on the switch. The only commands
+      // that begin that way reload the qualify timers of one endpoint or aor.
+      const told = /-rx\s+\\?["']pjsip reload(?! qualify (?:endpoint|aor) )[^"']*["']/;
+      const read = (...parts) => fs.readFileSync(path.join(REPO, ...parts), 'utf8');
+      const files = [
+        'README.md',
+        ...fs.readdirSync(path.join(REPO, 'docs')).filter((f) => f.endsWith('.md')).map((f) => path.join('docs', f)),
+        ...fs.readdirSync(path.join(REPO, 'deploy', 'asterisk')).filter((f) => f.endsWith('.conf')).map((f) => path.join('deploy', 'asterisk', f)),
+        ...fs.readdirSync(path.join(REPO, 'scripts')).filter((f) => /\.(?:mjs|sh)$/.test(f)).map((f) => path.join('scripts', f)),
+        path.join('server', 'src', 'lib', 'emergency-route.js'),
+      ];
+      assert.ok(files.length > 10);
+      for (const file of files) assert.doesNotMatch(read(file), told, `${file} tells the reader to run a command Asterisk does not have`);
+      assert.match('sudo asterisk -rx "pjsip reload"', told);
+      assert.match("asterisk -rx 'pjsip reload' && asterisk -rx 'dialplan reload'", told);
+      assert.doesNotMatch('asterisk -rx "pjsip reload qualify endpoint trunk-4"', told);
+
+      // The hand-install step ends on the reload that works, and then on the
+      // check that proves the endpoint is on the switch.
+      const step = guide.slice(guide.indexOf('### Emergency calls: the road to the carrier'), guide.indexOf('## 9. Before you take real calls'));
+      const install = step.slice(step.indexOf('#include pjsip-emergency.conf'), step.indexOf('**Never install that file'));
+      assert.match(install, /sudo asterisk -rx "module reload res_pjsip\.so"\n\s+sudo node scripts\/asterisk-doctor\.mjs/);
+      assert.match(sample, /^; Then: {2}asterisk -rx "module reload res_pjsip\.so"$/m);
+      assert.match(sample, /^; 4\. Reload: {2}asterisk -rx "module reload res_pjsip\.so" && asterisk -rx "dialplan reload"$/m);
+      // The same spelling the doctor's own fix has always used.
+      const placeholder = route.emergencyRouteVerdict(pbx.emergencyRouteAccounts(), {
+        listing: listing(row('telnyx-emergency'), row(trunk)), detail: DETAIL('YOUR_TELNYX_SIP_USER'),
+      });
+      assert.match(placeholder.fix, /sudo asterisk -rx "module reload res_pjsip\.so"/);
+    });
+
     test('the sample endpoint places calls and claims none: no identify section, one object of each name', () => {
       const sections = [...sample.matchAll(/^\[([^\]]+)\]/gm)].map((m) => m[1]);
       assert.deepEqual(sections, ['telnyx-emergency-auth', 'telnyx-emergency-aor', 'telnyx-emergency']);
@@ -935,7 +1418,11 @@ describe('the road a 911 call leaves by', () => {
       for (const a of list) {
         const dialled = block(pbx.renderDialplan(a.id), '911')
           .flatMap((l) => [...l.matchAll(/Dial\(PJSIP\/911@([A-Za-z0-9_-]+)/g)].map((m) => m[1]));
-        assert.deepEqual(dialled, a.routes);
+        // The trunk is dialled twice -- the second time as an unregistered
+        // caller -- and is one road: the entry names no endpoint the doctor
+        // and the sync do not ask the switch about.
+        assert.deepEqual([...new Set(dialled)], a.routes);
+        assert.deepEqual(dialled.slice(0, a.routes.length), a.routes);
       }
       db.prepare("UPDATE tenants SET status = 'cancelled' WHERE id = 3").run();
       db.prepare("UPDATE devices SET status = 'disabled' WHERE tenant_id = 2").run();
@@ -1116,7 +1603,38 @@ describe('the road a 911 call leaves by', () => {
       assert.ok(seen.indexOf('pjsip list endpoints') > seen.indexOf('dialplan reload'));
     });
 
-    test('a switch that has every road says so quietly, and an unchanged run asks it nothing', () => {
+    test('and it is said again on every run that changes nothing, for as long as it is true', () => {
+      // The timer runs every minute, so after an update the run that wrote
+      // the new files is as likely to be the timer's as update.sh's own. The
+      // run update.sh prints is then this one: nothing to write, and the
+      // account still with no road.
+      const bin = fakeSwitch('standing', { list: listing(row('acme-1001/1001'), row(trunk)) });
+      assert.match(sync('standing', bin, '--quiet').stderr, /911 CALLS FROM THIS SYSTEM WILL NOT CONNECT/);
+      for (const flags of [[], ['--quiet']]) {
+        fs.rmSync(path.join(bin, 'seen'));
+        const again = sync('standing', bin, ...flags);
+        assert.equal(again.status, 0, again.stderr);
+        if (!flags.length) assert.match(again.stdout, /no changes/);
+        assert.match(again.stderr, /WARNING {2}911 CALLS FROM THIS SYSTEM WILL NOT CONNECT for 2 of 3 account\(s\)/);
+        assert.match(again.stderr, /Cedar \(1 phone\) -- telnyx-emergency is not on the switch/);
+        assert.match(again.stderr, /asterisk-doctor\.mjs says the same in full/);
+        // Two questions the switch answers by reading, and nothing else: an
+        // unchanged run reloads nothing.
+        assert.deepEqual(
+          fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'),
+          ['pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
+        );
+      }
+
+      // Once the road is there the warning stops, without a file changing.
+      fs.writeFileSync(path.join(bin, 'list.txt'), listing(row('telnyx-emergency'), row(trunk)));
+      fs.writeFileSync(path.join(bin, 'detail.txt'), DETAIL('realuser'));
+      const fixed = sync('standing', bin);
+      assert.match(fixed.stdout, /no changes/);
+      assert.doesNotMatch(fixed.stdout + fixed.stderr, /911 CALLS|WARNING/);
+    });
+
+    test('a switch that has every road says so once, quietly, and not again on a run that changes nothing', () => {
       db.prepare("UPDATE devices SET status = 'disabled' WHERE tenant_id IN (2, 3)").run();
       try {
         const bin = fakeSwitch('present', { list: listing(row(trunk)) });
@@ -1129,7 +1647,20 @@ describe('the road a 911 call leaves by', () => {
         fs.rmSync(path.join(bin, 'seen'));
         const again = sync('present', bin);
         assert.match(again.stdout, /no changes/);
-        assert.ok(!fs.existsSync(path.join(bin, 'seen')), 'an unchanged run sent the switch a command');
+        assert.doesNotMatch(again.stdout + again.stderr, /911 CALLS|road to the carrier|WARNING/);
+        // It asked, and only asked.
+        assert.deepEqual(
+          fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'),
+          ['pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
+        );
+
+        // Something on the way that is wrong but leaves every account a road
+        // is said when the switch is reloaded, not every minute after.
+        fs.writeFileSync(path.join(bin, 'list.txt'), listing(row('telnyx-emergency', 'Unavailable'), row(trunk)));
+        fs.writeFileSync(path.join(bin, 'detail.txt'), DETAIL('realuser'));
+        const minor = sync('present', bin);
+        assert.match(minor.stdout, /no changes/);
+        assert.doesNotMatch(minor.stdout + minor.stderr, /911 CALLS|road to the carrier|WARNING/);
       } finally {
         db.prepare("UPDATE devices SET status = 'active' WHERE tenant_id IN (2, 3)").run();
       }
@@ -1146,6 +1677,22 @@ describe('the road a 911 call leaves by', () => {
       assert.equal(dry.status, 0, dry.stderr);
       assert.ok(!fs.existsSync(path.join(bin, 'seen')), 'asked a switch it was told not to touch');
       assert.doesNotMatch(dry.stdout + dry.stderr, /911 CALLS/);
+      // The same on a run with nothing left to write, and on a dry run.
+      for (const flag of ['--no-reload', '--dry-run']) {
+        const still = sync('noreload', bin, flag);
+        assert.equal(still.status, 0, still.stderr);
+        assert.ok(!fs.existsSync(path.join(bin, 'seen')), `${flag} asked a switch it was told not to touch`);
+        assert.doesNotMatch(still.stdout + still.stderr, /911 CALLS/);
+      }
+
+      // And a switch that stops answering between two runs fails nothing.
+      const gone = fakeSwitch('gone', { list: listing(row(trunk)) });
+      sync('gone', gone);
+      fs.writeFileSync(path.join(gone, 'list.txt'), 'Unable to connect to remote asterisk (does /var/run/asterisk/asterisk.ctl exist?)\n');
+      const unanswered = sync('gone', gone);
+      assert.equal(unanswered.status, 0, unanswered.stderr);
+      assert.match(unanswered.stdout, /no changes/);
+      assert.doesNotMatch(unanswered.stdout + unanswered.stderr, /911 CALLS|WARNING/);
     });
   });
 });

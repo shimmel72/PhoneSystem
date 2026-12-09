@@ -12,7 +12,9 @@ import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
-import { recordEmergencyCall, recordAlertOutcome, recordEmergencyCallFailure, deviceFor } from './emergency-notice.js';
+import {
+  recordEmergencyCall, recordAlertOutcome, recordEmergencyCallFailure, recordEmergencyCallRetry, deviceFor,
+} from './emergency-notice.js';
 import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
 import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
@@ -817,6 +819,8 @@ export class AmiDriver {
         else if (e.UserEvent === EMERGENCY_ALERT_EVENT) this.#alertOutcome(e);
         // 911 or 933 was dialled and no road to the carrier connected it.
         else if (e.UserEvent === EMERGENCY_FAILED_EVENT) this.#emergencyCallFailed(e);
+        // The carrier refused it as registered, and it is being offered again as unregistered.
+        else if (e.UserEvent === EMERGENCY_RETRIED_EVENT) this.#emergencyCallRetried(e);
         // 988 or 711 was dialled and no road to the carrier would take it.
         else if (e.UserEvent === SERVICE_CALL_FAILED_EVENT) this.#serviceCallFailed(e);
         break;
@@ -957,6 +961,33 @@ export class AmiDriver {
       first: e.EFirst ?? '',
       firstStatus: e.EFirstStatus ?? '',
       firstCause: e.EFirstCause ?? '',
+      plain: e.EPlain ?? '',
+      trunkStatus: e.ETrunkStatus ?? '',
+      trunkCause: e.ETrunkCause ?? '',
+    }).catch(() => {});
+  }
+
+  /**
+   * A 911 call, or a 933 test, that the carrier refused as the phone's
+   * registered identity presented it, and that the switch is about to offer
+   * again as an unregistered caller (see asUnregistered).
+   *
+   * Raised before that last attempt, because a call that then connects never
+   * reaches a line that could say so. If it fails too, #emergencyCallFailed
+   * follows within the second and replaces what this recorded.
+   *
+   * Not awaited, and it cannot throw -- for the reasons #emergencyCall gives.
+   */
+  #emergencyCallRetried(e) {
+    recordEmergencyCallRetry({
+      tenantId: Number(e.ETenant),
+      kind: e.EKind ?? '',
+      uniqueid: e.EId ?? '',
+      endpoint: e.EEndpoint ?? '',
+      deviceId: e.EDevice ?? '',
+      status: e.EStatus ?? '',
+      cause: e.ECause ?? '',
+      by: e.EBy ?? '',
     }).catch(() => {});
   }
 
@@ -5087,6 +5118,18 @@ const platformTouchCode = () => {
  *   has installed, or later installs, the hand-made file would take every
  *   phone down with it.
  *
+ *   A last resort, on the trunk again. A phone with a registered address
+ *   presents the carrier's id for that address, in a form taken from the
+ *   carrier's written example and proved by nothing yet. If the carrier
+ *   answers that with a refusal, the call is offered once more by the same
+ *   trunk as the number the line's ordinary calls present, with no location
+ *   id -- which is what an unregistered phone on the same account presents,
+ *   and what the carrier documents connecting (to a national centre that has
+ *   to ask where the caller is, and at a charge). Without it, registering a
+ *   phone could be what stops its 911 call while the unregistered phone
+ *   beside it gets through. See afterEmergencyDial for when, and for how the
+ *   portal is told that it happened whether or not the call then connects.
+ *
  * WHAT THE CARRIER IS SENT
  *
  * The caller id is the id the carrier issued for this phone's registered
@@ -5228,8 +5271,8 @@ export function emergencyRouteAccounts() {
  * Everything between an emergency Dial that did not connect and the Hangup.
  *
  * Reached only then -- see renderEmergency. For an account with a trunk of
- * its own that is the second attempt and what it needs; for every account it
- * ends with the report.
+ * its own that is the second attempt and what it needs, and after it the
+ * last resort (asUnregistered); for every account it ends with the report.
  *
  * The lines ahead of the second Dial are all Set(), which returns success
  * whatever it is given, so none of them can end the call:
@@ -5261,10 +5304,89 @@ function afterEmergencyDial(tenant, kind) {
       // returns, so an answered call ends the dialplan here as it would there.
       ` same => n,ExecIf($["\${DIALSTATUS}" = "CHANUNAVAIL" | "\${DIALSTATUS}" = "CONGESTION"]?` +
         `Dial(PJSIP/${kind}@${second},,b(${E911_OUT(tenant.id)}^s^1)))`,
+      ...asUnregistered(tenant, kind, second),
     );
   }
   L.push(...emergencyCallFailed(tenant, kind, { first, second }));
   return L;
+}
+
+/** The event the portal is told by that a call was refused as registered and is being offered again. */
+const EMERGENCY_RETRIED_EVENT = 'EmergencyCallRetried';
+
+/**
+ * The last resort: the account's trunk once more, as an unregistered caller.
+ *
+ * Reached only after the trunk attempt, and so only when nothing has
+ * connected. What a registered phone presents on that attempt -- the
+ * carrier's id for its address as the caller id, and the location id in a
+ * header -- is the carrier's written example and has been proved by nothing.
+ * If the carrier turns that down, the report used to be the next line: the
+ * registered phone's call failed, while an unregistered phone on the same
+ * account, which presents a plain number, would have been connected.
+ *
+ * So the call is offered again by the same trunk as that plain number --
+ * E911_CALLBACK, the one the line's ordinary outside calls present, written
+ * into the location table beside the ids -- and with the location id
+ * cleared, so the pre-dial handler adds no header. The carrier documents
+ * connecting such a call as an unregistered caller. That is a worse call
+ * than a registered one (a national centre answers and has to ask where the
+ * caller is, and the carrier charges for it) and a far better one than none.
+ *
+ * When. E911_PLAIN is worked out once, on one line, from what the trunk
+ * attempt ended with:
+ *
+ *   CHANUNAVAIL  the carrier gave the call a final refusal, so there is no
+ *                call anywhere for this one to double. It is also what the
+ *                status still reads only if the trunk was tried: the trunk is
+ *                tried after CHANUNAVAIL or CONGESTION and after nothing
+ *                else, so a first attempt that ended any other way leaves a
+ *                status that is not this one.
+ *   not cause 3  the trunk is not on the switch or its carrier is not
+ *                answering: nothing was sent, and nothing was refused.
+ *   not cause 18 the carrier never replied. Asking again would hold a caller
+ *                who has already waited half a minute for another half, and
+ *                what was presented cannot be what was wrong.
+ *   a number     a phone with no registered address has no E911_CALLBACK: it
+ *                presented its plain number on the attempt before, and the
+ *                same call again would get the same answer. Nor has an
+ *                account that holds no number.
+ *
+ * Every line between the two Dials is a Set(), a Log() or a UserEvent(),
+ * none of which can end a call, and each of the conditional ones tests the
+ * one variable -- so either all of them run or none does. The Dial's option
+ * string is the same constant as the attempt before.
+ *
+ * The portal is told before the Dial and not after it, because after it there
+ * may be no line to tell it from: a call that connects ends the dialplan
+ * here. What it records is that the call was refused as registered and
+ * offered again (recordEmergencyCallRetry), which stays on the row if nothing
+ * more is heard, and is replaced by the failure if this attempt fails too.
+ * Every value on the event is filtered as emergencyCallFailed filters its
+ * own.
+ *
+ * The trunk attempt's result is kept under its own name for the report that
+ * follows a last attempt that fails too, since DIALSTATUS and HANGUPCAUSE are
+ * about to be overwritten once more. Kept only when that attempt is made, so
+ * the report of a call that was never offered a third time has nothing there.
+ */
+function asUnregistered(tenant, kind, trunk) {
+  const id = Number(tenant.id);
+  const when = '$["${E911_PLAIN}" = "1"]';
+  return [
+    ' same => n,Set(E911_PLAIN=${IF($["${DIALSTATUS}" = "CHANUNAVAIL" & "${HANGUPCAUSE}" != "3" & ' +
+      '"${HANGUPCAUSE}" != "18" & "${E911_CALLBACK}" != ""]?1:0)})',
+    ` same => n,ExecIf(${when}?Set(E911_TRUNK_STATUS=\${DIALSTATUS}))`,
+    ` same => n,ExecIf(${when}?Set(E911_TRUNK_CAUSE=\${HANGUPCAUSE}))`,
+    ` same => n,ExecIf(${when}?Log(WARNING,Skyway: tenant-${id} ${kind} from \${CHANNEL(endpoint)} was refused by the carrier ` +
+      `as registered -- \${DIALSTATUS} cause \${HANGUPCAUSE} -- offering it again by ${trunk} as an unregistered caller))`,
+    ` same => n,ExecIf(${when}?UserEvent(${EMERGENCY_RETRIED_EVENT},ETenant: ${id},EKind: ${kind},` +
+      `EId: ${eventArg('UNIQUEID')},EStatus: ${eventArg('DIALSTATUS')},ECause: ${eventArg('HANGUPCAUSE')},` +
+      `EBy: ${trunk},EEndpoint: ${eventArg('CHANNEL(endpoint)')},EDevice: \${FILTER(0-9,\${E911_DEVICE})}))`,
+    ` same => n,ExecIf(${when}?Set(CALLERID(num)=\${E911_CALLBACK}))`,
+    ` same => n,ExecIf(${when}?Set(__E911_SEND_GEO=))`,
+    ` same => n,ExecIf(${when}?Dial(PJSIP/${kind}@${trunk},,b(${E911_OUT(id)}^s^1)))`,
+  ];
 }
 
 /** The event the portal is told a failed 911 or 933 call by. Handled in #emergencyCallFailed. */
@@ -5287,6 +5409,12 @@ const EMERGENCY_FAILED_EVENT = 'EmergencyCallFailed';
  * refused (1 for a 404, 21 for a 401 or 403). EBy and EFirst are the endpoint
  * names, fixed when the file is written.
  *
+ * On an account with two roads the trunk may have been tried twice (see
+ * asUnregistered). EPlain is 1 when it was, and then EStatus and ECause are
+ * that last attempt's -- the call as an unregistered caller -- and
+ * ETrunkStatus and ETrunkCause are what the trunk answered to the call as
+ * registered. When it was not, EPlain is 0 and the other two are empty.
+ *
  * Every call-time value goes through FILTER(), exactly as on the event that
  * announced the call (onSiteNotice): UserEvent() separates its fields with
  * commas and names them with a colon, and a value with either in it would
@@ -5297,12 +5425,17 @@ const EMERGENCY_FAILED_EVENT = 'EmergencyCallFailed';
 function emergencyCallFailed(tenant, kind, { first, second }) {
   const id = Number(tenant.id);
   const earlier = second
-    ? `,EFirst: ${first},EFirstStatus: ${eventArg('E911_FIRST_STATUS')},EFirstCause: ${eventArg('E911_FIRST_CAUSE')}`
+    ? `,EFirst: ${first},EFirstStatus: ${eventArg('E911_FIRST_STATUS')},EFirstCause: ${eventArg('E911_FIRST_CAUSE')}` +
+      `,EPlain: \${FILTER(0-9,\${E911_PLAIN})},ETrunkStatus: ${eventArg('E911_TRUNK_STATUS')},ETrunkCause: ${eventArg('E911_TRUNK_CAUSE')}`
     : '';
   return [
     ` same => n,Log(ERROR,Skyway: tenant-${id} (${sanitize(tenant.name)}) could not connect ${kind} ` +
       'from ${CHANNEL(endpoint)} -- ${DIALSTATUS} cause ${HANGUPCAUSE}' +
-      (second ? ` -- first attempt by ${first}: \${E911_FIRST_STATUS} cause \${E911_FIRST_CAUSE}` : '') +
+      (second
+        ? ` -- first attempt by ${first}: \${E911_FIRST_STATUS} cause \${E911_FIRST_CAUSE}` +
+          ' -- offered again as an unregistered caller: ${E911_PLAIN}' +
+          ` -- refused as registered by ${second}: \${E911_TRUNK_STATUS} cause \${E911_TRUNK_CAUSE}`
+        : '') +
       ')',
     ` same => n,UserEvent(${EMERGENCY_FAILED_EVENT},ETenant: ${id},EKind: ${kind},` +
       `EId: ${eventArg('UNIQUEID')},EStatus: ${eventArg('DIALSTATUS')},ECause: ${eventArg('HANGUPCAUSE')},` +
@@ -5976,6 +6109,7 @@ function renderEmergencyLocations(tenant) {
     const { e164 } = presentedBy(extension, tenant);
     return /^\+?\d{7,15}$/.test(e164) ? e164 : '';
   };
+  const lastResort = emergencyRoutes(tenant.id).length > 1;
 
   for (const d of devices) {
     // The name and the address this phone's call carries, from the one place
@@ -6006,6 +6140,12 @@ function renderEmergencyLocations(tenant) {
         ` same => n,Set(E911_FROM_ID=${sanitize(loc.sip_from_id)})`,
         ` same => n,Set(E911_GEO_ID=${sanitize(loc.sip_geolocation_id)})`,
       );
+      // The number this phone would present if it were not registered, for
+      // the last resort in asUnregistered. Written only where that exists --
+      // an account with a trunk of its own -- so every other account's table
+      // is the one it had. A Set() of a number checked above: it can no more
+      // hold the call than the lines around it.
+      if (lastResort) L.push(` same => n,Set(E911_CALLBACK=${callback(d)})`);
     } else {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,

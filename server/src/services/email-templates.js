@@ -964,22 +964,52 @@ export function emergencyNoticeGapEmail({
  * `reason` is what the switch reported, in words; `fix` what to do about it.
  * A real 911 call says so in capitals and is sent every time. A 933 test is
  * the same fault found safely, and says that instead.
+ *
+ * `retried` is the other thing the switch reports about the call itself: the
+ * carrier refused it as the phone is registered, and the switch offered it
+ * again as an unregistered caller. It is the same message to the same people
+ * with different words at the top -- and never the words DID NOT CONNECT,
+ * because at the moment it is sent nobody knows that. If that last attempt
+ * fails as well, this message is followed by the one that says so.
  */
 export function emergencyCallFailedEmail({
   test = false, account = '', tenantId, who = '', extension = '', device = '', location = '', registered = true,
-  when = '', reason = '', fix = '', cooldownMinutes = 60,
+  when = '', reason = '', fix = '', cooldownMinutes = 60, retried = false,
 }) {
   const base = baseUrl();
   const from = extension ? `extension ${extension}` : 'one of its phones';
-  const subject = test
-    ? `TEST (933): ${account} -- the 911 test call DID NOT CONNECT`
-    : `${account}: A 911 CALL DID NOT CONNECT`;
-  const opening = test
-    ? `Somebody at ${account} dialled 933, the 911 test number, and the phone switch could not connect the call. A real 911 call from that phone would fail the same way.`
-    : `A 911 call was placed at ${account} and THE CALL DID NOT CONNECT. The phone switch tried and could not reach the emergency service.`;
-  const meaning = test
-    ? 'Nobody was in danger. Until this is fixed, treat 911 from this account as not working, and tell the account so.'
-    : 'Whoever dialled reached nobody by this phone system. Ring the account now, by another line, and make sure they have got through to the emergency service some other way.';
+  const words = retried
+    ? {
+        subject: test
+          ? `TEST (933): ${account} -- the carrier REFUSED the 911 test call as registered`
+          : `${account}: A 911 CALL WAS REFUSED AS REGISTERED and offered again without its address`,
+        opening: test
+          ? `Somebody at ${account} dialled 933, the 911 test number, and the carrier refused the call as that phone is registered. The phone switch offered it again as an unregistered caller. A real 911 call from that phone would go the same way.`
+          : `A 911 call was placed at ${account} and the carrier REFUSED IT AS THE PHONE IS REGISTERED. The phone switch offered it again as an unregistered caller, with the line's own number and no address.`,
+        meaning: test
+          ? 'Nobody was in danger. This is a failed test even if the carrier then answered: until it is fixed, a 911 call from this phone reaches a centre that does not know where the caller is, or nobody at all.'
+          : 'If that last attempt connected, whoever dialled is speaking to a national centre that was not given their address and has to ask for it; if it did not, a second message follows this one within moments. Either way, ring the account now and make sure the responders know where to go.',
+        callout: test ? 'Found by a test' : 'Refused as registered',
+        eyebrow: test ? '911 test call refused as registered' : '911 call refused as registered',
+        title: test ? 'The 911 test call was refused as registered' : 'A 911 call was refused as registered',
+        each: 'Every 911 call the carrier refuses as registered is emailed, with no limit',
+      }
+    : {
+        subject: test
+          ? `TEST (933): ${account} -- the 911 test call DID NOT CONNECT`
+          : `${account}: A 911 CALL DID NOT CONNECT`,
+        opening: test
+          ? `Somebody at ${account} dialled 933, the 911 test number, and the phone switch could not connect the call. A real 911 call from that phone would fail the same way.`
+          : `A 911 call was placed at ${account} and THE CALL DID NOT CONNECT. The phone switch tried and could not reach the emergency service.`,
+        meaning: test
+          ? 'Nobody was in danger. Until this is fixed, treat 911 from this account as not working, and tell the account so.'
+          : 'Whoever dialled reached nobody by this phone system. Ring the account now, by another line, and make sure they have got through to the emergency service some other way.',
+        callout: test ? 'Found by a test' : 'The call did not connect',
+        eyebrow: test ? '911 test call failed' : '911 call failed',
+        title: test ? 'The 911 test call did not connect' : 'A 911 call did not connect',
+        each: 'Every 911 call that does not connect is emailed, with no limit',
+      };
+  const { subject, opening, meaning } = words;
   const rows = [
     ['Account', account],
     ['Dialled from', who ? `${who} (${from})` : from],
@@ -990,7 +1020,7 @@ export function emergencyCallFailedEmail({
   ];
   const quiet = test
     ? `No further email about failed tests on this account for ${cooldownMinutes} minutes; every one is still recorded on its Emergency page.`
-    : 'Every 911 call that does not connect is emailed, with no limit; each is recorded on the account\'s Emergency page.';
+    : `${words.each}; each is recorded on the account's Emergency page.`;
 
   const lines = [
     opening,
@@ -1004,7 +1034,7 @@ export function emergencyCallFailedEmail({
   lines.push('', quiet);
 
   const body = [
-    callout(test ? 'warning' : 'critical', escapeHtml(opening), { title: test ? 'Found by a test' : 'The call did not connect' }),
+    callout(test ? 'warning' : 'critical', escapeHtml(opening), { title: words.callout }),
     facts(rows),
     p(escapeHtml(meaning)),
     fix ? callout('neutral', escapeHtml(fix), { title: 'To fix it' }) : '',
@@ -1019,9 +1049,9 @@ export function emergencyCallFailedEmail({
       brand: PLATFORM_BRAND,
       subject,
       preheader: reason,
-      eyebrow: test ? '911 test call failed' : '911 call failed',
+      eyebrow: words.eyebrow,
       tone: test ? 'warning' : 'critical',
-      title: test ? 'The 911 test call did not connect' : 'A 911 call did not connect',
+      title: words.title,
       context: account,
       body,
       footer: 'Sent to the reseller support address and the platform alert address.',

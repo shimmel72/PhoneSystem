@@ -359,17 +359,28 @@ async function alertOperator(tenant, call, outcome) {
  * one message per account per cooldown, as tests are above: whoever is
  * dialling 933 over and over is watching the page, and the first message has
  * already said that 911 does not work there.
+ *
+ * `retried` is the call the carrier refused as registered and the switch
+ * offered again as an unregistered caller (recordEmergencyCallRetry): the
+ * same message under a subject that does not say the call failed, because
+ * nobody knows that it did. Counted with the failures -- for a real call that
+ * means every time, and if the last attempt fails as well the message saying
+ * so follows this one.
  */
-async function alertOperatorOfFailedCall(tenant, call, failure) {
+async function alertOperatorOfFailedCall(tenant, call, failure, { retried = false } = {}) {
+  const what = call.kind === '933' ? '933 test' : '911 call';
   return tellOperator(tenant, call, {
     stamp: 'call_alerted_at',
     error: 'call_alert_error',
     cooldown: call.kind === '933',
-    about: `had a ${call.kind === '933' ? '933 test' : '911 call'} that did not connect`,
+    about: retried
+      ? `had a ${what} the carrier refused as registered`
+      : `had a ${what} that did not connect`,
     compose: () =>
       emergencyCallFailedEmail({
         ...describe(tenant, call),
         tenantId: tenant.id,
+        retried,
         reason: failure.reason,
         fix: failure.fix,
         cooldownMinutes: COOLDOWN_MINUTES,
@@ -630,6 +641,8 @@ function howItFailed(status, cause, by) {
       return "the carrier answered 404 -- this phone's number or address is not enabled for emergency calls there";
     case '21':
       return 'the carrier refused the call (401 or 403) -- it did not accept the SIP username and password the switch sent, or the connection is not allowed to place calls';
+    case '127':
+      return 'the carrier rejected the call as the switch sent it (a 4xx reply other than 404, 401 or 403) -- something in the request itself was not acceptable to it';
     case '18':
       return 'the carrier did not reply to the switch at all';
     case '34':
@@ -649,6 +662,18 @@ function howItFailed(status, cause, by) {
   return 'the call failed';
 }
 
+// What a value from the manager interface is cut down to before it is put in
+// a sentence: capital letters for a status, digits for a cause, the
+// characters of an endpoint name.
+const word = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
+const statusOf = (value) => word(value).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
+const causeOf = (value) => word(value).replace(/\D/g, '').slice(0, 3);
+const nameOf = (value) => word(value).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+const said = (status, cause) => `(${status || 'no status'}${cause ? `, cause ${cause}` : ''})`;
+
+/** What the last resort presents, in the words the page and the email use -- see asUnregistered in services/asterisk.js. */
+const AS_UNREGISTERED = "presenting the line's own number and no registered address";
+
 /** The statuses after which the emergency block tries its second road -- see afterEmergencyDial. */
 const TRIED_AGAIN = new Set(['CHANUNAVAIL', 'CONGESTION']);
 
@@ -659,6 +684,9 @@ const TRIED_AGAIN = new Set(['CHANUNAVAIL', 'CONGESTION']);
  * offered to. On an account with two roads, `first`, `firstStatus` and
  * `firstCause` are the emergency endpoint's, and the last attempt is the
  * account's own trunk when the first ended in a way that is tried again.
+ * When the trunk was tried twice -- `plain` is '1' -- the last attempt is the
+ * call as an unregistered caller, and `trunkStatus` and `trunkCause` are what
+ * the trunk answered to the call as the phone is registered.
  *
  * Everything arrived over the manager interface, so each value is cut down
  * to what it can be -- capital letters for a status, digits for a cause, the
@@ -668,21 +696,27 @@ const TRIED_AGAIN = new Set(['CHANUNAVAIL', 'CONGESTION']);
  * cleaned status and cause.
  */
 export function callFailure(event) {
-  const word = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
-  const statusOf = (value) => word(value).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
-  const causeOf = (value) => word(value).replace(/\D/g, '').slice(0, 3);
-  const nameOf = (value) => word(value).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
-
   const status = statusOf(event?.status);
   const cause = causeOf(event?.cause);
   const by = nameOf(event?.by);
   const first = nameOf(event?.first);
   const firstStatus = statusOf(event?.firstStatus);
   const firstCause = causeOf(event?.firstCause);
-  const said = (s, c) => `(${s || 'no status'}${c ? `, cause ${c}` : ''})`;
+  // Only the one value the switch writes for it counts: anything else on the
+  // event, or nothing, is a call that was not offered a third time.
+  const plain = word(event?.plain).trim() === '1';
+  const trunkStatus = statusOf(event?.trunkStatus);
+  const trunkCause = causeOf(event?.trunkCause);
 
   let reason;
-  if (first && firstStatus && TRIED_AGAIN.has(firstStatus)) {
+  if (first && firstStatus && TRIED_AGAIN.has(firstStatus) && plain && trunkStatus) {
+    reason =
+      `Tried by two roads, and then again as an unregistered caller. First ${first}: ` +
+      `${howItFailed(firstStatus, firstCause, first)} ${said(firstStatus, firstCause)}. ` +
+      `Then the account's own carrier trunk${by ? ` (${by})` : ''}, as the phone is registered: ` +
+      `${howItFailed(trunkStatus, trunkCause, by)} ${said(trunkStatus, trunkCause)}. ` +
+      `Then the same trunk again, ${AS_UNREGISTERED}: ${howItFailed(status, cause, by)} ${said(status, cause)}.`;
+  } else if (first && firstStatus && TRIED_AGAIN.has(firstStatus)) {
     reason =
       `Tried by two roads. First ${first}: ${howItFailed(firstStatus, firstCause, first)} ${said(firstStatus, firstCause)}. ` +
       `Then the account's own carrier trunk${by ? ` (${by})` : ''}: ${howItFailed(status, cause, by)} ${said(status, cause)}.`;
@@ -706,7 +740,88 @@ export function callFailure(event) {
     'address are enabled for emergency calls. Then dial 933 (never 911) from the same phone: a pass is the ' +
     'carrier reading back the callback number and the right address AND saying emergency routing is active. ' +
     'See "Emergency calls: the road to the carrier" in docs/deploy-centos10.md.';
-  return { reason: reason.slice(0, 600), fix, status, cause };
+  return { reason: reason.slice(0, 900), fix, status, cause };
+}
+
+/**
+ * What it means that the carrier refused a call as the phone is registered,
+ * and that the switch then offered it again as an unregistered caller.
+ *
+ * `status` and `cause` are what the trunk answered to the call as registered,
+ * and `by` is the trunk. Cut down to what they can be, as in callFailure.
+ *
+ * The sentence says what is known and stops there. The switch says this
+ * before the last attempt and says nothing after one that connects, so the
+ * row cannot say the call connected -- only that nothing reported that it
+ * did not.
+ */
+export function callRetry(event) {
+  const status = statusOf(event?.status);
+  const cause = causeOf(event?.cause);
+  const by = nameOf(event?.by);
+  const reason =
+    `The carrier refused this call as the phone is registered${by ? ` (by ${by})` : ''}: ` +
+    `${howItFailed(status, cause, by)} ${said(status, cause)}. ` +
+    `The switch offered it again by the same trunk, ${AS_UNREGISTERED}. Nothing has reported that attempt failing. ` +
+    'A call that connects that way is answered by a national centre that is not given the address and has to ask ' +
+    'the caller where they are, and the carrier charges for it as an unregistered call.';
+  const fix =
+    "Open the account's Emergency (E911) page, open this phone and use Save & register so the carrier issues its " +
+    'registration again, then dial 933 (never 911) from the same phone: a pass is the carrier reading back the ' +
+    'callback number and the right address AND saying emergency routing is active. If the carrier still refuses ' +
+    'the phone as registered, capture the 933 call (sudo asterisk -rvvv, then: pjsip set logger on) and send the ' +
+    'INVITE and its reply to the carrier\'s support. See "Emergency calls: the road to the carrier" in ' +
+    'docs/deploy-centos10.md.';
+  return { reason: reason.slice(0, 900), fix, status, cause };
+}
+
+/**
+ * The row a report about a call belongs on: the one written when the call
+ * was announced, found by the account, the call's id and whether it was a
+ * test -- or a new one, when there is none.
+ *
+ * The row is normally written a moment earlier, when the call is announced.
+ * But a portal that was restarting then and is back now has missed that event
+ * and not this one, and a report about a 911 call is the last thing to drop
+ * for want of a row to put it on. Such a row says that the portal sent no
+ * notice, because it did not.
+ *
+ * Only ever looked for under the account the event names, so an id that
+ * belongs to another account's call cannot find it.
+ */
+function rowOfCall(tenantId, kind, uniqueid, event) {
+  const found = uniqueid
+    ? db
+        .prepare('SELECT * FROM emergency_calls WHERE tenant_id = ? AND uniqueid = ? AND kind = ? ORDER BY id DESC LIMIT 1')
+        .get(tenantId, uniqueid, kind)
+    : null;
+  if (found) return found;
+
+  const named = clean(event.endpoint, 80);
+  const device = deviceFor(tenantId, { deviceId: event.deviceId, endpoint: named });
+  const info = db
+    .prepare(
+      `INSERT INTO emergency_calls
+         (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, location, at,
+          notify_path, notify_status, notify_error)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      tenantId,
+      kind,
+      uniqueid,
+      clean(device?.sip_username, 80) || named,
+      device?.id ?? null,
+      clean(device?.label, 80),
+      clean(device?.number, 10),
+      clean(device?.holder || device?.display_name, 120),
+      '',
+      sqlTime(),
+      'none',
+      'failed',
+      'The portal was not told when this call was placed, so it sent no on-site notice for it.',
+    );
+  return db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
 }
 
 /**
@@ -721,15 +836,12 @@ export function callFailure(event) {
  *   - says so in the portal's log as an error;
  *   - emails the people who run the platform (alertOperatorOfFailedCall).
  *
- * A call with no row is given one. The row is normally written when the call
- * is announced, a moment earlier -- but a portal that was restarting then and
- * is back now has missed that event and not this one, and a 911 call that
- * failed is the last thing to drop for want of a row to put it on. Such a row
- * says that the portal sent no notice, because it did not.
+ * A call with no row is given one, and the account is the one the event
+ * names and no other -- see rowOfCall.
  *
- * The account is the one the event names and no other: a row is only ever
- * looked for under that account, so an id that belongs to another account's
- * call cannot mark it.
+ * A row that already says the call was refused as registered and offered
+ * again (recordEmergencyCallRetry) is overwritten: this is the later and the
+ * worse news about the same call.
  *
  * The same event twice -- two portals on one switch, a replay -- records and
  * emails once.
@@ -748,40 +860,8 @@ export async function recordEmergencyCallFailure(event) {
     const uniqueid = clean(event.uniqueid, 64).replace(/[^A-Za-z0-9._-]/g, '');
     const failure = callFailure(event);
 
-    let call = uniqueid
-      ? db
-          .prepare('SELECT * FROM emergency_calls WHERE tenant_id = ? AND uniqueid = ? AND kind = ? ORDER BY id DESC LIMIT 1')
-          .get(tenantId, uniqueid, kind)
-      : null;
-    if (call?.call_outcome === 'failed') return { recorded: false, reason: 'already recorded', id: call.id };
-
-    if (!call) {
-      const named = clean(event.endpoint, 80);
-      const device = deviceFor(tenantId, { deviceId: event.deviceId, endpoint: named });
-      const info = db
-        .prepare(
-          `INSERT INTO emergency_calls
-             (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, location, at,
-              notify_path, notify_status, notify_error)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        )
-        .run(
-          tenantId,
-          kind,
-          uniqueid,
-          clean(device?.sip_username, 80) || named,
-          device?.id ?? null,
-          clean(device?.label, 80),
-          clean(device?.number, 10),
-          clean(device?.holder || device?.display_name, 120),
-          '',
-          sqlTime(),
-          'none',
-          'failed',
-          'The portal was not told when this call was placed, so it sent no on-site notice for it.',
-        );
-      call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
-    }
+    const call = rowOfCall(tenantId, kind, uniqueid, event);
+    if (call.call_outcome === 'failed') return { recorded: false, reason: 'already recorded', id: call.id };
 
     db.prepare(
       `UPDATE emergency_calls SET call_outcome = 'failed', call_status = ?, call_cause = ?, call_reason = ? WHERE id = ?`,
@@ -801,10 +881,69 @@ export async function recordEmergencyCallFailure(event) {
 }
 
 /**
+ * The carrier refused a 911 call, or a 933 test, as the phone is registered,
+ * and the switch is offering it again as an unregistered caller.
+ *
+ * Raised by the emergency block before its last attempt (asUnregistered in
+ * services/asterisk.js). Before, because a call that connects ends the
+ * dialplan where it stands and there is no line after it to report from. So
+ * what is written on the row is what is known at that moment -- refused as
+ * registered, offered again -- under an outcome of its own, 'retried', which
+ * the page shows as a fault and never as a connected call.
+ *
+ * If the last attempt fails too, the failure follows within the second and
+ * replaces this (recordEmergencyCallFailure). If it arrived first -- two
+ * portals, events out of order -- the failure stands and this is dropped.
+ *
+ * The people who run the platform are emailed, on the terms a failed call is
+ * (alertOperatorOfFailedCall): a phone that is registered and is refused as
+ * registered is a fault in what the carrier holds or in what the switch
+ * sends, the caller reached a centre that does not know where they are, and
+ * the carrier bills the call as unregistered.
+ *
+ * The row is found, or made, exactly as a failure's is, under the account
+ * the event names and no other. Never throws.
+ */
+export async function recordEmergencyCallRetry(event) {
+  try {
+    const tenantId = Number(event?.tenantId);
+    if (!Number.isInteger(tenantId) || tenantId <= 0) return { recorded: false, reason: 'no account on the event' };
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    if (!tenant) return { recorded: false, reason: 'no such account' };
+
+    const kind = String(event.kind ?? '').trim() === '933' ? '933' : '911';
+    const uniqueid = clean(event.uniqueid, 64).replace(/[^A-Za-z0-9._-]/g, '');
+    const retry = callRetry(event);
+
+    const call = rowOfCall(tenantId, kind, uniqueid, event);
+    if (call.call_outcome === 'failed' || call.call_outcome === 'retried') {
+      return { recorded: false, reason: 'already recorded', id: call.id };
+    }
+
+    db.prepare(
+      `UPDATE emergency_calls SET call_outcome = 'retried', call_status = ?, call_cause = ?, call_reason = ? WHERE id = ?`,
+    ).run(retry.status, retry.cause, retry.reason, call.id);
+
+    console.error(
+      `[e911] ${kind === '933' ? 'THE 933 TEST CALL' : 'THE 911 CALL'} WAS REFUSED AS REGISTERED on ${tenant.name} (account ${tenantId}) from ` +
+        `${call.extension ? `extension ${call.extension}` : call.endpoint || 'an unknown phone'} -- ${retry.reason}`,
+    );
+
+    const operator = await alertOperatorOfFailedCall(tenant, call, retry, { retried: true });
+    return { recorded: true, id: call.id, kind, reason: retry.reason, operator };
+  } catch (err) {
+    console.error(`[e911] could not record that an emergency call was refused as registered: ${String(err?.message ?? err)}`);
+    return { recorded: false, error: String(err?.message ?? err) };
+  }
+}
+
+/**
  * The most recent emergency calls on an account, newest first, for the
  * Emergency page: the evidence that the notice works, or the record that it
  * did not -- and, beside it, whether the switch reported that the call itself
- * failed to connect. `call_outcome` is 'failed' for that and empty for
+ * failed to connect. `call_outcome` is 'failed' for that, 'retried' for a
+ * call the carrier refused as registered and the switch offered again as an
+ * unregistered caller with no failure reported since, and empty for
  * everything else, which is "not known" and not "connected": the switch
  * reports a call that failed, and nothing reports one that succeeded.
  */

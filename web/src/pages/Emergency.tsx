@@ -77,10 +77,12 @@ type EmergencyCall = {
   operator_alerted_at: string | null;
   operator_alert_error: string;
   /**
-   * 'failed' when the switch said no attempt connected the call. Empty for
-   * everything else, which is "not known" and never "connected": the switch
-   * reports a call that failed, and nothing reports one that got through.
-   * Absent from a server that has not been updated yet.
+   * 'failed' when the switch said no attempt connected the call. 'retried'
+   * when the carrier refused it as the phone is registered and the switch
+   * offered it again as an unregistered caller, with no failure reported
+   * since. Empty for everything else, which is "not known" and never
+   * "connected": the switch reports a call that failed, and nothing reports
+   * one that got through. Absent from a server that has not been updated yet.
    */
   call_outcome?: string;
   /** Why, in plain words. */
@@ -216,6 +218,20 @@ export function Emergency() {
                 : c.test
                   ? 'A real 911 call from this phone would fail the same way. Tell your provider.'
                   : 'Tell your provider now.'}
+            </p>
+          </div>
+        ) : c.call_outcome === 'retried' ? (
+          // Not a failure and not a success. The switch says this before its
+          // last attempt and nothing after one that connects, so what is
+          // known is the refusal -- and that is a fault whatever came next.
+          <div>
+            <p className="text-sm font-bold tracking-wide text-red-700 dark:text-red-400">
+              REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS
+            </p>
+            {c.call_reason && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.call_reason}</p>}
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              {c.test ? 'This test is a fail, whatever the carrier then read back. ' : ''}
+              {c.call_alerted_at ? 'Your provider was told.' : 'Tell your provider.'}
             </p>
           </div>
         ) : (
@@ -490,6 +506,21 @@ export function Emergency() {
                 <p className="mt-1 text-sm text-red-700 dark:text-red-300">
                   Until a 933 test passes, do not rely on 911 from this phone system: use a mobile phone in an
                   emergency, and tell your provider.
+                </p>
+              </div>
+            )}
+            {calls[0]?.call_outcome === 'retried' && (
+              <div className="border-b border-red-200 bg-red-50 px-5 py-4 dark:border-red-900 dark:bg-red-950/40">
+                <p className="text-sm font-bold text-red-800 dark:text-red-300">
+                  THE CARRIER REFUSED THIS PHONE AS REGISTERED — the last {calls[0].test ? '933 test' : '911 call'} from
+                  this account was offered again without its registered address.
+                </p>
+                {calls[0].call_reason && (
+                  <p className="mt-1 text-sm text-red-700 dark:text-red-300">{calls[0].call_reason}</p>
+                )}
+                <p className="mt-1 text-sm text-red-700 dark:text-red-300">
+                  Until a 933 test passes, a 911 call from that phone does not carry its address: say where you are
+                  as soon as the call is answered, and tell your provider.
                 </p>
               </div>
             )}

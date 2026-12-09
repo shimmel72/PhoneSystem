@@ -142,7 +142,7 @@ export const SAMPLE_TEMPLATES = [
     slug: 'e911-call-failed',
     title: '911 call did not connect',
     audience: 'The reseller’s support address and the platform alert address',
-    when: 'The phone switch could not connect a 911 call. Sent every time, with no cooldown. A failed 933 test sends the same message marked as a test, at most once per cooldown.',
+    when: 'The phone switch could not connect a 911 call. Sent every time, with no cooldown. A failed 933 test sends the same message marked as a test, at most once per cooldown. The same message, worded for it, is sent when the carrier refuses a call as the phone is registered and the switch offers it again as an unregistered caller.',
   },
   {
     slug: 'invoice',
