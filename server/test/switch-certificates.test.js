@@ -8,9 +8,9 @@ import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import {
   EXPIRING_DAYS, certificateChecks, certificateHosts, copyNowCommand, covers, findLineage, parseCertificate,
-  servedCertificate,
+  parseRenewalConf, renewalConfig, renewalDue, servedCertificate,
 } from '../../scripts/lib/certificates.mjs';
-import { daysFromNow, makeCertificate } from './helpers/certificates.js';
+import { HOW, daysFromNow, makeCertificate, renewalConf } from './helpers/certificates.js';
 
 /**
  * asterisk-doctor's certificate checks.
@@ -52,7 +52,9 @@ after(() => fs.rmSync(dir, { recursive: true, force: true }));
  * The checks for one state of a switch, with everything not given healthy,
  * and the copy to make chosen for its hook as the doctor chooses it.
  */
-function check({ copy, copyState = copy ? 'ok' : 'missing', lineage = null, hook, served, present = true, readable = true }) {
+function check({
+  copy, copyState = copy ? 'ok' : 'missing', lineage = null, lineages, hook, served, present = true, readable = true,
+}) {
   const theHook = hook === undefined ? { path: HOOK, present: true, executable: true, old: false } : hook;
   return certificateChecks({
     now: new Date(),
@@ -60,7 +62,9 @@ function check({ copy, copyState = copy ? 'ok' : 'missing', lineage = null, hook
     copy,
     copyState,
     hosts: [SIP],
-    letsencrypt: { present, readable, live: '/etc/letsencrypt/live', lineage },
+    letsencrypt: {
+      present, readable, live: '/etc/letsencrypt/live', lineage, lineages: lineages ?? (lineage ? [lineage] : []),
+    },
     hook: theHook,
     served,
     fixes: { ...FIXES, copyNow: copyNowCommand(theHook, { envFile: ENV, repoHook: REPO_HOOK }) },
@@ -243,6 +247,271 @@ describe('what the doctor says about them', () => {
     const [r] = check({ copy: null, copyState: 'denied' });
     assert.equal(r.level, 'warn');
     assert.match(r.detail, /could not read .* run this as root/);
+  });
+});
+
+const ymd = (d) => d.toISOString().slice(0, 10);
+const RENEWAL = '/etc/letsencrypt/renewal';
+const RECONFIGURE = `sudo certbot reconfigure --cert-name ${SIP} -a dns-cloudflare ` +
+  '--dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini --dns-cloudflare-propagation-seconds 30';
+let made = 0;
+/**
+ * A lineage as the doctor reads it: live/<name>'s certificate, valid as
+ * `spec` says, and renewalConfig() of renewal/<name>.conf -- written with
+ * `how` under [renewalparams], or as `read` says it was read.
+ */
+function lineageOf(name, spec, how, read) {
+  const file = `${RENEWAL}/${name}.conf`;
+  return {
+    dir: `/etc/letsencrypt/live/${name}`,
+    cert: spec && cert(`renewal-${made++}`, { names: [name], ...spec }),
+    renewal: renewalConfig({ file, ...(read ?? { text: renewalConf(name, how) }) }),
+  };
+}
+
+describe('reading certbot\'s renewal configuration', () => {
+  test('the file certbot writes: the files at the top, how it was issued under [renewalparams]', () => {
+    const conf = parseRenewalConf(renewalConf(SIP, HOW.manual));
+    assert.equal(conf.error, undefined);
+    assert.equal(conf.top.fullchain, `/etc/letsencrypt/live/${SIP}/fullchain.pem`);
+    assert.equal(conf.top.version, '5.11.0');
+    // A comment, as certbot before 2.0 wrote it, and not a setting.
+    assert.equal(conf.top.renew_before_expiry, undefined);
+    assert.equal(conf.sections.renewalparams.authenticator, 'manual');
+    assert.equal(conf.sections.renewalparams.pref_challs, 'dns-01,');
+    assert.equal(conf.sections.renewalparams.manual_auth_hook, undefined);
+  });
+
+  test('what configobj allows: quotes, comments after a value, CRLF, a byte-order mark, triple quotes, a subsection', () => {
+    const conf = parseRenewalConf([
+      '\uFEFFversion = 2.11.0',
+      '  cert = "/etc/letsencrypt/live/x/cert.pem"   ',
+      'renew_before_expiry = 20 days  # sooner than the default',
+      '[ renewalparams ]   # how',
+      '  authenticator = manual # put in by hand',
+      '\'manual_auth_hook\' = \'/usr/local/bin/dns auth.sh # not a comment\'',
+      'note = """two',
+      'lines"""',
+      'empty =',
+      '[[nested]]',
+      'authenticator = dns-cloudflare',
+      '',
+    ].join('\r\n'));
+    assert.equal(conf.error, undefined, conf.error);
+    assert.equal(conf.top.version, '2.11.0');
+    assert.equal(conf.top.cert, '/etc/letsencrypt/live/x/cert.pem');
+    assert.equal(conf.top.renew_before_expiry, '20 days');
+    const params = conf.sections.renewalparams;
+    assert.equal(params.authenticator, 'manual', 'a subsection\'s setting is not its parent\'s');
+    assert.equal(params.manual_auth_hook, '/usr/local/bin/dns auth.sh # not a comment');
+    assert.equal(params.note, 'two\nlines');
+    assert.equal(params.empty, '');
+  });
+
+  test('a file configobj refuses is an error, as it is certbot\'s "parse failure", and never a throw', () => {
+    for (const [text, why] of [
+      ['version = 1\nthis line is not a setting\n', /line 2 is neither a setting nor a section/],
+      ['[renewalparams]\nauthenticator = manual\nauthenticator = standalone\n', /line 3: authenticator is set twice/],
+      ['[renewalparams]\na = 1\n[renewalparams]\n', /line 3: \[renewalparams\] is there twice/],
+      ['[renewalparams\n', /line 1 is neither a setting nor a section/],
+      ['[[renewalparams]\n', /line 1 is not a section certbot can read/],
+      ['a = "no end\n', /line 1: a's value has no closing quote/],
+      ['a = """no end\nstill none\n', /line 1: a's value has no closing """/],
+    ]) {
+      const conf = parseRenewalConf(text);
+      assert.match(conf.error ?? '', why, text);
+    }
+    assert.deepEqual(parseRenewalConf(undefined), { top: {}, sections: {} });
+  });
+
+  test('how certbot renews it: by itself, or not at all, and why', () => {
+    const file = `${RENEWAL}/${SIP}.conf`;
+    const read = (how, opts) => renewalConfig({ file, text: renewalConf(SIP, how, opts) });
+    assert.deepEqual(read(HOW.manual), { file, state: 'manual', authenticator: 'manual', renewBefore: undefined });
+    assert.equal(read(HOW.manualWithHook).state, 'ok');
+    assert.equal(read(HOW.manualWithHook).how, 'manual, with /usr/local/bin/dns-auth.sh');
+    // certbot reads "None" back as nothing; an empty one is nothing too.
+    assert.equal(read([...HOW.manual, 'manual_auth_hook = None']).state, 'manual');
+    assert.equal(read([...HOW.manual, 'manual_auth_hook =']).state, 'manual');
+    assert.equal(read(HOW.cloudflare).how, 'dns-cloudflare');
+    assert.equal(read(['authenticator = standalone']).state, 'ok');
+    assert.equal(read(HOW.manual, { top: ['renew_before_expiry = 3 weeks'] }).renewBefore, '3 weeks');
+
+    // What certbot itself skips, each as a parse failure.
+    assert.match(renewalConfig({ file, text: renewalConf(SIP, ['x']) }).problem, /neither a setting nor a section/);
+    assert.equal(renewalConfig({ file, text: renewalConf(SIP, ['pref_challs = dns-01,']) }).problem,
+      'it names no authenticator');
+    assert.equal(renewalConfig({ file, text: 'version = 5.11.0\n[renewalparams]\nauthenticator = manual\n' }).problem,
+      'it names no cert, privkey, chain, fullchain file');
+    assert.equal(renewalConfig({ file, text: renewalConf(SIP, []).replace('[renewalparams]', '') }).state, 'invalid');
+    assert.equal(renewalConfig({ file, text: renewalConf(SIP, []).replace('[renewalparams]', '') }).problem,
+      'it has no [renewalparams] section');
+
+    // And what could not be read is neither of those.
+    assert.deepEqual(renewalConfig({ file, missing: true }), { file, state: 'missing' });
+    assert.deepEqual(renewalConfig({ file, denied: true }), { file, state: 'unreadable', problem: 'permission denied' });
+    assert.equal(renewalConfig({ file, error: 'EISDIR: illegal operation on a directory' }).state, 'unreadable');
+  });
+
+  test('when certbot is due to renew: the last third of its life, or renew_before_expiry ahead of its end', () => {
+    const c = cert('due', { names: [SIP], from: daysFromNow(-50), until: daysFromNow(40) });
+    const near = (a, b) => Math.abs(a - b) < 60_000;
+    const before = (days) => new Date(c.notAfter.getTime() - days * 24 * 60 * 60_000);
+    assert.ok(near(renewalDue(c), before(30)), 'thirty days ahead of a 90-day certificate');
+    assert.ok(near(renewalDue(c, '10 days'), before(10)));
+    assert.ok(near(renewalDue(c, '2 weeks'), before(14)));
+    assert.ok(near(renewalDue(c, '20'), before(20)), 'a bare number is days');
+    assert.ok(near(renewalDue(c, '1 week 3 days'), before(10)));
+    assert.ok(near(renewalDue(c, 'whenever'), before(30)), 'what cannot be read leaves the default');
+    const short = cert('due-short', { names: [SIP], from: daysFromNow(-1), until: daysFromNow(5) });
+    assert.ok(near(renewalDue(short), daysFromNow(2)), 'half way, for one shorter than ten days');
+  });
+});
+
+describe('what the doctor says about how they renew', () => {
+  test('issued by hand and run out: broken, with the dates, and the reconfigure, the renewal and the copy', () => {
+    // The live switch, once the hook was mended: nothing newer to copy,
+    // because certbot had never once renewed it.
+    const lineage = lineageOf(SIP, { from: daysFromNow(-106), until: daysFromNow(-16) }, HOW.manual);
+    const results = check({ copy: lineage.cert, lineage });
+    assert.deepEqual(levels(results), ['bad TLS certificate', 'bad Certificate renewal']);
+    const [copy, renewal] = results;
+    // The copy's own line points at the reason, rather than at a renewal
+    // that will only fail the same way again.
+    assert.match(copy.fix, /certbot has not renewed it either, and cannot: it was issued with certbot --manual/);
+    assert.match(copy.fix, /see "Certificate renewal" below/);
+    assert.doesNotMatch(copy.fix, /read what it says/);
+
+    assert.match(renewal.detail, new RegExp(`^certbot cannot renew /etc/letsencrypt/live/${SIP} by itself: it was ` +
+      'issued with certbot --manual, a DNS record put in by hand'));
+    assert.match(renewal.detail, new RegExp(`${RENEWAL}/${SIP}\\.conf names no --manual-auth-hook`));
+    const due = renewalDue(lineage.cert);
+    assert.match(renewal.detail, new RegExp(`It ran out on ${ymd(lineage.cert.notAfter)} \\(16 days ago\\), and ` +
+      `every certbot renew since ${ymd(due)} has failed on it`));
+    const steps = renewal.fix.split('\n');
+    assert.match(steps[0], /^with DNS at Cloudflare/);
+    assert.ok(steps.includes('sudo dnf install python3-certbot-dns-cloudflare    (from EPEL)'), renewal.fix);
+    assert.ok(steps.some((l) => l.includes('dns_cloudflare_api_token = <token>') &&
+      l.includes('sudo chmod 0600 /etc/letsencrypt/cloudflare.ini')), renewal.fix);
+    // Then reconfigure, renew, and copy -- in that order.
+    const at = (line) => steps.indexOf(line);
+    assert.ok(at(RECONFIGURE) > 0, renewal.fix);
+    assert.equal(at('sudo certbot renew'), at(RECONFIGURE) + 1, renewal.fix);
+    assert.equal(at(`sudo ${HOOK}; then, at a quiet moment, sudo systemctl restart asterisk -- TLS on 5061 reads it ` +
+      'only at a start'), at(RECONFIGURE) + 2, renewal.fix);
+    assert.match(steps.at(-1), /another DNS provider has its own certbot-dns-\* plugin: docs\/deploy-centos10\.md, 7\.9/i);
+  });
+
+  test('inside the renewal window, before it runs out: broken already, since every renewal is failing', () => {
+    const lineage = lineageOf(SIP, { from: daysFromNow(-80), until: daysFromNow(10) }, HOW.manual);
+    const [copy, renewal] = check({ copy: lineage.cert, lineage });
+    assert.equal(copy.level, 'warn');
+    assert.match(copy.fix, /^certbot cannot renew it by itself: it was issued with certbot --manual/);
+    assert.equal(renewal.level, 'bad');
+    assert.match(renewal.detail, new RegExp(`Every certbot renew since ${ymd(renewalDue(lineage.cert))} has failed on ` +
+      `it, and it runs out on ${ymd(lineage.cert.notAfter)}, in 9 days -- when it runs out, every app sits on ` +
+      '"Registering\\.\\.\\."'));
+    assert.ok(renewal.fix.split('\n').includes('sudo certbot renew'));
+  });
+
+  test('weeks before the window: a warning with both dates, and only the reconfigure to do', () => {
+    const lineage = lineageOf(SIP, { from: daysFromNow(-20), until: daysFromNow(70) }, HOW.manual);
+    const results = check({ copy: lineage.cert, lineage });
+    assert.deepEqual(levels(results), ['ok TLS certificate', 'warn Certificate renewal']);
+    const renewal = results[1];
+    assert.match(renewal.detail, new RegExp(`It runs out on ${ymd(lineage.cert.notAfter)}, in 69 days, and from ` +
+      `${ymd(renewalDue(lineage.cert))} every certbot renew will fail on it`));
+    const steps = renewal.fix.split('\n');
+    assert.ok(steps.includes(RECONFIGURE), renewal.fix);
+    // Nothing is due, so there is nothing to renew or copy yet.
+    assert.ok(!steps.includes('sudo certbot renew'), renewal.fix);
+    assert.ok(!renewal.fix.includes(HOOK), renewal.fix);
+  });
+
+  test('a renew_before_expiry of its own moves the window', () => {
+    // Good for 50 more days, and to be renewed 60 days ahead: due already.
+    const early = lineageOf(SIP, { from: daysFromNow(-40), until: daysFromNow(50) }, HOW.manual);
+    early.renewal = renewalConfig({ file: early.renewal.file,
+      text: renewalConf(SIP, HOW.manual, { top: ['renew_before_expiry = 60 days'] }) });
+    assert.equal(named(check({ copy: early.cert, lineage: early }), 'Certificate renewal')[0].level, 'bad');
+  });
+
+  test('renewed by a DNS plugin, or by --manual with a hook: ok, and how it is said', () => {
+    for (const [how, said] of [[HOW.cloudflare, 'dns-cloudflare'], [HOW.manualWithHook, 'manual, with /usr/local/bin/dns-auth.sh']]) {
+      const lineage = lineageOf(SIP, { from: daysFromNow(-80), until: daysFromNow(10) }, how);
+      const results = check({ copy: lineage.cert, lineage });
+      assert.deepEqual(levels(results), ['warn TLS certificate', 'ok Certificate renewal']);
+      assert.equal(results[1].detail, `certbot renews /etc/letsencrypt/live/${SIP} by itself (${said}), and ${HOOK} ` +
+        'copies each renewal to Asterisk');
+      // Inside its window and not renewed, with nothing in its configuration
+      // to say why: the old advice stands.
+      assert.match(results[0].fix, /certbot renews thirty days ahead, so it is failing to/);
+    }
+  });
+
+  test('no renewal configuration, or one certbot cannot read: never renewed, and issued again under a name of its own', () => {
+    const missing = lineageOf(SIP, { from: daysFromNow(-70), until: daysFromNow(20) }, null, { missing: true });
+    const [renewal] = named(check({ copy: missing.cert, lineage: missing }), 'Certificate renewal');
+    assert.equal(renewal.level, 'bad');
+    assert.match(renewal.detail, new RegExp(`^certbot renew never renews /etc/letsencrypt/live/${SIP}: certbot has no ` +
+      `renewal configuration for it \\(${RENEWAL}/${SIP}\\.conf is missing\\)\\. It was due for renewal on`));
+    // certbot will not make a lineage whose live/ directory is there.
+    const certonly = `sudo certbot certonly --cert-name ${SIP}-0001 -a dns-cloudflare ` +
+      `--dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini --dns-cloudflare-propagation-seconds 30 -d ${SIP}`;
+    assert.ok(renewal.fix.split('\n').includes(certonly), renewal.fix);
+    assert.ok(renewal.fix.includes(`sudo ${HOOK}; then, at a quiet moment`), renewal.fix);
+    const taken = lineageOf(`${SIP}-0001`, { until: daysFromNow(5) }, HOW.cloudflare);
+    const [again] = named(check({ copy: missing.cert, lineage: missing, lineages: [missing, taken] }), 'Certificate renewal');
+    assert.match(again.fix, new RegExp(`--cert-name ${SIP}-0002 `));
+
+    const invalid = lineageOf(SIP, { from: daysFromNow(-20), until: daysFromNow(70) }, [...HOW.cloudflare, 'oops']);
+    const [broken] = named(check({ copy: invalid.cert, lineage: invalid }), 'Certificate renewal');
+    assert.equal(broken.level, 'warn', 'not due yet');
+    assert.match(broken.detail, new RegExp(`^certbot renew skips /etc/letsencrypt/live/${SIP} every time, as a "parse ` +
+      `failure": it cannot read ${RENEWAL}/${SIP}\\.conf either \\(line \\d+ is neither a setting nor a section: oops\\)`));
+  });
+
+  test('a renewal configuration that cannot be read is asked about as root, not called broken', () => {
+    const hidden = lineageOf(SIP, { until: daysFromNow(5) }, null, { denied: true });
+    const results = check({ copy: hidden.cert, lineage: hidden });
+    const [renewal] = named(results, 'Certificate renewal');
+    assert.equal(renewal.level, 'warn');
+    assert.match(renewal.detail, /could not read .*\.conf \(permission denied\) -- run this as root/);
+    assert.equal(renewal.fix, FIXES.doctor);
+    // Nothing is known to be wrong with it, so the copy's line gives the old advice.
+    assert.match(results[0].fix, /certbot renews thirty days ahead/);
+  });
+
+  test('every other certificate on the host: a warning at most, even run out, with the portal named', () => {
+    const sip = lineageOf(SIP, { until: daysFromNow(70) }, HOW.cloudflare);
+    const portal = lineageOf('cloud.test', { from: daysFromNow(-100), until: daysFromNow(-10) }, HOW.manual);
+    const fine = lineageOf('other.test', { until: daysFromNow(3) }, HOW.cloudflare);
+    const unreadableCert = { ...lineageOf('odd.test', null, HOW.manual), cert: null };
+    const results = check({ copy: sip.cert, lineage: sip, lineages: [portal, sip, fine, unreadableCert] });
+    assert.deepEqual(levels(results), [
+      'ok TLS certificate', 'ok Certificate renewal', 'warn Certificate renewal', 'warn Certificate renewal',
+    ]);
+    const [, , other, odd] = results;
+    assert.match(other.detail, /^certbot cannot renew \/etc\/letsencrypt\/live\/cloud\.test by itself/);
+    assert.match(other.detail, /It ran out on .*\(10 days ago\).*It is not Asterisk's, but if it is the portal's, nobody can sign in$/);
+    const steps = other.fix.split('\n');
+    assert.ok(steps.includes(RECONFIGURE.replace(`--cert-name ${SIP}`, '--cert-name cloud.test')), other.fix);
+    assert.ok(steps.includes('sudo certbot renew'), other.fix);
+    assert.ok(steps.some((l) => /reload whatever serves it .*sudo systemctl reload nginx/.test(l)), other.fix);
+    assert.ok(steps.includes('Or, if nothing uses it any more: sudo certbot delete --cert-name cloud.test'), other.fix);
+    // Nothing about Asterisk in a fix for somebody else's certificate.
+    assert.ok(!other.fix.includes(HOOK), other.fix);
+    // One whose certificate could not be read is still said, without dates.
+    assert.match(odd.detail, /odd\.test by itself: .*names no --manual-auth-hook\. It is not Asterisk's/);
+  });
+
+  test('the doctor reads renewal/<name>.conf for each lineage in live/, and fixes of several steps a line each', () => {
+    const doctor = fs.readFileSync(path.join(ROOT, 'scripts/asterisk-doctor.mjs'), 'utf8');
+    assert.match(doctor, /const RENEWAL = process\.env\.LETSENCRYPT_RENEWAL \|\| path\.join\(LE, 'renewal'\);/);
+    assert.match(doctor, /const conf = path\.join\(RENEWAL, `\$\{entry\.name\}\.conf`\);/);
+    assert.match(doctor, /renewal: renewalConfig\(\{ file: conf, \.\.\.readConf\(conf\) \}\)/);
+    assert.match(doctor, /letsencrypt\.lineage = findLineage\(letsencrypt\.lineages, hosts\);/);
+    assert.match(doctor, /fix: \$\{r\.fix\.replace\(\/\\n\/g, `\\n\$\{' '\.repeat\(16\)\}`\)\}/);
   });
 });
 
