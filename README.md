@@ -742,9 +742,13 @@ if there is one, and rings the alert extension through the same contexts. It
 depends on nothing but the switch. So one 911 call to an email target can
 produce two emails — one from each path, each saying which path sent it — and
 that is the intended trade. An alert extension rings once: whichever path is
-second finds the call already ringing and stops. Nothing installs or updates
-the script; a server keeps the copy it has, and an older copy keeps working
-with the arguments it has always been given:
+second finds the call already ringing and stops. (That guard is the dialplan
+function `TRYLOCK()`, and the alert reads which extension dialled with
+`CUT()`. Both are in every standard build; the doctor warns when the switch
+is missing either one, names the module to load — `func_lock`, `func_cut` —
+and says what the alert loses without it. It still rings.) Nothing installs
+or updates the script; a server keeps the copy it has, and an older copy
+keeps working with the arguments it has always been given:
 
 ```bash
 sudo install -D -m 0755 deploy/asterisk/scripts/notify-911.sh /var/lib/asterisk/scripts/notify-911.sh
@@ -756,6 +760,17 @@ where the notice was sent, by which path, and what became of it — `sent`,
 `ringing`, `answered`, `unanswered`, `no_target` or `failed`, with the mail
 server's or the switch's own words when it failed. (`filed` is the `file`
 mail driver, which writes the message to disk and sends nothing.)
+
+The name and the address are shown **as they were registered**. What the
+switch reports on the event has lost its hyphens, commas, apostrophes and
+accents — `37-11 30th Ave, Suite 2-B` arrives as `3711 30th Ave Suite 2B` —
+so where the phone is known the notice, the row and the page take both from
+the portal's own record of that phone, the one the dialplan was written
+from. Only when that record is still what the switch sent: an address saved
+since the last sync is not shown as the one the call carried, and a call the
+switch sent with no address stays `UNREGISTERED`. In those cases, and for a
+phone the portal cannot name, the text is the switch's, without its
+punctuation.
 
 **What the account's administrator sees.** The Emergency page lists the most
 recent 911 calls and 933 tests under *911 calls and tests*, each with who
@@ -834,7 +849,14 @@ mailbox or parking range, with a message that says why. Anything an account
   still reaches it: an update must not send a company's own callers to a
   crisis line. The other side of that is that a call with somebody outside
   on it cannot be transferred to the service itself on such an account until
-  the number is freed;
+  the number is freed. **An internal call that is sent on to the number is
+  not protected in the same way.** When one of the account's own phones
+  reaches it with nobody outside on the call — by pressing a menu key that
+  leads there, dialling an extension pointed at it, ringing a group whose
+  fallback it is, pressing 0 at a colleague's voicemail greeting when it is
+  the operator, or picking it in the `*411` directory — the caller gets the
+  service, not the desk or group. Outside callers taking the same routes are
+  unaffected. Renumbering is what ends it, so do not leave these for later;
 - a **parking lot** whose range covers 711 or 988 keeps that account from
   reaching the service at all (the switch refuses a lot whose numbers the
   dialplan already answers, so the entry is left out for that account).

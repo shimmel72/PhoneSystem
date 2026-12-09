@@ -324,10 +324,12 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     }
   });
 
-  test('a call nothing has marked is the only one with no direction', () => {
-    // The signpost reads "no direction" as "a handset just dialled this". That
-    // holds only while every direction the dialplan sets is a word, and while
-    // both ways a call can involve somebody outside set one.
+  test('every direction is a word, and an outside number sets one before it sends its caller anywhere', () => {
+    // The signpost sends a call with no direction to the service. That keeps
+    // outside callers away from it only while every direction the dialplan
+    // sets is a word, and while both ways a call can involve somebody outside
+    // set one. (It does not make "no direction" mean "just dialled": see the
+    // next test.)
     const everything = `${asterisk.renderDialplan(1)}\n${asterisk.renderOutbound()}`;
     const set = [...everything.matchAll(/Set\(_{0,2}CALL_DIRECTION=([^)]*)\)/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(set)].sort(), ['inbound', 'outbound', 'page']);
@@ -339,6 +341,73 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     for (const number of ['711', '988']) {
       assert.match(loaded(tenantContext(1)).get(number).get(1).app, /^GotoIf\(\$\["\$\{CALL_DIRECTION\}" = ""\]\?service\)$/);
     }
+  });
+
+  test('an internal call sent on to the number has no direction either, and everything that describes it says so', () => {
+    // This file, the generator's comment, the README and the doctor all said
+    // that only a handset dialling the number has no direction. Nothing sets
+    // one on a menu or on an extension pointed somewhere else, so a member of
+    // staff who reaches the old group that way is sent to the relay service.
+    // That is how it behaves; what is pinned here is that it is said, to the
+    // person deciding how soon to renumber.
+    const group = db.prepare("SELECT id FROM ring_groups WHERE tenant_id = 1 AND number = '711'").get().id;
+    const desk = db.prepare("SELECT id FROM extensions WHERE tenant_id = 1 AND number = '988'").get().id;
+    db.prepare("INSERT INTO ivrs (tenant_id,name,number,options) VALUES (1,'Main menu','800',?)").run(
+      JSON.stringify([
+        { digit: '1', dest_type: 'ring_group', dest_id: group, label: 'Sevens' },
+        { digit: '2', dest_type: 'extension', dest_id: desk, label: 'Old desk' },
+      ]),
+    );
+    db.prepare(
+      "INSERT INTO extensions (tenant_id,number,display_name,assigned_type,assigned_id) VALUES (1,'1005','Pointer','ring_group',?)",
+    ).run(group);
+    try {
+      const plan = asterisk.renderDialplan(1);
+      const ctx = contextOf(plan, 'tenant-1');
+      const menu = contextOf(plan, `ivr-${db.prepare("SELECT id FROM ivrs WHERE tenant_id = 1 AND number = '800'").get().id}`);
+
+      // The routes exist, and none of them marks the call on the way.
+      assert.match(menu, /^ same => n,Goto\(tenant-1,711,1\)$/m, 'the menu key does not lead to 711');
+      assert.match(menu, /^ same => n,Goto\(tenant-1,988,1\)$/m, 'the menu key does not lead to 988');
+      assert.doesNotMatch(menu, /CALL_DIRECTION=/);
+      const pointer = block(ctx, '1005');
+      assert.match(pointer, /^ same => n,Goto\(tenant-1,711,1\)$/m, 'the pointed extension does not lead to 711');
+      assert.doesNotMatch(pointer, /CALL_DIRECTION=/);
+      assert.doesNotMatch(block(ctx, '800'), /CALL_DIRECTION=/);
+
+      // So a colleague who takes one arrives as a handset that dialled does.
+      for (const number of ['711', '988']) {
+        const held = loaded(ctx).get(number);
+        assert.equal(held.get(arrives(held, '')).label, 'service');
+        // And the file the switch is given says so beside the number.
+        const note = ctx.slice(0, ctx.indexOf(`exten => ${number},1,`)).split('\n').slice(-11).join('\n');
+        assert.match(note, new RegExp(`One of the account's own phones sent on to ${number} with nobody outside`));
+        assert.match(note, /a menu key, an extension pointed here, a group that falls back here/);
+        assert.match(note, /reaches the SERVICE as well/);
+        for (const line of note.split('\n').filter(Boolean)) assert.ok(line.startsWith(';'), `not a comment: ${line}`);
+      }
+      // The whole file still passes the check that guards the switch.
+      assert.deepEqual(tripwire.shellEscapes(plan), []);
+    } finally {
+      db.prepare("DELETE FROM ivrs WHERE tenant_id = 1 AND number = '800'").run();
+      db.prepare("DELETE FROM extensions WHERE tenant_id = 1 AND number = '1005'").run();
+    }
+
+    // The generator no longer claims otherwise.
+    const source = fs.readFileSync(path.join(ROOT, 'src', 'services', 'asterisk.js'), 'utf8');
+    assert.doesNotMatch(source, /is empty on that call and on no other/);
+    // The doctor's warning, which is what an operator reads.
+    const doctor = fs.readFileSync(path.join(REPO, 'scripts', 'asterisk-doctor.mjs'), 'utf8');
+    const warning = doctor.slice(doctor.indexOf('if (shadowed.length) {'), doctor.indexOf('if (displaced.length) {'));
+    assert.match(warning, /An internal call sent on to the number is different/);
+    assert.match(warning, /a menu key, an extension pointed at it, a group\\'s fallback/);
+    assert.match(warning, /gets the service, not the desk or group/);
+    // And the README, which is what they read first.
+    const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8');
+    const section = readme.slice(readme.indexOf('#### 988, 711 and the other three-digit numbers'));
+    assert.match(section, /An internal call that is sent on to the number is\s+not protected in the same way/);
+    assert.match(section, /pressing a menu key that\s+leads there/);
+    assert.match(section, /the caller gets the\s+service, not the desk or group/);
   });
 
   test('an account with nothing on the number has no signpost: whoever arrives at 988 reaches it', () => {
@@ -481,17 +550,71 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     }
   });
 
+  /**
+   * A phone on an account, for as long as one test needs it. The accounts
+   * here have lines and no phones, and the tests above are about a dialplan
+   * that says so.
+   */
+  const withPhones = (phones, run) => {
+    const insert = db.prepare(
+      `INSERT INTO devices (tenant_id,extension_id,label,kind,sip_username,sip_password,status)
+       VALUES (?,(SELECT id FROM extensions WHERE tenant_id = ? AND number = '1001'),'Desk phone','desk_phone',?,'pw','active')`,
+    );
+    for (const [tenantId, name] of phones) insert.run(tenantId, tenantId, name);
+    try {
+      return run();
+    } finally {
+      for (const [tenantId, name] of phones) db.prepare('DELETE FROM devices WHERE tenant_id = ? AND sip_username = ?').run(tenantId, name);
+    }
+  };
+
   test('the portal says it in its own log, with what to check', () => {
-    const line = asterisk.serviceCallFailure({
-      Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '2', SNumber: '988',
-      SStatus: 'CONGESTION', SCause: '34', SEndpoint: 'held-1001', SId: '1733650000.9',
+    withPhones([[2, 'held-1001']], () => {
+      // The name as the switch sends it. The event's filter is a list that
+      // ends in a dash, which Asterisk reads as a range and not as a hyphen,
+      // so the hyphen every SIP username has does not arrive -- and this test
+      // used to hand over `held-1001`, which no switch can send.
+      assert.match(block(tenantContext(2), '988'), /SEndpoint: \$\{FILTER\(A-Za-z0-9 \.#\/@\+_-,\$\{CHANNEL\(endpoint\)\}\)\}/);
+      const line = asterisk.serviceCallFailure({
+        Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '2', SNumber: '988',
+        SStatus: 'CONGESTION', SCause: '34', SEndpoint: 'held1001', SId: '1733650000.9',
+      });
+      // Named as it is on the Devices page and in the switch's own log.
+      assert.match(line, /^\[service-numbers\] 988 DID NOT CONNECT for tenant-2 \(Suspended\), dialled from held-1001 \(extension 1001\): /);
+      assert.match(line, /the carrier had no circuit for the call \(CONGESTION, cause 34\)/);
+      assert.match(line, /Ask the carrier whether 988 is enabled on this trunk/);
+      assert.match(line, /grep "could not connect" \/var\/log\/asterisk\/messages\.log/);
     });
-    assert.match(line, /^\[service-numbers\] 988 DID NOT CONNECT for tenant-2 \(Suspended\), dialled from held-1001: /);
-    assert.match(line, /the carrier had no circuit for the call \(CONGESTION, cause 34\)/);
-    assert.match(line, /Ask the carrier whether 988 is enabled on this trunk/);
-    assert.match(line, /grep "could not connect" \/var\/log\/asterisk\/messages\.log/);
     assert.match(asterisk.serviceCallFailure({ STenant: '1', SNumber: '711', SStatus: 'CHANUNAVAIL' }),
       /711 DID NOT CONNECT for tenant-1 \(Acme HQ Ltd\): the carrier could not be reached, or refused the number \(CHANUNAVAIL\)/);
+  });
+
+  test('a name that is no one phone on the account is printed as it arrived, and said to be missing its hyphens', () => {
+    const failed = (tenantId, endpoint) =>
+      asterisk.serviceCallFailure({ STenant: String(tenantId), SNumber: '988', SStatus: 'CHANUNAVAIL', SEndpoint: endpoint });
+    const AS_REPORTED = /dialled from held1001 \(as the switch reports it, which is without any hyphen the phone's name has\): /;
+
+    // No phone of that name: a trunk's endpoint on a caller transferred in, say.
+    assert.match(failed(2, 'held1001'), AS_REPORTED);
+    assert.doesNotMatch(failed(2, 'held1001'), /held-1001/);
+
+    // Two phones it could be. Naming the wrong one is worse than naming neither.
+    withPhones([[2, 'held-1001'], [2, 'held-10-01']], () => {
+      assert.match(failed(2, 'held1001'), AS_REPORTED);
+    });
+
+    // Another account's phone is not looked at: the event names account 1.
+    withPhones([[2, 'held-1001']], () => {
+      assert.doesNotMatch(failed(1, 'held1001'), /held-1001/);
+      assert.match(failed(1, 'held1001'), /for tenant-1 \(Acme HQ Ltd\), dialled from held1001 \(as the switch reports it/);
+      // And an event that names no account finds no phone at all.
+      assert.doesNotMatch(failed('', 'held1001'), /held-1001/);
+    });
+
+    // A name that never had a hyphen is found as it is.
+    withPhones([[2, 'lobby']], () => {
+      assert.match(failed(2, 'lobby'), /dialled from lobby \(extension 1001\): /);
+    });
   });
 
   test('whatever the event carries, the line is one line and is always produced', () => {
@@ -517,20 +640,22 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     const errors = [];
     console.error = (...args) => errors.push(args.join(' '));
     try {
-      // As the manager interface delivers it.
-      driver.client.emit('event', {
-        Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '1', SNumber: '711',
-        SStatus: 'CHANUNAVAIL', SCause: '20', SEndpoint: 'acme-1001', SId: '1733650000.12',
+      withPhones([[1, 'acme-1001']], () => {
+        // As the manager interface delivers it: the name without its hyphen.
+        driver.client.emit('event', {
+          Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '1', SNumber: '711',
+          SStatus: 'CHANUNAVAIL', SCause: '20', SEndpoint: 'acme1001', SId: '1733650000.12',
+        });
+        // Some other event is not mistaken for one.
+        driver.client.emit('event', { Event: 'UserEvent', UserEvent: 'SomethingElse', STenant: '1', SNumber: '988' });
       });
-      // Some other event is not mistaken for one.
-      driver.client.emit('event', { Event: 'UserEvent', UserEvent: 'SomethingElse', STenant: '1', SNumber: '988' });
     } finally {
       console.error = real;
       driver.client.close();
     }
     const said = errors.filter((e) => e.includes('DID NOT CONNECT'));
     assert.equal(said.length, 1, errors.join('\n'));
-    assert.match(said[0], /711 DID NOT CONNECT for tenant-1 \(Acme HQ Ltd\), dialled from acme-1001/);
+    assert.match(said[0], /711 DID NOT CONNECT for tenant-1 \(Acme HQ Ltd\), dialled from acme-1001 \(extension 1001\): /);
   });
 
   test('an account with no trunk still sends them, by the endpoint 911 uses', () => {

@@ -12,7 +12,7 @@ import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
-import { recordEmergencyCall, recordAlertOutcome } from './emergency-notice.js';
+import { recordEmergencyCall, recordAlertOutcome, deviceFor } from './emergency-notice.js';
 import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
@@ -21,7 +21,7 @@ import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
-import { locationFor, isDispatchable, formatAddress, callerName } from './e911.js';
+import { emergencyIdentity } from './e911.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
@@ -5122,6 +5122,13 @@ function renderEmergency(tenant) {
  * filter as well, and what it lets through is checked letter for letter by
  * lib/config-tripwire.js.
  *
+ * EName and ELocation lose the same hyphens, and their commas and apostrophes
+ * with them: "37-11 30th Ave, Suite 2-B" arrives as "3711 30th Ave Suite 2B".
+ * The portal does not print them like that. Knowing the phone, it reads the
+ * name and the address from its own record -- the one the location table was
+ * written from -- and uses what arrived here only to check that the record is
+ * still what the switch sent. See asRegistered in services/emergency-notice.js.
+ *
  * `kind` is 911, or 933 for the carrier's read-back test. On a test the
  * script is given its target last instead of first: a copy of the script
  * installed before tests were marked reads only the first four arguments and
@@ -5421,13 +5428,35 @@ function renderAlwaysConnected(tenant) {
     // always been 711 arrives here too -- every route on the platform is a
     // Goto to the number -- and an update that quietly connected a company's
     // customers to the relay service would be a worse fault than the one
-    // being fixed. So priority 1 becomes a signpost, and the only call it
-    // sends to the service is one a handset has just dialled: CALL_DIRECTION
-    // is empty on that call and on no other. Anything that already has a
-    // direction carries on into priority 2, which is the second line of the
-    // account's own entry and loses nothing -- the first line of every kind
-    // of entry is a NoOp. The service is parked at a priority no entry is
-    // long enough to reach.
+    // being fixed. So priority 1 becomes a signpost, and what it sends to the
+    // service is a call with no direction: CALL_DIRECTION is empty on a call
+    // a handset has just dialled. Anything that already has a direction
+    // carries on into priority 2, which is the second line of the account's
+    // own entry and loses nothing -- the first line of every kind of entry is
+    // a NoOp. The service is parked at a priority no entry is long enough to
+    // reach.
+    //
+    // "No direction" is not the same as "just dialled", and this used to say
+    // it was. A direction is set by an outside number, by a queue, by the
+    // patterns a call leaves by and on a page, and nowhere else. Nothing sets
+    // one on a menu, a ring group, an extension pointed somewhere else, the
+    // way out of a voicemail greeting or the directory. So a member of staff
+    // who dials the account's menu and presses the key for the group that
+    // has always been 711 arrives here with no direction either, and reaches
+    // the relay service -- as does one who dials an extension pointed at it,
+    // rings a group whose fallback it is, presses 0 at a colleague's greeting
+    // when it is the operator, or picks it by name in the directory. Before
+    // the number was answered here, each of those rang the account's own
+    // entry. The same routes from outside are unaffected: they carry
+    // `inbound`.
+    //
+    // Telling those apart from somebody dialling would need the number the
+    // channel was first sent to, and whether the switch keeps that on a
+    // handset's call in a form the signpost can read has not been proved on a
+    // switch. A wrong guess there sends a person who dialled 988 to a desk, so
+    // it is not guessed at: the generated comment, the doctor and the README
+    // say what happens, and the cure is the one they already give -- free the
+    // number.
     //
     // "Already has a direction", not "came in from outside". The test used to
     // be for `inbound` alone, and that let one caller through to the service
@@ -5446,7 +5475,10 @@ function renderAlwaysConnected(tenant) {
     // the service, and so does everything on an account with nothing there.
     // (One desk ringing another sets no direction, so a colleague transferred
     // from such a call still counts as dialling. Nobody outside the company
-    // is on that call.)
+    // is on that call. The opposite corner exists too: the carrier's leg of a
+    // line forwarded to an outside number, or of a menu key that dials one,
+    // carries no direction when the caller was a colleague, though somebody
+    // outside is on it.)
     const legacy = holderOf(tenant.id, number);
     if (legacy) {
       L.push(
@@ -5455,6 +5487,10 @@ function renderAlwaysConnected(tenant) {
         '; routed or transferred to it -- from an outside number, a queue, or either end of',
         '; a call the account placed -- carries on into the account\'s own entry, further',
         '; down this file.',
+        `; One of the account's own phones sent on to ${number} with nobody outside on the call`,
+        '; -- by a menu key, an extension pointed here, a group that falls back here, 0 at',
+        '; a voicemail greeting, or the directory -- reaches the SERVICE as well, not the',
+        '; account\'s entry. Give that entry another number to end it.',
         `exten => ${number},1,GotoIf($["\${CALL_DIRECTION}" = ""]?service)`,
         `exten => ${number},${SERVICE_PRIORITY}(service),NoOp(${label} from \${CHANNEL(endpoint)})`,
       );
@@ -5569,6 +5605,17 @@ const SERVICE_FAILURES = {
  * to check. The values come off the manager interface, so each is cut down to
  * what a name or a status can contain before it is put in a log line.
  *
+ * The phone is named from the portal's own records, not from the event. The
+ * event's filter takes the hyphen out of every name it carries (see
+ * onSiteNotice), every SIP username has one, and `acme-1001` arrives as
+ * `acme1001` -- which is no phone on the Devices page and no endpoint in the
+ * switch's log. So the name is matched back to the account's phone the way
+ * the 911 notice matches it (deviceFor), and the line gives the real name and
+ * the extension. When no one phone fits -- a trunk's endpoint, on a caller
+ * transferred in; two phones whose names differ only by a hyphen -- it prints
+ * what arrived and says that the hyphens are missing, rather than passing it
+ * off as a name to search for.
+ *
  * Never throws -- see #serviceCallFailed. An event with no account on it, or
  * a database that cannot be read, still produces a line.
  */
@@ -5583,7 +5630,7 @@ export function serviceCallFailure(event) {
   const number = clean(event?.SNumber, 4) || 'a service number';
   const status = clean(event?.SStatus, 20) || 'no status';
   const cause = clean(event?.SCause, 4);
-  const endpoint = clean(event?.SEndpoint);
+  const reported = clean(event?.SEndpoint);
   const id = Number(clean(event?.STenant, 12) || NaN);
 
   let account = Number.isInteger(id) && id > 0 ? `tenant-${id}` : 'an account the event did not name';
@@ -5594,9 +5641,22 @@ export function serviceCallFailure(event) {
     // The number is enough to find the account by.
   }
 
+  let from = '';
+  if (reported) {
+    from = `, dialled from ${reported} (as the switch reports it, which is without any hyphen the phone's name has)`;
+    try {
+      const phone = Number.isInteger(id) && id > 0 ? deviceFor(id, { endpoint: reported }) : null;
+      const name = clean(phone?.sip_username);
+      const line = clean(phone?.number, 10);
+      if (name) from = `, dialled from ${name}${line ? ` (extension ${line})` : ''}`;
+    } catch {
+      // What the switch reported is still in the line.
+    }
+  }
+
   return (
     `[service-numbers] ${number} DID NOT CONNECT for ${account}` +
-    `${endpoint ? `, dialled from ${endpoint}` : ''}: ${Object.hasOwn(SERVICE_FAILURES, status) ? SERVICE_FAILURES[status] : 'the call failed'} ` +
+    `${from}: ${Object.hasOwn(SERVICE_FAILURES, status) ? SERVICE_FAILURES[status] : 'the call failed'} ` +
     `(${status}${cause ? `, cause ${cause}` : ''}). Whoever dialled it reached nobody. ` +
     `Ask the carrier whether ${number} is enabled on this trunk, and read the call in the switch's log: ` +
     'sudo grep "could not connect" /var/log/asterisk/messages.log | tail -- ' +
@@ -5632,8 +5692,13 @@ function renderEmergencyLocations(tenant) {
   ];
 
   for (const d of devices) {
-    const loc = locationFor(d.id);
-    const usable = isDispatchable(loc);
+    // The name and the address this phone's call carries, from the one place
+    // that works them out. The on-site notice reads the same function for the
+    // text it prints -- see emergencyIdentity -- so what the notice shows and
+    // what is written here cannot come to differ.
+    const sent = emergencyIdentity(tenant, d);
+    const loc = sent.location;
+    const usable = sent.dispatchable;
 
     L.push(`exten => ${d.sip_username},1,NoOp(${sanitize(d.label)})`);
     // Which line this phone is on, for the on-site alert: by the time the
@@ -5647,11 +5712,11 @@ function renderEmergencyLocations(tenant) {
     L.push(` same => n,Set(E911_DEVICE=${Number(d.id)})`);
     if (usable) {
       L.push(
-        ` same => n,Set(E911_NAME=${sanitize(callerName(loc, { company: tenant.name, person: d.holder ?? d.label }))})`,
+        ` same => n,Set(E911_NAME=${sanitize(sent.name)})`,
         // Local channel variable, not a SIP header: Telnyx acts on the ids
         // below, but the on-site alert needs somewhere to say "the call came
         // from Floor 2".
-        ` same => n,Set(E911_ADDRESS=${sanitize(formatAddress(loc))})`,
+        ` same => n,Set(E911_ADDRESS=${sanitize(sent.address)})`,
         ` same => n,Set(E911_FROM_ID=${sanitize(loc.sip_from_id)})`,
         ` same => n,Set(E911_GEO_ID=${sanitize(loc.sip_geolocation_id)})`,
       );

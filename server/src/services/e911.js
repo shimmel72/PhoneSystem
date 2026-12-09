@@ -89,6 +89,40 @@ export function callerName(loc, { company, person } = {}) {
   return parts.join(' - ');
 }
 
+/** What stands in for the address of a phone that has none a dispatcher could be sent. */
+export const UNREGISTERED = 'UNREGISTERED';
+
+/**
+ * The name and the address a 911 call from this phone goes out with, as they
+ * are on file -- or, for a phone with nothing dispatchable, the placeholders
+ * that say so.
+ *
+ * One function because two readers have to agree about it. The location table
+ * the switch is given (renderEmergencyLocations in services/asterisk.js)
+ * writes these into the dialplan, and the on-site notice
+ * (services/emergency-notice.js) prints them for the people who will meet the
+ * responders. The notice cannot take them from the switch: what the switch
+ * reports has been through a filter that removes hyphens, commas and
+ * apostrophes, and "37-11 30th Ave" arrives as "3711 30th Ave". Worked out
+ * here, once, the two cannot come to differ in substance.
+ *
+ * `device` needs its id, the name of whoever holds it (`holder`) and its
+ * label; `tenant` needs the account's name. The text is as it was typed --
+ * whoever writes it into a dialplan line or an email makes it safe for that.
+ */
+export function emergencyIdentity(tenant, device) {
+  const location = locationFor(device.id);
+  if (!isDispatchable(location)) {
+    return { location, dispatchable: false, name: `${tenant.name} - LOCATION UNKNOWN`, address: UNREGISTERED };
+  }
+  return {
+    location,
+    dispatchable: true,
+    name: callerName(location, { company: tenant.name, person: device.holder ?? device.label }),
+    address: formatAddress(location),
+  };
+}
+
 /**
  * Every device on the account with the location that would be sent if
  * somebody dialled 911 from it right now -- including the devices that would

@@ -4,6 +4,7 @@ import { brandForTenant } from './branding.js';
 import { alertRecipients } from './ceiling-alerts.js';
 import { emergencyNoticeEmail, emergencyNoticeGapEmail } from './email-templates.js';
 import { noticeState } from '../lib/emergency-notify.js';
+import { emergencyIdentity, UNREGISTERED } from './e911.js';
 
 /**
  * Telling somebody on site that 911 was dialled, and keeping the evidence.
@@ -110,8 +111,12 @@ export function whenIn(at, timezone) {
  * took out ignored, and that only when exactly one phone on the account fits:
  * a guess between two phones would put the wrong person's name on a 911
  * notice.
+ *
+ * Exported for the one other event that names a phone the same way: a 988 or
+ * 711 call that did not connect (serviceCallFailure in services/asterisk.js)
+ * carries only the endpoint name, through the same filter.
  */
-function deviceFor(tenantId, { deviceId, endpoint }) {
+export function deviceFor(tenantId, { deviceId, endpoint }) {
   const phone = (where, value) =>
     db
       .prepare(
@@ -136,6 +141,82 @@ function deviceFor(tenantId, { deviceId, endpoint }) {
   return alike.length === 1 ? alike[0] : null;
 }
 
+/**
+ * A name or an address reduced to what is left of it after the trip from the
+ * dialplan to the portal, so the two ends of that trip can be compared.
+ *
+ * Two things happen to the text on the way. Writing it into the dialplan
+ * turns quotes, semicolons, parentheses and line breaks into spaces
+ * (sanitize() in services/asterisk.js). Then the event's filter keeps
+ * letters, digits, spaces and `. # / @ + _` and drops everything else --
+ * hyphens, commas, apostrophes and every accented letter among them. Done to
+ * both the text on file and the text that arrived, what is left is the same
+ * when the one is the other as the switch would have sent it.
+ *
+ * An underscore is read as a space on both sides, though the filter keeps
+ * it: sanitize() breaks one program name at its underscore, and a company
+ * with that name in it should not lose its hyphens over that.
+ *
+ * It errs one way only. Text that fails to match leaves the notice with what
+ * the switch reported, which is what it always had.
+ */
+const asSent = (text) =>
+  String(text ?? '')
+    .replace(/[";()_\s]+/g, ' ')
+    .replace(/[^A-Za-z0-9 .#/@+]/g, '')
+    .replace(/ +/g, ' ')
+    .trim();
+
+/**
+ * The name sent to 911 and the registered address, as the notice shows them.
+ *
+ * The event carries both, and neither as it was registered: the filter every
+ * value on the event goes through takes out hyphens, commas and apostrophes
+ * (see onSiteNotice in services/asterisk.js), so "37-11 30th Ave, Suite 2-B"
+ * arrives as "3711 30th Ave Suite 2B". That is the house number, in the one
+ * message whose reader has to find the door. The call itself is not affected
+ * -- the carrier is sent ids, not this text -- but the people on site were.
+ *
+ * So where the phone is known, the text comes from the portal's own record
+ * of it, worked out by the function the dialplan's location table was written
+ * from (emergencyIdentity).
+ *
+ * Only when it is the same text, though. The record can have moved on since
+ * the switch was last given a dialplan: saving a new address clears the
+ * carrier's registration at once, while the switch goes on sending the old
+ * one until its next sync. Printing what is on file then would show an
+ * address the call did not carry, or hide that it carried none. So each is
+ * compared with what the event said, both reduced to what survives the trip
+ * (asSent), and the record is used only when they match. When they do not,
+ * the event's text stands, as it always did -- short of its punctuation, and
+ * true.
+ *
+ * A call the switch sent with no address stays UNREGISTERED whatever is on
+ * file now. An unknown phone, and a record that cannot be read, leave the
+ * event's text as well: nothing here may cost the notice.
+ */
+function asRegistered(tenant, device, event) {
+  const heard = {
+    name: clean(event.name, 160),
+    location: clean(event.location, 240) || UNREGISTERED,
+  };
+  if (!device) return heard;
+  try {
+    const onFile = emergencyIdentity(tenant, device);
+    const same = (ours, theirs) => asSent(ours) === asSent(theirs);
+    return {
+      name: same(onFile.name, event.name) ? clean(onFile.name, 160) || heard.name : heard.name,
+      location:
+        heard.location !== UNREGISTERED && onFile.dispatchable && same(onFile.address, event.location)
+          ? clean(onFile.address, 240) || heard.location
+          : heard.location,
+    };
+  } catch (err) {
+    console.error(`[e911] could not read the registered name and address for a 911 notice: ${String(err?.message ?? err)}`);
+    return heard;
+  }
+}
+
 /** What the notice and the page say about one call, from its row. */
 function describe(tenant, call) {
   return {
@@ -146,7 +227,7 @@ function describe(tenant, call) {
     device: call.device_label,
     callerId: call.caller_id,
     location: call.location,
-    registered: call.location !== 'UNREGISTERED',
+    registered: call.location !== UNREGISTERED,
     when: whenIn(call.at, tenant.timezone),
   };
 }
@@ -290,7 +371,9 @@ async function alertOperator(tenant, call, outcome) {
  * `event` is what the dialplan raised -- the account, 911 or 933, the
  * endpoint that dialled and that phone's id in the portal, its extension,
  * the caller name and location the emergency block computed, and the call's
- * unique id. `ring` places the call
+ * unique id. The name and the location arrive without their punctuation, and
+ * are shown from the portal's own record where that is the same text -- see
+ * asRegistered. `ring` places the call
  * to an alert extension; the switch driver supplies it, and without one an
  * extension target is recorded as a failure rather than quietly skipped.
  *
@@ -327,6 +410,9 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
     // reported has lost its hyphens, and is no use for finding it in a log.
     const endpoint = clean(device?.sip_username, 80) || named;
     const extension = clean(device?.number || String(event.extension ?? '').replace(/\D/g, ''), 10);
+    // The name and the address in full where the portal's record of the phone
+    // is what the switch sent; the event's own text everywhere else.
+    const sent = asRegistered(tenant, device, event);
 
     const info = db
       .prepare(
@@ -343,8 +429,8 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
         clean(device?.label, 80),
         extension,
         clean(device?.holder || device?.display_name, 120),
-        clean(event.name, 160),
-        clean(event.location, 240) || 'UNREGISTERED',
+        sent.name,
+        sent.location,
         sqlTime(),
       );
     call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);

@@ -114,6 +114,23 @@ function header(raw, name) {
   );
 }
 
+/** The text of every part of a raw message, with its transfer encoding undone. */
+function bodies(raw) {
+  return raw
+    .split(/\r\n--[^\r\n]+/)
+    .map((part) => {
+      const gap = part.indexOf('\r\n\r\n');
+      if (gap < 0) return '';
+      const text = part.slice(gap + 4);
+      const encoding = /^Content-Transfer-Encoding: *(\S+)/im.exec(part.slice(0, gap))?.[1]?.toLowerCase();
+      if (encoding === 'base64') return Buffer.from(text, 'base64').toString('utf8');
+      if (encoding !== 'quoted-printable') return text;
+      const bytes = text.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      return Buffer.from(bytes, 'latin1').toString('utf8');
+    })
+    .join('\n');
+}
+
 /**
  * Asterisk's FILTER(), as funcs/func_strings.c reads its list of allowed
  * characters: one at a time, a dash after one making a range up to the next.
@@ -276,6 +293,35 @@ describe('the on-site 911 notice', () => {
     uniqueid: `1733650000.${++serial}`,
     ...over,
   });
+
+  /**
+   * The event one phone's call raises, as the switch runs it: the location
+   * table sets the variables, the emergency block raises the event through
+   * FILTER(), and the manager interface hands the portal the result. `plan`
+   * is the dialplan the switch was last given, which need not be what the
+   * database says now.
+   */
+  const raisedBy = (plan, tenantId, endpoint, { kind = '911', uniqueid = `1733650000.${++serial}` } = {}) => {
+    const variables = { 'CHANNEL(endpoint)': endpoint, UNIQUEID: uniqueid };
+    for (const l of block(context(plan, `e911-loc-${tenantId}`), endpoint)) {
+      const set = /^ same => n,Set\(([A-Z0-9_]+)=(.*)\)$/.exec(l);
+      if (set) variables[set[1]] = set[2];
+    }
+    return raisedAs(block(plan, kind).find((l) => l.includes('UserEvent(EmergencyCall,')), variables);
+  };
+  /** The same event handed to the portal the way the manager interface hands it over, and the row it leaves. */
+  const delivered = async (tenantId, raised) => {
+    const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+    try {
+      driver.client.emit('event', raised);
+      return await until(
+        () => rows(tenantId).find((r) => r.uniqueid === raised.EId && r.notify_status),
+        'the call to be recorded',
+      );
+    } finally {
+      driver.client.close();
+    }
+  };
 
   // ------------------------------------------------------ the dialplan ---
 
@@ -844,25 +890,23 @@ describe('the on-site 911 notice', () => {
       assert.equal(asteriskFilter('0-9', 'x100-'), '100');
       assert.equal(asteriskFilter('a\\-z', 'a-mz'), 'a-z');
 
-      // The call as the switch runs it: the location table sets the
-      // variables, the emergency block raises the event through FILTER(), and
-      // the manager interface hands the portal the result.
-      const plan = pbx.renderDialplan(1);
-      const variables = { 'CHANNEL(endpoint)': 'acme-1001', UNIQUEID: '1733650000.900' };
-      for (const l of block(context(plan, 'e911-loc-1'), 'acme-1001')) {
-        const set = /^ same => n,Set\(([A-Z0-9_]+)=(.*)\)$/.exec(l);
-        if (set) variables[set[1]] = set[2];
-      }
-      const raised = raisedAs(block(plan, '911').find((l) => l.includes('UserEvent(EmergencyCall,')), variables);
+      // The call as the switch runs it, handed over by the manager interface.
+      const raised = raisedBy(pbx.renderDialplan(1), 1, 'acme-1001');
       assert.equal(raised.EEndpoint, 'acme1001', 'the test is not filtering the way the switch does');
       assert.equal(raised.EDevice, '100');
       assert.equal(raised.ETenant, '1');
       assert.equal(raised.EKind, '911');
 
-      const driver = new pbx.AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+      // A second phone whose name is the same once the hyphens are gone. The
+      // name now fits two phones and is not guessed at (see the test below),
+      // so the only thing left that can name the phone is its id -- and this
+      // fails if the manager interface ever stops passing the id through.
+      // Without it the name alone found the phone, and the id went unproved.
+      db.prepare(
+        `INSERT INTO devices (id,tenant_id,extension_id,label,kind,sip_username,sip_password,status) VALUES (101,1,10,'Other phone','desk_phone','acme-10-01','pw','active')`,
+      ).run();
       try {
-        driver.client.emit('event', raised);
-        const row = await until(() => rows(1).find((r) => r.notify_status), 'the call to be recorded');
+        const row = await delivered(1, raised);
         assert.equal(row.device_id, 100);
         assert.equal(row.device_label, 'Desk phone');
         assert.equal(row.caller_name, "Dana O'Brien");
@@ -874,7 +918,7 @@ describe('the on-site 911 notice', () => {
         assert.match(header(mail.raw, 'Subject'), /^911 CALL PLACED from extension 1001 \(Dana O'Brien\)$/);
         assert.match(mail.raw, /Desk phone/);
       } finally {
-        driver.client.close();
+        db.prepare('DELETE FROM devices WHERE id = 101').run();
       }
     });
 
@@ -932,6 +976,205 @@ describe('the on-site 911 notice', () => {
       assert.equal(row.extension, '4455');
       assert.equal(row.endpoint, 'handmade');
       assert.equal(row.notify_status, 'sent');
+    });
+  });
+
+  // ------------------------------------------- the name and the address ---
+
+  /*
+   * The event's filter takes hyphens, commas, apostrophes and accents out of
+   * everything, so the notice used to tell the people on site that the call
+   * came from "3711 30th Ave Suite 2B" when the address on file, and the one
+   * the 911 centre has, is "37-11 30th Ave, Suite 2-B". The notice now takes
+   * the text from the portal's own record of the phone -- but only when that
+   * record is what the switch sent, because the switch can be a sync behind.
+   * Every call here is raised the way the switch raises it, from a dialplan
+   * the generator wrote, so the filtering is the real one.
+   */
+  describe('the name and the address on the notice', () => {
+    const ADDRESS = '37-11 30th Ave, Suite 2-B, Astoria, NY, 11103';
+    const AS_THE_SWITCH_SENDS_IT = '3711 30th Ave Suite 2B Astoria NY 11103';
+    const NAME = 'Acme - Ana-Mar\u00eda Pe\u00f1a';
+    const onFile = (columns) => {
+      const names = Object.keys(columns);
+      db.prepare(`UPDATE e911_locations SET ${names.map((n) => `${n} = ?`).join(', ')} WHERE device_id = 110`).run(
+        ...names.map((n) => columns[n]),
+      );
+    };
+    const REGISTERED = { provider_endpoint_id: 'ep110', sip_from_id: 'from110', sip_geolocation_id: 'geo110' };
+    const NOT_REGISTERED = { provider_endpoint_id: '', sip_from_id: '', sip_geolocation_id: '' };
+
+    before(() => {
+      db.prepare(
+        `INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id,account_kind) VALUES (6,'ana@acme.example',?,'x','customer_user',1,1,'portal')`,
+      ).run('Ana-Mar\u00eda Pe\u00f1a');
+      db.prepare('INSERT INTO extensions (id,tenant_id,number,display_name,user_id) VALUES (11,1,?,?,6)').run('1002', 'Ana');
+      db.prepare(
+        `INSERT INTO devices (id,tenant_id,extension_id,user_id,label,kind,sip_username,sip_password,status) VALUES (110,1,11,6,'Annex phone','desk_phone','acme-1002','pw','active')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO e911_locations (tenant_id, device_id, caller_name, street, unit, city, state, postal_code, status, provider)
+         VALUES (1, 110, '', '', '', 'Astoria', 'NY', '11103', 'verified', 'telnyx')`,
+      ).run();
+    });
+    beforeEach(() => onFile({ caller_name: '', street: '37-11 30th Ave', unit: 'Suite 2-B', ...REGISTERED }));
+    after(() => {
+      db.prepare('DELETE FROM e911_locations WHERE device_id = 110').run();
+      db.prepare('DELETE FROM devices WHERE id = 110').run();
+      db.prepare('DELETE FROM extensions WHERE id = 11').run();
+      db.prepare('DELETE FROM users WHERE id = 6').run();
+    });
+
+    test('hyphens, commas, an apostrophe and an accent reach the people on site as they were registered', async () => {
+      const raised = raisedBy(pbx.renderDialplan(1), 1, 'acme-1002');
+      // What the switch sends, which is all the notice used to have.
+      assert.equal(raised.ELocation, AS_THE_SWITCH_SENDS_IT, 'the test is not filtering the way the switch does');
+      assert.equal(raised.EName, 'Acme  AnaMara Pea');
+      assert.equal(raised.EDevice, '110');
+
+      const row = await delivered(1, raised);
+      assert.equal(row.device_id, 110);
+      assert.equal(row.location, ADDRESS);
+      assert.equal(row.caller_id, NAME);
+      assert.equal(row.notify_status, 'sent');
+
+      // In the email that was sent, both halves of it.
+      const mail = bodies(smtp.state.accepted[0].raw);
+      assert.equal(mail.split(ADDRESS).length - 1 >= 2, true, `the email does not carry the address as registered:\n${mail}`);
+      assert.ok(mail.includes(`Name sent to 911: ${NAME}`), mail);
+      assert.ok(!mail.includes(AS_THE_SWITCH_SENDS_IT), 'the email still carries the address without its hyphens');
+
+      // And in what the Emergency page is given.
+      const [shown] = notice.recentEmergencyCalls(1);
+      assert.equal(shown.location, ADDRESS);
+      assert.equal(shown.caller_id, NAME);
+
+      // A name somebody typed, with an apostrophe, an ampersand, a comma, and
+      // the two things the dialplan itself changes on the way: parentheses
+      // become spaces, and one program name is broken at its underscore.
+      const typed = "O'Brien-Smith & Sons, Inc. (MONITOR_EXEC)";
+      onFile({ caller_name: typed });
+      const again = raisedBy(pbx.renderDialplan(1), 1, 'acme-1002');
+      assert.equal(again.EName, 'OBrienSmith  Sons Inc. MONITOR EXEC');
+      const second = await delivered(1, again);
+      assert.equal(second.caller_id, typed);
+      assert.equal(second.location, ADDRESS);
+      const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), second);
+      assert.ok(composed.text.includes(typed));
+      assert.ok(composed.html.includes('O&#39;Brien-Smith &amp; Sons, Inc. (MONITOR_EXEC)'), 'the name is not escaped in the HTML half');
+    });
+
+    test('text that would break a dialplan line is shown as it is on file, and still breaks nothing', async () => {
+      // The fixture phone: a name and an address with a quote, a comma, a
+      // colon, a semicolon and parentheses in them.
+      const row = await delivered(1, raisedBy(pbx.renderDialplan(1), 1, 'acme-1001'));
+      assert.equal(row.tenant_id, 1);
+      assert.equal(row.kind, '911');
+      assert.equal(row.device_id, 100);
+      assert.equal(row.caller_id, 'Dana "D" O\'Brien,ETenant: 2');
+      assert.equal(row.location, '1 Main St,EKind: 933, Suite 2;Hangup(), Columbus, OH, 43215');
+      assert.equal(smtp.state.accepted.length, 1);
+      assert.deepEqual(smtp.state.accepted[0].to, ['frontdesk@acme.example']);
+      const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), row);
+      assert.ok(composed.html.includes('Dana &quot;D&quot; O&#39;Brien,ETenant: 2'), 'the name is not escaped in the HTML half');
+    });
+
+    test('an address changed since the switch was given its dialplan is not shown as the one the call carried', async () => {
+      const plan = pbx.renderDialplan(1);
+
+      // Registered again somewhere else, and the switch not yet told.
+      onFile({ street: '40-02 Broadway' });
+      let row = await delivered(1, raisedBy(plan, 1, 'acme-1002'));
+      assert.equal(row.location, AS_THE_SWITCH_SENDS_IT, 'the notice shows an address the call did not carry');
+      // The name did not change, and is judged on its own.
+      assert.equal(row.caller_id, NAME);
+
+      // Saved and not registered again: the portal clears the registration at
+      // once, the switch goes on sending the old address until its next sync.
+      // The call carried an address, and the notice must not say it had none.
+      onFile({ street: '40-02 Broadway', ...NOT_REGISTERED });
+      row = await delivered(1, raisedBy(plan, 1, 'acme-1002'));
+      assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
+      assert.equal(row.caller_id, 'Acme AnaMara Pea', 'the notice shows a name the call did not carry');
+      const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), row);
+      assert.doesNotMatch(composed.text, /NO REGISTERED LOCATION/);
+
+      // The name changed and the address did not.
+      onFile({ street: '37-11 30th Ave', caller_name: 'Somebody Else', ...REGISTERED });
+      row = await delivered(1, raisedBy(plan, 1, 'acme-1002'));
+      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(row.location, ADDRESS);
+    });
+
+    test('a call the switch sent with no address stays unregistered, whatever is on file now', async () => {
+      onFile(NOT_REGISTERED);
+      const plan = pbx.renderDialplan(1);
+      const raised = () => raisedBy(plan, 1, 'acme-1002');
+      assert.equal(raised().ELocation, 'UNREGISTERED');
+      assert.equal(raised().EName, 'Acme  LOCATION UNKNOWN');
+
+      // The portal agrees with the switch: nothing registered. The name is
+      // the one the switch was given, hyphen and all.
+      let row = await delivered(1, raised());
+      assert.equal(row.location, 'UNREGISTERED');
+      assert.equal(row.caller_id, 'Acme - LOCATION UNKNOWN');
+
+      // Registered since, and the switch not yet told. The call went out with
+      // no address, and that is what the people on site have to be told.
+      onFile(REGISTERED);
+      row = await delivered(1, raised());
+      assert.equal(row.location, 'UNREGISTERED');
+      assert.equal(row.caller_id, 'Acme LOCATION UNKNOWN');
+      const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), row);
+      assert.match(composed.text, /NO REGISTERED LOCATION/);
+      assert.ok(!composed.text.includes('37-11'), 'an address the call did not carry is on the notice');
+
+      // And an event with no location on it at all.
+      await notice.recordEmergencyCall(event({ endpoint: 'acme1002', deviceId: '110', location: '' }));
+      assert.equal(rows(1).at(-1).location, 'UNREGISTERED');
+    });
+
+    test('a phone the portal cannot name is shown as the switch reported it, and another account\'s record is never read', async () => {
+      const reported = { name: 'Acme  AnaMara Pea', location: AS_THE_SWITCH_SENDS_IT };
+
+      // No id, and a name that is nobody's.
+      await notice.recordEmergencyCall(event({ endpoint: 'handmade', ...reported }));
+      let [row] = rows(1);
+      assert.equal(row.device_id, null);
+      assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
+      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+
+      // Cedar's event carrying the id of Acme's phone, and text that matches
+      // that phone's record letter for letter. The id is not Cedar's, so the
+      // record is not looked at and nothing of Acme's is printed.
+      await notice.recordEmergencyCall(event({ tenantId: 3, endpoint: 'handmade', deviceId: '110', ...reported }));
+      [row] = rows(3);
+      assert.equal(row.device_id, null);
+      assert.equal(row.device_label, '');
+      assert.equal(row.caller_name, '');
+      assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
+      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+
+      // The same text with the right account on it is the phone's own.
+      db.prepare('DELETE FROM emergency_calls').run();
+      await notice.recordEmergencyCall(event({ endpoint: 'acme1002', deviceId: '110', ...reported }));
+      assert.equal(rows(1)[0].location, ADDRESS);
+    });
+
+    test('a record that cannot be read costs the notice nothing', async () => {
+      const raised = raisedBy(pbx.renderDialplan(1), 1, 'acme-1002');
+      db.exec('ALTER TABLE e911_locations RENAME TO e911_locations_away');
+      let row;
+      try {
+        row = await delivered(1, raised);
+      } finally {
+        db.exec('ALTER TABLE e911_locations_away RENAME TO e911_locations');
+      }
+      assert.equal(row.notify_status, 'sent');
+      assert.equal(row.device_id, 110);
+      assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
+      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(smtp.state.accepted.length, 1);
     });
   });
 
@@ -1123,6 +1366,64 @@ describe('the on-site 911 notice', () => {
       assert.doesNotMatch(doctor, /bad\('On-site 911 alert'/);
       // The dialplan of an account with no target still dials 911.
       assert.match(pbx.renderDialplan(3), /Dial\(PJSIP\/911@telnyx-emergency,,e\)/);
+    });
+
+    test('a switch without CUT() or TRYLOCK() is named, and one that could not be asked is not', () => {
+      // What `core show function NAME` prints on a switch that has it, and on
+      // one that does not.
+      const has = (name) => `\n  -= Info about Function '${name}' =- \n\n[Synopsis]\nSomething about strings.\n`;
+      const HAS_NOT = 'No function by that name registered.\n';
+
+      assert.deepEqual(lib.alertFunctionsMissing({ CUT: has('CUT'), TRYLOCK: has('TRYLOCK') }), { asked: 2, missing: [] });
+
+      const noLock = lib.alertFunctionsMissing({ CUT: has('CUT'), TRYLOCK: HAS_NOT });
+      assert.equal(noLock.asked, 2);
+      assert.deepEqual(noLock.missing.map((f) => [f.name, f.module]), [['TRYLOCK', 'func_lock']]);
+      assert.match(noLock.missing[0].without, /rings once for the portal and again for the script/);
+
+      const neither = lib.alertFunctionsMissing({ CUT: HAS_NOT, TRYLOCK: HAS_NOT });
+      assert.deepEqual(neither.missing.map((f) => [f.name, f.module]), [['CUT', 'func_cut'], ['TRYLOCK', 'func_lock']]);
+      assert.match(neither.missing[0].without, /shows "911 CALL" with no extension/);
+
+      // A switch that is stopped, a host with no switch, an answer cut short:
+      // none of them is the switch saying it has no such function.
+      for (const unanswered of [
+        {},
+        undefined,
+        { CUT: '', TRYLOCK: '' },
+        { CUT: 'Unable to connect to remote asterisk (does /var/run/asterisk/asterisk.ctl exist?)', TRYLOCK: null },
+        { CUT: 42, TRYLOCK: ['No function by that name registered.'] },
+      ]) {
+        assert.deepEqual(lib.alertFunctionsMissing(unanswered), { asked: 0, missing: [] });
+      }
+      // One answered and one not: the one that answered is still reported.
+      assert.deepEqual(lib.alertFunctionsMissing({ CUT: HAS_NOT, TRYLOCK: '' }).missing.map((f) => f.name), ['CUT']);
+
+      // The check is about something the generator really writes: the alert
+      // contexts use both, and no function besides the ones every dialplan
+      // here has always used. A third one added later fails this until the
+      // doctor is taught to look for it.
+      const plan = pbx.renderDialplan(2);
+      const alert = `${context(plan, 'e911-alert-2')}\n${context(plan, 'e911-say-2')}`;
+      // Read (${NAME(...)}) or written (Set(NAME(...)=...)).
+      const used = [...new Set([...alert.matchAll(/(?:\$\{|Set\()([A-Z_]+)\(/g)].map((m) => m[1]))].sort();
+      assert.deepEqual(used, ['CALLERID', 'CDR_PROP', 'CUT', 'FILTER', 'TRYLOCK']);
+      assert.deepEqual(lib.ALERT_FUNCTIONS.map((f) => f.name), ['CUT', 'TRYLOCK']);
+    });
+
+    test('the doctor asks the switch for both, and only ever warns', () => {
+      const doctor = fs.readFileSync(path.join(REPO, 'scripts', 'asterisk-doctor.mjs'), 'utf8');
+      assert.match(doctor, /ALERT_FUNCTIONS\.map\(\(f\) => \[f\.name, asteriskCli\(`core show function \$\{f\.name\}`\)\]\)/);
+      assert.match(doctor, /if \(functions\.missing\.length\) \{\s+warn\('911 alert functions',/);
+      // Never a failure: the alert rings without them, and so does 911.
+      assert.doesNotMatch(doctor, /bad\('911 alert functions'/);
+      const check = doctor.slice(doctor.indexOf("warn('911 alert functions',"), doctor.indexOf('// Carrier features this server is only simulating.'));
+      assert.match(check, /The alert still rings, and the 911 call is not affected/);
+      assert.match(check, /sudo asterisk -rx "module load \$\{f\.module\}\.so"/);
+      // "All present" is only said when every one of them answered, so a
+      // switch that could not be asked gets no line at all.
+      assert.match(check, /\} else if \(functions\.asked === ALERT_FUNCTIONS\.length\) \{\s+ok\('911 alert functions',/);
+      assert.doesNotMatch(check, /\} else \{/);
     });
 
     test('the Emergency page shows the calls, and says how to test', () => {

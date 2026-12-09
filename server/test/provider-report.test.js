@@ -1215,6 +1215,29 @@ describe('the banner', () => {
     assert.equal(banner.match(/api</g).length, 1);
   });
 
+  test('is asked for again when an address is registered, so the worklist it shows is not the one from an hour ago', () => {
+    // The banner names the accounts left to do. It sits in the page frame,
+    // which is never rebuilt as staff move between pages, and nothing refetches
+    // on focus -- so the only thing that can take a finished account off the
+    // list short of a reload is the action that finished it.
+    const page = fs.readFileSync(path.join(REPO, 'web', 'src', 'pages', 'Emergency.tsx'), 'utf8');
+    const key = /queryKey: \['([a-z-]+)', user\?\.id\]/.exec(banner)?.[1];
+    assert.equal(key, 'platform-providers');
+    const list = /const invalidate = (\[\[.*\]\]);/.exec(page)?.[1] ?? '';
+    assert.ok(list.includes(`['${key}']`), `saving or registering an address does not refresh the banner: ${list}`);
+    // Both the save and the registration use that list.
+    const editor = page.slice(page.indexOf('const invalidate = '));
+    for (const action of ['const save = useAction({', 'const register = useAction({']) {
+      const at = editor.indexOf(action);
+      assert.ok(at > 0, `${action} is gone`);
+      assert.match(editor.slice(at, editor.indexOf('});', at)), /^\s+invalidate,$/m);
+    }
+    // A prefix of the banner's key is enough for the query client to match it.
+    assert.match(fs.readFileSync(path.join(REPO, 'web', 'src', 'lib', 'hooks.ts'), 'utf8'), /qc\.invalidateQueries\(\{ queryKey: key \}\)/);
+    // And the banner no longer says its answer only changes at a restart.
+    assert.doesNotMatch(banner, /It changes only when the server is restarted/);
+  });
+
   test('says what changing the setting does not do', () => {
     assert.match(banner, /\{e911\.afterwards && <p className="mt-0\.5">\{e911\.afterwards\}<\/p>\}/);
     assert.match(banner, /\{p\.afterwards \? ` \$\{p\.afterwards\}` : ''\}/);
@@ -1227,6 +1250,35 @@ describe('the banner', () => {
     // What to set is shown for each.
     assert.match(banner, /\{e911\.fix\}/);
     assert.match(banner, /\{p\.fix\}/);
+  });
+
+  test('folds the rest away behind one line that names them, and never E911 or the unsent addresses', () => {
+    // With several providers simulated the banner took most of the screen on
+    // every page. The list is closed until it is opened -- and the line left
+    // showing still says which they are.
+    const from = banner.indexOf('{rest.length > 0 && (');
+    const rest = banner.slice(from, banner.indexOf('<p className="text-xs opacity-80">', from));
+    assert.equal(banner.match(/<details/g).length, 1);
+    assert.equal(banner.match(/<\/details>/g).length, 1);
+    assert.match(rest, /<details>\s*<summary /);
+    // Closed to begin with: nothing opens it but the person reading.
+    assert.doesNotMatch(banner, /<details[^>]*\bopen\b/);
+    const summary = rest.slice(rest.indexOf('<summary'), rest.indexOf('</summary>'));
+    assert.match(summary, /\{e911 \? 'Also simulated:' : 'Simulated on this production server:'\}/);
+    assert.match(summary, /\{rest\.map\(\(p\) => p\.name\)\.join\(', '\)\}/);
+    assert.match(summary, /show what to set/);
+    // What each means and what to set is inside it, not in the line.
+    const list = rest.slice(rest.indexOf('</summary>'), rest.indexOf('</details>'));
+    assert.match(list, /\{p\.meaning\}/);
+    assert.match(list, /\{p\.fix\}/);
+    assert.match(list, /\{p\.afterwards \? ` \$\{p\.afterwards\}` : ''\}/);
+    assert.doesNotMatch(summary, /p\.meaning|p\.fix/);
+    // E911 and the addresses never sent come before it and are outside it.
+    const above = banner.slice(0, banner.indexOf('<details'));
+    for (const shown of ['{e911.meaning}', '{e911.fix}', '{e911.afterwards}', '{unsent.detail}', '{unsent.fix}']) {
+      assert.ok(above.includes(shown), `${shown} is not shown outright`);
+      assert.ok(!rest.includes(shown), `${shown} is folded away`);
+    }
   });
 });
 

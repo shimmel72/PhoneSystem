@@ -142,7 +142,9 @@ const {
 } = await import('../server/src/services/asterisk.js');
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
-const { accountsWithoutNotice } = await import('../server/src/lib/emergency-notify.js');
+const { accountsWithoutNotice, ALERT_FUNCTIONS, alertFunctionsMissing } = await import(
+  '../server/src/lib/emergency-notify.js'
+);
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
@@ -2933,7 +2935,10 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         `phone that dials the number reaches the service and not them: ${shadowed.map(on).join('; ')}. ` +
         'A call routed to something on 711 or 988 from an outside number or a queue still arrives, ' +
         'and so does an outside caller transferred to it -- which also means a call with somebody ' +
-        'outside on it cannot be transferred to the service itself on that account until the number is freed',
+        'outside on it cannot be transferred to the service itself on that account until the number is freed. ' +
+        'An internal call sent on to the number is different: one of the account\'s own phones that ' +
+        'reaches it through a menu key, an extension pointed at it, a group\'s fallback, 0 at a ' +
+        'voicemail greeting or the directory gets the service, not the desk or group, so renumber soon',
       'Give each another number under Routing. A line cannot be renumbered: add a line on a free ' +
         'number, move its person and phones across, then remove the old one.');
   }
@@ -3000,6 +3005,32 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
     } else {
       ok('911 alert fallback', `${installed} is current -- the switch can send the alert without the portal`);
     }
+  }
+
+  // The alert that rings an extension is the first thing the generated
+  // dialplan has used CUT() and TRYLOCK() for. Both are in every standard
+  // build, and a switch built from a trimmed module list can lack either --
+  // which nothing reports: a function the switch does not have reads as
+  // empty, the alert rings all the same, and what goes missing is the
+  // extension it should announce (CUT) or the guard against ringing twice
+  // (TRYLOCK). A warning and no more, then, and only on what the switch
+  // itself said: one that is stopped, or a host with no switch, answers
+  // nothing, and nothing is reported about it here.
+  const functions = alertFunctionsMissing(
+    Object.fromEntries(ALERT_FUNCTIONS.map((f) => [f.name, asteriskCli(`core show function ${f.name}`)])),
+  );
+  if (functions.missing.length) {
+    warn('911 alert functions',
+      `the switch does not have ${functions.missing.map((f) => `${f.name}()`).join(' or ')}, which the 911 alert ` +
+        'that rings an extension uses. The alert still rings, and the 911 call is not affected. Without ' +
+        functions.missing.map((f) => `${f.name}(), ${f.without}`).join('. Without '),
+      functions.missing.map((f) => `sudo asterisk -rx "module load ${f.module}.so"`).join(' and ') +
+        '; if that fails the module was not built -- enable it in menuselect (Dialplan Functions) and ' +
+        'check it is not turned off with noload in modules.conf');
+  } else if (functions.asked === ALERT_FUNCTIONS.length) {
+    ok('911 alert functions',
+      `${ALERT_FUNCTIONS.map((f) => `${f.name}()`).join(' and ')} are both on the switch: an alert that rings an ` +
+        'extension says who dialled, and rings once');
   }
 }
 

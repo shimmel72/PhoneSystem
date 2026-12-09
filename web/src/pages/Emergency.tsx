@@ -507,7 +507,14 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
   const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
   const [held, setHeld] = useState<any>(null);
 
-  const invalidate = [['e911'], ['e911-coverage']];
+  // The last of these is the red banner staff see on every page while 911
+  // addresses registered under a simulated carrier have still to be sent
+  // (SimulatedBanner). It names the accounts left to do, and each address
+  // registered here takes one off -- so it is asked for again, rather than
+  // left showing the list as it stood when the page was opened. The key is a
+  // prefix of the banner's own, and for anybody but staff that query is never
+  // enabled, so this does nothing for them.
+  const invalidate = [['e911'], ['e911-coverage'], ['platform-providers']];
 
   const save = useAction({
     request: (body: any) => put(`/e911/${target.device_id}`, body),

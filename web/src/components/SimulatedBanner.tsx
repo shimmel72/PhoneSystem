@@ -97,7 +97,14 @@ export function SimulatedBanner() {
     queryFn: () => api<Report>('/platform/providers'),
     // Never asked for a reseller or a customer.
     enabled: isStaff,
-    // It changes only when the server is restarted with different settings.
+    // The list of simulated providers changes only when the server is
+    // restarted with different settings, so it is not asked for on every
+    // page. The count of 911 addresses never sent is different: it falls each
+    // time one is registered again, and this banner is the worklist for doing
+    // that. So the Emergency page marks this query stale when it saves or
+    // registers an address (see its `invalidate` list) -- without that the
+    // banner went on naming accounts that had already been done until the
+    // page was reloaded.
     staleTime: 5 * 60_000,
   });
 
@@ -159,10 +166,17 @@ export function SimulatedBanner() {
           )}
 
           {rest.length > 0 && (
-            <div>
-              <p className="font-semibold">
-                {e911 ? 'Also simulated:' : 'Simulated on this production server:'}
-              </p>
+            // Closed until somebody opens it. With several of these simulated
+            // the list -- what each means and what to set -- took most of the
+            // screen on every page, above whatever the person had come to do.
+            // The line that stays says which they are, by name, so nothing is
+            // unannounced; the E911 part above is never folded away.
+            <details>
+              <summary className="cursor-pointer font-semibold">
+                {e911 ? 'Also simulated:' : 'Simulated on this production server:'}{' '}
+                <span className="font-normal">{rest.map((p) => p.name).join(', ')}</span>
+                <span className="font-normal opacity-80"> — show what to set</span>
+              </summary>
               <ul className="mt-1 list-disc space-y-1 pl-5">
                 {rest.map((p) => (
                   <li key={p.key}>
@@ -174,7 +188,7 @@ export function SimulatedBanner() {
                   </li>
                 ))}
               </ul>
-            </div>
+            </details>
           )}
 
           <p className="text-xs opacity-80">

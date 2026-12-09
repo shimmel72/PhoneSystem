@@ -124,3 +124,56 @@ export function accountsWithoutNotice() {
     .map((t) => ({ id: t.id, name: t.name, phones: t.phones, ...noticeState(t) }))
     .filter((t) => t.problem);
 }
+
+/**
+ * The two dialplan functions the "ring an extension" alert uses that nothing
+ * else the portal generates depends on, with the module each lives in and
+ * what the alert loses without it.
+ *
+ * Both are in every standard build, and a switch built from a trimmed module
+ * list can be missing either. Neither stops the alert ringing: a function the
+ * switch does not have reads as empty, and the alert's dialplan was written
+ * so that empty is the harmless answer (see renderEmergencyAlert in
+ * services/asterisk.js). What is lost is worth knowing on a quiet afternoon
+ * all the same, which is what the doctor is for.
+ */
+export const ALERT_FUNCTIONS = [
+  {
+    name: 'CUT',
+    module: 'func_cut',
+    without:
+      'the alert cannot read which extension dialled or which call it is for: the phone shows "911 CALL" ' +
+      'with no extension, the announcement does not say one, and the Emergency page goes on showing the ' +
+      'alert as ringing because its result cannot be matched to the call',
+  },
+  {
+    name: 'TRYLOCK',
+    module: 'func_lock',
+    without:
+      'nothing stops the alert being placed twice for one call: where the switch\'s own copy of the alert ' +
+      'is installed, the alert extension rings once for the portal and again for the script',
+  },
+];
+
+/**
+ * Which of those the switch does not have, from what it said when asked.
+ *
+ * `shown` maps a function's name to the output of `core show function NAME`.
+ * A switch that has it prints its documentation, headed "Info about
+ * Function"; one that does not prints "No function by that name registered".
+ * Anything else -- nothing at all, from a switch that is stopped or a host
+ * that has none -- is not an answer, and is not counted as "missing": telling
+ * somebody to load a module on the strength of a question nobody answered
+ * sends them after a fault that is not there. `asked` is how many did answer.
+ */
+export function alertFunctionsMissing(shown = {}) {
+  const answers = ALERT_FUNCTIONS.map((f) => {
+    const said = typeof shown?.[f.name] === 'string' ? shown[f.name] : '';
+    const has = /Info about function/i.test(said) ? true : /No function by that name/i.test(said) ? false : null;
+    return { ...f, has };
+  });
+  return {
+    asked: answers.filter((f) => f.has !== null).length,
+    missing: answers.filter((f) => f.has === false).map(({ has, ...f }) => f),
+  };
+}
