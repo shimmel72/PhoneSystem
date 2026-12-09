@@ -773,7 +773,11 @@ describe('the on-site 911 notice', () => {
       assert.match(gap.text, /Nothing: the account has no alert target/);
       assert.match(gap.text, /To fix it: Open Emergency \(E911\)/);
       assert.match(gap.text, /dial 933/);
-      assert.match(gap.text, /The call itself was not affected/);
+      // Not held up by the notice -- which is all this message can know. It
+      // used to say the call "went to the carrier", and on the first
+      // production server it had not.
+      assert.match(gap.text, /The call itself was not held up by this/);
+      assert.doesNotMatch(gap.text, /went to the carrier/);
     });
 
     test('a test session does not flood the operator, and does not use up a real call\'s alert', async () => {

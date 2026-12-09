@@ -899,7 +899,7 @@ export function emergencyNoticeGapEmail({
     path === 'email' ? `Email to ${target}` : path === 'extension' ? `Ringing extension ${target}` : 'Nothing: the account has no alert target';
   const meaning = test
     ? 'Nobody was in danger. A real 911 call from this account would have the same result until this is fixed.'
-    : 'The call itself was not affected: it went to the carrier as dialled. What did not happen is anybody at the site being told, so there may be nobody at the door to meet the responders.';
+    : 'The call itself was not held up by this: the notice is sent beside the call, not before it. Whether the call connected is not something this message can say -- a 911 call the switch could not connect is reported in a message of its own. What did not happen is anybody at the site being told, so there may be nobody at the door to meet the responders.';
   const rows = [
     ['Account', account],
     ['Dialled from', who ? `${who} (${from})` : from],
@@ -943,6 +943,85 @@ export function emergencyNoticeGapEmail({
       eyebrow: test ? '911 notice test' : '911 notice not delivered',
       tone: test ? 'warning' : 'critical',
       title: test ? 'The on-site 911 notice is not working' : 'A 911 call told nobody on site',
+      context: account,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+/**
+ * 911 was dialled -- or 933, to test it -- and the switch could not connect
+ * the call. To the people who run the platform, because this is theirs to
+ * fix: the road from the switch to the carrier, not anything the account can
+ * change.
+ *
+ * The first production server placed no emergency call at all for as long as
+ * it had been up, and nobody knew: the on-site notice went out, the portal
+ * recorded it as sent, and the phone showed "Not Found". This is the message
+ * that would have said so on the first test.
+ *
+ * `reason` is what the switch reported, in words; `fix` what to do about it.
+ * A real 911 call says so in capitals and is sent every time. A 933 test is
+ * the same fault found safely, and says that instead.
+ */
+export function emergencyCallFailedEmail({
+  test = false, account = '', tenantId, who = '', extension = '', device = '', location = '', registered = true,
+  when = '', reason = '', fix = '', cooldownMinutes = 60,
+}) {
+  const base = baseUrl();
+  const from = extension ? `extension ${extension}` : 'one of its phones';
+  const subject = test
+    ? `TEST (933): ${account} -- the 911 test call DID NOT CONNECT`
+    : `${account}: A 911 CALL DID NOT CONNECT`;
+  const opening = test
+    ? `Somebody at ${account} dialled 933, the 911 test number, and the phone switch could not connect the call. A real 911 call from that phone would fail the same way.`
+    : `A 911 call was placed at ${account} and THE CALL DID NOT CONNECT. The phone switch tried and could not reach the emergency service.`;
+  const meaning = test
+    ? 'Nobody was in danger. Until this is fixed, treat 911 from this account as not working, and tell the account so.'
+    : 'Whoever dialled reached nobody by this phone system. Ring the account now, by another line, and make sure they have got through to the emergency service some other way.';
+  const rows = [
+    ['Account', account],
+    ['Dialled from', who ? `${who} (${from})` : from],
+    ['Phone', device],
+    ['Location', registered ? location : 'no registered location'],
+    ['Time', when],
+    ['What the switch said', reason],
+  ];
+  const quiet = test
+    ? `No further email about failed tests on this account for ${cooldownMinutes} minutes; every one is still recorded on its Emergency page.`
+    : 'Every 911 call that does not connect is emailed, with no limit; each is recorded on the account\'s Emergency page.';
+
+  const lines = [
+    opening,
+    '',
+    ...rows.filter((r) => r[1]).map(([label, value]) => `  ${`${label}:`.padEnd(22)}${value}`),
+    '',
+    meaning,
+  ];
+  if (fix) lines.push('', `To fix it: ${fix}`);
+  if (base) lines.push('', `Account:  ${base}/customers/${tenantId}`);
+  lines.push('', quiet);
+
+  const body = [
+    callout(test ? 'warning' : 'critical', escapeHtml(opening), { title: test ? 'Found by a test' : 'The call did not connect' }),
+    facts(rows),
+    p(escapeHtml(meaning)),
+    fix ? callout('neutral', escapeHtml(fix), { title: 'To fix it' }) : '',
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+    p(escapeHtml(quiet), { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: reason,
+      eyebrow: test ? '911 test call failed' : '911 call failed',
+      tone: test ? 'warning' : 'critical',
+      title: test ? 'The 911 test call did not connect' : 'A 911 call did not connect',
       context: account,
       body,
       footer: 'Sent to the reseller support address and the platform alert address.',

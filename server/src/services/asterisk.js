@@ -12,8 +12,9 @@ import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
-import { recordEmergencyCall, recordAlertOutcome, deviceFor } from './emergency-notice.js';
+import { recordEmergencyCall, recordAlertOutcome, recordEmergencyCallFailure, deviceFor } from './emergency-notice.js';
 import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
+import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -814,6 +815,8 @@ export class AmiDriver {
         else if (e.UserEvent === EMERGENCY_EVENT) this.#emergencyCall(e);
         // The call to an alert extension was answered, or rang out.
         else if (e.UserEvent === EMERGENCY_ALERT_EVENT) this.#alertOutcome(e);
+        // 911 or 933 was dialled and no road to the carrier connected it.
+        else if (e.UserEvent === EMERGENCY_FAILED_EVENT) this.#emergencyCallFailed(e);
         // 988 or 711 was dialled and no road to the carrier would take it.
         else if (e.UserEvent === SERVICE_CALL_FAILED_EVENT) this.#serviceCallFailed(e);
         break;
@@ -928,6 +931,32 @@ export class AmiDriver {
       kind: e.EKind ?? '',
       uniqueid: e.EId ?? '',
       result: e.EResult ?? '',
+    }).catch(() => {});
+  }
+
+  /**
+   * A 911 call, or a 933 test, that the switch could not connect.
+   *
+   * Raised after the last attempt (see emergencyCallFailed), and only then:
+   * a call that connects never reaches the lines that raise it. The portal
+   * writes it on the call's row, where the Emergency page shows it beside the
+   * on-site notice, and emails the people who run the platform.
+   *
+   * Not awaited, and it cannot throw -- for the reasons #emergencyCall gives.
+   */
+  #emergencyCallFailed(e) {
+    recordEmergencyCallFailure({
+      tenantId: Number(e.ETenant),
+      kind: e.EKind ?? '',
+      uniqueid: e.EId ?? '',
+      endpoint: e.EEndpoint ?? '',
+      deviceId: e.EDevice ?? '',
+      status: e.EStatus ?? '',
+      cause: e.ECause ?? '',
+      by: e.EBy ?? '',
+      first: e.EFirst ?? '',
+      firstStatus: e.EFirstStatus ?? '',
+      firstCause: e.EFirstCause ?? '',
     }).catch(() => {});
   }
 
@@ -4999,15 +5028,84 @@ const platformTouchCode = () => {
  *   forbidden is *requiring* the prefix, not accepting it.
  *
  *   The caller's registered location goes out with the call (RAY BAUM'S Act
- *   s.506). PIDF-LO is what the carrier wants; the address is also set as a
- *   SIP header so it survives to the trunk either way.
+ *   s.506), as the two ids the carrier issued when the address was
+ *   registered -- see "what the carrier is sent" below for which of the lines
+ *   here actually reach it.
  *
  *   Someone on site is told it happened (Kari's Law again), so a human can
  *   unlock the door and meet the responders.
  *
- * A line whose holder has no dispatchable address still connects -- refusing
+ * A line whose holder has no dispatchable address is still dialled -- refusing
  * to place a 911 call would be far worse than placing one with thin location
  * data -- but it is tagged so the carrier and the logs both show the gap.
+ *
+ * TWO ROADS, AND A REPORT WHEN NEITHER CONNECTS
+ *
+ * The entry used to end `Dial(PJSIP/911@telnyx-emergency,,e)`, `Hangup()`,
+ * and nothing else. That endpoint is defined only in a file an operator
+ * copies in by hand (deploy/asterisk/pjsip-emergency.conf), the deployment
+ * guide never mentioned it, and on the first production server it was not
+ * there. Dial() at an endpoint the switch does not have creates no channel
+ * and sends nothing: the phone was answered 404 by the switch itself, at
+ * once, on every 911 and 933 call -- while the portal, which had been told
+ * the call was being placed, recorded the on-site notice as sent. Nothing
+ * anywhere said the call had failed.
+ *
+ * Everything added for that sits AFTER that Dial, on lines Asterisk only
+ * reaches when it did not connect: Dial() ends the dialplan when an answered
+ * call is hung up, and when the caller gives up while it rings. Nothing
+ * before the Dial has changed, and the Dial itself has not -- so a switch
+ * whose operator did install a working emergency endpoint places the call
+ * exactly as it always has.
+ *
+ *   The second road is the account's own carrier trunk, the endpoint its
+ *   ordinary outside calls leave by (outboundTrunkFor). The carrier does not
+ *   ask for a connection of its own for emergency calls -- it says to test
+ *   933 on the one ordinary calls use -- and the sync already writes that
+ *   endpoint, so this needs no file anybody edits. The number is dialled as
+ *   the bare digits, never through [outbound]: the normalising there is one
+ *   edit away from sending +1911, which the carrier refuses.
+ *
+ *   It is tried when the first attempt ended CHANUNAVAIL or CONGESTION. Those
+ *   two are every way an attempt can fail to reach the carrier at all -- no
+ *   such endpoint, no contact answering, no reply, a network or DNS fault --
+ *   and also a carrier that turned the call away at the door, which is worth
+ *   the second road as well: the usual reason is the first endpoint's own
+ *   credentials. A failed attempt leaves no call behind (each of these is a
+ *   final refusal or no INVITE at all), so a second cannot become a second
+ *   call to the dispatcher. BUSY and NOANSWER mean the carrier took the call,
+ *   and are not retried.
+ *
+ *   An account with no trunk of its own has no second road, and its entry is
+ *   the one it always had with the report added. A platform-wide trunk is not
+ *   borrowed for it: nothing else lets one account's calls leave by another
+ *   owner's carrier connection, and 911 is not the place to start guessing.
+ *
+ *   The emergency endpoint is never generated. A second PJSIP object with a
+ *   name the switch already has makes res_pjsip refuse the whole
+ *   configuration, so writing [telnyx-emergency] on a switch where somebody
+ *   has installed, or later installs, the hand-made file would take every
+ *   phone down with it.
+ *
+ * WHAT THE CARRIER IS SENT
+ *
+ * The caller id is the id the carrier issued for this phone's registered
+ * address (sip_from_id). Both endpoints build From and P-Asserted-Identity
+ * from it (send_pai), which is why the trunk attempt sets the presentation
+ * to allowed first: a generated trunk has no trust_id_outbound, and would
+ * send "Anonymous" and no P-Asserted-Identity for a caller marked private.
+ *
+ * The PJSIP_HEADER lines before the Dial do not reach the carrier, whatever
+ * they look like. They act on the channel they run on -- the phone's -- and
+ * the carrier's leg is a different one, made later by Dial(). They are left
+ * exactly as they were because nothing ahead of the first Dial is touched
+ * here; they are not what delivers the location and never were.
+ *
+ * What does is the pre-dial handler on the trunk attempt (renderEmergencyOutbound):
+ * it runs on the carrier's own leg before the INVITE is built and adds the
+ * Geolocation header there, in the form the carrier's documentation shows.
+ * Until a 933 call has read the right address back, that form is the
+ * carrier's written example and nothing more.
  */
 function renderEmergency(tenant) {
   // Where emergency calls terminate. Telnyx's documented target for dynamic
@@ -5054,9 +5152,11 @@ function renderEmergency(tenant) {
   }
 
   L.push(
-    // Telnyx terminates emergency calls on a dedicated endpoint. See
-    // deploy/asterisk/pjsip-emergency.conf for the endpoint definition.
-    ' same => n,Dial(PJSIP/911@telnyx-emergency,,e)',
+    // The endpoint an operator may have installed by hand, tried first and
+    // exactly as before. Where there is none this creates no channel and
+    // returns at once, and the lines after it are the call's real road.
+    ` same => n,Dial(PJSIP/911@${EMERGENCY_ENDPOINT},,e)`,
+    ...afterEmergencyDial(tenant, '911'),
     ' same => n,Hangup()',
     '',
     // 933 is the carrier's echo test: it reads back the number and the
@@ -5071,7 +5171,8 @@ function renderEmergency(tenant) {
     // an administrator can prove somebody on site is told without placing an
     // emergency call to find out.
     ...onSiteNotice(tenant, '933', notify),
-    ' same => n,Dial(PJSIP/933@telnyx-emergency,,e)',
+    ` same => n,Dial(PJSIP/933@${EMERGENCY_ENDPOINT},,e)`,
+    ...afterEmergencyDial(tenant, '933'),
     ' same => n,Hangup()',
     '',
     // Not required, and accepted anyway: people trained on the old system
@@ -5088,6 +5189,164 @@ function renderEmergency(tenant) {
     );
   }
   return L;
+}
+
+/** The context whose one job is the carrier's leg of an emergency call placed by the account's trunk. */
+const E911_OUT = (tenantId) => `e911-out-${Number(tenantId)}`;
+
+/**
+ * The endpoints an account's 911 and 933 entries dial, in the order they are
+ * dialled. Exported, and used to write the entries, so that what the doctor
+ * and the sync ask the switch about is what the dialplan really names.
+ */
+export function emergencyRoutes(tenantId) {
+  const trunk = outboundTrunkFor(tenantId);
+  return trunk ? [EMERGENCY_ENDPOINT, trunkId(trunk)] : [EMERGENCY_ENDPOINT];
+}
+
+/**
+ * Every account that could place a 911 call today -- it has a phone in
+ * service -- with the endpoints that call would be offered to. For the doctor
+ * and the sync (lib/emergency-route.js decides what the switch's answer
+ * means). Cancelled accounts have no dialplan and are left out.
+ */
+export function emergencyRouteAccounts() {
+  return db
+    .prepare(
+      `SELECT t.id, t.name,
+              (SELECT count(*) FROM devices d WHERE d.tenant_id = t.id AND d.status = 'active') AS phones
+         FROM tenants t
+        WHERE t.status != 'cancelled'
+        ORDER BY t.id`,
+    )
+    .all()
+    .filter((t) => t.phones > 0)
+    .map((t) => ({ ...t, routes: emergencyRoutes(t.id) }));
+}
+
+/**
+ * Everything between an emergency Dial that did not connect and the Hangup.
+ *
+ * Reached only then -- see renderEmergency. For an account with a trunk of
+ * its own that is the second attempt and what it needs; for every account it
+ * ends with the report.
+ *
+ * The lines ahead of the second Dial are all Set(), which returns success
+ * whatever it is given, so none of them can end the call:
+ *
+ *   The first attempt's result is kept, because DIALSTATUS and HANGUPCAUSE
+ *   are about to be overwritten by the second and the report wants both --
+ *   "no such endpoint, then the carrier said 404" is two different faults.
+ *
+ *   The location id is copied to a variable the carrier's leg inherits (two
+ *   underscores). The pre-dial handler runs on that leg, where the phone's
+ *   own variables do not exist. It is handed over this way and not written
+ *   into the Dial: an option string with a stray parenthesis in it makes
+ *   Dial() refuse to dial at all, so the b() below is a constant.
+ *
+ *   The presentation is set to allowed -- see "what the carrier is sent".
+ */
+function afterEmergencyDial(tenant, kind) {
+  const [first, second] = emergencyRoutes(tenant.id);
+  const L = [];
+  if (second) {
+    L.push(
+      ` same => n,NoOp(${kind} by ${first} did not connect -- \${DIALSTATUS} cause \${HANGUPCAUSE})`,
+      ' same => n,Set(E911_FIRST_STATUS=${DIALSTATUS})',
+      ' same => n,Set(E911_FIRST_CAUSE=${HANGUPCAUSE})',
+      ' same => n,Set(__E911_SEND_GEO=${E911_GEO_ID})',
+      ' same => n,Set(CALLERID(pres)=allowed_not_screened)',
+      // No time limit, as on the first attempt: nothing here should end the
+      // call but the two people on it. ExecIf() hands back what Dial()
+      // returns, so an answered call ends the dialplan here as it would there.
+      ` same => n,ExecIf($["\${DIALSTATUS}" = "CHANUNAVAIL" | "\${DIALSTATUS}" = "CONGESTION"]?` +
+        `Dial(PJSIP/${kind}@${second},,b(${E911_OUT(tenant.id)}^s^1)))`,
+    );
+  }
+  L.push(...emergencyCallFailed(tenant, kind, { first, second }));
+  return L;
+}
+
+/** The event the portal is told a failed 911 or 933 call by. Handled in #emergencyCallFailed. */
+const EMERGENCY_FAILED_EVENT = 'EmergencyCallFailed';
+
+/**
+ * Saying so when 911, or a 933 test, connected by no road.
+ *
+ * The same two lines 988 and 711 end with (serviceCallFailed), for the same
+ * reason and with more at stake: an error in the switch's own log, and an
+ * event for the portal, which writes it on the call's row and emails the
+ * operator -- see recordEmergencyCallFailure in services/emergency-notice.js.
+ * Both run after the last attempt and only when nothing connected, so
+ * neither can delay or prevent a call.
+ *
+ * EStatus and ECause are the last attempt's. On an account with two roads
+ * that is the trunk's when the trunk was tried, and EFirstStatus and
+ * EFirstCause are the emergency endpoint's; with the cause they tell a road
+ * that does not exist on the switch (3) from a carrier that answered and
+ * refused (1 for a 404, 21 for a 401 or 403). EBy and EFirst are the endpoint
+ * names, fixed when the file is written.
+ *
+ * Every call-time value goes through FILTER(), exactly as on the event that
+ * announced the call (onSiteNotice): UserEvent() separates its fields with
+ * commas and names them with a colon, and a value with either in it would
+ * start a field of its own. EId and EDevice are what the portal finds the
+ * call's row by, and are filtered the way that event filters them so the two
+ * arrive the same.
+ */
+function emergencyCallFailed(tenant, kind, { first, second }) {
+  const id = Number(tenant.id);
+  const earlier = second
+    ? `,EFirst: ${first},EFirstStatus: ${eventArg('E911_FIRST_STATUS')},EFirstCause: ${eventArg('E911_FIRST_CAUSE')}`
+    : '';
+  return [
+    ` same => n,Log(ERROR,Skyway: tenant-${id} (${sanitize(tenant.name)}) could not connect ${kind} ` +
+      'from ${CHANNEL(endpoint)} -- ${DIALSTATUS} cause ${HANGUPCAUSE}' +
+      (second ? ` -- first attempt by ${first}: \${E911_FIRST_STATUS} cause \${E911_FIRST_CAUSE}` : '') +
+      ')',
+    ` same => n,UserEvent(${EMERGENCY_FAILED_EVENT},ETenant: ${id},EKind: ${kind},` +
+      `EId: ${eventArg('UNIQUEID')},EStatus: ${eventArg('DIALSTATUS')},ECause: ${eventArg('HANGUPCAUSE')},` +
+      `EBy: ${second ?? first}${earlier},` +
+      `EEndpoint: ${eventArg('CHANNEL(endpoint)')},EDevice: \${FILTER(0-9,\${E911_DEVICE})})`,
+  ];
+}
+
+/**
+ * The carrier's leg of an emergency call placed by the account's own trunk.
+ *
+ * Dial's b() option runs this on the new channel before its INVITE is built,
+ * which is the only place a header can be added to that INVITE: PJSIP_HEADER
+ * works on the channel it is run on, and run in the 911 entry that is the
+ * phone's.
+ *
+ * One header. The carrier finds the registered address by the id it issued
+ * for it, sent as the Geolocation header -- written bare, with no angle
+ * brackets and no Geolocation-Routing beside it, because that is how the
+ * carrier's own example writes it. Only when there is an id: a phone with no
+ * registered address sends no header rather than an empty one.
+ *
+ * P-Asserted-Identity is deliberately not added here. The trunk endpoint
+ * already builds one from the caller id (send_pai), and a second one written
+ * by hand is either thrown away by that code or sent beside it, depending on
+ * the order two modules happened to load in -- and two identities on an
+ * emergency call is worse than one.
+ *
+ * Nothing in here may end or hold the call, so there is no Hangup(), nothing
+ * that waits and nothing that runs a program. If the context were missing
+ * altogether Dial() logs it and places the call without the header.
+ *
+ * Written only for an account that has a trunk: nothing dials into it
+ * otherwise.
+ */
+function renderEmergencyOutbound(tenant) {
+  if (emergencyRoutes(tenant.id).length < 2) return [];
+  return [
+    '',
+    `[${E911_OUT(tenant.id)}]  ; the carrier's leg of a 911 or 933 call placed by the account's own trunk`,
+    'exten => s,1,ExecIf($["${E911_SEND_GEO}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=${E911_SEND_GEO}))',
+    ' same => n,Return()',
+    '',
+  ];
 }
 
 /**
@@ -5314,9 +5573,6 @@ function renderEmergencyAlert(tenant, appOnLine) {
   }
   return L;
 }
-
-/** The endpoint 911 leaves by -- deploy/asterisk/pjsip-emergency.conf. */
-const EMERGENCY_ENDPOINT = 'telnyx-emergency';
 
 /**
  * The two numbers besides 911 that every line must be able to dial.
@@ -5679,15 +5935,27 @@ export function serviceCallFailure(event) {
  * The compiled location table: one entry per *device*, keyed by its endpoint
  * name, setting the two channel variables the emergency block sends on.
  *
- * A device with no dispatchable address still connects -- refusing to place a
- * 911 call would be far worse than placing one with thin location data -- but
- * it is tagged UNREGISTERED so the gap is visible to the carrier and in the
- * logs rather than passing silently.
+ * A device with no dispatchable address is still dialled -- refusing to place
+ * a 911 call would be far worse than placing one with thin location data --
+ * but it is tagged UNREGISTERED so the gap is visible in the logs and on the
+ * on-site notice rather than passing silently.
+ *
+ * What such a call presents is a number, not nothing. E911_FROM_ID is what
+ * the emergency block sets the caller id to, and for a phone with no
+ * registered address it used to be set empty, on the reasoning that the
+ * carrier would take the call as "location unknown". The carrier documents
+ * the opposite: an emergency call with a missing caller id is refused (404),
+ * while one from a valid number with no address behind it is connected as an
+ * unregistered caller. So an unregistered phone presents the number its
+ * ordinary outside calls do -- the line's own, else the account's, chosen and
+ * checked by presentedBy() exactly as [cid-<tenant>] does -- which is also a
+ * number the dispatcher can ring back. Only an account that holds no number
+ * at all still sends none; there is nothing true to send.
  */
 function renderEmergencyLocations(tenant) {
   const devices = db
     .prepare(
-      `SELECT d.id, d.sip_username, d.label, e.number, u.name AS holder
+      `SELECT d.id, d.sip_username, d.label, e.number, e.outbound_cid, u.name AS holder
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
          LEFT JOIN users u      ON u.id = d.user_id
@@ -5701,6 +5969,13 @@ function renderEmergencyLocations(tenant) {
     `[e911-loc-${tenant.id}]  ; dispatchable location per device -- regenerate when an address changes`,
     '',
   ];
+
+  // Nothing but a telephone number is written as one: this goes straight into
+  // the caller id of the one call that must not be refused over it.
+  const callback = (extension) => {
+    const { e164 } = presentedBy(extension, tenant);
+    return /^\+?\d{7,15}$/.test(e164) ? e164 : '';
+  };
 
   for (const d of devices) {
     // The name and the address this phone's call carries, from the one place
@@ -5735,7 +6010,7 @@ function renderEmergencyLocations(tenant) {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
         ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
-        ' same => n,Set(E911_FROM_ID=)',
+        ` same => n,Set(E911_FROM_ID=${callback(d)})`,
         ' same => n,Set(E911_GEO_ID=)',
         ` same => n,NoOp(WARNING no registered location for ${d.sip_username}${
           loc ? ' -- address on file but not registered with the carrier' : ''
@@ -5758,7 +6033,9 @@ function renderEmergencyLocations(tenant) {
     ' same => n,Set(E911_DEVICE=)',
     ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
     ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
-    ' same => n,Set(E911_FROM_ID=)',
+    // The account's own number, for the reason given at the top: a phone
+    // nobody listed is still a caller the carrier will refuse without one.
+    ` same => n,Set(E911_FROM_ID=${callback(null)})`,
     ' same => n,Set(E911_GEO_ID=)',
     ' same => n,Return()',
     '',
@@ -8879,6 +9156,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderRingGroupContexts(tenant, groups));
   L.push(...renderAiReceptionists(tenant, bots));
   L.push(...renderEmergencyLocations(tenant));
+  L.push(...renderEmergencyOutbound(tenant));
   L.push(...renderEmergencyAlert(tenant, appOnLine));
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));

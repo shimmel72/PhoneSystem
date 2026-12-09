@@ -2,8 +2,9 @@ import { db } from '../db/index.js';
 import { mailer, sqlTime } from './mailer.js';
 import { brandForTenant } from './branding.js';
 import { alertRecipients } from './ceiling-alerts.js';
-import { emergencyNoticeEmail, emergencyNoticeGapEmail } from './email-templates.js';
+import { emergencyNoticeEmail, emergencyNoticeGapEmail, emergencyCallFailedEmail } from './email-templates.js';
 import { noticeState } from '../lib/emergency-notify.js';
+import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
 import { emergencyIdentity, UNREGISTERED } from './e911.js';
 
 /**
@@ -37,6 +38,12 @@ import { emergencyIdentity, UNREGISTERED } from './e911.js';
  * 933 -- the carrier's read-back test -- goes through every step of this and
  * is marked TEST at every one, so an administrator can prove the notice
  * arrives without dialling 911 to find out.
+ *
+ * None of that says the call itself connected, and for a while the page read
+ * as though it did: the notice is sent as the call is placed, so "notice
+ * sent" was on the row of a call the switch then failed to connect. That is
+ * a second question with its own answer on the row -- see
+ * recordEmergencyCallFailure -- and nothing here answers it from the notice.
  */
 
 /** How long after telling the operator about an account before telling them again. */
@@ -320,22 +327,85 @@ async function deliver(tenant, call, ring) {
  * the row and the next call tries again.
  */
 async function alertOperator(tenant, call, outcome) {
-  const recent = db
-    .prepare(
-      `SELECT max(operator_alerted_at) AS last FROM emergency_calls
-        WHERE tenant_id = ? AND kind = ? AND operator_alerted_at IS NOT NULL`,
-    )
-    .get(tenant.id, call.kind);
-  if (recent?.last) {
-    const quiet = db
-      .prepare(`SELECT (datetime(?, ?) > datetime('now')) AS quiet`)
-      .get(recent.last, `+${COOLDOWN_MINUTES} minutes`);
-    if (quiet?.quiet) return { alerted: false, reason: 'within the cooldown' };
+  return tellOperator(tenant, call, {
+    stamp: 'operator_alerted_at',
+    error: 'operator_alert_error',
+    cooldown: true,
+    about: 'has no working on-site 911 notice',
+    compose: () =>
+      emergencyNoticeGapEmail({
+        ...describe(tenant, call),
+        tenantId: tenant.id,
+        target: outcome.target,
+        path: outcome.path,
+        reason: outcome.error,
+        fix: noticeState(tenant).fix,
+        cooldownMinutes: COOLDOWN_MINUTES,
+      }),
+  });
+}
+
+/**
+ * Tells the people who run the platform that the call itself did not connect.
+ *
+ * The same road as the message above, to the same people, and counted on its
+ * own: a row has one pair of columns for the notice and another for the call,
+ * so a message about a notice that went nowhere does not use up the one a
+ * failed call is owed, or the other way about.
+ *
+ * A 911 call that did not connect is emailed every time, with no cooldown at
+ * all. Somebody is in an emergency and reached nobody; a second one twenty
+ * minutes later is not a repeat of the first. A failed 933 test is held to
+ * one message per account per cooldown, as tests are above: whoever is
+ * dialling 933 over and over is watching the page, and the first message has
+ * already said that 911 does not work there.
+ */
+async function alertOperatorOfFailedCall(tenant, call, failure) {
+  return tellOperator(tenant, call, {
+    stamp: 'call_alerted_at',
+    error: 'call_alert_error',
+    cooldown: call.kind === '933',
+    about: `had a ${call.kind === '933' ? '933 test' : '911 call'} that did not connect`,
+    compose: () =>
+      emergencyCallFailedEmail({
+        ...describe(tenant, call),
+        tenantId: tenant.id,
+        reason: failure.reason,
+        fix: failure.fix,
+        cooldownMinutes: COOLDOWN_MINUTES,
+      }),
+  });
+}
+
+/**
+ * One email to the reseller and the platform alert address about one row,
+ * and the record of it on that row.
+ *
+ * `stamp` and `error` are the row's two columns for this kind of message --
+ * fixed names from the two callers above, never anything that arrived on an
+ * event. With `cooldown`, nothing is sent while an earlier message of the
+ * same kind, for the same account and the same sort of call (real or test),
+ * is younger than the cooldown.
+ */
+async function tellOperator(tenant, call, { stamp, error: errorColumn, cooldown, about, compose }) {
+  if (cooldown) {
+    const recent = db
+      .prepare(
+        `SELECT max(${stamp}) AS last FROM emergency_calls
+          WHERE tenant_id = ? AND kind = ? AND ${stamp} IS NOT NULL`,
+      )
+      .get(tenant.id, call.kind);
+    if (recent?.last) {
+      const quiet = db
+        .prepare(`SELECT (datetime(?, ?) > datetime('now')) AS quiet`)
+        .get(recent.last, `+${COOLDOWN_MINUTES} minutes`);
+      if (quiet?.quiet) return { alerted: false, reason: 'within the cooldown' };
+    }
   }
 
   const fail = (error) => {
-    db.prepare('UPDATE emergency_calls SET operator_alert_error = ? WHERE id = ?').run(error.slice(0, 300), call.id);
-    console.error(`[e911] could not tell the operator that ${tenant.name} has no working on-site 911 notice: ${error}`);
+    db.prepare(`UPDATE emergency_calls SET ${errorColumn} = ? WHERE id = ?`).run(error.slice(0, 300), call.id);
+    console.error(`[e911] could not tell the operator that ${tenant.name} ${about}: ${error}`);
     return { alerted: false, error };
   };
 
@@ -346,22 +416,11 @@ async function alertOperator(tenant, call, outcome) {
   const driver = mailer();
   if (!driver.configured) return fail('No mail transport is configured, so the operator was not emailed.');
   try {
-    await driver.send({
-      to: to.join(', '),
-      ...emergencyNoticeGapEmail({
-        ...describe(tenant, call),
-        tenantId: tenant.id,
-        target: outcome.target,
-        path: outcome.path,
-        reason: outcome.error,
-        fix: noticeState(tenant).fix,
-        cooldownMinutes: COOLDOWN_MINUTES,
-      }),
-    });
+    await driver.send({ to: to.join(', '), ...compose() });
   } catch (err) {
     return fail(clean(err?.message ?? err, 300) || 'The mail transport refused the message.');
   }
-  db.prepare(`UPDATE emergency_calls SET operator_alerted_at = datetime('now'), operator_alert_error = '' WHERE id = ?`).run(call.id);
+  db.prepare(`UPDATE emergency_calls SET ${stamp} = datetime('now'), ${errorColumn} = '' WHERE id = ?`).run(call.id);
   return { alerted: true, to };
 }
 
@@ -551,9 +610,203 @@ export async function recordAlertOutcome(event) {
 }
 
 /**
+ * What one way a Dial() can end means for an emergency call, in the words the
+ * page and the email use.
+ *
+ * Asterisk reports a status and a cause, and the status alone hides the one
+ * distinction that matters: CHANUNAVAIL is given both to a road that does not
+ * exist on the switch (cause 3 -- no INVITE was ever sent) and to a carrier
+ * that answered and refused (1 for its 404, 21 for a 401 or 403). They are
+ * different faults with different people to ring, so the cause decides.
+ */
+function howItFailed(status, cause, by) {
+  const dedicated = by === EMERGENCY_ENDPOINT;
+  switch (cause) {
+    case '3':
+      return dedicated
+        ? `the switch has no emergency trunk it can use: ${EMERGENCY_ENDPOINT} is not installed on it, or the carrier is not answering it. The call never left the switch`
+        : `the switch could not use the account's own carrier trunk${by ? ` (${by})` : ''}: it is not loaded on the switch, or the carrier is not answering it. The call never left the switch`;
+    case '1':
+      return "the carrier answered 404 -- this phone's number or address is not enabled for emergency calls there";
+    case '21':
+      return 'the carrier refused the call (401 or 403) -- it did not accept the SIP username and password the switch sent, or the connection is not allowed to place calls';
+    case '18':
+      return 'the carrier did not reply to the switch at all';
+    case '34':
+      return 'the carrier could not be reached (a network or DNS fault), or it answered that it is unavailable (503)';
+    case '27':
+      return "the carrier's gateway answered 502";
+    case '38':
+      return 'the carrier answered with a fault of its own (500)';
+    case '17':
+      return 'the carrier answered busy';
+    default:
+  }
+  if (status === 'CONGESTION') return 'the carrier could not be reached, or had no circuit for the call';
+  if (status === 'BUSY') return 'the carrier answered busy';
+  if (status === 'NOANSWER') return 'the carrier took the call and nobody answered it';
+  if (status === 'CHANUNAVAIL') return 'the carrier could not be reached, or refused the call';
+  return 'the call failed';
+}
+
+/** The statuses after which the emergency block tries its second road -- see afterEmergencyDial. */
+const TRIED_AGAIN = new Set(['CHANUNAVAIL', 'CONGESTION']);
+
+/**
+ * Why an emergency call did not connect, from what the switch reported.
+ *
+ * `status` and `cause` are the last attempt's and `by` the endpoint it was
+ * offered to. On an account with two roads, `first`, `firstStatus` and
+ * `firstCause` are the emergency endpoint's, and the last attempt is the
+ * account's own trunk when the first ended in a way that is tried again.
+ *
+ * Everything arrived over the manager interface, so each value is cut down
+ * to what it can be -- capital letters for a status, digits for a cause, the
+ * characters of an endpoint name -- before it is put in a sentence.
+ *
+ * Returns the sentence for the row (`reason`), what to do (`fix`), and the
+ * cleaned status and cause.
+ */
+export function callFailure(event) {
+  const word = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
+  const statusOf = (value) => word(value).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 20);
+  const causeOf = (value) => word(value).replace(/\D/g, '').slice(0, 3);
+  const nameOf = (value) => word(value).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+
+  const status = statusOf(event?.status);
+  const cause = causeOf(event?.cause);
+  const by = nameOf(event?.by);
+  const first = nameOf(event?.first);
+  const firstStatus = statusOf(event?.firstStatus);
+  const firstCause = causeOf(event?.firstCause);
+  const said = (s, c) => `(${s || 'no status'}${c ? `, cause ${c}` : ''})`;
+
+  let reason;
+  if (first && firstStatus && TRIED_AGAIN.has(firstStatus)) {
+    reason =
+      `Tried by two roads. First ${first}: ${howItFailed(firstStatus, firstCause, first)} ${said(firstStatus, firstCause)}. ` +
+      `Then the account's own carrier trunk${by ? ` (${by})` : ''}: ${howItFailed(status, cause, by)} ${said(status, cause)}.`;
+  } else if (first && firstStatus) {
+    reason =
+      `By ${first}: ${howItFailed(firstStatus, firstCause, first)} ${said(firstStatus, firstCause)}. ` +
+      "The account's own trunk was not tried, because the carrier had been reached.";
+  } else {
+    const sentence = howItFailed(status, cause, by);
+    reason =
+      `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)} ${said(status, cause)}.` +
+      (cause === '3' && (!by || by === EMERGENCY_ENDPOINT)
+        ? ' This account has no carrier trunk of its own for the switch to try instead.'
+        : '');
+  }
+
+  const fix =
+    'On the server, run: sudo node scripts/asterisk-doctor.mjs -- its "Emergency calling" line says which road ' +
+    "is missing and what to do. A 911 call leaves by the account's own carrier trunk, so the account needs one " +
+    'under Trunks, registered. When the carrier is the one refusing, check with it that the phone\'s number and ' +
+    'address are enabled for emergency calls. Then dial 933 (never 911) from the same phone: a pass is the ' +
+    'carrier reading back the callback number and the right address AND saying emergency routing is active. ' +
+    'See "Emergency calls: the road to the carrier" in docs/deploy-centos10.md.';
+  return { reason: reason.slice(0, 600), fix, status, cause };
+}
+
+/**
+ * The switch could not connect a 911 call, or a 933 test.
+ *
+ * Raised by the emergency block after its last attempt (emergencyCallFailed
+ * in services/asterisk.js), and only when no attempt connected. What it does:
+ *
+ *   - writes the outcome on the call's row, found by the account, the call's
+ *     id and whether it was a test -- the three things the event that
+ *     announced the call was recorded under;
+ *   - says so in the portal's log as an error;
+ *   - emails the people who run the platform (alertOperatorOfFailedCall).
+ *
+ * A call with no row is given one. The row is normally written when the call
+ * is announced, a moment earlier -- but a portal that was restarting then and
+ * is back now has missed that event and not this one, and a 911 call that
+ * failed is the last thing to drop for want of a row to put it on. Such a row
+ * says that the portal sent no notice, because it did not.
+ *
+ * The account is the one the event names and no other: a row is only ever
+ * looked for under that account, so an id that belongs to another account's
+ * call cannot mark it.
+ *
+ * The same event twice -- two portals on one switch, a replay -- records and
+ * emails once.
+ *
+ * Never throws, for the reason recordEmergencyCall does not.
+ */
+export async function recordEmergencyCallFailure(event) {
+  try {
+    const tenantId = Number(event?.tenantId);
+    if (!Number.isInteger(tenantId) || tenantId <= 0) return { recorded: false, reason: 'no account on the event' };
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    if (!tenant) return { recorded: false, reason: 'no such account' };
+
+    // As above: anything that is not the test number is the real thing.
+    const kind = String(event.kind ?? '').trim() === '933' ? '933' : '911';
+    const uniqueid = clean(event.uniqueid, 64).replace(/[^A-Za-z0-9._-]/g, '');
+    const failure = callFailure(event);
+
+    let call = uniqueid
+      ? db
+          .prepare('SELECT * FROM emergency_calls WHERE tenant_id = ? AND uniqueid = ? AND kind = ? ORDER BY id DESC LIMIT 1')
+          .get(tenantId, uniqueid, kind)
+      : null;
+    if (call?.call_outcome === 'failed') return { recorded: false, reason: 'already recorded', id: call.id };
+
+    if (!call) {
+      const named = clean(event.endpoint, 80);
+      const device = deviceFor(tenantId, { deviceId: event.deviceId, endpoint: named });
+      const info = db
+        .prepare(
+          `INSERT INTO emergency_calls
+             (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, location, at,
+              notify_path, notify_status, notify_error)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          tenantId,
+          kind,
+          uniqueid,
+          clean(device?.sip_username, 80) || named,
+          device?.id ?? null,
+          clean(device?.label, 80),
+          clean(device?.number, 10),
+          clean(device?.holder || device?.display_name, 120),
+          '',
+          sqlTime(),
+          'none',
+          'failed',
+          'The portal was not told when this call was placed, so it sent no on-site notice for it.',
+        );
+      call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
+    }
+
+    db.prepare(
+      `UPDATE emergency_calls SET call_outcome = 'failed', call_status = ?, call_cause = ?, call_reason = ? WHERE id = ?`,
+    ).run(failure.status, failure.cause, failure.reason, call.id);
+
+    console.error(
+      `[e911] ${kind === '933' ? 'THE 933 TEST CALL' : 'THE 911 CALL'} DID NOT CONNECT on ${tenant.name} (account ${tenantId}) from ` +
+        `${call.extension ? `extension ${call.extension}` : call.endpoint || 'an unknown phone'} -- ${failure.reason}`,
+    );
+
+    const operator = await alertOperatorOfFailedCall(tenant, call, failure);
+    return { recorded: true, id: call.id, kind, reason: failure.reason, operator };
+  } catch (err) {
+    console.error(`[e911] could not record that an emergency call did not connect: ${String(err?.message ?? err)}`);
+    return { recorded: false, error: String(err?.message ?? err) };
+  }
+}
+
+/**
  * The most recent emergency calls on an account, newest first, for the
  * Emergency page: the evidence that the notice works, or the record that it
- * did not.
+ * did not -- and, beside it, whether the switch reported that the call itself
+ * failed to connect. `call_outcome` is 'failed' for that and empty for
+ * everything else, which is "not known" and not "connected": the switch
+ * reports a call that failed, and nothing reports one that succeeded.
  */
 export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
   const tenant = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(Number(tenantId));
@@ -561,7 +814,8 @@ export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
     .prepare(
       `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location,
               notify_target, notify_path, notify_status, notify_error,
-              operator_alerted_at, operator_alert_error
+              operator_alerted_at, operator_alert_error,
+              call_outcome, call_status, call_cause, call_reason, call_alerted_at, call_alert_error
          FROM emergency_calls
         WHERE tenant_id = ?
         ORDER BY id DESC LIMIT ?`,

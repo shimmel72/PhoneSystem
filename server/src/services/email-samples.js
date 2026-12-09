@@ -11,6 +11,7 @@ import {
   ceilingAlertEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
+  emergencyCallFailedEmail,
   invoiceEmail,
   paymentFailedEmail,
   testEmail,
@@ -136,6 +137,12 @@ export const SAMPLE_TEMPLATES = [
     title: '911 dialled, nobody on site told',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'A 911 call (or a 933 test) on an account with no alert target, or whose notice could not be delivered.',
+  },
+  {
+    slug: 'e911-call-failed',
+    title: '911 call did not connect',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'The phone switch could not connect a 911 call. Sent every time, with no cooldown. A failed 933 test sends the same message marked as a test, at most once per cooldown.',
   },
   {
     slug: 'invoice',
@@ -357,6 +364,24 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           path: 'none',
           reason: 'No on-site alert is set, so a 911 call from it tells nobody at the site.',
           fix: 'Open Emergency (E911) for the account and fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of its phones to prove the alert arrives.',
+          cooldownMinutes: 60,
+        }),
+      };
+    case 'e911-call-failed':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...emergencyCallFailedEmail({
+          account: tenant.name,
+          tenantId: tenant.id,
+          who: 'Dana Reeves',
+          extension: '1001',
+          device: 'Desk phone',
+          location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
+          when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
+          reason:
+            'The switch has no emergency trunk it can use: telnyx-emergency is not installed on it, or the carrier is not answering it. ' +
+            'The call never left the switch (CHANUNAVAIL, cause 3). This account has no carrier trunk of its own for the switch to try instead.',
+          fix: 'On the server, run: sudo node scripts/asterisk-doctor.mjs -- its "Emergency calling" line says which road is missing and what to do.',
           cooldownMinutes: 60,
         }),
       };
