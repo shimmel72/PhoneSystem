@@ -365,6 +365,14 @@ describe('reading certbot\'s renewal configuration', () => {
     assert.equal(read(HOW.cloudflare).how, 'dns-cloudflare');
     assert.equal(read(['authenticator = standalone']).state, 'ok');
     assert.equal(read(HOW.manual, { top: ['renew_before_expiry = 3 weeks'] }).renewBefore, '3 weeks');
+    // --no-autorenew, which certbot writes as autorenew = False: passed over
+    // before anything is tried, however the names are proved.
+    assert.deepEqual(read(['authenticator = standalone', 'autorenew = False']), {
+      file, state: 'disabled', autorenew: 'False', byHand: false, authenticator: 'standalone', renewBefore: undefined,
+    });
+    assert.equal(read([...HOW.manual, 'autorenew = off']).byHand, true);
+    assert.equal(read([...HOW.manualWithHook, 'autorenew = 0']).byHand, false);
+    assert.equal(read([...HOW.cloudflare, 'autorenew = True']).state, 'ok');
 
     // What certbot itself skips, each as a parse failure.
     assert.match(renewalConfig({ file, text: renewalConf(SIP, ['x']) }).problem, /neither a setting nor a section/);
@@ -476,6 +484,39 @@ describe('what the doctor says about how they renew', () => {
       // to say why: the old advice stands.
       assert.match(results[0].fix, /certbot renews thirty days ahead, so it is failing to/);
     }
+  });
+
+  test('issued with --no-autorenew: never renewed, never "by itself", and the line that stops it taken out', () => {
+    const SED = `sudo sed -i '/^[[:space:]]*autorenew[[:space:]]*=/d' ${RENEWAL}/${SIP}.conf`;
+    const off = ['authenticator = standalone', 'autorenew = False'];
+    const due = lineageOf(SIP, { from: daysFromNow(-80), until: daysFromNow(10) }, off);
+    const results = check({ copy: due.cert, lineage: due });
+    assert.deepEqual(levels(results), ['warn TLS certificate', 'bad Certificate renewal']);
+    assert.ok(!results.some((r) => /by itself \(/.test(r.detail)), results.map((r) => r.detail).join('\n'));
+    // A dry run always simulates a renewal, so "certbot renew --dry-run"
+    // would say nothing was wrong.
+    assert.match(results[0].fix, /^certbot cannot renew it by itself: its renewal configuration says autorenew = False, so certbot renew passes it over -- see "Certificate renewal" below$/);
+    const [, renewal] = results;
+    assert.match(renewal.detail, new RegExp(`^certbot renew never renews /etc/letsencrypt/live/${SIP}: ${RENEWAL}/${SIP}\\.conf ` +
+      'says autorenew = False \\(it was issued with --no-autorenew\\), so certbot renew passes it over as "not yet due ' +
+      `for renewal"\\. It was due for renewal on ${ymd(renewalDue(due.cert))}, and runs out on`));
+    const steps = renewal.fix.split('\n');
+    assert.equal(steps[1], SED, renewal.fix);
+    assert.equal(steps[2], 'sudo certbot renew', renewal.fix);
+    assert.match(steps[3], new RegExp(`^sudo ${HOOK}; then, at a quiet moment`), renewal.fix);
+    assert.equal(steps.length, 4, 'nothing about DNS plugins: it proves the names as it is');
+
+    const early = lineageOf(SIP, { from: daysFromNow(-20), until: daysFromNow(70) }, off);
+    const [warning] = named(check({ copy: early.cert, lineage: early }), 'Certificate renewal');
+    assert.equal(warning.level, 'warn');
+    assert.deepEqual(warning.fix.split('\n').slice(1), [SED]);
+
+    // Issued by hand as well: certbot renew would fail on it once it tried.
+    const both = lineageOf(SIP, { from: daysFromNow(-20), until: daysFromNow(70) }, [...HOW.manual, 'autorenew = False']);
+    const [twice] = named(check({ copy: both.cert, lineage: both }), 'Certificate renewal');
+    assert.match(twice.detail, /passes it over as "not yet due for renewal" -- and, issued with certbot --manual and no --manual-auth-hook, it could not if it tried\./);
+    const order = twice.fix.split('\n');
+    assert.ok(order.indexOf(SED) !== -1 && order.indexOf(SED) < order.indexOf(RECONFIGURE), twice.fix);
   });
 
   test('no renewal configuration, or one certbot cannot read: never renewed, and issued again under a name of its own', () => {

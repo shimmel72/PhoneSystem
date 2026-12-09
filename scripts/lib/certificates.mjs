@@ -237,6 +237,10 @@ const LINEAGE_FILES = ['cert', 'privkey', 'chain', 'fullchain'];
  *               renews non-interactively, even run from a terminal, and the
  *               manual plugin will not start that way without a hook, so
  *               every renewal fails on it
+ *   disabled    issued with --no-autorenew: `autorenew` (as written) is
+ *               False, and certbot renew passes the lineage over as "not yet
+ *               due for renewal", every time, however it proves the names.
+ *               `byHand` is whether it would be `manual` besides
  *   missing     there is none, so `certbot renew` never sees the lineage
  *   invalid     one certbot cannot use either, so it skips the lineage as a
  *               "parse failure" on every renewal; `problem` says why
@@ -257,14 +261,17 @@ export function renewalConfig({ file, text, missing, denied, error }) {
   if (!authenticator) return { file, state: 'invalid', problem: 'it names no authenticator' };
   const renewBefore = conf.top.renew_before_expiry || undefined;
   // An older certbot wrote some plugins' names with where they came from in
-  // front, as in certbot-dns-cloudflare:dns-cloudflare.
-  if (/(^|:)manual$/.test(authenticator)) {
-    // certbot reads "None" back as no value at all.
-    const hook = params.manual_auth_hook && params.manual_auth_hook !== 'None' ? params.manual_auth_hook : '';
-    if (!hook) return { file, state: 'manual', authenticator, renewBefore };
-    return { file, state: 'ok', authenticator, how: `manual, with ${hook}`, renewBefore };
+  // front, as in certbot-dns-cloudflare:dns-cloudflare. And it reads "None"
+  // back as no value at all.
+  const manual = /(^|:)manual$/.test(authenticator);
+  const hook = manual && params.manual_auth_hook && params.manual_auth_hook !== 'None' ? params.manual_auth_hook : '';
+  // Before any of that is tried, certbot asks whether the lineage is to be
+  // renewed at all, reading autorenew as configobj's as_bool does.
+  if (/^(false|no|off|0)$/i.test(params.autorenew ?? '')) {
+    return { file, state: 'disabled', autorenew: params.autorenew, byHand: manual && !hook, authenticator, renewBefore };
   }
-  return { file, state: 'ok', authenticator, how: authenticator, renewBefore };
+  if (manual && !hook) return { file, state: 'manual', authenticator, renewBefore };
+  return { file, state: 'ok', authenticator, how: hook ? `manual, with ${hook}` : authenticator, renewBefore };
 }
 
 const UNIT = { s: 1000, mi: 60_000, h: 60 * 60_000, d: DAY, w: 7 * DAY, mo: 30 * DAY, y: 365 * DAY };
@@ -312,6 +319,7 @@ const lineageName = (dir) => dir.split('/').filter(Boolean).pop();
 function renewalTrouble(renewal) {
   switch (renewal?.state) {
     case 'manual': return 'it was issued with certbot --manual and has no auth hook';
+    case 'disabled': return `its renewal configuration says autorenew = ${renewal.autorenew}, so certbot renew passes it over`;
     case 'missing': return 'certbot has no renewal configuration for it';
     case 'invalid': return 'certbot cannot read its renewal configuration';
     default: return null;
@@ -346,12 +354,19 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
   }
 
   const manual = renewal.state === 'manual';
+  const disabled = renewal.state === 'disabled';
+  // Issued by hand, whether or not certbot would try to renew it.
+  const byHand = manual || (disabled && renewal.byHand);
+  const reissue = renewal.state === 'missing' || renewal.state === 'invalid';
   const expired = !!cert && cert.notAfter <= now;
   const due = cert ? renewalDue(cert, renewal.renewBefore) : null;
   const overdue = expired || (!!due && due <= now);
   let detail = {
     manual: `certbot cannot renew ${dir} by itself: it was issued with certbot --manual, a DNS record put in ` +
       `by hand, and ${renewal.file} names no --manual-auth-hook`,
+    disabled: `certbot renew never renews ${dir}: ${renewal.file} says autorenew = ${renewal.autorenew} (it was ` +
+      'issued with --no-autorenew), so certbot renew passes it over as "not yet due for renewal"' +
+      (renewal.byHand ? ' -- and, issued with certbot --manual and no --manual-auth-hook, it could not if it tried' : ''),
     missing: `certbot renew never renews ${dir}: certbot has no renewal configuration for it (${renewal.file} ` +
       'is missing)',
     invalid: `certbot renew skips ${dir} every time, as a "parse failure": it cannot read ${renewal.file} ` +
@@ -378,11 +393,17 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
   }
 
   const fix = [];
-  if (manual) {
-    fix.push('with DNS at Cloudflare, so that certbot proves the name itself from now on:', ...DNS_SETUP);
+  if (disabled) {
+    // certbot has no option that turns it back on: reconfigure keeps it.
+    fix.push(`take autorenew = ${renewal.autorenew} out of ${renewal.file}, so that certbot renew stops passing it over:`,
+      `sudo sed -i '/^[[:space:]]*autorenew[[:space:]]*=/d' ${renewal.file}`);
+  }
+  if (byHand) {
+    fix.push(`${disabled ? 'and, ' : ''}with DNS at Cloudflare, so that certbot proves the name itself from now on:`,
+      ...DNS_SETUP);
     fix.push(`sudo certbot reconfigure --cert-name ${name} ${DNS_CLOUDFLARE}`);
-    if (overdue) fix.push('sudo certbot renew');
-  } else {
+  }
+  if (reissue) {
     fix.push('issue it again, with DNS at Cloudflare, and certbot keeps a renewal configuration it can use:',
       ...DNS_SETUP);
     let fresh = 1;
@@ -390,14 +411,16 @@ function renewalProblem({ lineage, now, asterisks, fixes, restart, taken = [] })
     while (taken.includes(free())) fresh++;
     fix.push(`sudo certbot certonly --cert-name ${free()} ${DNS_CLOUDFLARE} ` +
       (cert?.names ?? [name]).map((n) => `-d ${n}`).join(' '));
+  } else if (overdue) {
+    fix.push('sudo certbot renew');
   }
-  if (overdue || !manual) {
+  if (overdue || reissue) {
     fix.push(asterisks
       ? `${fixes.copyNow}; ${restart}`
       : 'then reload whatever serves it -- for the portal\'s nginx, sudo systemctl reload nginx');
   }
-  if (!asterisks && manual) fix.push(`Or, if nothing uses it any more: sudo certbot delete --cert-name ${name}`);
-  fix.push(OTHER_DNS);
+  if (!asterisks && !reissue) fix.push(`Or, if nothing uses it any more: sudo certbot delete --cert-name ${name}`);
+  if (byHand || reissue) fix.push(OTHER_DNS);
   return { level: asterisks && overdue ? 'bad' : 'warn', detail, fix: fix.join('\n') };
 }
 
