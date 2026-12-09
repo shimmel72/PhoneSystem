@@ -60,3 +60,46 @@ export function makeCertificate(dir, { names, from = daysFromNow(-10), until = d
   }
   return fs.readFileSync(path.join(dir, 'fullchain.pem'), 'utf8');
 }
+
+/**
+ * How certbot was told to prove the names, as its renewal configuration
+ * keeps it under [renewalparams]: the hand-run --manual of the live switch,
+ * --manual with the hook that lets it run unattended, and the Cloudflare
+ * DNS plugin that replaced it.
+ */
+export const HOW = {
+  manual: ['pref_challs = dns-01,', 'authenticator = manual'],
+  manualWithHook: [
+    'pref_challs = dns-01,', 'authenticator = manual',
+    'manual_auth_hook = /usr/local/bin/dns-auth.sh', 'manual_cleanup_hook = /usr/local/bin/dns-cleanup.sh',
+  ],
+  cloudflare: [
+    'authenticator = dns-cloudflare',
+    'dns_cloudflare_credentials = /etc/letsencrypt/cloudflare.ini',
+    'dns_cloudflare_propagation_seconds = 30',
+  ],
+};
+
+/**
+ * certbot's renewal configuration for the lineage `name`, the text of
+ * /etc/letsencrypt/renewal/<name>.conf, with `params` under [renewalparams].
+ * Laid out as certbot 5.11 writes it, with the two comments older releases
+ * put in as well, so that a reader has to step over them.
+ */
+export function renewalConf(name, params, { top = [] } = {}) {
+  return [
+    '# renew_before_expiry = 30 days',
+    'version = 5.11.0',
+    `archive_dir = /etc/letsencrypt/archive/${name}`,
+    ...['cert', 'privkey', 'chain', 'fullchain'].map((k) => `${k} = /etc/letsencrypt/live/${name}/${k}.pem`),
+    ...top,
+    '',
+    '# Options used in the renewal process',
+    '[renewalparams]',
+    'account = 0123456789abcdef0123456789abcdef',
+    ...params,
+    'server = https://acme-v02.api.letsencrypt.org/directory',
+    'key_type = ecdsa',
+    '',
+  ].join('\n');
+}

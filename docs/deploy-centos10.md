@@ -901,7 +901,8 @@ The combination that removes the problem rather than reducing it: nothing on
 ```bash
 sudo cp deploy/asterisk/pjsip-transports.conf /etc/asterisk/pjsip.d/00-transports.conf
 sudo mkdir -p /etc/asterisk/keys
-# fullchain.pem and privkey.pem, readable by asterisk
+# fullchain.pem and privkey.pem for the SIP host, readable by asterisk -- from
+# a certificate certbot renews by itself (below), which the hook copies here
 sudo chown -R asterisk:asterisk /etc/asterisk/keys && sudo chmod 640 /etc/asterisk/keys/*
 sudo restorecon -Rv /etc/asterisk
 ```
@@ -920,6 +921,10 @@ A host with no `/etc/asterisk` (the portal on its own) gets no hook: certbot
 would run it after every renewal of the portal's own certificate, with nothing
 to copy to.
 
+The hook copies a renewal; it cannot make one. The certificate itself has to
+be one certbot can renew with nobody there — see *A certificate that renews
+itself*, below, before the first handset is issued.
+
 Nothing more is needed in `server/.env`: once a TLS transport exists, new
 devices are issued on TLS and the provisioning details the portal shows carry
 5061. `SIP_DEFAULT_TRANSPORT` is the override, not the switch — set it only to
@@ -933,6 +938,127 @@ because the packets never reach a port anybody is bound to.
 **Existing devices keep the transport they were issued.** The column holds the
 real value per device, so this changes what the *next* phone gets. Moving an
 estate is a re-provision; `asterisk-doctor` counts how many are still on UDP.
+
+#### A certificate that renews itself
+
+certbot renews a certificate unattended, from a timer, by doing again whatever
+proved the name the first time. A certificate issued with
+`certbot certonly --manual` — the way that asks you to put a TXT record in DNS
+by hand and press Enter — gives it nothing it can do again. Every
+`certbot renew` from the day it is due (the last third of its life, 30 days
+for a 90-day certificate) fails with
+
+```
+Failed to renew certificate sip.example.com with error: The manual plugin is not working; there may be problems with your existing configuration.
+The error was: PluginError('An authentication script must be provided with --manual-auth-hook when using the manual plugin non-interactively.')
+```
+
+and fails the same way run by hand, since `renew` is non-interactive whoever
+runs it. It goes on failing until the certificate runs out: the hook never has
+a renewal to copy, and every app sits on "Registering...". So get the SIP
+host's certificate a way certbot can repeat on its own — and the portal's too,
+if that was issued by hand: its running out stops everybody signing in.
+
+**A DNS plugin** is the way for a switch: it needs no web server and no port
+80, and it can prove a wildcard. certbot puts the TXT record in through the DNS
+provider's API, waits for it to be served, and takes it out again. With DNS at
+Cloudflare:
+
+```bash
+sudo dnf -y install epel-release            # if EPEL is not enabled yet
+sudo dnf -y install python3-certbot-dns-cloudflare
+```
+
+In the Cloudflare dashboard, **My Profile → API Tokens → Create Token**, start
+from the **Edit zone DNS** template, and under *Zone Resources* choose the one
+zone — `example.com` — not all zones. The token can then change that zone's
+DNS records and nothing else. Keep it in a file only root can read; the plugin
+warns about one anybody else can:
+
+```bash
+sudo install -m 0600 -o root -g root /dev/null /etc/letsencrypt/cloudflare.ini
+sudoedit /etc/letsencrypt/cloudflare.ini
+#   dns_cloudflare_api_token = <the token>
+
+sudo certbot certonly -a dns-cloudflare \
+  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+  --dns-cloudflare-propagation-seconds 30 \
+  -d sip.example.com
+```
+
+The plugin waits 10 seconds by default for Cloudflare to serve the record,
+which is sometimes not long enough; 30 is. certbot keeps all of it in the
+lineage's renewal configuration, `/etc/letsencrypt/renewal/sip.example.com.conf`,
+and renews the same way from then on.
+
+**A certificate already issued by hand** keeps its name and its files; change
+only how it is renewed (certbot 2.3 or later — `certbot --version`):
+
+```bash
+sudo certbot certificates                   # the names, and what each covers
+sudo certbot reconfigure --cert-name sip.example.com -a dns-cloudflare \
+  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+  --dns-cloudflare-propagation-seconds 30
+sudo certbot renew
+```
+
+`reconfigure` tries the new way against Let's Encrypt's staging server first
+and saves it only if that works, so a token that cannot edit the zone is found
+there, with the certificate as it was. `--cert-name` is the lineage, the
+directory under `/etc/letsencrypt/live`, which is named for whatever was first
+on the original command line — the apex, often. `certbot renew` then renews
+whatever is due, and the hook copies the switch's to Asterisk; TLS on 5061
+takes it when Asterisk restarts.
+
+**The portal's certificate**, if it was issued by hand too, is mended the same
+way, with one thing more. The hook copies only the switch's certificate, and
+nothing else reloads nginx after a renewal: a certificate issued with
+`certonly` has no installer, as one from `certbot --nginx` does, and nginx
+goes on serving the certificate it read at its last start or reload until that
+runs out — the same failure as the switch's, one step further on. So give the
+lineage a deploy hook of its own as it is reconfigured, which certbot keeps in
+its renewal configuration and runs after each renewal of it:
+
+```bash
+sudo certbot reconfigure --cert-name example.com -a dns-cloudflare \
+  --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+  --dns-cloudflare-propagation-seconds 30 \
+  --deploy-hook 'systemctl reload nginx'
+```
+
+certbot asks whether to run the hook during its dry run; either answer will
+do. Leave `--deploy-hook` off a lineage whose renewal configuration says
+`installer = nginx`, which certbot reloads nginx through already, or has a
+`renew_hook` (what certbot calls a saved deploy hook), which the one given
+would replace. `asterisk-doctor` gives the command for each lineage as its
+renewal configuration stands.
+
+**Another DNS provider** has its own plugin, `certbot-dns-<provider>`: Route 53,
+DigitalOcean, Google Cloud DNS, Linode, OVH, RFC 2136 for a BIND server of your
+own, and others. `dnf search certbot-dns` lists the ones EPEL packages; the
+rest install with pip. Each takes its own credentials and options — its
+documentation says which — and the commands are otherwise the ones above.
+
+**HTTP-01** (`certbot certonly --standalone -d sip.example.com`) has certbot
+answer the challenge itself on port 80, so it works only with port 80 on the
+switch open to the internet, and free, at every renewal. A switch firewalled
+down to its SIP ports, or with nginx on 80, fails each one.
+
+**Never `--manual` without hooks.** It is for a one-off test. A certificate
+issued with it is not renewed, and nothing says so until certbot's timer
+starts failing a month before it runs out, in a log nobody reads.
+
+Check that every certificate on the host renews by itself — against the
+staging server, changing nothing:
+
+```bash
+sudo certbot renew --dry-run
+```
+
+Each should say it succeeded. `asterisk-doctor` reads every lineage's renewal
+configuration and fails the switch's when it was issued by hand and is due, or
+has run out; any other on the host is a warning. `scripts/update.sh` says so
+too, for the switch's.
 
 #### SRTP is required, not offered
 

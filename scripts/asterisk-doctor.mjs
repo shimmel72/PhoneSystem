@@ -49,7 +49,7 @@ import {
   failedBansSinceStart, ourBannedAddresses, repeatJail, rotationCovers, size as sizeOf, unbanCommands, unbannableSettings,
 } from './lib/switch-logs.mjs';
 import {
-  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, servedCertificate,
+  certificateChecks, certificateHosts, copyNowCommand, findLineage, parseCertificate, renewalConfig, servedCertificate,
 } from './lib/certificates.mjs';
 import {
   establishedOn, httpSettings, isTrue, openFileLimit, plainPort, sessionChecks, sessionLimit, sessionsTurnedAway,
@@ -1677,7 +1677,10 @@ function isKnownWebProxy(address) {
 // app sat on "Registering..." with nothing in Asterisk's log to say why. So
 // the copy's dates, certbot's own newer certificate, the hook that should
 // have copied it, and the certificate Asterisk actually hands out, which stays
-// the old one until it re-reads the file. See scripts/lib/certificates.mjs.
+// the old one until it re-reads the file. And whether certbot can renew each
+// certificate on the host at all, from its renewal configuration: the switch's
+// had been issued by hand with --manual, and every renewal failed on it until
+// it ran out. See scripts/lib/certificates.mjs.
 {
   const http = httpSettings(readConf(path.join(ETC, 'http.conf')).text);
   const file = http.tlscertfile || path.join(ETC, 'keys', 'fullchain.pem');
@@ -1690,22 +1693,32 @@ function isKnownWebProxy(address) {
     const hosts = certificateHosts({ registrarHost: registrar, copy });
 
     const LE = process.env.LETSENCRYPT_DIR || '/etc/letsencrypt';
-    const letsencrypt = { present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null };
+    // Where certbot keeps how it renews each lineage: renewal/<name>.conf for
+    // live/<name>. Overridable on its own, like the hook's LETSENCRYPT_LIVE.
+    const RENEWAL = process.env.LETSENCRYPT_RENEWAL || path.join(LE, 'renewal');
+    const letsencrypt = {
+      present: fs.existsSync(LE), readable: true, live: path.join(LE, 'live'), lineage: null, lineages: [],
+    };
     if (letsencrypt.present) {
-      const lineages = [];
       try {
         for (const entry of fs.readdirSync(letsencrypt.live, { withFileTypes: true })) {
           if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
           const dir = path.join(letsencrypt.live, entry.name);
           const read = readConf(path.join(dir, 'fullchain.pem'));
           if (read.denied) letsencrypt.readable = false;
-          if (read.text) lineages.push({ dir, cert: parseCertificate(read.text) });
+          if (!read.text) continue;
+          const conf = path.join(RENEWAL, `${entry.name}.conf`);
+          letsencrypt.lineages.push({
+            dir,
+            cert: parseCertificate(read.text),
+            renewal: renewalConfig({ file: conf, ...readConf(conf) }),
+          });
         }
       } catch (err) {
         // No live/ at all is nothing renewed yet, not something hidden.
         if (err.code !== 'ENOENT') letsencrypt.readable = false;
       }
-      letsencrypt.lineage = findLineage(lineages, hosts);
+      letsencrypt.lineage = findLineage(letsencrypt.lineages, hosts);
     }
 
     // The name the doctor's fixes and update.sh install it under.
@@ -4328,7 +4341,8 @@ function report() {
   console.log('\nSkyway <-> Asterisk\n');
   for (const r of results) {
     console.log(`[${mark[r.level]}] ${r.name}${r.detail ? ` -- ${r.detail}` : ''}`);
-    if (r.fix && r.level !== 'ok') console.log(`           fix: ${r.fix}`);
+    // A fix of several steps is given a line each, under the first.
+    if (r.fix && r.level !== 'ok') console.log(`           fix: ${r.fix.replace(/\n/g, `\n${' '.repeat(16)}`)}`);
   }
   const bads = results.filter((r) => r.level === 'bad').length;
   const warns = results.filter((r) => r.level === 'warn').length;
