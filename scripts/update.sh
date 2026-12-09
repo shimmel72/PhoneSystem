@@ -304,20 +304,62 @@ cert_end() {
 # certbot renews it. certbot reads the file with configobj: `key = value`,
 # # comments on their own line or after a value that is not quoted, a value
 # in quotes or not. Empty when it is not set.
+#
+# Or in triple quotes, which certbot writes for a hook with both kinds of
+# quote in it (manual_auth_hook = '''/a.sh "x" 'y''''), or a newline: on one
+# line, the value ends at the first closing quotes with nothing after them
+# but a comment, so a quote at its end stays in it; otherwise it goes on to
+# the first line after it with the quotes in, and those lines are the value
+# whatever they look like. Read as anything else, such a hook was empty, and
+# the update said certbot could not renew a certificate that it could.
 renewal_param() {
   awk -v key="$1" '
+    # Where on s the value in triple quotes q ends, as above; 0 for nowhere.
+    function closing(s, q,    at, p) {
+      at = 0
+      while ((p = index(substr(s, at + 1), q)) > 0) {
+        at += p
+        if (substr(s, at + 3) ~ /^[[:space:]]*(#.*)?$/) return at
+      }
+      return 0
+    }
     { sub(/\r$/, "") }
+    multi != "" {
+      if (index($0, multi)) {
+        at = closing($0, multi)
+        if (mine) found = at ? value "\n" substr($0, 1, at - 1) : ""
+        multi = ""
+      } else {
+        value = value "\n" $0
+      }
+      next
+    }
     /^[[:space:]]*(#|$)/ { next }
     /^[[:space:]]*\[/ { section = $0; gsub(/[[:space:]]/, "", section); sub(/#.*$/, "", section); next }
-    section == "[renewalparams]" && /=/ {
+    /=/ {
       line = $0
       sub(/^[[:space:]]*/, "", line)
       name = line
       sub(/[[:space:]]*=.*$/, "", name)
       gsub(/^["\047]|["\047]$/, "", name)
-      if (name != key) next
+      mine = section == "[renewalparams]" && name == key
       value = line
       sub(/^[^=]*=[[:space:]]*/, "", value)
+      q = substr(value, 1, 3)
+      if (q == "\047\047\047" || q == "\"\"\"") {
+        value = substr(value, 4)
+        at = closing(value, q)
+        if (at) {
+          if (mine) found = substr(value, 1, at - 1)
+        } else if (index(value, q)) {
+          # Something after the closing quotes: configobj refuses the file.
+          if (mine) found = ""
+        } else {
+          multi = q
+        }
+        next
+      }
+      if (!mine) next
       q = substr(value, 1, 1)
       if (q == "\"" || q == "\047") {
         value = substr(value, 2)

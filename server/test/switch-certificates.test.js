@@ -308,6 +308,35 @@ describe('reading certbot\'s renewal configuration', () => {
     assert.equal(params.empty, '');
   });
 
+  test('triple quotes, as certbot writes them for a hook with both kinds of quote in it, or a newline', () => {
+    // What certbot 5.11 wrote for --manual-auth-hook "/a.sh \"x\" 'y'": the
+    // value ends at the last of the four quotes, and keeps the one before.
+    const conf = parseRenewalConf([
+      '[renewalparams]',
+      'authenticator = manual',
+      'manual_auth_hook = \'\'\'/a.sh "x" \'y\'\'\'\'',
+      'manual_cleanup_hook = """/b.sh \'\'\'x\'\'\' "y"""" # a comment, with """ in it',
+      'pre_hook = \'\'\'one   ',
+      '[not.a.section]',
+      '# not a comment',
+      'two\'\'\'  # the end',
+      'post_hook = \'\'\'\'\'\'',
+    ].join('\n'));
+    assert.equal(conf.error, undefined, conf.error);
+    const params = conf.sections.renewalparams;
+    assert.equal(params.manual_auth_hook, '/a.sh "x" \'y\'');
+    assert.equal(params.manual_cleanup_hook, '/b.sh \'\'\'x\'\'\' "y"');
+    assert.equal(params.pre_hook, 'one   \n[not.a.section]\n# not a comment\ntwo');
+    assert.equal(params.post_hook, '');
+    assert.deepEqual(Object.keys(conf.sections), ['renewalparams']);
+    assert.equal(renewalConfig({ file: 'x.conf', text: renewalConf(SIP, ['authenticator = manual',
+      'manual_auth_hook = \'\'\'/a.sh "x" \'y\'\'\'\'']) }).how, 'manual, with /a.sh "x" \'y\'');
+
+    // configobj refuses anything after the closing quotes but a comment.
+    assert.match(parseRenewalConf('a = \'\'\'x\'\'\' junk\n').error, /line 1: a's value has something after its closing '''/);
+    assert.match(parseRenewalConf('a = \'\'\'x\ny\'\'\' junk\n').error, /line 2: a's value has something after its closing '''/);
+  });
+
   test('a file configobj refuses is an error, as it is certbot\'s "parse failure", and never a throw', () => {
     for (const [text, why] of [
       ['version = 1\nthis line is not a setting\n', /line 2 is neither a setting nor a section/],

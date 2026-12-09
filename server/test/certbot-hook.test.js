@@ -436,6 +436,11 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
       HOW.manualWithHook,
       // Quoted, commented and indented as configobj allows.
       ['  authenticator = "manual"   # by hand once', '\'manual_auth_hook\' = \'/usr/local/bin/dns auth.sh\''],
+      // In triple quotes, as certbot writes a hook with both kinds of quote
+      // in it -- the quote before the closing ones is the value's -- and
+      // over several lines, which are the value whatever they look like.
+      [...HOW.manual, 'manual_auth_hook = \'\'\'/a.sh "x" \'y\'\'\'\''],
+      [...HOW.manual, 'manual_auth_hook = """/a.sh', '[renewalparams]', '# not a comment', 'more"""  # the end'],
     ]) {
       const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', how), portal: renewalConf('portal', HOW.manual) } });
       assert.equal(r.stdout, '', `${how.join(' / ')}:\n${r.stdout}`);
@@ -446,6 +451,9 @@ describe('update.sh installs the hook and refreshes a stale copy', () => {
       ['authenticator = manual # by hand', 'manual_auth_hook =   # never set'],
       // A subsection's settings are not [renewalparams]'.
       ['authenticator = \'manual\'', '[[not.these]]', 'manual_auth_hook = /not/this/one.sh'],
+      // Nor is a line inside another setting's value in triple quotes.
+      [...HOW.manual, 'pre_hook = \'\'\'one', 'manual_auth_hook = /in/the/pre/hook.sh', 'two\'\'\''],
+      [...HOW.manual, 'manual_auth_hook = \'\'\'\'\'\''],
     ]) {
       const r = runUpdate(s, { renewal: { 'cloud.test': renewalConf('cloud.test', how) } });
       assert.match(r.stdout, /certbot CANNOT RENEW/, how.join(' / '));

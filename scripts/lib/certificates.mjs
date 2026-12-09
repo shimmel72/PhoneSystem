@@ -132,6 +132,19 @@ export function copyNowCommand(hook, { envFile, repoHook }) {
 const unquote = (s) => (/^(["']).*\1$/s.test(s) ? s.slice(1, -1) : s);
 
 /**
+ * Where a value in triple quotes `q` ends on `line`, as configobj finds it:
+ * at the first `q` with nothing after it but blanks and a comment. So a
+ * value with a quote at its end -- certbot writes '''/a.sh "x" 'y'''' for a
+ * hook with both kinds in it -- keeps it. -1 when there is none.
+ */
+function tripleEnd(line, q) {
+  for (let at = line.indexOf(q); at !== -1; at = line.indexOf(q, at + 1)) {
+    if (/^\s*(#.*)?$/.test(line.slice(at + 3))) return at;
+  }
+  return -1;
+}
+
+/**
  * A certbot renewal configuration, /etc/letsencrypt/renewal/<name>.conf,
  * read the way certbot reads it, which is with configobj: `key = value`
  * lines, the certificate's files at the top and how it was issued under
@@ -171,17 +184,33 @@ export function parseRenewalConf(text) {
       continue;
     }
 
-    const setting = /^("[^"]*"|'[^']*'|[^'"=\s][^=]*?)\s*=\s*(.*)$/.exec(line);
+    // Blanks after a value are kept until it is known whether they are in it:
+    // in a triple-quoted one going on to the next line, they are.
+    const setting = /^("[^"]*"|'[^']*'|[^'"=\s][^=]*?)\s*=\s*(.*)$/.exec(lines[i].trimStart());
     if (!setting) return { error: `${at} is neither a setting nor a section: ${line}` };
     const key = unquote(setting[1]);
     if (Object.hasOwn(into, key)) return { error: `${at}: ${key} is set twice` };
     let value = setting[2];
     const triple = /^("""|''')/.exec(value)?.[1];
     if (triple) {
-      let rest = value.slice(3);
-      while (!rest.includes(triple) && i + 1 < lines.length) rest += `\n${lines[++i]}`;
-      if (!rest.includes(triple)) return { error: `${at}: ${key}'s value has no closing ${triple}` };
-      value = rest.slice(0, rest.indexOf(triple));
+      // On one line, or else up to the first line after it with the quotes
+      // in, as configobj reads it: those lines are the value whatever they
+      // look like, and quotes anywhere else on the first line are an error.
+      const first = value.slice(3);
+      const end = tripleEnd(first, triple);
+      if (end !== -1) {
+        value = first.slice(0, end);
+      } else if (first.includes(triple)) {
+        return { error: `${at}: ${key}'s value has something after its closing ${triple}` };
+      } else {
+        let rest = first;
+        while (i + 1 < lines.length && !lines[i + 1].includes(triple)) rest += `\n${lines[++i]}`;
+        if (i + 1 >= lines.length) return { error: `${at}: ${key}'s value has no closing ${triple}` };
+        const last = lines[++i];
+        const close = tripleEnd(last, triple);
+        if (close === -1) return { error: `line ${i + 1}: ${key}'s value has something after its closing ${triple}` };
+        value = `${rest}\n${last.slice(0, close)}`;
+      }
     } else if (/^["']/.test(value)) {
       const end = value.indexOf(value[0], 1);
       if (end === -1) return { error: `${at}: ${key}'s value has no closing quote` };
