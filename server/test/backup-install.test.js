@@ -613,6 +613,31 @@ describe('the doctor: Backups', () => {
       assert.equal(line.level, 'warn');
       assert.match(line.detail, /nothing has been sent there yet/);
     });
+
+    test('named without the colon: not taken for a second place, and the doctor says what is wrong with it', () => {
+      // Each tool would take these for a directory on this server, copy every
+      // bundle into it and report them sent.
+      for (const [name, value, why] of [
+        ['BACKUP_OFFSITE_RSYNC', 'backup@other-host', /names no other machine.*user@host:\/directory/],
+        ['BACKUP_OFFSITE_RSYNC', '/mnt/usb/phonesystem', /names no other machine.*point BACKUP_DIR at it instead/],
+        ['BACKUP_OFFSITE_RCLONE', 'offsite/my-bucket/phonesystem', /names no rclone remote.*remote:bucket\/directory/],
+      ]) {
+        const s = settings({ [name]: value });
+        assert.equal(s.offsite.rsync, '');
+        assert.equal(s.offsite.rclone, '');
+        const line = lines({ env: { [name]: value } })['Backup offsite'];
+        assert.equal(line.level, 'warn', value);
+        assert.match(line.detail, why, value);
+        assert.match(line.fix, /Correct it in server\/\.env/);
+      }
+      // And the forms each tool really takes for another machine are kept.
+      for (const value of ['backup@other-host:/srv/phonesystem', 'other-host:', 'backup@[2001:db8::1]:/srv/x', 'rsync://other-host/module']) {
+        assert.equal(settings({ BACKUP_OFFSITE_RSYNC: value }).offsite.rsync, value);
+      }
+      for (const value of ['offsite:my-bucket/phonesystem', 'b2:', 'my_remote-2:bucket']) {
+        assert.equal(settings({ BACKUP_OFFSITE_RCLONE: value }).offsite.rclone, value);
+      }
+    });
   });
 
   describe('the key, apart from the data', () => {

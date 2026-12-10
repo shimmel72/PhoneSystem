@@ -59,14 +59,36 @@ export function backupSettings({ env = process.env, serverDir }) {
     problems.push(`${name}=${set} is not a whole number of at least ${least}; using ${fallback}`);
     return fallback;
   };
-  const target = (name) => {
+  const target = (name, tool) => {
     const set = text(name);
     if (!set) return '';
     // Handed to rsync or rclone as one argument, never through a shell. It
     // still must not be something either would take for an option.
-    if (/^[A-Za-z0-9_.@:/~+=,%[\]-]+$/.test(set) && !set.startsWith('-')) return set;
-    problems.push(`${name} is not a target rsync or rclone can be given (letters, digits and . _ @ : / ~ + = , % - only); nothing is sent there`);
-    return '';
+    if (!/^[A-Za-z0-9_.@:/~+=,%[\]-]+$/.test(set) || set.startsWith('-')) {
+      problems.push(`${name} is not a target rsync or rclone can be given (letters, digits and . _ @ : / ~ + = , % - only); nothing is sent there`);
+      return '';
+    }
+    // Both tools take a name with no host or remote in it for a directory
+    // on this server, and would copy every bundle there and report it sent:
+    // a second copy on the same disk, inside whatever directory the timer
+    // runs in, with the doctor saying the backups are offsite. A disk
+    // mounted here is what BACKUP_DIR is for.
+    if (tool === 'rsync' && !/^([A-Za-z0-9_.+-]+@)?([A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\]):/.test(set)) {
+      problems.push(
+        `${name}=${set} names no other machine, so rsync would copy the bundles to a directory on this server and call them sent. ` +
+          'It must look like user@host:/directory (the colon is what makes it another machine); nothing is sent there. ' +
+          'To keep the bundles on another disk mounted here, point BACKUP_DIR at it instead',
+      );
+      return '';
+    }
+    if (tool === 'rclone' && !/^[A-Za-z0-9_][A-Za-z0-9_.+@-]*:/.test(set)) {
+      problems.push(
+        `${name}=${set} names no rclone remote, so rclone would copy the bundles to a directory on this server and call them sent. ` +
+          'It must look like remote:bucket/directory, with a remote made by sudo rclone config; nothing is sent there',
+      );
+      return '';
+    }
+    return set;
   };
 
   const minFree = text('BACKUP_MIN_FREE_MB');
@@ -90,8 +112,8 @@ export function backupSettings({ env = process.env, serverDir }) {
     keepDaily: count('BACKUP_KEEP_DAILY', 14, 1),
     keepWeekly: count('BACKUP_KEEP_WEEKLY', 8, 0),
     minFreeBytes,
-    offsite: { rsync: target('BACKUP_OFFSITE_RSYNC'), rclone: target('BACKUP_OFFSITE_RCLONE') },
-    keysOffsite: { rsync: target('BACKUP_KEYS_OFFSITE_RSYNC'), rclone: target('BACKUP_KEYS_OFFSITE_RCLONE') },
+    offsite: { rsync: target('BACKUP_OFFSITE_RSYNC', 'rsync'), rclone: target('BACKUP_OFFSITE_RCLONE', 'rclone') },
+    keysOffsite: { rsync: target('BACKUP_KEYS_OFFSITE_RSYNC', 'rsync'), rclone: target('BACKUP_KEYS_OFFSITE_RCLONE', 'rclone') },
     statusFile: dir('BACKUP_STATUS_FILE', '/var/lib/phonesystem/backup-status.json'),
     // What is backed up, found the way the server finds it.
     dbPath,
@@ -325,6 +347,24 @@ export function findKey({ envValues = {}, keyFile }) {
   }
   const found = Buffer.from(text.trim(), 'hex');
   return found.length === 32 ? { source: 'file', key: found } : { source: 'invalid', key: null };
+}
+
+/**
+ * The files server/.env points the mobile-app push settings at, when it
+ * points at files rather than holding the key itself: the same reading as
+ * server/src/services/push-provider.js (APNS_KEY with no BEGIN in it is a
+ * path, FCM_SERVICE_ACCOUNT not starting with { is a path) and the same
+ * resolveSecretPath rule (a relative path is measured from the .env's
+ * directory). `to` is where each goes in the key bundle.
+ */
+export function pushKeyFiles(envValues = {}, envFile) {
+  const out = [];
+  const resolve = (given) => (path.isAbsolute(given) ? given : path.resolve(path.dirname(envFile), given));
+  const apns = String(envValues.APNS_KEY ?? '').trim();
+  if (apns && !apns.includes('BEGIN')) out.push({ setting: 'APNS_KEY', from: resolve(apns), to: 'push/APNS_KEY' });
+  const fcm = String(envValues.FCM_SERVICE_ACCOUNT ?? '').trim();
+  if (fcm && !fcm.startsWith('{')) out.push({ setting: 'FCM_SERVICE_ACCOUNT', from: resolve(fcm), to: 'push/FCM_SERVICE_ACCOUNT' });
+  return out;
 }
 
 /** Opens one `enc:v1:` value. Throws when the key is not the one that wrote it. */
@@ -748,45 +788,101 @@ export function runMedia({ plan, target, stamp }) {
 const lastWords = (text) =>
   String(text ?? '').replace(/[^\x20-\x7e\n]/g, '?').trim().split('\n').slice(-3).join(' / ').slice(-300);
 
+const SSH = 'ssh -o BatchMode=yes -o ConnectTimeout=20';
+
+/** A file at the far end, by its name: `remote:` and `host:` are a directory already, and take no slash. */
+const farFile = (target, name) => (/[:/]$/.test(target) ? `${target}${name}` : `${target}/${name}`);
+
+/** The tools' ways of doing the same three things: send, list, remove by name. */
+const OFFSITE_TOOLS = {
+  rsync: {
+    send: (dir, target, pattern) =>
+      ['-a', '--timeout=300', '--include', pattern, '--exclude', '*', '-e', SSH, `${dir}/`, target],
+    // The trailing slash lists what is in the directory rather than the
+    // directory itself; `host:` alone is already the far account's home.
+    list: (target, pattern) =>
+      ['--list-only', '--timeout=300', '--include', pattern, '--exclude', '*', '-e', SSH, target.endsWith(':') ? target : `${target.replace(/\/+$/, '')}/`],
+    // An empty directory sent with --delete removes from the far end what
+    // it does not have -- and the filter lets only the names given be
+    // considered at all, so nothing else there can be removed.
+    remove: (target, names, empty) => [[names, [
+      '-r', '--delete', '--timeout=300', ...names.flatMap((n) => ['--include', `/${n}`]), '--exclude', '*', '-e', SSH, `${empty}/`, target,
+    ]]],
+  },
+  rclone: {
+    send: (dir, target, pattern) => ['copy', dir, target, '--include', pattern, '--contimeout', '30s', '--timeout', '5m', '--retries', '2'],
+    list: (target, pattern) => ['lsf', target, '--files-only', '--include', pattern, '--contimeout', '30s', '--timeout', '5m'],
+    remove: (target, names) => names.map((n) => [[n], ['deletefile', farFile(target, n), '--contimeout', '30s', '--timeout', '5m']]),
+  },
+};
+
 /**
  * Sends the bundles in `dir` to each target, with a tool the owner installed
  * and set up: this repository holds no credential for either.
  *
- * Only this script's own bundles are sent, and the far end is kept the same
- * as this directory -- a bundle pruned here is removed there. Without that
- * the far disk fills, the sends start failing, and the copy that was meant
- * to survive this server stops being made. Nothing else at the target is
- * touched: what does not match the pattern is neither sent nor removed.
+ * Only this script's own bundles are sent, and nothing at the far end is
+ * removed by the send. The far end is not made a mirror of this directory:
+ * this directory is exactly what is lost or emptied when the server is
+ * rebuilt or BACKUP_DIR is pointed at a new disk, and a mirror would then
+ * remove every older copy from the one place that still had them.
+ *
+ * The far end is pruned on its own count instead, from a listing of what is
+ * there: the same days and weeks as here (retentionPlan), never a bundle
+ * this directory still holds, and never the newest. Without any pruning the
+ * far disk fills, the sends start failing, and the copy that was meant to
+ * survive this server stops being made. A listing or a removal that fails
+ * removes nothing, and the bundles sent still count as sent. What does not
+ * match the pattern is neither sent, listed nor removed.
  *
  * rsync runs ssh in batch mode, so a key that is not set up fails at once
  * and says so, where a password prompt would wait until the timer was killed.
  */
-export function sendOffsite({ dir, prefix, targets, timeoutMs = 3 * 60 * 60 * 1000 }) {
+export function sendOffsite({ dir, prefix, targets, keepDaily = 14, keepWeekly = 8, timeoutMs = 3 * 60 * 60 * 1000 }) {
   const pattern = `${prefix}*.tar.gz`;
-  const jobs = [];
-  if (targets.rsync) {
-    jobs.push(['rsync', targets.rsync, [
-      '-a', '--delete', '--timeout=300', '--include', pattern, '--exclude', '*',
-      '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=20', `${dir}/`, targets.rsync,
-    ]]);
-  }
-  if (targets.rclone) {
-    jobs.push(['rclone', targets.rclone, [
-      'sync', dir, targets.rclone, '--include', pattern, '--contimeout', '30s', '--timeout', '5m', '--retries', '2',
-    ]]);
-  }
-  return jobs.map(([tool, target, args]) => {
+  const shape = new RegExp(`(?:^|\\s)(${prefix}\\d{8}T\\d{6}Z\\.tar\\.gz)$`);
+  const run = (tool, args) =>
+    execFileSync(tool, args, { env: plainEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, maxBuffer: 16 * MB });
+  const why = (tool, err) =>
+    err.code === 'ENOENT'
+      ? `${tool} is not installed on this server`
+      : err.code === 'ETIMEDOUT' || err.killed
+        ? `${tool} was still running after ${span(timeoutMs)} and was stopped`
+        : lastWords(err.stderr) || `${tool} failed (status ${err.status ?? '?'})`;
+  const here = listBundles(dir, prefix).map((b) => b.name);
+
+  return ['rsync', 'rclone'].filter((tool) => targets[tool]).map((tool) => {
+    const target = targets[tool];
+    const ways = OFFSITE_TOOLS[tool];
     try {
-      execFileSync(tool, args, { env: plainEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, maxBuffer: 16 * MB });
-      return { tool, target, ok: true, detail: '' };
+      run(tool, ways.send(dir, target, pattern));
     } catch (err) {
-      const detail = err.code === 'ENOENT'
-        ? `${tool} is not installed on this server`
-        : err.code === 'ETIMEDOUT' || err.killed
-          ? `${tool} was still running after ${span(timeoutMs)} and was stopped`
-          : lastWords(err.stderr) || `${tool} failed (status ${err.status ?? '?'})`;
-      return { tool, target, ok: false, detail };
+      return { tool, target, ok: false, detail: why(tool, err) };
     }
+    const result = { tool, target, ok: true, detail: '', pruned: [], tidy: '' };
+    let there;
+    try {
+      there = [...new Set(run(tool, ways.list(target, pattern)).split('\n').map((l) => shape.exec(l.trim())?.[1]).filter(Boolean))]
+        .map((name) => ({ name, at: parseStamp(name) }));
+    } catch (err) {
+      result.tidy = `could not list what is there, so nothing there was removed (${why(tool, err)})`;
+      return result;
+    }
+    const plan = retentionPlan(there, { keepDaily, keepWeekly, protect: here });
+    const names = plan.prune.map((b) => b.name).filter((n) => !here.includes(n));
+    if (!names.length) return result;
+    let empty;
+    try {
+      if (tool === 'rsync') empty = fs.mkdtempSync(path.join(dir, '.staging-offsite-'));
+      for (const [covers, args] of ways.remove(target, names, empty)) {
+        run(tool, args);
+        result.pruned.push(...covers);
+      }
+    } catch (err) {
+      result.tidy = `could not remove the older copies there (${why(tool, err)}); they are kept`;
+    } finally {
+      if (empty) fs.rmSync(empty, { recursive: true, force: true });
+    }
+    return result;
   });
 }
 
@@ -892,7 +988,11 @@ export function backupChecks({ now = new Date(), systemd = true, timer = {}, rea
   const targets = [settings.offsite.rsync, settings.offsite.rclone].filter(Boolean);
   const sent = status?.offsite?.results ?? [];
   const refused = sent.filter((r) => !r.ok);
-  if (!targets.length) {
+  const unusable = settings.problems.find((p) => /^BACKUP_OFFSITE_/.test(p));
+  if (!targets.length && unusable) {
+    say('warn', 'Backup offsite', `every copy is on this server: ${unusable}`,
+      `Correct it in server/.env -- ${cmd.doc} says what each tool's target looks like`);
+  } else if (!targets.length) {
     say('warn', 'Backup offsite',
       `every copy is on this server (${settings.dataDir}), and a backup on the same disk is lost with the disk`,
       `Set BACKUP_OFFSITE_RSYNC or BACKUP_OFFSITE_RCLONE in server/.env -- ${cmd.doc} says how to set either up`);

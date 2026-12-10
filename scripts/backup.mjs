@@ -57,7 +57,7 @@ import { parseCertificate } from './lib/certificates.mjs';
 import {
   DATA_PREFIX, FORMAT, KEYS_PREFIX, appCommit, backupSettings, bundleName, bytesText, bytesUnder, copyTree,
   countsOf, countsText, findKey, fits, keyFingerprint, listBundles, listMediaCopies, packBundle,
-  planMedia, proveKey, readStatus, retentionPlan, runMedia, sameplace, sendOffsite, sha256File, snapshotDatabase, spaceAt,
+  planMedia, proveKey, pushKeyFiles, readStatus, retentionPlan, runMedia, sameplace, sendOffsite, sha256File, snapshotDatabase, spaceAt,
   stampOf, writeFileAtomic,
 } from './lib/backup.mjs';
 
@@ -209,6 +209,25 @@ function sweep(dir) {
   }
 }
 
+/**
+ * Removes an old copy, and says so rather than stopping when it cannot be
+ * removed -- somebody made it immutable to keep that night, a disk went
+ * read-only. Pruning happens after the new bundle is written, and a throw
+ * there used to end the run with no key bundle, no copy offsite and no
+ * status file, every night, while good bundles went on being written.
+ * A bundle is a file and is removed as one: never a directory tree.
+ */
+const notRemoved = [];
+function removeOld(target, what, { recursive = false } = {}) {
+  try {
+    fs.rmSync(target, { recursive, force: true });
+    return true;
+  } catch (err) {
+    notRemoved.push(`${what} could not be removed, and is still there: ${target} (${err.code || err.message})`);
+    return false;
+  }
+}
+
 /** What was left out of a tree, as a few lines however many files it was. */
 function grouped(left) {
   const by = new Map();
@@ -255,6 +274,24 @@ function hostFiles() {
     for (const name of entries.sort()) if (names.test(name)) out.push(`${relative}/${name}`);
   }
   return out;
+}
+
+/**
+ * Whether a switch configuration file has a password in clear: a line that
+ * sets password, secret or md5_cred to something, the way Asterisk's own
+ * files do (`password=`, `secret =`, `md5_cred=>`). A commented-out line
+ * does not count. A file too large to look through is taken to have one,
+ * which only moves it to the bundle that is kept closer.
+ */
+function holdsPassword(file, st) {
+  if (st.size > 4 * 1024 * 1024) return true;
+  let text = '';
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return false; // copyTree says it could not be read
+  }
+  return /^[ \t]*(?:password|secret|md5_cred|auth_password|passwd)[ \t]*=>?[ \t]*[^\s;]/im.test(text);
 }
 
 /** Which certificates there were, by name and date, with the keys left where they are. */
@@ -340,23 +377,33 @@ function dataBundle(forKeys) {
 
     // ---- the switch's configuration
     //
-    // Everything in /etc/asterisk but four things. The files the sync
-    // writes with passwords in them are every phone's SIP password in
+    // Everything in /etc/asterisk but what holds a password. The files the
+    // sync writes with passwords in them are every phone's SIP password in
     // clear, which is exactly what the split between the two bundles keeps
     // out of this one; the sync writes them again from the database within
-    // a minute of a restore. keys/ is the certificate's private key.
-    // manager.conf holds the AMI password, the same one server/.env does,
-    // and travels with it in the key bundle.
+    // a minute of a restore, and a temporary file it left half-written is
+    // one of those under another name. keys/ is the certificate's private
+    // key. Any other file with a password line -- manager.conf's AMI
+    // password, the 911 trunk's carrier password in pjsip-emergency.conf,
+    // a trunk somebody typed in by hand -- goes to the key bundle instead,
+    // decided by what is in it rather than by a list of names that the next
+    // hand-installed file would not be on.
     const left = [];
     const asterisk = copyTree(settings.asteriskEtc, path.join(staging, 'asterisk'), {
-      skip: (relative) => {
+      skip: (relative, st) => {
         if (relative === 'keys') return 'TLS private keys -- certbot issues them again and the update copies them back';
+        if (/\.tmp-\d+$/.test(relative)) return 'a temporary file the sync left half-written -- the sync writes the real one again';
         if (/^pjsip\.d\/tenant-[^/]*\.conf$/.test(relative) || relative === 'pjsip.d/trunks.conf' || relative === 'voicemail.conf') {
           return 'written by the sync from the database, with passwords in clear -- the sync writes it again';
         }
+        const toKeys = () => forKeys.push({ from: path.join(settings.asteriskEtc, relative), to: path.join('asterisk', relative) });
         if (/^manager\.conf/.test(relative)) {
-          forKeys.push({ from: path.join(settings.asteriskEtc, relative), to: path.join('asterisk', relative) });
+          toKeys();
           return 'holds the AMI password -- it is in the key bundle';
+        }
+        if (st.isFile() && holdsPassword(path.join(settings.asteriskEtc, relative), st)) {
+          toKeys();
+          return 'holds a password in clear -- it is in the key bundle';
         }
         return null;
       },
@@ -437,6 +484,16 @@ function keyBundle(forKeys) {
     put(settings.keyFile, 'secret.key');
     put(ENV_FILE, 'server.env');
     for (const extra of forKeys) put(extra.from, extra.to);
+    // The mobile apps' push keys, where server/.env names them by path: a
+    // copy of server/.env without them is a rebuilt portal whose apps stop
+    // ringing while closed, and Apple lets a .p8 be downloaded only once.
+    const restoresTo = { 'secret.key': settings.keyFile, 'server.env': path.join(SERVER, '.env') };
+    const pushMissing = [];
+    for (const push of pushKeyFiles(fileEnv, ENV_FILE)) {
+      put(push.from, push.to);
+      if (holds.includes(push.to)) restoresTo[push.to] = push.from;
+      else pushMissing.push(`${push.setting} names ${push.from}, and there is no file there`);
+    }
 
     const manifest = {
       format: FORMAT,
@@ -451,12 +508,12 @@ function keyBundle(forKeys) {
         fingerprint,
         source: key.source === 'env' ? 'SECRET_KEY in server.env' : key.source === 'file' ? 'secret.key' : 'none found',
       },
-      restoresTo: { 'secret.key': settings.keyFile, 'server.env': path.join(SERVER, '.env') },
+      restoresTo,
     };
     fs.writeFileSync(path.join(staging, 'MANIFEST.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
     const file = path.join(settings.keyDir, bundleName(KEYS_PREFIX, stamp));
     const bytes = packBundle(staging, file);
-    return { file, bytes, holds };
+    return { file, bytes, holds, pushMissing };
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -475,8 +532,23 @@ function media() {
       return fail('failed', `BACKUP_MEDIA_DIR (${settings.mediaDir}) is inside the ${label} directory, or holds it (${source}): name a directory of its own`);
     }
   }
+  // Never made here. BACKUP_MEDIA_DIR is a disk or a share, and one that is
+  // not mounted is an empty directory on the system disk, or none: made and
+  // filled, it takes the system disk down to the floor with a copy of every
+  // recording, after which the database backup is refused for want of room
+  // every night -- and the copy is hidden under the mount point once the
+  // share is back.
+  let isDir = false;
   try {
-    fs.mkdirSync(settings.mediaDir, { recursive: true, mode: 0o700 });
+    isDir = fs.statSync(settings.mediaDir).isDirectory();
+  } catch {}
+  if (!isDir) {
+    return fail('missing',
+      `BACKUP_MEDIA_DIR is ${settings.mediaDir}, and there is no directory there. If it is on a disk or a share, that is not ` +
+        `mounted; mount it and the next backup copies them. If it is a new directory, make it once -- sudo mkdir -m 700 ${settings.mediaDir} -- ` +
+        'and the next backup copies them');
+  }
+  try {
     // A copy a stopped run left unfinished is not a backup, but the files
     // in it are real: this run links to them instead of copying them again,
     // and then it goes.
@@ -485,21 +557,29 @@ function media() {
     const [unfinished, ...older] = copies.filter((c) => !c.complete);
     // Only the newest unfinished one: night after night of stopped runs
     // must not leave a directory behind each.
-    for (const copy of older) fs.rmSync(copy.dir, { recursive: true, force: true });
+    for (const copy of older) removeOld(copy.dir, 'an unfinished copy of the recordings', { recursive: true });
 
     const plan = planMedia({ sources: settings.media, previous: [last, unfinished].filter(Boolean).map((c) => c.dir) });
-    const room = fits({ need: plan.bytesToCopy, room: spaceAt(settings.mediaDir), minFreeBytes: settings.minFreeBytes });
+    // On the disk the data bundles are written to, the recordings may not
+    // take the room tomorrow night's database backup needs: that is the
+    // backup that matters most, and it would be refused every night after.
+    // Room is kept back for it -- twice the database, as dataBundle measures.
+    const besideData = sameplace(settings.mediaDir, settings.dataDir).sameFilesystem;
+    const reserve = besideData ? 2 * (bytesUnder(settings.dbPath) + bytesUnder(`${settings.dbPath}-wal`)) : 0;
+    const room = fits({ need: plan.bytesToCopy + reserve, room: spaceAt(settings.mediaDir), minFreeBytes: settings.minFreeBytes });
     if (!room.ok) {
       return fail('refused',
         `there is ${bytesText(room.free)} free where ${settings.mediaDir} is, the new and changed files come to ` +
-          `${bytesText(room.need)}, and ${bytesText(room.floor)} must stay free`);
+          `${bytesText(plan.bytesToCopy)}, ` +
+          (reserve ? `${bytesText(reserve)} is kept back for the next database backup on the same disk, ` : '') +
+          `and ${bytesText(room.floor)} must stay free`);
     }
     const done = runMedia({ plan, target: path.join(settings.mediaDir, stamp), stamp });
-    if (unfinished) fs.rmSync(unfinished.dir, { recursive: true, force: true });
+    if (unfinished) removeOld(unfinished.dir, 'an unfinished copy of the recordings', { recursive: true });
 
     const complete = listMediaCopies(settings.mediaDir).filter((c) => c.complete);
     const kept = retentionPlan(complete, { keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly, protect: [stamp] });
-    for (const old of kept.prune) fs.rmSync(old.dir, { recursive: true, force: true });
+    const pruned = kept.prune.filter((old) => removeOld(old.dir, 'an old copy of the recordings', { recursive: true }));
 
     const sameFilesystem = Object.values(settings.media).some(
       (source) => fs.existsSync(source) && sameplace(source, settings.mediaDir).sameFilesystem,
@@ -512,7 +592,7 @@ function media() {
     }
     return {
       state: 'copied', dir: settings.mediaDir, copy: stamp, ...done, missing: plan.missing, skipped: plan.skipped,
-      kept: kept.keep.length, pruned: kept.prune.map((c) => c.name), sameFilesystem, lastOkAt: new Date().toISOString(),
+      kept: kept.keep.length, pruned: pruned.map((c) => c.name), sameFilesystem, lastOkAt: new Date().toISOString(),
     };
   } catch (err) {
     return fail('failed', `${err.code || ''} ${err.message}`.trim());
@@ -524,11 +604,12 @@ function media() {
 function offsite(label, dir, prefix, targets, before) {
   const names = [targets.rsync, targets.rclone].filter(Boolean);
   if (!names.length) return { configured: false, results: [], lastOkAt: before?.lastOkAt ?? null };
-  const results = sendOffsite({ dir, prefix, targets });
+  const results = sendOffsite({ dir, prefix, targets, keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly });
   for (const r of results) {
     say(r.ok
-      ? `Sent the ${label} to ${r.target} (${r.tool}).`
+      ? `Sent the ${label} to ${r.target} (${r.tool})` + (r.pruned?.length ? `; ${r.pruned.length} older one(s) there removed on the same count as here.` : '.')
       : `NOT SENT: the ${label} did not reach ${r.target} -- ${r.detail}. ${DOC} has what ${r.tool} needs.`);
+    if (r.ok && r.tidy) say(`  ${r.target}: ${r.tidy}. The copies sent tonight are there; only the clearing out of older ones did not happen.`);
   }
   const ok = results.every((r) => r.ok);
   return { configured: true, ok, results, lastOkAt: ok ? new Date().toISOString() : before?.lastOkAt ?? null };
@@ -570,126 +651,145 @@ function main() {
     return 0;
   }
 
-  // ---- the data bundle: the part that decides whether this was a backup
-  const forKeys = [];
-  let data = null;
-  if (!status.error) {
-    try {
-      data = dataBundle(forKeys);
-    } catch (err) {
-      status.error = err instanceof Stop ? err.message : `${err.code || 'error'}: ${err.message}`;
-      status.refused = err instanceof Stop && err.refused;
+  // Everything after the lock in one try, so that whatever goes wrong the
+  // status file is written and a good data bundle still counts: a throw
+  // after the bundle was written used to leave the status file saying the
+  // last run was the one before, and the doctor calling good backups stale.
+  try {
+    // ---- the data bundle: the part that decides whether this was a backup
+    const forKeys = [];
+    let data = null;
+    if (!status.error) {
+      try {
+        data = dataBundle(forKeys);
+      } catch (err) {
+        status.error = err instanceof Stop ? err.message : `${err.code || 'error'}: ${err.message}`;
+        status.refused = err instanceof Stop && err.refused;
+      }
     }
-  }
 
-  if (data) {
-    status.ok = true;
-    status.lastGood = { at: started.toISOString(), file: data.file, bytes: data.bytes, counts: data.counts };
-    status.data = { dir: settings.dataDir, file: data.file, bytes: data.bytes, counts: data.counts, auditLog: data.audit, leftOut: data.leftOut };
-    say(`Data bundle:  ${data.file} (${bytesText(data.bytes)})`);
-    say(`  the database passed its integrity check: ${countsText(data.counts)}`);
-    for (const group of data.leftOut) {
-      status.skipped.push({ what: group.examples.join(', ') + (group.count > group.examples.length ? `, and ${group.count - group.examples.length} more` : ''), why: group.why });
-    }
-    if (!data.audit.included) status.skipped.push({ what: 'the audit log file', why: data.audit.why });
+    if (data) {
+      status.ok = true;
+      status.lastGood = { at: started.toISOString(), file: data.file, bytes: data.bytes, counts: data.counts };
+      status.data = { dir: settings.dataDir, file: data.file, bytes: data.bytes, counts: data.counts, auditLog: data.audit, leftOut: data.leftOut };
+      say(`Data bundle:  ${data.file} (${bytesText(data.bytes)})`);
+      say(`  the database passed its integrity check: ${countsText(data.counts)}`);
+      for (const group of data.leftOut) {
+        status.skipped.push({ what: group.examples.join(', ') + (group.count > group.examples.length ? `, and ${group.count - group.examples.length} more` : ''), why: group.why });
+      }
+      if (!data.audit.included) status.skipped.push({ what: 'the audit log file', why: data.audit.why });
 
-    // Only now, with a new good copy in place and never without one: the
-    // copies past the count are removed, and the new one is never among them.
-    const plan = retentionPlan(listBundles(settings.dataDir, DATA_PREFIX), {
-      keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly, protect: [path.basename(data.file)],
-    });
-    for (const old of plan.prune) fs.rmSync(old.file, { force: true });
-    status.data.kept = plan.keep.length;
-    status.data.pruned = plan.prune.map((b) => b.name);
-    say(`  ${plan.keep.length} kept in ${settings.dataDir}` +
-      (plan.prune.length ? `, ${plan.prune.length} older removed` : '') +
-      ` (${settings.keepDaily} daily, then ${settings.keepWeekly} weekly)`);
-  } else {
-    say('');
-    say(`NO BACKUP WAS TAKEN: ${status.error}.`);
-    say(status.lastGood
-      ? `The last good one is still ${status.lastGood.file}, from ${status.lastGood.at}.`
-      : 'There has never been a good one.');
-    say('');
-  }
-
-  // ---- the key bundle
-  //
-  // Whether or not there is a data bundle to go with it: it is a few
-  // kilobytes, and the older data bundles need their key as much as a new one.
-  {
-    try {
-      const keys = keyBundle(forKeys);
-      const where = sameplace(settings.dataDir, settings.keyDir);
-      status.keys = {
-        dir: settings.keyDir, state: 'written', file: keys.file, bytes: keys.bytes, holds: keys.holds,
-        keySource: key.source, fingerprint, proof: data?.proof ?? previous?.keys?.proof ?? null, ...where, copiedOffServer: null,
-      };
-      say(`Key bundle:   ${keys.file} (${bytesText(keys.bytes)}; ${keys.holds.join(', ') || 'nothing to put in it'})`);
-      const plan = retentionPlan(listBundles(settings.keyDir, KEYS_PREFIX), {
-        keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly, protect: [path.basename(keys.file)],
+      // Only now, with a new good copy in place and never without one: the
+      // copies past the count are removed, and the new one is never among them.
+      const plan = retentionPlan(listBundles(settings.dataDir, DATA_PREFIX), {
+        keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly, protect: [path.basename(data.file)],
       });
-      for (const old of plan.prune) fs.rmSync(old.file, { force: true });
+      const pruned = plan.prune.filter((old) => removeOld(old.file, 'an old data bundle'));
+      status.data.kept = plan.keep.length;
+      status.data.pruned = pruned.map((b) => b.name);
+      say(`  ${plan.keep.length} kept in ${settings.dataDir}` +
+        (pruned.length ? `, ${pruned.length} older removed` : '') +
+        ` (${settings.keepDaily} daily, then ${settings.keepWeekly} weekly)`);
+    } else {
+      say('');
+      say(`NO BACKUP WAS TAKEN: ${status.error}.`);
+      say(status.lastGood
+        ? `The last good one is still ${status.lastGood.file}, from ${status.lastGood.at}.`
+        : 'There has never been a good one.');
+      say('');
+    }
 
-      if (where.sameDirectory) {
-        warn(`THE KEY BUNDLE IS IN THE SAME DIRECTORY AS THE DATA IT UNLOCKS (${settings.keyDir}). Whoever copies one copies both. ` +
-          'Set BACKUP_KEY_DIR in server/.env to a directory that is not inside BACKUP_DIR.');
-      } else if (where.sameFilesystem) {
-        warn(`THE KEY BUNDLE IS ON THE SAME DISK AS THE DATA BUNDLES (${settings.keyDir} and ${settings.dataDir}). ` +
-          'If that disk is lost, the key is lost with it, and a copy of the data kept elsewhere cannot give back a ' +
-          `single stored password. Keep a copy of the newest key bundle off this server: ${DOC} says how.`);
+    // ---- the key bundle
+    //
+    // Whether or not there is a data bundle to go with it: it is a few
+    // kilobytes, and the older data bundles need their key as much as a new one.
+    {
+      try {
+        const keys = keyBundle(forKeys);
+        const where = sameplace(settings.dataDir, settings.keyDir);
+        status.keys = {
+          dir: settings.keyDir, state: 'written', file: keys.file, bytes: keys.bytes, holds: keys.holds,
+          keySource: key.source, fingerprint, proof: data?.proof ?? previous?.keys?.proof ?? null, ...where, copiedOffServer: null,
+        };
+        say(`Key bundle:   ${keys.file} (${bytesText(keys.bytes)}; ${keys.holds.join(', ') || 'nothing to put in it'})`);
+        const plan = retentionPlan(listBundles(settings.keyDir, KEYS_PREFIX), {
+          keepDaily: settings.keepDaily, keepWeekly: settings.keepWeekly, protect: [path.basename(keys.file)],
+        });
+        for (const old of plan.prune) removeOld(old.file, 'an old key bundle');
+        for (const missing of keys.pushMissing) {
+          warn(`${missing}, so the mobile apps' push key is not in the key bundle. Put the file back where server/.env says, or correct the path.`);
+        }
+
+        if (where.sameDirectory) {
+          warn(`THE KEY BUNDLE IS IN THE SAME DIRECTORY AS THE DATA IT UNLOCKS (${settings.keyDir}). Whoever copies one copies both. ` +
+            'Set BACKUP_KEY_DIR in server/.env to a directory that is not inside BACKUP_DIR.');
+        } else if (where.sameFilesystem) {
+          warn(`THE KEY BUNDLE IS ON THE SAME DISK AS THE DATA BUNDLES (${settings.keyDir} and ${settings.dataDir}). ` +
+            'If that disk is lost, the key is lost with it, and a copy of the data kept elsewhere cannot give back a ' +
+            `single stored password. Keep a copy of the newest key bundle off this server: ${DOC} says how.`);
+        }
+        if (status.keys.proof === 'wrong-key') {
+          warn(key.source === 'none' || key.source === 'unreadable' || key.source === 'invalid'
+            ? `THE DATABASE HOLDS ENCRYPTED PASSWORDS AND NO USABLE KEY FOR THEM WAS FOUND (looked for SECRET_KEY in ${ENV_FILE} and for ${settings.keyFile}). The key bundle cannot open them.`
+            : 'THE ENCRYPTION KEY ON THIS SERVER DOES NOT OPEN THE PASSWORDS STORED IN THE DATABASE. The key bundle cannot open them either.');
+        }
+      } catch (err) {
+        status.keys = { dir: settings.keyDir, state: 'failed', why: `${err.code || 'error'}: ${err.message}`, keySource: key.source, fingerprint };
+        warn(`THE KEY BUNDLE WAS NOT WRITTEN (${status.keys.why}). A database restored without its key cannot give back a stored password.`);
       }
-      if (status.keys.proof === 'wrong-key') {
-        warn(key.source === 'none' || key.source === 'unreadable' || key.source === 'invalid'
-          ? `THE DATABASE HOLDS ENCRYPTED PASSWORDS AND NO USABLE KEY FOR THEM WAS FOUND (looked for SECRET_KEY in ${ENV_FILE} and for ${settings.keyFile}). The key bundle cannot open them.`
-          : 'THE ENCRYPTION KEY ON THIS SERVER DOES NOT OPEN THE PASSWORDS STORED IN THE DATABASE. The key bundle cannot open them either.');
-      }
-    } catch (err) {
-      status.keys = { dir: settings.keyDir, state: 'failed', why: `${err.code || 'error'}: ${err.message}`, keySource: key.source, fingerprint };
-      warn(`THE KEY BUNDLE WAS NOT WRITTEN (${status.keys.why}). A database restored without its key cannot give back a stored password.`);
     }
-  }
 
-  // ---- off this server
-  if (data) {
-    status.offsite = offsite('data bundles', settings.dataDir, DATA_PREFIX, settings.offsite, previous?.offsite);
-    if (!status.offsite.configured) {
-      say(`NOT SENT ANYWHERE: every copy is on this server. A backup on the same disk is lost with the disk -- ${DOC} says how to name a second place.`);
-    }
-    if (status.keys.state === 'written') {
-      status.keysOffsite = offsite('key bundles', settings.keyDir, KEYS_PREFIX, settings.keysOffsite, previous?.keysOffsite);
-      const same = ['rsync', 'rclone'].filter((t) => settings.keysOffsite[t] && settings.keysOffsite[t] === settings.offsite[t]);
-      if (same.length) {
-        warn(`THE KEY BUNDLES ARE SENT TO THE SAME PLACE AS THE DATA BUNDLES (${same.map((t) => settings.offsite[t]).join(', ')}). ` +
-          'Whoever gets into that place has both. Name a different target in BACKUP_KEYS_OFFSITE_RSYNC or BACKUP_KEYS_OFFSITE_RCLONE.');
+    // ---- off this server
+    if (data) {
+      status.offsite = offsite('data bundles', settings.dataDir, DATA_PREFIX, settings.offsite, previous?.offsite);
+      if (!status.offsite.configured) {
+        say(`NOT SENT ANYWHERE: every copy is on this server. A backup on the same disk is lost with the disk -- ${DOC} says how to name a second place.`);
+      }
+      if (status.keys.state === 'written') {
+        status.keysOffsite = offsite('key bundles', settings.keyDir, KEYS_PREFIX, settings.keysOffsite, previous?.keysOffsite);
+        const same = ['rsync', 'rclone'].filter((t) => settings.keysOffsite[t] && settings.keysOffsite[t] === settings.offsite[t]);
+        if (same.length) {
+          warn(`THE KEY BUNDLES ARE SENT TO THE SAME PLACE AS THE DATA BUNDLES (${same.map((t) => settings.offsite[t]).join(', ')}). ` +
+            'Whoever gets into that place has both. Name a different target in BACKUP_KEYS_OFFSITE_RSYNC or BACKUP_KEYS_OFFSITE_RCLONE.');
+        }
       }
     }
-  }
-  if (status.keys.state === 'written' && fingerprint) {
-    const ack = readJson(ACK_FILE);
-    const sameKey = previous?.keys?.fingerprint === fingerprint;
-    if (status.keysOffsite.configured && status.keysOffsite.ok) {
-      status.keys.copiedOffServer = { how: `sent to ${status.keysOffsite.results.map((r) => r.target).join(' and ')}`, at: status.keysOffsite.lastOkAt };
-    } else if (ack?.fingerprint === fingerprint) {
-      status.keys.copiedOffServer = { how: 'by hand', at: ack.at };
-    } else if (sameKey && previous.keys.copiedOffServer) {
-      status.keys.copiedOffServer = previous.keys.copiedOffServer;
+    if (status.keys.state === 'written' && fingerprint) {
+      const ack = readJson(ACK_FILE);
+      const sameKey = previous?.keys?.fingerprint === fingerprint;
+      if (status.keysOffsite.configured && status.keysOffsite.ok) {
+        status.keys.copiedOffServer = { how: `sent to ${status.keysOffsite.results.map((r) => r.target).join(' and ')}`, at: status.keysOffsite.lastOkAt };
+      } else if (ack?.fingerprint === fingerprint) {
+        status.keys.copiedOffServer = { how: 'by hand', at: ack.at };
+      } else if (sameKey && previous.keys.copiedOffServer) {
+        status.keys.copiedOffServer = previous.keys.copiedOffServer;
+      }
+    }
+
+    // Written here as well as at the end: the copy of the recordings below can
+    // run for a long time, and a run stopped during it has still taken a backup.
+    for (const line of notRemoved.splice(0)) warn(line);
+    status.finishedAt = new Date().toISOString();
+    writeStatus(status);
+
+    // ---- recordings, voicemail and faxes
+    if (!settings.mediaDir) {
+      say('NOT BACKED UP: call recordings, voicemail and faxes. No destination is named for them -- set BACKUP_MEDIA_DIR');
+      say(`  in server/.env to a directory on another disk to have them copied (${DOC} says how large that gets).`);
+      status.skipped.push({ what: 'call recordings, voicemail and faxes', why: 'BACKUP_MEDIA_DIR is not set' });
+    } else {
+      status.media = media();
+    }
+  } catch (err) {
+    const what = `${err.code || 'error'}: ${err.message}`;
+    if (status.ok) {
+      warn(`THE BACKUP STOPPED PART WAY, after the data bundle was written (${what}). The data bundle is good; what came after it may not have happened.`);
+    } else {
+      status.error ||= what;
+      say(`NO BACKUP WAS TAKEN: ${status.error}.`);
     }
   }
-
-  // Written here as well as at the end: the copy of the recordings below can
-  // run for a long time, and a run stopped during it has still taken a backup.
-  status.finishedAt = new Date().toISOString();
-  writeStatus(status);
-
-  // ---- recordings, voicemail and faxes
-  if (!settings.mediaDir) {
-    say('NOT BACKED UP: call recordings, voicemail and faxes. No destination is named for them -- set BACKUP_MEDIA_DIR');
-    say(`  in server/.env to a directory on another disk to have them copied (${DOC} says how large that gets).`);
-    status.skipped.push({ what: 'call recordings, voicemail and faxes', why: 'BACKUP_MEDIA_DIR is not set' });
-  } else {
-    status.media = media();
-  }
+  for (const line of notRemoved.splice(0)) warn(line);
 
   status.finishedAt = new Date().toISOString();
   writeStatus(status);

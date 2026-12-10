@@ -459,6 +459,33 @@ function restore() {
     }
     relabel.push(dataDir);
 
+    // ---- the mobile apps' push keys, where server/.env named them by path
+    //
+    // Back where they were, for the service account, when nothing is there;
+    // a different file already there is left alone and the backup's copy is
+    // laid out beside the rest to compare with.
+    for (const [name, to] of Object.entries(found.keyManifest?.restoresTo ?? {})) {
+      if (!name.startsWith('push/') || !path.isAbsolute(to)) continue;
+      const bundled = readOr(path.join(found.keysDir, name));
+      if (!bundled) continue;
+      const there = readOr(to);
+      if (same(there, bundled)) continue;
+      if (there) {
+        fs.mkdirSync(path.join(keep, 'push'), { recursive: true, mode: 0o700 });
+        writeFileAtomic(path.join(keep, name), bundled, 0o600);
+        did.push(`${to}: KEPT as it is here. It differs from the backup's copy, which is in ${path.join(keep, name)}`);
+        continue;
+      }
+      if (!fs.existsSync(path.dirname(to))) {
+        fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o750 });
+        give(path.dirname(to), serviceOwner, 0o750);
+      }
+      writeFileAtomic(to, bundled, 0o600);
+      give(to, serviceOwner, 0o600);
+      relabel.push(to);
+      did.push(`${to}: put back from the backup (${name.slice('push/'.length)}, the mobile apps' push key)`);
+    }
+
     // ---- the switch's configuration and the host's own settings
     const trees = [path.join(found.dataDir, 'asterisk'), found.keysDir && path.join(found.keysDir, 'asterisk')].filter(Boolean);
     if (flags.has('--switch-config')) {
@@ -494,7 +521,7 @@ function restore() {
     say('');
     say(`As they were when the backup was made, to copy from -- nothing under /etc was changed${flags.has('--switch-config') ? ' but the switch\'s configuration' : ''}:`);
     say(`  ${keep}`);
-    if (!flags.has('--switch-config')) say('    asterisk/   the switch\'s hand-installed files (manager.conf, with its password, only if a key bundle was given)');
+    if (!flags.has('--switch-config')) say('    asterisk/   the switch\'s hand-installed files (those with a password in them -- manager.conf, pjsip-emergency.conf -- only if a key bundle was given)');
     say('    host/       the nginx site, fail2ban and firewall settings, systemd units, certbot\'s renewal settings');
     if (found.manifest.certificates?.length) {
       say(`  Certificates are not in a backup. There were: ${found.manifest.certificates.map((c) => c.names.join(' ')).join('; ')}`);

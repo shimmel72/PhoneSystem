@@ -42,6 +42,9 @@ const ENV_SECRETS = {
 const CLEAR_SIP = 'clear-Zq7-sip-password-0004';
 const CLEAR_PIN = '90417';
 const UNIT_KEY = 'unit-Zq7-passphrase-0005';
+const EMERGENCY_PASSWORD = 'telnyx-Zq7-emergency-0007';
+const APNS_P8 = 'apns-Zq7-p8-body-0008';
+const FCM_JSON = '{"type":"service_account","private_key":"fcm-Zq7-0009"}';
 
 let dir;
 let template; // { plain, encrypted, key, sipPassword, counts }
@@ -145,7 +148,9 @@ function deployment(name, { keyIn = 'file' } = {}) {
   fs.writeFileSync(p('etc/asterisk/pjsip.d/trunks.conf'), `[trunk-1-auth]\npassword=${CLEAR_SIP}\n`);
   fs.writeFileSync(p('etc/asterisk/voicemail.conf'), `[default]\n1001 => ${CLEAR_PIN},Front Desk\n`);
   fs.writeFileSync(p('etc/asterisk/manager.conf'), `[general]\nenabled = yes\n[portal]\nsecret = ${ENV_SECRETS.AMI_PASSWORD}\n`);
-  fs.writeFileSync(p('etc/asterisk/keys/privkey.pem'), '-----BEGIN PRIVATE KEY-----\nZq7-private-key-0006\n');
+  // Split so that this file does not itself look like a committed key to
+  // the scan in secrets.test.js.
+  fs.writeFileSync(p('etc/asterisk/keys/privkey.pem'), '-----BEGIN ' + 'PRIVATE KEY-----\nZq7-private-key-0006\n');
 
   // The host's own settings.
   fs.writeFileSync(p('host/etc/nginx/conf.d/portal.conf'), 'server { listen 443 ssl; server_name portal.example.test; }\n');
@@ -201,11 +206,14 @@ function deployment(name, { keyIn = 'file' } = {}) {
     status: () => JSON.parse(fs.readFileSync(p('state/backup-status.json'), 'utf8')),
     data: () => bundles('backups', 'phonesystem-data-'),
     keys: () => bundles('keys', 'phonesystem-keys-'),
+    /** Every call a stand-in was given, each as its list of arguments. */
+    calls: (cmd) => fs.readFileSync(p(`${cmd}.calls`), 'utf8').split('--\n').filter(Boolean).map((c) => c.trim().split('\n')),
     /** A stand-in for a command the backup runs: it writes down what it was given, and what it could see. */
     tool: (cmd, body = 'exit 0') => {
       fs.writeFileSync(p('bin', cmd), [
         '#!/bin/sh',
         `printf '%s\\n' "$@" > ${q(p(`${cmd}.args`))}`,
+        `{ printf '%s\\n' "$@"; echo '--'; } >> ${q(p(`${cmd}.calls`))}`,
         `env > ${q(p(`${cmd}.env`))}`,
         body,
         '',
@@ -273,7 +281,10 @@ before(() => {
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 /** Everything that must not leak, once the template has been built. */
-const secrets = () => [...Object.values(ENV_SECRETS), template.key, template.sipPassword, CLEAR_SIP, UNIT_KEY, 'Zq7-private-key-0006'];
+const secrets = () => [
+  ...Object.values(ENV_SECRETS), template.key, template.sipPassword, CLEAR_SIP, UNIT_KEY, 'Zq7-private-key-0006',
+  EMERGENCY_PASSWORD, APNS_P8, 'fcm-Zq7-0009',
+];
 
 describe('the data bundle', () => {
   test('is a snapshot taken while the portal is writing, and it opens and passes the integrity check', async () => {
@@ -332,6 +343,14 @@ describe('the data bundle', () => {
 
   test('holds the audit log, the hand-installed switch configuration and the host\'s own settings', () => {
     const d = deployment('contents');
+    // The 911 trunk as the deploy guide has the owner install it, carrier
+    // password and all, and a file the sync was stopped half-way through.
+    const emergency = fs.readFileSync(path.join(ROOT, 'deploy/asterisk/pjsip-emergency.conf'), 'utf8');
+    assert.match(emergency, /^password=YOUR_TELNYX_SIP_PASSWORD$/m, 'the file this test fills in');
+    fs.writeFileSync(d.p('etc/asterisk/pjsip-emergency.conf'), emergency.replace('YOUR_TELNYX_SIP_PASSWORD', EMERGENCY_PASSWORD));
+    fs.writeFileSync(d.p('etc/asterisk/pjsip.d/tenant-9.conf.tmp-4242'), `[acme-1009]\ntype=auth\npassword=${CLEAR_SIP}\n`);
+    // A password commented out is not one.
+    fs.writeFileSync(d.p('etc/asterisk/rtp.conf'), '[general]\n;password=not-a-real-one\nrtpstart=10000\n');
     const r = d.backup();
     assert.equal(r.status, 0, r.out);
     const inside = unpack(d.data()[0], d.p('unpacked'));
@@ -351,13 +370,24 @@ describe('the data bundle', () => {
     // password, which goes with the key.
     for (const rel of [
       'asterisk/pjsip.d/tenant-1.conf', 'asterisk/pjsip.d/trunks.conf', 'asterisk/voicemail.conf',
-      'asterisk/keys', 'asterisk/manager.conf', 'secret.key', 'server.env',
+      'asterisk/keys', 'asterisk/manager.conf', 'asterisk/pjsip-emergency.conf', 'asterisk/pjsip.d/tenant-9.conf.tmp-4242',
+      'secret.key', 'server.env',
     ]) assert.ok(!has(rel), `${rel} is not in the data bundle`);
+    assert.ok(has('asterisk/rtp.conf'), 'a file with no password in it is');
     const manifest = JSON.parse(fs.readFileSync(path.join(inside, 'MANIFEST.json'), 'utf8'));
     const leftOut = manifest.leftOut.flatMap((g) => g.examples);
-    for (const rel of ['asterisk/pjsip.d/tenant-1.conf', 'asterisk/voicemail.conf', 'asterisk/keys', 'asterisk/manager.conf']) {
+    for (const rel of [
+      'asterisk/pjsip.d/tenant-1.conf', 'asterisk/voicemail.conf', 'asterisk/keys', 'asterisk/manager.conf',
+      'asterisk/pjsip-emergency.conf', 'asterisk/pjsip.d/tenant-9.conf.tmp-4242',
+    ]) {
       assert.ok(leftOut.includes(rel), `the manifest says ${rel} was left out`);
     }
+
+    // The 911 trunk's file is the owner's own and is not written again by
+    // anything, so it travels with the key; the sync's leftover does not.
+    const keys = unpack(d.keys()[0], d.p('unpacked-keys'));
+    assert.match(fs.readFileSync(path.join(keys, 'asterisk/pjsip-emergency.conf'), 'utf8'), new RegExp(`password=${EMERGENCY_PASSWORD}`));
+    assert.ok(!fs.existsSync(path.join(keys, 'asterisk/pjsip.d/tenant-9.conf.tmp-4242')));
 
     // And the point of leaving them out: nothing in the data bundle is a
     // credential anybody could use.
@@ -615,6 +645,7 @@ describe('recordings, voicemail and faxes', () => {
   test('with one named they are copied, and the next night an unchanged file is not copied again', () => {
     const d = deployment('media');
     const media = d.p('media');
+    fs.mkdirSync(media);
     const first = d.backup({ BACKUP_MEDIA_DIR: media });
     assert.equal(first.status, 0, first.out);
     let status = d.status().media;
@@ -628,7 +659,7 @@ describe('recordings, voicemail and faxes', () => {
       assert.ok(fs.existsSync(path.join(media, copy, rel)), rel);
     }
     assert.ok(!fs.existsSync(path.join(media, copy, 'voicemail/default/1001/secret.conf')), 'a mailbox PIN in clear is not copied');
-    assert.equal(mode(media), 0o700);
+    assert.equal(mode(path.join(media, copy)), 0o700);
 
     // That copy becomes last night's. Since then: one recording added, one
     // deleted by retention, one message changed.
@@ -661,6 +692,7 @@ describe('recordings, voicemail and faxes', () => {
   test('a copy a stopped run left unfinished is carried on from, not started again, and is not left behind', () => {
     const d = deployment('media-resume');
     const media = d.p('media');
+    fs.mkdirSync(media);
     assert.equal(d.backup({ BACKUP_MEDIA_DIR: media }).status, 0);
     const [copy] = fs.readdirSync(media);
     // The same copy, as a run stopped before the end would have left it.
@@ -690,6 +722,7 @@ describe('recordings, voicemail and faxes', () => {
     // Room enough for the bundle, by a floor the scratch disk can meet, and
     // not for the media, by one it cannot: two runs, so the floor can differ.
     assert.equal(d.backup().status, 0);
+    fs.mkdirSync(d.p('media'));
     const r = d.backup({ BACKUP_MEDIA_DIR: d.p('media'), BACKUP_MIN_FREE_MB: '999999999' });
     assert.equal(r.status, 1, 'the same floor refuses the bundle too, on the same disk');
     assert.match(r.out, /NOT COPIED this time: call recordings, voicemail and faxes -- there is .* free/);
@@ -720,14 +753,20 @@ describe('a second place', () => {
     assert.match(r.out, /Sent the data bundles to offsite:bucket\/phonesystem \(rclone\)/);
     assert.match(r.out, /Sent the key bundles to keys@keys\.example\.test:\/srv\/keys \(rsync\)/);
 
-    // rsync ran last for the key bundles: only those, from their own
-    // directory, to their own target, and without a password prompt to hang on.
-    const rsync = fs.readFileSync(d.p('rsync.args'), 'utf8').trim().split('\n');
-    assert.deepEqual(rsync.slice(-2), [`${d.p('keys')}/`, 'keys@keys.example.test:/srv/keys']);
-    assert.deepEqual(rsync.slice(rsync.indexOf('--include'), rsync.indexOf('--include') + 4), ['--include', 'phonesystem-keys-*.tar.gz', '--exclude', '*']);
-    assert.ok(rsync.includes('ssh -o BatchMode=yes -o ConnectTimeout=20'));
-    const rclone = fs.readFileSync(d.p('rclone.args'), 'utf8').trim().split('\n');
-    assert.deepEqual(rclone.slice(0, 5), ['sync', d.p('backups'), 'offsite:bucket/phonesystem', '--include', 'phonesystem-data-*.tar.gz']);
+    // Each send is a copy, never a mirror: nothing at the far end is removed
+    // by it. The key bundles went from their own directory, to their own
+    // target, and without a password prompt to hang on.
+    const rsync = d.calls('rsync');
+    const sends = rsync.filter((c) => !c.includes('--list-only'));
+    assert.equal(sends.length, 2, 'the data bundles, then the key bundles');
+    for (const call of rsync) assert.ok(!call.includes('--delete'), call.join(' '));
+    const keySend = sends[1];
+    assert.deepEqual(keySend.slice(-2), [`${d.p('keys')}/`, 'keys@keys.example.test:/srv/keys']);
+    assert.deepEqual(keySend.slice(keySend.indexOf('--include'), keySend.indexOf('--include') + 4), ['--include', 'phonesystem-keys-*.tar.gz', '--exclude', '*']);
+    assert.ok(keySend.includes('ssh -o BatchMode=yes -o ConnectTimeout=20'));
+    const rclone = d.calls('rclone');
+    assert.deepEqual(rclone[0].slice(0, 5), ['copy', d.p('backups'), 'offsite:bucket/phonesystem', '--include', 'phonesystem-data-*.tar.gz']);
+    assert.ok(!rclone.some((c) => c[0] === 'sync'), 'rclone sync would delete at the far end what is not here');
 
     // server/.env has been read by then. None of it is handed on.
     for (const tool of ['rsync', 'rclone']) {
@@ -1095,6 +1134,221 @@ describe('restore', () => {
     assert.equal(r.status, 1);
     assert.match(r.out, /NOT RESTORED -- nothing on this server was changed/);
     assert.equal(read(d.db, COUNTS).invoices, 0);
+  });
+});
+
+describe('what the review found', () => {
+  const has = (cmd) => spawnSync('sh', ['-c', `command -v ${cmd}`]).status === 0;
+
+  /**
+   * ssh as far as rsync can tell: the remote command is run here, so the
+   * real rsync is at both ends and "the other machine" is a directory.
+   */
+  function fakeSsh(d) {
+    fs.writeFileSync(d.p('bin/ssh'), [
+      '#!/bin/sh',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in',
+      '    -o|-l|-p) shift 2 ;;',
+      '    -*) shift ;;',
+      '    *) shift; break ;;',
+      '  esac',
+      'done',
+      'exec sh -c "$*"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+  }
+
+  /** Forty nights of bundles at the far end, none of them on this server, and a file that is not ours. */
+  function farHistory(far) {
+    fs.mkdirSync(far, { recursive: true });
+    const names = [];
+    for (let days = 1; days <= 40; days++) {
+      const at = new Date(Date.now() - days * 86_400_000);
+      const name = `phonesystem-data-${at.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}.tar.gz`;
+      fs.writeFileSync(path.join(far, name), `from ${days} night(s) ago\n`);
+      names.push(name);
+    }
+    fs.writeFileSync(path.join(far, 'notes.txt'), 'the owner\'s own file\n');
+    return names;
+  }
+
+  /** What the far end must hold after one backup from an empty BACKUP_DIR, with 3 daily and 2 weekly. */
+  function assertFarKept(far, history, d) {
+    const there = fs.readdirSync(far).sort();
+    const [tonight] = d.data().map((f) => path.basename(f));
+    assert.ok(there.includes(tonight), 'tonight\'s bundle arrived');
+    assert.ok(there.includes('notes.txt'), 'nothing that is not a bundle is touched');
+    // The history this server no longer has is kept there, on the same count
+    // as here: the two nights before tonight, then two weeks' newest.
+    assert.ok(there.includes(history[0]) && there.includes(history[1]), there.join('\n'));
+    assert.equal(there.filter((n) => n.startsWith('phonesystem-data-')).length, 5, there.join('\n'));
+    assert.ok(!there.includes(history[39]), 'and what is past the count there is removed there');
+  }
+
+  test('a rebuilt server sending to a far end that holds more than it does keeps the far end\'s history (rsync)', { skip: !has('rsync') && 'rsync is not installed here' }, () => {
+    const d = deployment('far-rsync');
+    fakeSsh(d);
+    const far = d.p('far');
+    const history = farHistory(far);
+    // BACKUP_DIR is empty: the state the rebuild runbook leaves a server in.
+    const r = d.backup({ BACKUP_OFFSITE_RSYNC: `backup@far-host:${far}`, BACKUP_KEEP_DAILY: '3', BACKUP_KEEP_WEEKLY: '2' });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Sent the data bundles to backup@far-host:.* \(rsync\); 36 older one\(s\) there removed on the same count as here/);
+    assertFarKept(far, history, d);
+    assert.deepEqual(d.status().offsite.results[0].pruned.length, 36);
+    assert.deepEqual(fs.readdirSync(d.p('backups')).filter((n) => n.startsWith('.staging')), [], 'nothing of the removal left behind');
+
+    // A second night: nothing more is removed than the count says.
+    const again = d.backup({ BACKUP_OFFSITE_RSYNC: `backup@far-host:${far}`, BACKUP_KEEP_DAILY: '3', BACKUP_KEEP_WEEKLY: '2' });
+    assert.equal(again.status, 0, again.out);
+    assert.ok(fs.readdirSync(far).includes(history[0]));
+  });
+
+  test('a rebuilt server sending to a far end that holds more than it does keeps the far end\'s history (rclone)', { skip: !has('rclone') && 'rclone is not installed here' }, () => {
+    const d = deployment('far-rclone');
+    const far = d.p('far');
+    const history = farHistory(far);
+    fs.writeFileSync(d.p('rclone.conf'), '[offsite]\ntype = local\n', { mode: 0o600 });
+    const r = d.backup({
+      RCLONE_CONFIG: d.p('rclone.conf'), BACKUP_OFFSITE_RCLONE: `offsite:${far}`, BACKUP_KEEP_DAILY: '3', BACKUP_KEEP_WEEKLY: '2',
+    });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Sent the data bundles to offsite:.* \(rclone\); 36 older one\(s\) there removed/);
+    assertFarKept(far, history, d);
+  });
+
+  test('a far end that cannot be listed: the bundles count as sent, and nothing there is removed', () => {
+    const d = deployment('far-unlisted');
+    d.tool('rsync', 'case "$*" in *--list-only*) echo "rsync: connection unexpectedly closed" >&2; exit 12 ;; esac; exit 0');
+    const r = d.backup({ BACKUP_OFFSITE_RSYNC: 'backup@far-host:/srv/phonesystem' });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Sent the data bundles to backup@far-host:\/srv\/phonesystem \(rsync\)\./);
+    assert.match(r.out, /could not list what is there, so nothing there was removed/);
+    assert.equal(d.status().offsite.ok, true);
+    assert.ok(!d.calls('rsync').some((c) => c.includes('--delete')));
+  });
+
+  test('a target with the colon left out is not sent to: rsync and rclone would write it to this server\'s own disk', () => {
+    const d = deployment('no-colon');
+    d.tool('rsync');
+    d.tool('rclone');
+    const cwd = d.p('cwd');
+    fs.mkdirSync(cwd);
+    const r = node([BACKUP], { cwd, env: d.env({ BACKUP_OFFSITE_RSYNC: 'backup@other-host', BACKUP_OFFSITE_RCLONE: 'offsite/my-bucket/phonesystem' }) });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /BACKUP_OFFSITE_RSYNC=backup@other-host names no other machine/);
+    assert.match(r.out, /BACKUP_OFFSITE_RCLONE=offsite\/my-bucket\/phonesystem names no rclone remote/);
+    assert.match(r.out, /NOT SENT ANYWHERE/);
+    assert.ok(!fs.existsSync(d.p('rsync.args')) && !fs.existsSync(d.p('rclone.args')), 'neither tool was run');
+    assert.deepEqual(fs.readdirSync(cwd), []);
+    assert.equal(d.status().offsite.configured, false);
+    assert.ok(d.status().warnings.some((w) => /names no other machine/.test(w)));
+  });
+
+  test('push keys that server/.env names by path go in the key bundle, and come back on a blank server', () => {
+    const d = deployment('push-keys');
+    // One relative, measured from server/.env as the portal measures it;
+    // one absolute.
+    fs.mkdirSync(d.p('app/server/keys'));
+    fs.writeFileSync(d.p('app/server/keys/AuthKey_ABC123.p8'), `-----BEGIN ${'PRIVATE KEY'}-----\n${APNS_P8}\n`, { mode: 0o600 });
+    fs.mkdirSync(d.p('push'));
+    fs.writeFileSync(d.p('push/fcm.json'), FCM_JSON, { mode: 0o600 });
+    fs.appendFileSync(d.envFile, `APNS_KEY=keys/AuthKey_ABC123.p8\nFCM_SERVICE_ACCOUNT=${d.p('push/fcm.json')}\n`);
+
+    const r = d.backup();
+    assert.equal(r.status, 0, r.out);
+    const keys = unpack(d.keys()[0], d.p('unpacked-keys'));
+    assert.match(fs.readFileSync(path.join(keys, 'push/APNS_KEY'), 'utf8'), new RegExp(APNS_P8));
+    assert.equal(fs.readFileSync(path.join(keys, 'push/FCM_SERVICE_ACCOUNT'), 'utf8'), FCM_JSON);
+    const manifest = JSON.parse(fs.readFileSync(path.join(keys, 'MANIFEST.json'), 'utf8'));
+    assert.equal(manifest.restoresTo['push/APNS_KEY'], d.p('app/server/keys/AuthKey_ABC123.p8'));
+    assert.equal(manifest.restoresTo['push/FCM_SERVICE_ACCOUNT'], d.p('push/fcm.json'));
+    assert.deepEqual(holding(unpack(d.data()[0], d.p('unpacked')), [APNS_P8, 'fcm-Zq7-0009']), [], 'not in the data bundle');
+
+    // The server is gone, the push keys with it.
+    const [data] = d.data();
+    const [bundle] = d.keys();
+    fs.rmSync(d.p('data'), { recursive: true });
+    fs.rmSync(d.envFile);
+    fs.rmSync(d.p('app/server/keys'), { recursive: true });
+    fs.rmSync(d.p('push'), { recursive: true });
+    const restored = d.restore(['restore', data, '--keys', bundle]);
+    assert.equal(restored.status, 0, restored.out);
+    assert.match(restored.out, /AuthKey_ABC123\.p8: put back from the backup \(APNS_KEY/);
+    assert.match(fs.readFileSync(d.p('app/server/keys/AuthKey_ABC123.p8'), 'utf8'), new RegExp(APNS_P8));
+    assert.equal(fs.readFileSync(d.p('push/fcm.json'), 'utf8'), FCM_JSON);
+    assert.equal(mode(d.p('push/fcm.json')), 0o600);
+
+    // One that is not where server/.env says is said, every run.
+    fs.rmSync(d.p('push/fcm.json'));
+    const missing = d.backup();
+    assert.equal(missing.status, 0, missing.out);
+    assert.match(missing.out, /WARNING: FCM_SERVICE_ACCOUNT names .*fcm\.json, and there is no file there/);
+  });
+
+  test('a media destination that is not there is not made: a share that is not mounted must not fill the system disk', () => {
+    const d = deployment('media-unmounted');
+    const media = d.p('mnt/backup/phonesystem-media');
+    for (const run of [1, 2]) {
+      const r = d.backup({ BACKUP_MEDIA_DIR: media });
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /NOT COPIED this time: call recordings, voicemail and faxes -- BACKUP_MEDIA_DIR is .*phonesystem-media, and there is no directory there/, `run ${run}`);
+      assert.match(r.out, /sudo mkdir -m 700 /);
+    }
+    assert.ok(!fs.existsSync(d.p('mnt')), 'nothing was made where the share should be');
+    assert.equal(d.status().media.state, 'missing');
+    assert.equal(d.data().length, 1);
+  });
+
+  test('media on the disk the data bundles are on leaves room for the next database backup', () => {
+    const d = deployment('media-reserve');
+    // A database of 48 MB, and a recording of 200 MB that takes no room
+    // until it is copied: the copy may not take what tomorrow's backup needs.
+    read(d.db, (db) => db.exec('CREATE TABLE ballast (b BLOB); INSERT INTO ballast VALUES (zeroblob(48 * 1024 * 1024));'));
+    const big = d.p('spool/monitor/2026/12/long-call.wav');
+    fs.closeSync(fs.openSync(big, 'w'));
+    fs.truncateSync(big, 200 * 1024 * 1024);
+    const media = d.p('media');
+    fs.mkdirSync(media);
+    // A floor that leaves 200 MB + 24 MB to write: room for the recording
+    // alone, not for it and twice the database.
+    const st = fs.statfsSync(d.p('.'));
+    const free = Number(st.bavail) * Number(st.bsize);
+    const floor = Math.floor((free - 224 * 1024 * 1024) / (1024 * 1024));
+    assert.ok(floor > 0, 'this test needs some room on the disk under the scratch directory');
+    const r = d.backup({ BACKUP_MEDIA_DIR: media, BACKUP_MIN_FREE_MB: String(floor) });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /NOT COPIED this time: .* is kept back for the next database backup on the same disk/);
+    assert.equal(d.status().media.state, 'refused');
+    assert.deepEqual(fs.readdirSync(media), []);
+  });
+
+  test('an old bundle that cannot be removed is said, and the rest of the run goes on', () => {
+    const d = deployment('stuck');
+    const removable = oldBundle(d, 5);
+    // Something rm will not take as a bundle: what a file made immutable to
+    // keep that night amounts to, for a test run as root.
+    const stuck = oldBundle(d, 6);
+    fs.rmSync(stuck);
+    fs.mkdirSync(stuck);
+    fs.writeFileSync(path.join(stuck, 'kept'), 'x');
+
+    const r = d.backup({ BACKUP_KEEP_DAILY: '1', BACKUP_KEEP_WEEKLY: '0' });
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /at .*backup\.mjs:\d+/, 'no stack trace');
+    assert.match(r.out, /WARNING: an old data bundle could not be removed, and is still there: .*phonesystem-data-/);
+    assert.ok(!fs.existsSync(removable), 'the one that could be removed was');
+    assert.ok(fs.existsSync(path.join(stuck, 'kept')), 'and the one that could not is untouched');
+
+    // Everything after the pruning happened: the key bundle, the status file.
+    const status = d.status();
+    assert.equal(status.ok, true);
+    assert.equal(status.keys.state, 'written');
+    assert.equal(d.keys().length, 1);
+    assert.equal(status.lastGood.file, d.data().find((f) => !f.includes(path.basename(stuck)) && f !== removable));
+    assert.ok(status.warnings.some((w) => /could not be removed/.test(w)));
+    assert.deepEqual(status.data.pruned, [path.basename(removable)]);
   });
 });
 

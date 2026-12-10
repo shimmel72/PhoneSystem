@@ -30,7 +30,7 @@ time between 03:15 and 04:00 by the server's clock it runs
 | | Where (default) | What is in it |
 |---|---|---|
 | **the data bundle** `phonesystem-data-<date>.tar.gz` | `/var/backups/phonesystem` | the database, the audit log, the switch's hand-installed configuration, this server's own settings |
-| **the key bundle** `phonesystem-keys-<date>.tar.gz` | `/root/phonesystem-keys` | `data/secret.key`, `server/.env`, Asterisk's `manager.conf` |
+| **the key bundle** `phonesystem-keys-<date>.tar.gz` | `/root/phonesystem-keys` | `data/secret.key`, `server/.env`, the files in `/etc/asterisk` with a password in them, the mobile apps' push keys |
 
 Both are readable by root only.
 
@@ -96,6 +96,9 @@ a change takes effect that night with nothing to restart.
 | **`data/secret.key`** | The encryption key, when the portal generated one. |
 | **`server/.env`** | Every setting and credential the portal has — and the encryption key itself, when you set `SECRET_KEY` there. |
 | **`/etc/asterisk/manager.conf`** | It holds the AMI password, the same one as `AMI_PASSWORD` in `server/.env`. |
+| **`/etc/asterisk/pjsip-emergency.conf`** | The 911 trunk you installed from the deploy guide, with your carrier SIP password in it. |
+| **Any other file in `/etc/asterisk` with a password in it** | Any line setting `password=`, `secret=` or `md5_cred=` — a trunk you typed into `pjsip.conf` yourself, for instance. The backup looks inside each file rather than going by its name, and lists each one it moved here. |
+| **The mobile apps' push keys** | The Apple `.p8` file `APNS_KEY` names and the Google service-account file `FCM_SERVICE_ACCOUNT` names, when `server/.env` gives paths to them. Apple lets a `.p8` be downloaded only once, and without these the apps stop ringing while closed. |
 | **A systemd unit that sets `SECRET_KEY`** | Only if you gave the portal its key on an `Environment=` line. |
 
 ### NOT backed up, and why
@@ -103,13 +106,12 @@ a change takes effect that night with nothing to restart.
 | What | Why | What to do |
 |---|---|---|
 | **Call recordings, voicemail and faxes** | They can be many times the size of everything else, and where that much data goes is your decision. | Set `BACKUP_MEDIA_DIR` — [below](#2-name-somewhere-for-recordings-voicemail-and-faxes). Until you do, **they are not backed up**, and the backup and the doctor say so every time. |
-| **The files the sync writes** (`pjsip.d/tenant-*.conf`, `pjsip.d/trunks.conf`, `voicemail.conf`) | They hold every phone's password in clear. They are made from the database, and the sync writes them again within a minute of a restore. | Nothing. |
+| **The files the sync writes** (`pjsip.d/tenant-*.conf`, `pjsip.d/trunks.conf`, `voicemail.conf`, and any `….tmp-<number>` it left half-written) | They hold every phone's password in clear. They are made from the database, and the sync writes them again within a minute of a restore. | Nothing. |
 | **TLS certificates and their private keys** (`/etc/letsencrypt/live`, `/etc/asterisk/keys`) | A private key does not belong in a file that is copied to other machines. | certbot issues new ones on the new server; the rebuild steps say when. |
 | **The application** | It is in git. | `git clone`, as in the deploy guide. |
 | **Asterisk itself** | It is built from source. | The deploy guide, §6. |
 | **Mailbox PIN files** (`secret.conf` in the voicemail spool) | A PIN in clear; the sync writes each again from the database. | Nothing. |
 | **A second server** (keepalived, Litestream) | The standby has its own. | [multi-node.md](multi-node.md). |
-| **A trunk password you typed into `pjsip.conf` yourself** | It *is* backed up — in the data bundle, in clear, because that file is yours and the backup cannot tell what is in it. | Trunks made in the portal are not affected. If you hand-wrote one, treat the data bundle as holding that password. |
 
 ---
 
@@ -158,8 +160,24 @@ BACKUP_KEYS_OFFSITE_RSYNC=keys@other-host:/srv/phonesystem-keys
 BACKUP_MEDIA_DIR=/mnt/backup/phonesystem-media
 ```
 
-A directory on **another disk**, or a share mounted from another machine. Each
-night makes a dated directory there holding everything in `RECORDINGS_DIR`,
+A directory on **another disk**, or a share mounted from another machine.
+Make the directory yourself, once, with the disk or share mounted:
+
+```bash
+sudo mkdir -m 700 /mnt/backup/phonesystem-media
+```
+
+The backup never makes it. If it is not there — the disk is not mounted, the
+share did not come back after a reboot — the backup copies nothing, says
+`NOT COPIED this time: … there is no directory there`, and the doctor warns.
+Made by the backup it would be an ordinary directory on the system disk,
+which the recordings would fill.
+
+If you do point it at the same disk as `/var/backups/phonesystem`, the copy
+leaves room for the next database backup (twice the size of the database,
+on top of the free-space floor) and skips the recordings rather than take it.
+
+Each night makes a dated directory there holding everything in `RECORDINGS_DIR`,
 `RECORDINGS_ARCHIVE_DIR`, `VOICEMAIL_DIR` and `FAX_DIR`. A file that has not
 changed since the night before takes no more room (it is a hard link), so a
 night's copy costs the size of that day's new recordings, not the size of all
@@ -184,9 +202,17 @@ reason for step 1.
 ### 3. Name a second place for the bundles
 
 A backup on the same disk is lost with the disk. Name a target and each
-night's data bundles are sent there. The far end is kept the same as
-`/var/backups/phonesystem`: a bundle removed here is removed there, and
-nothing else at the target is touched.
+night's data bundles are sent there. Sending never removes anything there.
+Afterwards the old bundles there are pruned on the same count as here (the
+newest of each of 14 days, then of each of 8 weeks), from a list of what is
+actually there — so after a rebuild, or with `BACKUP_DIR` moved to a new
+disk, the second place keeps its own history instead of being emptied to
+match this server. Nothing at the target that is not a bundle is touched.
+
+The target must name the other machine or remote, with its colon:
+`backup@other-host:/srv/phonesystem-backups`, `offsite:my-bucket/phonesystem`.
+Without the colon both tools would copy to a directory on this server and
+report it sent, so the backup refuses such a target and says why.
 
 Both tools are ones **you** install and set up, as root, so that no password
 or key for the other machine is ever in this repository or in `server/.env` —
@@ -359,7 +385,9 @@ Section numbers are those of [deploy-centos10.md](deploy-centos10.md).
 **3. Build Asterisk — §6, "If you are starting from a bare host".** Up to and
 including `make config`. Do not start it yet.
 
-**4. Restore.** Copy the two bundles onto the server, then:
+**4. Restore.** Copy the two bundles onto the server (from the second place,
+or from where you keep the key — leave the copies at the second place where
+they are), then:
 
 ```bash
 cd /opt/phonesystem/app
@@ -368,7 +396,8 @@ sudo node scripts/restore.mjs restore /root/phonesystem-data-<date>.tar.gz \
 ```
 
 This puts back `server/.env`, the database, the audit log and `secret.key`,
-owned by `phonesystem` with the modes they had, and — because of
+owned by `phonesystem` with the modes they had, the mobile apps' push key
+files where `server/.env` says they are, and — because of
 `--switch-config` — the hand-installed files in `/etc/asterisk` (what
 `make samples` put there is copied to `/etc/asterisk.before-restore-<date>`
 first). It prints where it laid out the rest of the old server's settings:
@@ -469,7 +498,9 @@ them.
 **13. Turn the backups on again.** `update.sh` installed the timer in step 8.
 Put the `BACKUP_…` lines you had back to work: mount the media disk, set up
 rsync or rclone as root again (their keys were root's, on the old server, and
-are not in any backup), and take one:
+are not in any backup), and take one. The second place keeps the bundles it
+already had: this server's first backup is added to them, and the older ones
+there are pruned only on the usual count.
 
 ```bash
 sudo systemctl start phonesystem-backup; journalctl -u phonesystem-backup -n 40 --no-pager
@@ -488,13 +519,52 @@ and that the steps work on your hosting. So, once, before the first customer:
 2. Fetch last night's data bundle **from the second place**, and the key
    bundle **from where you put it** — not from the live server. If you cannot,
    that is the finding, and it cost nothing to find today.
-3. Follow [Rebuilding on a blank server](#rebuilding-on-a-blank-server) as far
-   as step 5, and sign in to the portal on the new server by its address.
+3. Follow [Rebuilding on a blank server](#rebuilding-on-a-blank-server) to
+   the end of step 4, and **stop before step 5** — read the next item first.
+4. **Before you start the portal on the throwaway server**, turn off what it
+   would do to the outside world. The restored `server/.env` is production's:
+   started as it is, the portal would email customers their invoices and
+   charge their cards on its hourly billing run, work on your real Telnyx
+   account, and send push notifications to real phones. Add these lines to
+   the **end** of the restored file (a later line wins over an earlier one):
+
+   ```bash
+   sudo tee -a /opt/phonesystem/app/server/.env <<'EOF'
+   # REHEARSAL COPY -- nothing below may reach a customer or the carrier
+   TELNYX_API_KEY=
+   NUMBER_PROVIDER=simulated
+   TRUNK_PROVIDER=simulated
+   E911_PROVIDER=simulated
+   CNAM_PROVIDER=simulated
+   PORTING_PROVIDER=simulated
+   PORTING_DRIVER=simulated
+   SMS_PROVIDER=simulated
+   FAX_PROVIDER=simulated
+   TRANSCRIPTION_PROVIDER=simulated
+   PUSH_PROVIDER=simulated
+   MAIL_DRIVER=none
+   BILLING_AUTO=false
+   INVOICE_EMAILS=false
+   PAYMENT_PROVIDER=none
+   EOF
+   ```
+
+   One sentence each on why: `TELNYX_API_KEY=` and the `simulated` lines keep
+   it off your carrier account; `MAIL_DRIVER=none` stops every email;
+   `BILLING_AUTO=false`, `INVOICE_EMAILS=false` and `PAYMENT_PROVIDER=none`
+   stop it issuing invoices and charging cards; `PUSH_PROVIDER=simulated`
+   stops it waking customers' phones.
+5. Now step 5, and sign in to the portal on the new server by its address.
    Check an account is there and a phone's SIP password is shown.
-4. Go further if you can spare an hour: a test name in DNS, a certificate, a
-   softphone registered, a call.
-5. Write down how long it took, here or somewhere you will look.
-6. **Destroy the throwaway server.** It holds your customers' data and the key.
+6. **Do not start Asterisk or the sync on the throwaway server** (steps 8 and
+   later). The trunks in the restored database register to Telnyx with
+   production's credentials, and while they are registered Telnyx can deliver
+   your customers' inbound calls to the throwaway server instead of the real
+   one. Going that far is for a rehearsal in which you have first deleted
+   every trunk in the throwaway copy's portal; a name in DNS, a certificate
+   and signing in by name are safe without that.
+7. Write down how long it took, here or somewhere you will look.
+8. **Destroy the throwaway server.** It holds your customers' data and the key.
 
 While you are there, look at the TTL on your DNS records. An hour or less
 means a rebuilt server is found within the hour; a day means phones look for
@@ -519,7 +589,9 @@ journalctl -u phonesystem-backup -n 60 --no-pager
 | `THE KEY BUNDLE IS ON THE SAME DISK AS THE DATA BUNDLES` | True of any server with one disk. | [Get the key off the server](#1-get-the-key-off-the-server). The doctor stops warning once you have; this line is said every run regardless. |
 | `THE ENCRYPTION KEY ON THIS SERVER DOES NOT OPEN THE PASSWORDS STORED IN THE DATABASE` | `SECRET_KEY` or `secret.key` is not the one the database was written with. The portal cannot read them either. | See *Encryption key* in the doctor. Find the right key before anything else — a key bundle from an earlier night may hold it. |
 | `NOT BACKED UP: call recordings, voicemail and faxes` | No `BACKUP_MEDIA_DIR`. | [Name somewhere for them](#2-name-somewhere-for-recordings-voicemail-and-faxes), or accept that they are not. |
-| `NOT COPIED this time: call recordings, voicemail and faxes -- …` | The media copy failed or had no room; the bundles are fine. | The reason follows the dashes. |
+| `NOT COPIED this time: call recordings, voicemail and faxes -- …` | The media copy failed or had no room; the bundles are fine. | The reason follows the dashes. `there is no directory there` means the disk or share for `BACKUP_MEDIA_DIR` is not mounted: mount it. |
+| `… could not be removed, and is still there: …` | An old copy past the count could not be deleted (made immutable, a read-only disk). Everything else in the run happened. | Remove it by hand if you do not mean to keep it: `sudo rm` the file it names (`sudo chattr -i` it first if you made it immutable). |
+| `… names no other machine` / `… names no rclone remote` | An offsite target is missing its colon, so nothing was sent there. | Correct it in `server/.env`: `user@host:/directory` for rsync, `remote:bucket/directory` for rclone. |
 | `Another backup is running` | Two were started at once. | Nothing; the first one carries on. |
 
 ### Turning it off, or running it differently
