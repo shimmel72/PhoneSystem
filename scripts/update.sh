@@ -2,7 +2,10 @@
 #
 # Updates the deployment: pull, build, restart, push config to the switch.
 #
-#   sudo ./scripts/update.sh
+#   sudo ./scripts/update.sh                             the newest code on main
+#   sudo REF=v2026.12.1 ./scripts/update.sh              a named release (a tag, or a commit) instead
+#   sudo ./scripts/update.sh --rollback                  back to the commit before the last update
+#   sudo ./scripts/update.sh --rollback --with-database  and the database back to the copy taken then
 #
 # Every step here is one somebody has done by hand and got wrong in a way that
 # looks like success.
@@ -21,6 +24,14 @@
 # And when the pull changes this file, it is the new copy that does the rest
 # of the update, not the one bash had already started on ("the rest is the
 # new copy's", after the pull).
+#
+# And it can be undone. Before it changes anything it takes a copy of the
+# database and writes down the commit it started from ("a way back"), and
+# after the restart it waits for the portal to answer its health check rather
+# than taking a running process for a working one. When the portal does not
+# come up it says so, and gives the one command that goes back. It never goes
+# back by itself: whether the old code or the new one is the lesser evil is
+# for a person to decide.
 #
 set -euo pipefail
 
@@ -41,6 +52,35 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 case "$BRANCH" in
   ''|-*|*[!A-Za-z0-9._/+-]*) fail "BRANCH=\"$BRANCH\" is not a branch name" ;;
 esac
+
+# A named release, from the environment the same way -- `sudo REF=v2026.12.1
+# ./scripts/update.sh` -- and given to git the same way, so it is held to the
+# same rule. Which tag or commit it is, and that it is on origin/$BRANCH, is
+# asked of git once it has fetched ("pull", below).
+REF="${REF:-}"
+if [ -n "$REF" ]; then
+  case "$REF" in
+    -*|*[!A-Za-z0-9._/+-]*) fail "REF=\"$REF\" is not the name of a tag or a commit" ;;
+  esac
+fi
+
+# What else was asked for. Any other argument is passed on, as it always has
+# been, to the copy a pull brings: a newer copy may know words this one does
+# not.
+ROLLBACK=""
+WITH_DATABASE=""
+for ARG in "$@"; do
+  case "$ARG" in
+    --rollback) ROLLBACK=1 ;;
+    --with-database) WITH_DATABASE=1 ;;
+  esac
+done
+if [ -n "$WITH_DATABASE" ] && [ -z "$ROLLBACK" ]; then
+  fail "--with-database goes with --rollback: sudo $APP/scripts/update.sh --rollback --with-database"
+fi
+if [ -n "$ROLLBACK" ] && [ -n "$REF" ]; then
+  fail "--rollback goes back to the commit before the last update, and REF= goes to the one it names: give one or the other"
+fi
 
 OWNER="$(stat -c '%U' "$APP")"
 [ -n "$OWNER" ] || fail "cannot determine who owns $APP"
@@ -94,11 +134,229 @@ if [ -n "${PHONESYSTEM_UPDATE_PULLED+set}" ]; then
   [ -n "$PULLED_FROM" ] || fail "PHONESYSTEM_UPDATE_PULLED=$(printf '%q' "$HANDOFF") was not set by the copy of this script that pulled, and would skip the pull. Nothing has been changed; run the update without it."
 fi
 
+# ---- where the way back is kept
+#
+# Beside the data, wherever server/.env puts it: the copies of the database
+# taken before each update in pre-update/, and releases.log, a line for each
+# update and rollback -- when, from which commit, to which, and the copy
+# taken first. Where that is, and where the portal answers its health check,
+# is read from server/.env by scripts/release.mjs with the loader every
+# script uses, never by this file.
+#
+# Worked out once, here, before anything changes: a rollback can put the
+# checkout back to a commit from before release.mjs existed, and still has to
+# write down that it did and wait for the portal. With no node, no
+# release.mjs or no server/.env to read, the update goes on without a copy
+# or a record, and says so where it would have taken the copy.
+NODE="$(command -v node || true)"
+if [ -z "$NODE" ] && [ -x "$(dirname "$NPM")/node" ]; then
+  NODE="$(dirname "$NPM")/node"
+fi
+DB_FILE=""
+SNAPSHOT_DIR=""
+RELEASES_LOG=""
+HEALTH_URL=""
+WHERE_WHY=""
+if [ -z "$NODE" ]; then
+  WHERE_WHY="node cannot be found, and it is what takes the copy"
+elif [ ! -f "$APP/scripts/release.mjs" ]; then
+  WHERE_WHY="this checkout has no scripts/release.mjs, which is what takes the copy"
+elif WHERE="$("$NODE" "$APP/scripts/release.mjs" where 2>&1)"; then
+  # Each has to be a plain path, as it goes to mv, cp and a shell redirect.
+  is_path() { printf '%s' "$1" | grep -Eqx '/[A-Za-z0-9_./-]+'; }
+  WHERE_DB="$(printf '%s\n' "$WHERE" | sed -n 's/^db=//p')"
+  WHERE_SNAPSHOTS="$(printf '%s\n' "$WHERE" | sed -n 's/^snapshots=//p')"
+  WHERE_LOG="$(printf '%s\n' "$WHERE" | sed -n 's/^log=//p')"
+  WHERE_HEALTH="$(printf '%s\n' "$WHERE" | sed -n 's/^health=//p')"
+  if is_path "$WHERE_DB" && is_path "$WHERE_SNAPSHOTS" && is_path "$WHERE_LOG"; then
+    DB_FILE="$WHERE_DB"
+    SNAPSHOT_DIR="$WHERE_SNAPSHOTS"
+    RELEASES_LOG="$WHERE_LOG"
+  else
+    WHERE_WHY="the database's path in server/.env ($WHERE_DB) has characters this will not hand to a shell"
+  fi
+  if printf '%s' "$WHERE_HEALTH" | grep -Eqx 'http://127\.0\.0\.1:[0-9]{1,5}/api/health'; then
+    HEALTH_URL="$WHERE_HEALTH"
+  fi
+else
+  WHERE_WHY="$(printf '%s\n' "$WHERE" | tail -n 1)"
+fi
+
+# The full commit a tag or a commit id names, or nothing. Branch names and
+# anything else git would take for a revision are not asked about: a release
+# is a tag, or a commit.
+ref_commit() {
+  local found=""
+  found="$(asowner "$GIT" -C "$APP" rev-parse --verify --quiet "refs/tags/$1^{commit}" 2>/dev/null || true)"
+  if [ -z "$found" ] && printf '%s' "$1" | grep -Eqx '[0-9a-f]{4,64}'; then
+    found="$(asowner "$GIT" -C "$APP" rev-parse --verify --quiet "$1^{commit}" 2>/dev/null || true)"
+  fi
+  printf '%s' "$found"
+}
+
+# A line in the releases log: when, what (update or rollback), from, to, and
+# the copy of the database taken first ("-" for none). Tab-separated, so it
+# reads as a table and awk reads it back. Never a reason for the update to
+# stop: with no log, an update cannot be rolled back with --rollback, which
+# is where every update was before there was one.
+#
+# A line already written for the same change is not written again: the copy
+# a pull hands over to writes one too (below), for when the copy that pulled
+# is from before there was a log.
+#
+# Root's, in a directory the service account owns, so it is never followed
+# through a link. And it is kept to its last hundred lines.
+RECORDED=""
+record_release() {
+  local last=""
+  [ -n "$RELEASES_LOG" ] || return 0
+  if [ -L "$RELEASES_LOG" ] || { [ -e "$RELEASES_LOG" ] && [ ! -f "$RELEASES_LOG" ]; }; then
+    say "$RELEASES_LOG is not a plain file, so this $1 was not written down in it. Move it away."
+    return 0
+  fi
+  last="$(tail -n 1 "$RELEASES_LOG" 2>/dev/null || true)"
+  if [ "$2" != "$3" ] && [ "$(printf '%s\n' "$last" | cut -f 2-4)" = "$(printf '%s\t%s\t%s' "$1" "$2" "$3")" ]; then
+    RECORDED=1
+    return 0
+  fi
+  if ! printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" "${4:--}" >> "$RELEASES_LOG" 2>/dev/null; then
+    say "Could not write to $RELEASES_LOG, so this $1 was not written down and --rollback will not find it."
+    return 0
+  fi
+  RECORDED=1
+  if [ "$(wc -l < "$RELEASES_LOG")" -gt 100 ]; then
+    local keep=""
+    keep="$(mktemp)"
+    if tail -n 100 "$RELEASES_LOG" > "$keep"; then
+      cat "$keep" > "$RELEASES_LOG" || true
+    fi
+    rm -f "$keep"
+  fi
+  return 0
+}
+
 if [ -z "$PULLED_FROM" ]; then
   say "app:     $APP"
   say "owner:   $OWNER"
   say "branch:  $BRANCH"
+  if [ -n "$REF" ]; then
+    say "release: $REF"
+  fi
+  if [ -n "$ROLLBACK" ]; then
+    say "undoing: the last update${WITH_DATABASE:+, and the database with it}"
+  fi
   say ""
+fi
+
+# ---- a way back
+#
+# Before anything changes: where the checkout is, and a copy of the database.
+# An update used to pull, build and restart with neither, so an update that
+# went wrong had nothing to go back to.
+#
+# The copy is taken through SQLite while the portal runs (release.mjs, with
+# the nightly backup's own code for it), named with the commit it was taken
+# at, and only the newest five are kept. No database yet, not enough room,
+# or nothing to take it with: the update goes on without one, and says so.
+# A copy is for going back; an update that refused to run without one would
+# leave the server on the code it has, which is what the update was for.
+#
+# A rollback first finds what it goes back to, in the releases log, and
+# refuses -- having changed nothing -- when nothing is written down there, or
+# when the checkout is no longer where the last update left it. With
+# --with-database it takes no copy of its own: the database there now is
+# moved aside whole, not deleted.
+#
+# Once an update, by the copy that pulls: a copy handed the update has
+# nothing to add.
+SNAPSHOT=""
+TARGET=""
+TARGET_SNAPSHOT=""
+if [ -z "$PULLED_FROM" ]; then
+  BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
+  if [ -n "$ROLLBACK" ]; then
+    refuse() {
+      for LINE in "$@"; do say "$LINE"; done
+      say "Nothing has been changed."
+      exit 1
+    }
+    [ -n "$RELEASES_LOG" ] || refuse "There is nothing to roll back to: where updates are written down could not be worked out -- $WHERE_WHY."
+    [ -f "$RELEASES_LOG" ] || refuse "There is nothing to roll back to: no update has been written down on this server ($RELEASES_LOG is not there)."
+    # The last change: an update that moved the code, or a rollback. An
+    # update that found nothing new moved nothing and is passed over.
+    LAST="$(awk -F '\t' '
+      NF >= 4 && $2 == "update" && $3 != $4 { line = $0 }
+      NF >= 4 && $2 == "rollback" { line = $0 }
+      END { print line }
+    ' "$RELEASES_LOG" 2>/dev/null || true)"
+    LAST_WHEN="$(printf '%s\n' "$LAST" | cut -f 1)"
+    LAST_FROM="$(printf '%s\n' "$LAST" | cut -f 3)"
+    LAST_TO="$(printf '%s\n' "$LAST" | cut -f 4)"
+    LAST_COPY="$(printf '%s\n' "$LAST" | cut -f 5)"
+    case "$(printf '%s\n' "$LAST" | cut -f 2)" in
+      update) ;;
+      rollback)
+        refuse "The last change written down in $RELEASES_LOG is a rollback, from $LAST_FROM to $LAST_TO, at $LAST_WHEN:" \
+               "there is nothing before it to go back to. To go forward again, run the update as usual:" \
+               "  sudo $APP/scripts/update.sh"
+        ;;
+      *) refuse "There is nothing to roll back to: no update that changed the code is written down in $RELEASES_LOG." ;;
+    esac
+    if ! printf '%s' "$LAST_FROM" | grep -Eqx '[0-9a-f]{4,64}'; then
+      refuse "Where the checkout was before the last update ($LAST_FROM) could not be read when it ran, so there is no commit to go back to."
+    fi
+    TARGET_FULL="$(ref_commit "$LAST_FROM")"
+    [ -n "$TARGET_FULL" ] || refuse "The commit before the last update, $LAST_FROM, is not in this checkout, so it cannot be gone back to."
+    if [ "$(asowner "$GIT" -C "$APP" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)" != "$(ref_commit "$LAST_TO")" ]; then
+      refuse "The last update written down went from $LAST_FROM to $LAST_TO, and the checkout is at $BEFORE now: something has" \
+             "moved it since, and going back to $LAST_FROM would undo that as well. If that is what you want:" \
+             "  sudo REF=$LAST_FROM $APP/scripts/update.sh"
+    fi
+    TARGET="$LAST_FROM"
+    COPY_SAYS=""
+    if [ -n "$WITH_DATABASE" ]; then
+      if ! printf '%s' "$LAST_COPY" | grep -Eqx 'phonesystem-[0-9]{8}T[0-9]{6}Z-([0-9a-f]{4,64}|unknown)\.db'; then
+        refuse "No copy of the database was taken before that update, so there is none to put back. Without --with-database" \
+               "the code goes back and the database stays as it is:" \
+               "  sudo $APP/scripts/update.sh --rollback"
+      fi
+      if ! systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+        refuse "The database is put back only where systemd runs the portal, which has to be stopped first, and there is no phonesystem.service here."
+      fi
+      COPY_SAYS="$("$NODE" "$APP/scripts/release.mjs" check "$LAST_COPY" 2>&1)" || refuse "$COPY_SAYS"
+      TARGET_SNAPSHOT="$LAST_COPY"
+    fi
+    say "Going back from $BEFORE to $TARGET, where the checkout was before the update at $LAST_WHEN."
+    if [ -n "$WITH_DATABASE" ]; then
+      say "$COPY_SAYS"
+      say "THE DATABASE GOES BACK TO THAT COPY. Everything entered in the portal since that update -- accounts, lines,"
+      say "numbers, settings, voicemail and call records, invoices -- is LOST from it. The database as it is now is moved"
+      say "aside, not deleted, and where it is is said when it is done."
+    else
+      say "The database is left as it is: what the code changes in it is only ever added to, and the older code starts on it."
+    fi
+    say ""
+  fi
+
+  if [ -z "$WITH_DATABASE" ]; then
+    if [ -n "$WHERE_WHY" ]; then
+      say "No copy of the database was taken first: $WHERE_WHY. The update goes on without one."
+    else
+      SNAPSHOT_ERR="$(mktemp)"
+      if SNAPSHOT_OUT="$("$NODE" "$APP/scripts/release.mjs" snapshot "$BEFORE" 2>"$SNAPSHOT_ERR")" \
+         && printf '%s' "$SNAPSHOT_OUT" | grep -Eqx 'phonesystem-[0-9]{8}T[0-9]{6}Z-([0-9a-f]{4,64}|unknown)\.db'; then
+        SNAPSHOT="$SNAPSHOT_OUT"
+        cat "$SNAPSHOT_ERR"
+      else
+        say "No copy of the database was taken first:"
+        sed 's/^/  /' "$SNAPSHOT_ERR"
+        say "The update goes on without one."
+      fi
+      rm -f "$SNAPSHOT_ERR"
+    fi
+    say ""
+  fi
 fi
 
 # ---- pull
@@ -108,12 +366,77 @@ fi
 #
 # And once an update. A copy handed the update after a pull, above, starts
 # here with the pull done.
+#
+# A rollback does not pull: it puts the checkout back to the commit it found
+# above. A named release is fetched, and has to be on origin/$BRANCH -- a
+# commit the next ordinary update can pull forward from. Both move the branch
+# with reset --keep, the pull run in whichever direction: it changes only
+# what differs between the two commits, and stops rather than lose anything
+# edited in place. The checkout stays on $BRANCH, so the update after either
+# is an ordinary pull.
 if [ -n "$PULLED_FROM" ]; then
   BEFORE="$PULLED_FROM"
+  # A copy from before there were rollbacks and named releases, given either,
+  # pulls the newest code and hands it here -- the opposite of what was asked
+  # (it is the copy there after a rollback to a commit that old). That pull
+  # is undone, and nothing is built or restarted.
+  STRAY=""
+  if [ -n "$ROLLBACK" ]; then
+    STRAY="--rollback was given to a copy of $SELF from before there were rollbacks, and it pulled the newest code instead."
+  elif [ -n "$REF" ] && [ "$(ref_commit "$REF")" != "$(asowner "$GIT" -C "$APP" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)" ]; then
+    STRAY="REF=$REF was given to a copy of $SELF from before there was REF, and it pulled the newest code on origin/$BRANCH instead."
+  fi
+  if [ -n "$STRAY" ]; then
+    say "$STRAY"
+    if [ "$BEFORE" != unknown ] && PUT_BACK="$(asowner "$GIT" -C "$APP" reset -q --keep "$BEFORE" 2>&1)"; then
+      say "That pull is undone: the checkout is back at $BEFORE, and nothing was built or restarted."
+    else
+      say "Putting the checkout back failed${PUT_BACK:+: $PUT_BACK}. It is at $(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown),"
+      say "and nothing was built or restarted: the portal is running what it ran before."
+    fi
+    if [ -n "$ROLLBACK" ]; then
+      say "Nothing was rolled back. That copy does not write updates down, so there is no update written down to go back to."
+    else
+      say "Nothing was updated. A named release needs a copy of $SELF that knows REF=: update as usual first, then"
+      say "run this again."
+    fi
+    exit 1
+  fi
   say "Continuing the update with the new copy of $SELF, without pulling again."
   say ""
+elif [ -n "$ROLLBACK" ] || [ -n "$REF" ]; then
+  if [ -n "$ROLLBACK" ]; then
+    MOVE_TO="$TARGET"
+  else
+    say "Fetching $REF..."
+    if ! asowner "$GIT" -C "$APP" fetch --tags origin "$BRANCH" 2>&1 | sed 's/^/  /'; then
+      say ""
+      say "The fetch failed. Nothing has been changed."
+      exit 1
+    fi
+    MOVE_TO="$(ref_commit "$REF")"
+    if [ -z "$MOVE_TO" ]; then
+      say ""
+      say "REF=$REF is not a tag or a commit on origin. Nothing has been changed. The newest tags:"
+      say "  sudo -u $OWNER git -C $APP tag --sort=-creatordate | head"
+      exit 1
+    fi
+    if ! asowner "$GIT" -C "$APP" merge-base --is-ancestor "$MOVE_TO" "refs/remotes/origin/$BRANCH" 2>/dev/null; then
+      say ""
+      say "$REF is not on origin/$BRANCH, so the update after this one could not pull forward from it."
+      say "Nothing has been changed. A release is a tag on $BRANCH (docs/deploy-centos10.md, \"10. Upgrades\")."
+      exit 1
+    fi
+  fi
+  say "Moving the checkout to ${REF:-$MOVE_TO}..."
+  if ! PUT_BACK="$(asowner "$GIT" -C "$APP" reset -q --keep "$MOVE_TO" 2>&1)"; then
+    printf '%s\n' "$PUT_BACK" | sed 's/^/  /'
+    say ""
+    say "git would not move the checkout, so nothing has been changed. If it names files that would be"
+    say "overwritten, something was edited in place: sudo -u $OWNER git -C $APP status"
+    exit 1
+  fi
 else
-  BEFORE="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   say "Pulling..."
   if ! asowner "$GIT" -C "$APP" pull --ff-only origin "$BRANCH" 2>&1 | sed 's/^/  /'; then
     say ""
@@ -139,10 +462,15 @@ AFTER="$(asowner "$GIT" -C "$APP" rev-parse --short HEAD)"
 # update has nothing to add.
 if [ -z "$PULLED_FROM" ]; then
   say ""
-  if [ "$BEFORE" = "$AFTER" ]; then
+  if [ "$BEFORE" = "$AFTER" ] && [ -n "$REF" ]; then
+    say "Already at $AFTER, which is $REF."
+  elif [ "$BEFORE" = "$AFTER" ]; then
     say "Already at $AFTER -- nothing new on origin/$BRANCH."
   elif [ "$BEFORE" = unknown ]; then
     say "Now at $AFTER. Where the checkout was before could not be read, so what changed is not listed."
+  elif asowner "$GIT" -C "$APP" merge-base --is-ancestor "$AFTER" "$BEFORE" 2>/dev/null; then
+    say "Went back $BEFORE -> $AFTER. No longer running:"
+    asowner "$GIT" -C "$APP" --no-pager log --oneline "$AFTER..$BEFORE" | sed 's/^/  /'
   else
     say "Updated $BEFORE -> $AFTER"
     asowner "$GIT" -C "$APP" --no-pager log --oneline "$BEFORE..$AFTER" | sed 's/^/  /'
@@ -191,7 +519,12 @@ fi
 # bash scripts/update.sh` the file need not be executable, and the bash that
 # read it through is the one that runs it. BRANCH goes with it, so the new
 # copy works on the branch this one pulled, whatever its own default.
-if [ -z "$PULLED_FROM" ]; then
+#
+# Except after a rollback. A rollback is finished by the copy that started
+# it, which is the one that knows how: the copy it went back to may be from
+# before there were rollbacks, and would neither put the database back nor
+# wait for the portal. bash goes on reading this copy, which it has open.
+if [ -z "$PULLED_FROM" ] && [ -z "$ROLLBACK" ]; then
   if ! PARSED="$("$BASH" -n "$SELF" 2>&1)"; then
     say "bash cannot read $SELF:"
     printf '%s\n' "$PARSED" | sed 's/^/  /'
@@ -216,6 +549,24 @@ if [ -z "$PULLED_FROM" ]; then
     say "  sudo -u $OWNER git -C $APP pull --ff-only origin $BRANCH"
     exit 1
   fi
+fi
+
+# ---- written down
+#
+# In the releases log ("where the way back is kept"), once the checkout has
+# moved and before anything is built: an update whose build then fails has
+# still changed the code, and is still what --rollback goes back from. By the
+# copy that moved it, which knows where it was and which copy of the
+# database it took; and by the copy it hands over to, which writes nothing
+# when that line is already there -- and otherwise is the first copy that
+# writes them, handed the update by one from before.
+if [ -n "$ROLLBACK" ]; then
+  record_release rollback "$BEFORE" "$AFTER"
+else
+  record_release update "$BEFORE" "$AFTER" "$SNAPSHOT"
+fi
+
+if [ -z "$PULLED_FROM" ] && [ -z "$ROLLBACK" ]; then
   if [ -z "$SELF_SUM" ] || [ "$(sha256sum 2>/dev/null < "$SELF" || true)" != "$SELF_SUM" ]; then
     if [ -n "$SELF_SUM" ]; then
       say "That pull changed $SELF, and the copy running is the one from before it."
@@ -251,15 +602,176 @@ say ""
 #
 # The portal reads server/.env once, at start, so a configuration change is not
 # live until this happens -- and neither is any of the code just pulled.
-if systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
-  say "Restarting the portal..."
-  systemctl restart phonesystem
-  sleep 2
-  if systemctl is-active --quiet phonesystem; then
-    say "  running"
+#
+# And it is not done until the portal answers. This used to wait two seconds
+# and ask systemd whether the unit was active, which it is from the moment
+# node starts -- including for a portal about to stop on its first request,
+# or still opening the database. So the health check is asked, every second,
+# for up to a minute and a half (UPDATE_HEALTH_WAIT, in seconds, for a slower
+# server), and what it found is said: the commit now running and whether it
+# answers. Asked of the portal on this machine, where it answers in full.
+#
+# When it does not come up: the journal, as before, and then the one command
+# that goes back. Nothing is undone here. Going back is for a person to
+# choose, knowing what the update was for.
+#
+# A rollback --with-database puts the database back here, between the build
+# and the start, so the portal is stopped for seconds rather than for the
+# build: the portal and the sync are stopped, the database there is moved
+# aside with its log beside it, the copy goes in owned and labelled like
+# the one it replaces, and the sync's timer is started again if it was on.
+HEALTH_WAIT="${UPDATE_HEALTH_WAIT:-90}"
+if ! printf '%s' "$HEALTH_WAIT" | grep -Eqx '[0-9]{1,4}'; then
+  HEALTH_WAIT=90
+fi
+DB_ASIDE=""
+put_database_back() {
+  local copy="$SNAPSHOT_DIR/$TARGET_SNAPSHOT"
+  local reference=""
+  say "Putting the database back to the copy taken before that update..."
+  if systemctl is-active --quiet phonesystem-sync.timer 2>/dev/null; then
+    SYNC_TIMER_WAS_ON=1
+  fi
+  if ! systemctl stop phonesystem.service; then
+    say "  The portal would not stop, so the database was NOT put back. It is as it was."
+    return 0
+  fi
+  systemctl stop phonesystem-sync.timer phonesystem-sync.service 2>/dev/null || true
+  if [ -e "$DB_FILE" ]; then
+    DB_ASIDE="$DB_FILE.before-rollback-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! mv "$DB_FILE" "$DB_ASIDE"; then
+      DB_ASIDE=""
+      say "  The database could not be moved aside, so it was NOT put back. It is as it was."
+      return 0
+    fi
+    # Its log and index go with it under the same new name, so that it still
+    # opens as what it was -- and so that they are not replayed into the copy.
+    for SIDE in -wal -shm; do
+      if [ -e "$DB_FILE$SIDE" ]; then mv "$DB_FILE$SIDE" "$DB_ASIDE$SIDE" || true; fi
+    done
+    reference="$DB_ASIDE"
   else
-    say "  FAILED to start:"
-    journalctl -u phonesystem -n 20 --no-pager -o cat | sed 's/^/    /'
+    reference="$(dirname "$DB_FILE")"
+  fi
+  if cp "$copy" "$DB_FILE.restoring" \
+     && chown --reference="$reference" "$DB_FILE.restoring" \
+     && { [ "$reference" != "$DB_ASIDE" ] || chmod --reference="$reference" "$DB_FILE.restoring"; } \
+     && mv "$DB_FILE.restoring" "$DB_FILE"; then
+    command -v restorecon >/dev/null 2>&1 && restorecon -F "$DB_FILE" 2>/dev/null || true
+    say "  Done. The database as it was until now is $DB_ASIDE: moved aside, not deleted."
+    say "  Everything entered since the update is in it, and nowhere else. Remove it (and the -wal and -shm"
+    say "  beside it) only once you are sure nothing in it is wanted."
+  else
+    rm -f "$DB_FILE.restoring"
+    if [ -n "$DB_ASIDE" ]; then
+      for SIDE in -wal -shm; do
+        if [ -e "$DB_ASIDE$SIDE" ]; then mv "$DB_ASIDE$SIDE" "$DB_FILE$SIDE" || true; fi
+      done
+      mv "$DB_ASIDE" "$DB_FILE" || say "  AND IT COULD NOT BE MOVED BACK: the database is $DB_ASIDE. Move it back before anything else."
+      DB_ASIDE=""
+    fi
+    say "  The copy could not be put in place, so the database was NOT put back. It is as it was."
+  fi
+  return 0
+}
+# Whether the portal answers its health check, asked every second for up to
+# HEALTH_WAIT seconds. Leaves what it answered, or why not, in HEALTH_SAID.
+#
+# The answer has to come from the portal just started. One started by hand
+# and still holding the port answers too, while the one systemd started
+# cannot listen -- so an answer from something that has been up for longer
+# than this has been waiting is not the update's portal, and is said so.
+wait_for_health() {
+  local started=$SECONDS state="" uptime=""
+  HEALTH_SAID=""
+  while :; do
+    if HEALTH_SAID="$(curl -sS --max-time 5 --fail "$HEALTH_URL" 2>&1)" \
+       && printf '%s' "$HEALTH_SAID" | grep -q '"service":"phonesystem-api"'; then
+      uptime="$(printf '%s' "$HEALTH_SAID" | sed -n 's/.*"uptime_seconds":\([0-9]*\).*/\1/p')"
+      if [ -n "$uptime" ] && [ "$uptime" -gt $((SECONDS - started + 5)) ]; then
+        HEALTH_SAID="what answers there has been running for ${uptime}s, so it is not the portal just restarted -- one started by hand?"
+        return 1
+      fi
+      HEALTH_TOOK=$((SECONDS - started))
+      return 0
+    fi
+    HEALTH_SAID="$(printf '%s\n' "$HEALTH_SAID" | tail -n 1 | cut -c 1-200)"
+    # A portal that has stopped will not answer, however long this waits.
+    state="$(systemctl is-active phonesystem 2>/dev/null || true)"
+    if [ "$state" = failed ] || [ "$state" = inactive ]; then
+      HEALTH_SAID="the service is $state"
+      return 1
+    fi
+    if [ $((SECONDS - started)) -ge "$HEALTH_WAIT" ]; then
+      return 1
+    fi
+    sleep 1
+  done
+}
+SYNC_TIMER_WAS_ON=""
+if systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+  if [ -n "$WITH_DATABASE" ] && [ -n "$TARGET_SNAPSHOT" ]; then
+    put_database_back
+  fi
+  say "Restarting the portal..."
+  # A restart systemd refuses is a portal that will not come up, said below
+  # with its log, rather than the update stopping on systemctl's one line.
+  systemctl restart phonesystem || true
+  if [ -n "$SYNC_TIMER_WAS_ON" ]; then
+    systemctl start phonesystem-sync.timer || say "  The sync's timer did not start again: sudo systemctl start phonesystem-sync.timer"
+  fi
+  UP=""
+  if [ -n "$HEALTH_URL" ] && command -v curl >/dev/null 2>&1; then
+    if wait_for_health; then
+      UP=1
+      say "  running $AFTER, and answering its health check at $HEALTH_URL (after ${HEALTH_TOOK}s)"
+      if printf '%s' "$HEALTH_SAID" | grep -q '"stale":true'; then
+        say "  But the interface it hands out is OLDER than its code -- the build above did not take. Run the"
+        say "  update again, and read what the build says."
+      fi
+    else
+      say "  FAILED: the portal did not answer its health check at $HEALTH_URL within ${HEALTH_WAIT}s"
+      say "  (${HEALTH_SAID:-no answer}). The last of its log:"
+    fi
+  else
+    # No curl, or no health check to ask: what the update did before.
+    if [ -n "$HEALTH_URL" ]; then
+      NOT_ASKED="curl is not installed: sudo dnf install curl"
+    else
+      NOT_ASKED="where it answers could not be read"
+    fi
+    sleep 2
+    if systemctl is-active --quiet phonesystem; then
+      UP=1
+      say "  running $AFTER (its health check was not asked: $NOT_ASKED)"
+    else
+      say "  FAILED to start:"
+    fi
+  fi
+  if [ -z "$UP" ]; then
+    journalctl -u phonesystem -n 20 --no-pager -o cat 2>/dev/null | sed 's/^/    /' || true
+    say ""
+    if [ -n "$ROLLBACK" ]; then
+      say "The rollback to $AFTER did not come up either. Nothing more has been undone. To go forward again to"
+      say "the newest code, run the update as usual:"
+      say "  sudo $APP/scripts/update.sh"
+      if [ -n "$DB_ASIDE" ]; then
+        say "The database from before the rollback is $DB_ASIDE."
+      fi
+    elif [ "$BEFORE" = "$AFTER" ]; then
+      say "This update changed no code, so there is nothing to undo: the log above says why the portal will not start."
+    elif [ "$BEFORE" = unknown ]; then
+      say "Where the checkout was before this update could not be read, so there is no commit to go back to."
+      say "The log above says why the portal will not start."
+    else
+      say "Nothing has been undone. To go back to the code from before this update ($BEFORE), leaving the"
+      say "database as it is:"
+      if [ -n "$RECORDED" ]; then
+        say "  sudo $APP/scripts/update.sh --rollback"
+      else
+        say "  sudo REF=$BEFORE $APP/scripts/update.sh"
+      fi
+    fi
     exit 1
   fi
   say ""
@@ -929,3 +1441,8 @@ fi
 say ""
 say "Now at $AFTER. Check the switch:"
 say "  sudo node $APP/scripts/asterisk-doctor.mjs"
+if [ -n "$ROLLBACK" ]; then
+  say "This was a rollback: the next update, run as usual, brings the newest code back."
+elif [ -n "$RECORDED" ] && [ "$BEFORE" != "$AFTER" ] && [ "$BEFORE" != unknown ]; then
+  say "To go back to $BEFORE: sudo $APP/scripts/update.sh --rollback"
+fi

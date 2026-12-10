@@ -401,6 +401,44 @@ export function countsOf(db) {
 export const countsText = (c) =>
   `${c.accounts} account(s), ${c.lines} line(s), ${c.numbers} number(s), ${c.invoices} invoice(s)`;
 
+/**
+ * A copy of the live database at `to`, taken through SQLite, and SQLite's own
+ * check of the copy. The one way anything here copies the database: the
+ * nightly backup and the copy an update takes before it changes anything.
+ *
+ * Never a copy of the file. With a write-ahead log beside it the file is not
+ * the database, and a copy taken while the portal writes can be one that
+ * does not open. VACUUM INTO is one read transaction from start to finish:
+ * what lands in `to` is the database as it stood at one instant, whatever
+ * the portal writes meanwhile, and the portal is never made to wait.
+ *
+ * `inspect` is given the copy, open, for whatever else the caller wants to
+ * know of it before it is closed; what it returns is returned beside
+ * `checked`. A copy that fails the check is left where it is, for the caller
+ * to say so and remove it.
+ */
+export function snapshotDatabase({ Database, from, to, inspect = () => ({}) }) {
+  const live = new Database(from, { readonly: true, fileMustExist: true, timeout: 60_000 });
+  try {
+    live.prepare('VACUUM INTO ?').run(to);
+  } finally {
+    live.close();
+  }
+  fs.chmodSync(to, 0o600);
+
+  // Opened for writing only because SQLite checks less through a read-only
+  // handle; nothing is written to it.
+  const copy = new Database(to, { fileMustExist: true });
+  let found;
+  try {
+    found = { checked: integrity(copy), ...inspect(copy) };
+  } finally {
+    copy.close();
+  }
+  for (const side of ['-wal', '-shm', '-journal']) fs.rmSync(to + side, { force: true });
+  return found;
+}
+
 export function sha256File(file) {
   const hash = crypto.createHash('sha256');
   const fd = fs.openSync(file, 'r');

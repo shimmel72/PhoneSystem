@@ -56,9 +56,9 @@ import { loadEnv } from './lib/load-env.mjs';
 import { parseCertificate } from './lib/certificates.mjs';
 import {
   DATA_PREFIX, FORMAT, KEYS_PREFIX, appCommit, backupSettings, bundleName, bytesText, bytesUnder, copyTree,
-  countsOf, countsText, findKey, fits, integrity, keyFingerprint, listBundles, listMediaCopies, packBundle,
-  planMedia, proveKey, readStatus, retentionPlan, runMedia, sameplace, sendOffsite, sha256File, spaceAt, stampOf,
-  writeFileAtomic,
+  countsOf, countsText, findKey, fits, keyFingerprint, listBundles, listMediaCopies, packBundle,
+  planMedia, proveKey, readStatus, retentionPlan, runMedia, sameplace, sendOffsite, sha256File, snapshotDatabase, spaceAt,
+  stampOf, writeFileAtomic,
 } from './lib/backup.mjs';
 
 const APP = path.join(import.meta.dirname, '..');
@@ -310,35 +310,18 @@ function dataBundle(forKeys) {
   try {
     // ---- the database, as SQLite sees it
     const snapshot = path.join(staging, 'phonesystem.db');
-    const live = new Database(settings.dbPath, { readonly: true, fileMustExist: true, timeout: 60_000 });
-    try {
-      // One read transaction from start to finish: what lands in the file
-      // is the database as it stood at one instant, whatever the portal
-      // writes meanwhile, and the portal is never made to wait.
-      live.prepare('VACUUM INTO ?').run(snapshot);
-    } finally {
-      live.close();
-    }
-    fs.chmodSync(snapshot, 0o600);
-
-    // Opened for writing only because SQLite checks less through a
-    // read-only handle; nothing is written to it.
-    const copy = new Database(snapshot, { fileMustExist: true });
-    let checked, counts, proof;
-    try {
-      checked = integrity(copy);
-      counts = countsOf(copy);
-      proof = proveKey(copy, key.key);
-    } finally {
-      copy.close();
-    }
+    const { checked, counts, proof } = snapshotDatabase({
+      Database,
+      from: settings.dbPath,
+      to: snapshot,
+      inspect: (copy) => ({ counts: countsOf(copy), proof: proveKey(copy, key.key) }),
+    });
     if (!checked.ok) {
       throw new Stop(
         `the copy of the database failed SQLite's integrity check (${checked.found.join('; ')}), so it was not kept. ` +
           `The live database may be damaged: ${DOC} has what to do`,
       );
     }
-    for (const side of ['-wal', '-shm', '-journal']) fs.rmSync(snapshot + side, { force: true });
 
     // ---- the audit log
     let audit = { included: false, why: 'AUDIT_LOG_FILE turns the file copy off' };

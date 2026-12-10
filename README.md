@@ -2243,6 +2243,17 @@ while no address is set. It cannot report the whole server being gone: for
 that, `WATCHDOG_PING_URL` or any outside uptime check. See
 [Being told when it breaks](docs/deploy-centos10.md#95-being-told-when-it-breaks).
 
+**An update can be undone.** `scripts/update.sh` takes a copy of the database
+before it pulls (the newest five are kept, beside the database in
+`pre-update/`), writes the commit before and after in `releases.log`, and after
+the restart waits for the portal to answer `/api/health` rather than taking a
+running process for a working one. When the portal does not come up it prints
+the log and the one command that goes back, `sudo ./scripts/update.sh
+--rollback`, which puts the code back and leaves the database alone;
+`--with-database` puts the copy back too, losing what was entered since.
+`sudo REF=<tag> ./scripts/update.sh` updates to a named release. See
+[Upgrades](docs/deploy-centos10.md#10-upgrades).
+
 Unauthenticated routes are rate limited per address — sign-in (20/min), the
 prospect quote link (60/min) and fax document fetches (120/min). The limiter is
 **in-memory and counts per process**, so two instances behind a balancer allow

@@ -47,6 +47,24 @@ jobs:
       - name: Toolchain check
         run: npm run doctor -- --strict
 
+      # The interface's types are checked by nothing else here. vite builds
+      # TypeScript by stripping the types, not by checking them, so a field
+      # renamed on one side of the API and not the other built cleanly, passed
+      # every server test and was found by somebody clicking. Its own step, so
+      # that a red one says which kind of failure it is.
+      - name: TypeScript check
+        run: npm run typecheck
+
+      # What npm knows to be wrong with the packages the server runs with --
+      # not the development ones, which never reach it (update.sh prunes them).
+      # It reports and does not fail the build: an advisory published overnight
+      # turns every commit red whatever the commit, and a job that is red for
+      # reasons nobody's change can fix stops meaning anything. Read it here,
+      # and upgrade on purpose.
+      - name: Dependency audit (production packages; reports, never fails)
+        run: npm audit --omit=dev
+        continue-on-error: true
+
       # The interface is built before the tests, not after. Part of what is
       # tested is the server handing out the built interface -- the shell
       # never cached, the bundles kept for a year (server/test/spa-shell) --

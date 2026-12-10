@@ -790,8 +790,9 @@ cd /opt/phonesystem/app
 sudo ./scripts/install-sync.sh
 ```
 
-After that, `sudo ./scripts/update.sh` is the whole update: pull, build,
-restart, push to the switch. It runs git as whoever owns the checkout, because
+After that, `sudo ./scripts/update.sh` is the whole update: a copy of the
+database, pull, build, restart, a wait for the portal to answer, push to the
+switch — and `sudo ./scripts/update.sh --rollback` undoes it (§10). It runs git as whoever owns the checkout, because
 git refuses to operate on a repository owned by somebody else — "detected
 dubious ownership" — which fails as you and fails as root, and leaves a
 deployment quietly running the code it had yesterday. It also prints the
@@ -1964,7 +1965,120 @@ sudo /opt/phonesystem/app/scripts/update.sh
 That is the whole thing, and it is the recommended way because it does the
 steps in the order that works. (The first time on a server whose `update.sh`
 does not hand over yet — `grep -c PHONESYSTEM_UPDATE_PULLED` on it, before
-updating, prints 0 — run it twice: §7.5 says why.) By hand:
+updating, prints 0 — run it twice: §7.5 says why.)
+
+### What an update does
+
+1. **Takes a copy of the database**, before anything changes:
+   `Took a copy of the database before changing anything: /opt/phonesystem/data/pre-update/phonesystem-<date>-<commit>.db`.
+   The name has the commit the server was at. It is taken through SQLite
+   while the portal runs, checked by SQLite before it is kept, and only the
+   newest five are kept (and the one the last update took, which is the one
+   `--with-database` would put back). When there is no database yet, not enough free disk
+   (it keeps the same floor as the nightly backup, `BACKUP_MIN_FREE_MB`), or
+   nothing to take it with, it says `No copy of the database was taken
+   first:` and why, and the update goes on.
+2. **Pulls**, and says what came: `Updated <before> -> <after>` and the
+   commits.
+3. **Writes it down** in `/opt/phonesystem/data/releases.log` (beside the
+   database): when, the commit before and after, and the copy it took. This
+   is what `--rollback` reads.
+4. **Builds and restarts**, then **waits for the portal to answer** its
+   health check, for up to a minute and a half:
+   `running <commit>, and answering its health check at http://127.0.0.1:4000/api/health`.
+5. Installs or refreshes what it looks after on the host, and pushes the
+   configuration to the switch.
+
+If the portal does not come up, it prints the end of the portal's log and
+then the one command that undoes the update:
+
+```
+  FAILED: the portal did not answer its health check at http://127.0.0.1:4000/api/health within 90s
+  ...
+Nothing has been undone. To go back to the code from before this update (abc1234), leaving the
+database as it is:
+  sudo /opt/phonesystem/app/scripts/update.sh --rollback
+```
+
+It never goes back by itself. Read the log lines first: a setting missing
+from `server/.env` is fixed by setting it and `sudo systemctl restart
+phonesystem`, with no rollback at all. (On a slow server, give the portal
+longer: `sudo UPDATE_HEALTH_WAIT=300 ./scripts/update.sh`.)
+
+### Undoing an update
+
+```bash
+cd /opt/phonesystem/app
+sudo ./scripts/update.sh --rollback
+```
+
+This puts the code back to the commit the last update started from,
+rebuilds, restarts and waits for the portal, exactly like an update. **The
+database is left as it is.** That is the right choice almost every time:
+what an update changes in the database is only ever added to, and the older
+code starts on a database the newer one has opened — so nobody loses what
+they entered since the update.
+
+It refuses, having changed nothing, when there is nothing to go back to:
+no update written down yet, the last thing done was already a rollback, or
+the checkout has been moved since the last update (it then gives the
+`REF=` command that goes there anyway).
+
+Afterwards, the next ordinary `sudo ./scripts/update.sh` simply brings the
+newest code back — so run it once the problem is fixed on `main`, not
+before.
+
+#### `--with-database`: only when the update damaged the data
+
+```bash
+sudo ./scripts/update.sh --rollback --with-database
+```
+
+This also puts the database back to the copy taken just before that update.
+**Everything entered in the portal since that update is lost from it** —
+new accounts, lines, numbers, settings, call records, invoices. Use it only
+when the update itself broke the data and the old code cannot work with the
+database as it is now. The database there now is not deleted: it is moved
+aside as `phonesystem.db.before-rollback-<date>` beside the database, and
+the portal is stopped only for the seconds it takes to swap them. If no copy
+was taken before that update, it refuses and says so.
+
+### Updating to a named release instead of the newest code
+
+```bash
+sudo REF=v2026.12.1 ./scripts/update.sh      # a tag
+sudo REF=3f9c2e1 ./scripts/update.sh         # or a commit
+```
+
+It must be a tag or commit on `main` (so the next ordinary update can pull
+forward from it), and it can be older than what is running. Tagging a
+release, on your own computer, once `main` is the code you want to call a
+release:
+
+```bash
+git tag -a v2026.12.1 -m "December release" && git push origin v2026.12.1
+```
+
+### Trying a release on a staging copy first
+
+A throwaway server with yesterday's data is the safe place to find out
+whether a release starts on your data.
+
+1. On the live server, take a backup and check it can be restored:
+   `sudo systemctl start phonesystem-backup`, then
+   `sudo node /opt/phonesystem/app/scripts/restore.mjs verify --latest`.
+2. Build the staging server by [Rebuilding on a blank server](backup-restore.md#rebuilding-on-a-blank-server)
+   from that backup (the data bundle and the key bundle). Give it a
+   different `PUBLIC_BASE_URL`, and **no carrier credentials** — a staging
+   copy must not take or place real calls or send real mail.
+3. On the staging server, `sudo REF=<the release> ./scripts/update.sh`, sign
+   in, and look at what the release changed.
+4. When it is good, run the same command on the live server. Then destroy
+   the staging server: it holds your customers' data and the key.
+
+### By hand
+
+What `update.sh` does, without the copy, the record or the health check:
 
 ```bash
 cd /opt/phonesystem/app
@@ -2004,7 +2118,8 @@ sudo systemctl restart phonesystem
 > the old bundle — which is why both of these are server-side.
 
 Migrations run on boot and are idempotent; new columns are added in place.
-Take a backup first anyway — `sudo systemctl start phonesystem-backup`, which
-is safe with the portal running — because the cost of having it is nothing
-next to the cost of wanting it. [backup-restore.md](backup-restore.md) says
+`update.sh` takes a copy of the database before it pulls; by hand, take a
+backup first — `sudo systemctl start phonesystem-backup`, which is safe with
+the portal running — because the cost of having it is nothing next to the
+cost of wanting it. [backup-restore.md](backup-restore.md) says
 how to go back to it.
