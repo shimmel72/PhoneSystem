@@ -860,6 +860,20 @@ export const ADDED_COLUMNS = [
   ['emergency_calls', 'call_reason', "TEXT NOT NULL DEFAULT ''"],
   ['emergency_calls', 'call_alerted_at', 'TEXT'],
   ['emergency_calls', 'call_alert_error', "TEXT NOT NULL DEFAULT ''"],
+  // The callback number of a 911 call. Three columns on the location: who
+  // chose the number on file ('typed' by a person, 'rule' by the portal, ''
+  // on every row from before this, where nobody can say), and the number and
+  // the name the carrier was given with the endpoint it holds -- which stay
+  // as they were at the carrier until the phone is registered again, and are
+  // what its 933 recording reads back. One on the call's own row: the number
+  // a dispatcher would have rung back. Here as well as in the schema because
+  // both tables shipped before these did. Empty everywhere to begin with,
+  // which every reader takes as "not recorded": see emergencyCallback and
+  // callbackState in services/e911.js.
+  ['e911_locations', 'callback_source', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'registered_callback', "TEXT NOT NULL DEFAULT ''"],
+  ['e911_locations', 'registered_name', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'callback_number', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

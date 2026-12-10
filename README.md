@@ -678,8 +678,8 @@ Two US rules shape this:
 A device with no registered location **is still dialled through** — refusing
 to place a 911 call would be far worse — but it is tagged `UNREGISTERED` so
 the gap is visible in the logs and on the Emergency page rather than passing
-silently. It presents the number its ordinary outside calls present (the
-line's own, or the account's), never an empty caller id: Telnyx answers a call
+silently. It presents its callback number (below), never an empty caller id:
+Telnyx answers a call
 with no caller id with 404, and connects one from a real number it holds no
 address for as an *unregistered* emergency call, which reaches a person who
 has to ask where the caller is. An account that holds no number at all has
@@ -719,6 +719,60 @@ address, the right address described as *unregistered* or with routing
 notice, marked as a test — and the notice arriving proves the notice, not the
 call.
 
+#### The callback number, and the name
+
+What a dispatcher rings back when a 911 call drops is chosen by **one
+function**, `emergencyCallback()` in `server/src/services/e911.js`, and it
+asks who answers: a number routed straight to the line the phone is on; else
+the line's caller ID, then the account's, when something answers them; else
+another number of the account that somebody answers; and a number that rings
+nothing only when the account has nothing else — said, then, wherever the
+number is shown. Only ever an active number the account itself holds. A
+number an administrator types for a phone is used instead and kept. Both
+places that need the number read that function and nothing else: the
+registration sent to the carrier, and the caller id the location table gives
+a phone with no registered address (`E911_FROM_ID`) and a registered phone's
+last resort (`E911_CALLBACK`). Ordinary outbound calls are not affected; they
+present what `presentedBy()` chooses, as before. The name is likewise one
+function, `emergencyName()`: the name typed for the phone, else the account
+and the user the phone is assigned to, else the user whose line it is on.
+
+**The carrier keeps the number and the name it was given** when a phone was
+registered, until it is registered again, so both are stored beside what
+would be sent today (`e911_locations.registered_callback`,
+`registered_name`; `callback_source` says whether the number on file was
+typed or chosen). The Emergency page shows **911 calls back to** for every
+phone, with what ringing it reaches, and lists under **Gaps to close** each
+registered phone whose number at the carrier is no longer the account's,
+**rings nothing**, or is not what would be sent now — with the number it
+would send instead and a **Register again** button (`POST
+/e911/:deviceId/register`; `POST /e911/reregister-flagged` does every flagged
+phone on the account, except one whose number at the carrier is not the
+account's and may have been typed on purpose before the portal recorded who
+chose it — that one says so and keeps its own button; one press works for
+about forty seconds and reports the phones it did not reach as remaining).
+Registering again creates the new endpoint before removing the old one,
+reads it back until the carrier says it is activated, and leaves the phone on
+the registration it had — the new endpoint deleted again — if the carrier
+refuses, rejects it, or has not activated it in time. A phone registered for
+the first time keeps an endpoint the carrier is still activating, as it
+always did, and shows *registered, not yet activated* until **Check with
+carrier** finds it activated. Whether the carrier
+takes a second endpoint on an address it already holds is not yet proven; if
+it refuses, the phone keeps what it had and the refusal says what to do (see
+*Not yet proven* in the guide). Nothing registers a phone again
+automatically. `scripts/asterisk-doctor.mjs` warns under **Emergency
+callback numbers**, naming each account and phone, and warns too — never an
+all-clear — when it could not read an account. A callback number is typed
+with its country code; exactly ten digits are stored as `+1` and those
+digits, and any other number without a `+` is refused.
+
+**After updating, check each phone registered before this release** on the
+account's Emergency page; where it is flagged, register it again, wait a
+minute for the sync, and prove it with 933 — the number read back must be
+the phone's own. See
+[Emergency calls: the callback number](docs/deploy-centos10.md#emergency-calls-the-callback-number).
+
 #### The road to the carrier, and what happens when there is none
 
 911 and 933 are dialled as those digits, never through the outbound context
@@ -737,8 +791,8 @@ that ordinary calls use. Each account's entry tries, in order:
 3. **The same trunk once more, as an unregistered caller**, when the carrier
    itself *refused* the call as the phone is registered — the trunk attempt
    ended `CHANUNAVAIL` with any cause but 3 (nothing was sent) or 18 (the
-   carrier never replied). This time the call presents the number the line's
-   ordinary calls do, and no location id. It exists because what a registered
+   carrier never replied). This time the call presents the phone's callback
+   number, and no location id. It exists because what a registered
    phone presents is the unproven part (below): without it, registering a
    phone could be the thing that stops its 911 call, while the unregistered
    phone on the next desk — which presents a plain number — gets through. A

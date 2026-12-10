@@ -32,8 +32,38 @@ type Location = {
   status: string | null;
   updated_at: string | null;
   callback_number: string | null;
-  /** The line's own direct number, or the account's first: what the callback defaults to. */
+  /**
+   * The callback number when nobody types one: a number that rings this
+   * phone's own line where the account has one, and otherwise the best it
+   * has. Chosen by the server (emergencyCallback), with where it rings and
+   * what is wrong with that, if anything.
+   */
   direct_number?: string | null;
+  direct_rings?: string | null;
+  direct_warning?: string | null;
+  /** 'typed' when a person typed callback_number for this phone; anything else is the portal's choice. */
+  callback_source?: string | null;
+  /** What the carrier was given when the phone was registered, and still holds. */
+  registered_callback?: string | null;
+  /** The number a 911 call from this phone calls back to today, and what ringing it reaches. */
+  calls_back?: string | null;
+  calls_back_rings?: string | null;
+  calls_back_answers?: boolean | null;
+  /** 'answered', 'message' (only a voicemail box), 'nobody', or 'unknown' for a number that is not the account's. */
+  calls_back_reach?: string | null;
+  calls_back_source?: string | null;
+  callback_warning?: string | null;
+  /** What is wrong between what the carrier holds and what would be sent now, in words. */
+  callback_gap?: string | null;
+  /**
+   * The carrier holds a number that is not the account's, on a registration
+   * from before the portal recorded who chose it: a person may have typed it
+   * on purpose, and it should not be replaced without somebody looking.
+   */
+  may_be_typed?: boolean | null;
+  /** The name a 911 call from this phone carries, and a note when it is worth a second look. */
+  sent_name?: string | null;
+  name_note?: string | null;
   provider: string | null;
   provider_endpoint_id: string | null;
   provider_error: string | null;
@@ -51,6 +81,23 @@ type Coverage = {
   awaiting_carrier: number;
   devices: { device_id: number; label: string; number: string | null; reason: string | null; dispatchable: boolean }[];
   gaps: { device_id: number; label: string; number: string | null; reason: string }[];
+  /**
+   * Phones that carry an address and would give a dispatcher the wrong number
+   * to ring back, or the wrong name: what is wrong, the number registering
+   * the phone again would send, and whether doing so would put it right.
+   * Absent from a server that has not been updated yet.
+   */
+  callback_gaps?: {
+    device_id: number;
+    label: string;
+    number: string | null;
+    reason: string;
+    calls_back: string;
+    would_send: string;
+    reregister: boolean;
+    /** Left out of "Register all again": see Location.may_be_typed. */
+    may_be_typed?: boolean;
+  }[];
 };
 
 /**
@@ -70,6 +117,11 @@ type EmergencyCall = {
   caller_name: string;
   caller_id: string;
   location: string;
+  /**
+   * The number a dispatcher would ring back for this call, as far as the
+   * portal can know it. Empty on calls from before it was recorded.
+   */
+  callback_number?: string;
   notify_target: string;
   notify_path: string;
   notify_status: string;
@@ -126,7 +178,7 @@ const STATUS_TONE: Record<string, 'good' | 'warning' | 'critical'> = {
  * with nothing useful attached.
  */
 export function Emergency() {
-  const { user } = useAuth();
+  const { user, canEdit: canRegister } = useAuth();
   const { current } = useTenant();
   const { params, ready } = useTenantScope();
   const [editing, setEditing] = useState<Location | null>(null);
@@ -191,12 +243,23 @@ export function Emergency() {
     {
       key: 'location',
       header: 'Location sent',
-      render: (c) =>
-        c.location && c.location !== 'UNREGISTERED' ? (
-          <span className="text-xs text-slate-700 dark:text-neutral-300">{c.location}</span>
-        ) : (
-          <span className="text-xs font-medium text-red-600 dark:text-red-400">none registered</span>
-        ),
+      render: (c) => (
+        <div>
+          {c.location && c.location !== 'UNREGISTERED' ? (
+            <span className="text-xs text-slate-700 dark:text-neutral-300">{c.location}</span>
+          ) : (
+            <span className="text-xs font-medium text-red-600 dark:text-red-400">none registered</span>
+          )}
+          {/* What the carrier's 933 recording should have read back. Worked
+              out from the portal's record when the call was placed: the
+              switch does not report it. */}
+          {c.callback_number && (
+            <p className="tnum mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              calls back {c.callback_number}
+            </p>
+          )}
+        </div>
+      ),
     },
     {
       // Beside the notice and not folded into it. The notice goes out as the
@@ -355,11 +418,78 @@ export function Emergency() {
             </span>
           );
         }
+        // Registered, with the carrier's words still on the row: the endpoint
+        // it had yet to activate when the phone was registered. Not shown as
+        // done, because until it is activated the address does not go.
+        if (l.provider_error) {
+          return (
+            <span title={l.provider_error}>
+              <Badge tone="warning">
+                <StatusDot tone="warning" />
+                registered, not yet activated
+              </Badge>
+            </span>
+          );
+        }
         return (
           <Badge tone="good">
             <StatusDot tone="good" />
             registered
           </Badge>
+        );
+      },
+    },
+    {
+      // Beside the address and not inside the dialog: a number that rings
+      // nobody was registered for a phone here, and the only place it showed
+      // was a field nobody had a reason to open.
+      key: 'callback',
+      header: '911 calls back to',
+      render: (l) => {
+        if (!l.calls_back) {
+          return l.calls_back === null ? (
+            <span className="text-xs text-slate-400 dark:text-neutral-500">—</span>
+          ) : (
+            <span className="text-xs font-medium text-red-600 dark:text-red-400">no number</span>
+          );
+        }
+        // Said in capitals only where the portal knows it: a number of the
+        // account's that rings nothing. One that is not the account's -- a
+        // mobile somebody typed -- cannot be judged from here, and is not.
+        const dead = l.calls_back_reach === 'nobody' || l.calls_back_reach === 'message';
+        return (
+          <div title={l.callback_gap || l.callback_warning || undefined}>
+            <p className={`tnum text-sm ${dead ? 'font-medium text-red-700 dark:text-red-400' : 'text-slate-800 dark:text-neutral-200'}`}>
+              {l.calls_back}
+            </p>
+            {l.calls_back_answers ? (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">{l.calls_back_rings}</p>
+            ) : l.calls_back_reach === 'nobody' ? (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                RINGS NOTHING — a dispatcher calling back reaches nobody
+              </p>
+            ) : l.calls_back_reach === 'message' ? (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                VOICEMAIL ONLY — a dispatcher calling back could only leave a message
+              </p>
+            ) : (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                not one of this account’s numbers — the portal cannot tell where it rings
+              </p>
+            )}
+            {l.calls_back_source === 'typed' && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">typed by a person</p>
+            )}
+            {l.callback_gap && (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-400">not what would be sent now — see Gaps to close</p>
+            )}
+            {l.dispatchable && l.sent_name && (
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400" title={l.name_note || undefined}>
+                as {l.sent_name}
+                {l.name_note ? ' (check this name)' : ''}
+              </p>
+            )}
+          </div>
         );
       },
     },
@@ -379,6 +509,34 @@ export function Emergency() {
 
   const rows = isPlainUser ? locations.filter((l) => l.is_mine) : locations;
   const missing = coverage ? coverage.total - coverage.covered : 0;
+  // Phones with an address whose callback number, or name, at the carrier is
+  // not the one they would be sent with today.
+  const callbackGaps = coverage?.callback_gaps ?? [];
+  // "Register all again" does not touch a phone whose number at the carrier
+  // somebody may have typed on purpose: the server leaves those out, and so
+  // does the count on the button.
+  const canReregister = callbackGaps.filter((g) => g.reregister && !g.may_be_typed);
+  const lookFirst = callbackGaps.filter((g) => g.reregister && g.may_be_typed);
+
+  // Registering a phone again is what puts the carrier right, and it is the
+  // same action the dialog's "Save & register" ends with: nothing about the
+  // address is changed here. An administrator's action, as there.
+  const refreshed = [['e911'], ['e911-coverage'], ['platform-providers']];
+  const reregister = useAction({
+    request: (deviceId: number) => post(`/e911/${deviceId}/register`),
+    invalidate: refreshed,
+    success: (d: any) =>
+      `Registered again${d?.location?.registered_callback ? ` — the carrier now calls back ${d.location.registered_callback}` : ''}. Give the phone system a minute, then dial 933 from that phone.`,
+  });
+  const reregisterAll = useAction({
+    request: () => post(`/e911/reregister-flagged${qs(params)}`),
+    invalidate: refreshed,
+    success: (d: any) =>
+      `${d?.registered?.length ?? 0} registered again` +
+      (d?.failed?.length ? `, ${d.failed.length} could not be: ${d.failed[0].label} — ${d.failed[0].error}` : '') +
+      (d?.remaining ? `. ${d.remaining} more to do: press it again.` : '. Give the phone system a minute, then dial 933 from each.'),
+    tone: (d: any) => (d?.failed?.length ? 'warning' : 'good'),
+  });
 
   // Who on site is told when 911 is dialled. Set here, where the gap is
   // reported, rather than only under Settings: the person reading "not set"
@@ -482,6 +640,13 @@ export function Emergency() {
                 is a call that ends at once or shows “not found”. Tell your provider; do not rely on 911 from that
                 phone until a test passes.
               </p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Listen to the number it reads back. It must be <span className="font-medium">your own</span> — the
+                one shown for that phone under “911 calls back to” below — and ringing it must ring that phone, or
+                somebody who can find you. A number that is the account’s and rings nothing is a fail: a dispatcher
+                who rang it back after a dropped call would reach nobody. If the number is not the one shown, or is
+                listed under Gaps to close, register the phone again there, wait a minute and test once more.
+              </p>
             </div>
           </Card>
 
@@ -533,13 +698,77 @@ export function Emergency() {
             />
           </Card>
 
-          {(missing > 0 || !coverage.emergency_notify) && (
+          {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
                 title="Gaps to close"
-                subtitle="A 911 call from these devices is still placed — it just carries no address"
+                subtitle="A 911 call from these devices is still placed — it carries no address, or a callback number or a name that is not the right one"
               />
               <div className="px-5 py-4">
+                <ErrorNote error={reregister.error || reregisterAll.error} />
+                {callbackGaps.length > 0 && (
+                  <div className="mb-4">
+                    <p className="mb-2 text-sm text-amber-800 dark:text-amber-300">
+                      {callbackGaps.length === 1 ? 'One phone is' : `${callbackGaps.length} phones are`} registered with
+                      the carrier under a callback number or a name that is no longer right. The carrier keeps what it
+                      was given until the phone is registered again — nothing does that by itself.
+                    </p>
+                    <ul className="space-y-2 text-sm">
+                      {callbackGaps.map((g) => (
+                        <li key={g.device_id} className="flex flex-col gap-1 sm:flex-row sm:items-start sm:gap-3">
+                          <span className="tnum font-medium text-slate-800 dark:text-neutral-200">{g.number ?? '—'}</span>
+                          <span className="flex-1 text-slate-600 dark:text-neutral-300">
+                            <span className="font-medium">{g.label}</span> — {g.reason}
+                          </span>
+                          {g.may_be_typed && locations.some((l) => l.device_id === g.device_id) && (
+                            <Button
+                              size="sm"
+                              onClick={() => setEditing(locations.find((l) => l.device_id === g.device_id) ?? null)}
+                            >
+                              Open this phone
+                            </Button>
+                          )}
+                          {g.reregister && canRegister && (
+                            <Button
+                              size="sm"
+                              disabled={reregister.isPending || reregisterAll.isPending}
+                              onClick={() => reregister.mutate(g.device_id)}
+                            >
+                              {reregister.isPending && reregister.variables === g.device_id
+                                ? 'Registering…'
+                                : `Register again with ${g.would_send}`}
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    {canRegister && canReregister.length > 1 && (
+                      <div className="mt-3">
+                        <Button
+                          variant="primary"
+                          disabled={reregister.isPending || reregisterAll.isPending}
+                          onClick={() => reregisterAll.mutate(undefined)}
+                        >
+                          {reregisterAll.isPending ? 'Registering…' : `Register all ${canReregister.length} again`}
+                        </Button>
+                      </div>
+                    )}
+                    {lookFirst.length > 0 && (
+                      <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                        {lookFirst.length === 1 ? 'One phone above is' : `${lookFirst.length} phones above are`} registered
+                        under a number that is not one of this account’s, from before the portal recorded who chose
+                        it. Somebody may have typed it on purpose — a mobile, say — so “Register all again” leaves{' '}
+                        {lookFirst.length === 1 ? 'it' : 'them'} out. To keep the number, open the phone, type it in as
+                        the callback number and save. To replace it, use that phone’s own button.
+                      </p>
+                    )}
+                    <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+                      Each phone keeps the registration it has until the carrier has accepted the new one and says it
+                      is activated. Afterwards give the phone system a minute to take the change, then dial 933 from
+                      the phone and check the number read back is its own.
+                    </p>
+                  </div>
+                )}
                 {!coverage.emergency_notify && (
                   <p className="mb-3 text-sm text-amber-800 dark:text-amber-300">
                     No on-site notification is set. Fill in who to alert above, so somebody at the site is
@@ -603,12 +832,24 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
     postal_code: target.postal_code ?? '',
     country: target.country ?? 'US',
     caller_name: target.caller_name ?? '',
-    // The line's own direct number unless something else was typed: a
-    // dispatcher needs a number that rings back, and the phone already has one.
-    callback_number: target.callback_number || target.direct_number || '',
+    // Only a number a person typed for this phone is put in the field. The
+    // one the portal chooses is shown beside it and never posted back: filled
+    // in here, as it used to be, it came back looking typed, and was then
+    // sent to the carrier at every registration whatever it had come to ring.
+    callback_number: target.callback_source === 'typed' ? (target.callback_number ?? '') : '',
     status: target.status ?? 'unverified',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  // What is sent: the form, saying whether the number in it was typed. An
+  // empty field says nothing was, and the portal chooses when it registers.
+  const payload = () => ({
+    ...form,
+    callback_number: form.callback_number.trim(),
+    callback_typed: Boolean(form.callback_number.trim()),
+  });
+  // What the carrier holds for a registered phone: the number it was given
+  // then, which is the one on file for a phone registered before that was kept.
+  const carrierHolds = target.provider_endpoint_id ? target.registered_callback || target.callback_number || '' : '';
   const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
   const [held, setHeld] = useState<any>(null);
 
@@ -665,7 +906,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button disabled={check.isPending} onClick={() => check.mutate(form)}>
+          <Button disabled={check.isPending} onClick={() => check.mutate(payload())}>
             {check.isPending ? 'Checking…' : 'Check address'}
           </Button>
           {Boolean(target.provider_endpoint_id) && (
@@ -673,11 +914,11 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
               {carrier.isPending ? 'Asking the carrier…' : 'Check with carrier'}
             </Button>
           )}
-          <Button disabled={save.isPending} onClick={() => save.mutate(form)}>
+          <Button disabled={save.isPending} onClick={() => save.mutate(payload())}>
             {save.isPending ? 'Saving…' : 'Save only'}
           </Button>
           {canRegister && (
-            <Button variant="primary" disabled={register.isPending} onClick={() => register.mutate(form)}>
+            <Button variant="primary" disabled={register.isPending} onClick={() => register.mutate(payload())}>
               {register.isPending ? 'Registering…' : 'Save & register with carrier'}
             </Button>
           )}
@@ -699,8 +940,13 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
             <div className="tnum mt-1 opacity-80">
               Address: {held.address.found ? `${held.address.status || 'found'}${held.address.formatted ? `, ${held.address.formatted}` : ''}` : 'not found'}
               {' · '}
-              Endpoint: {held.endpoint.found ? `${held.endpoint.status || 'found'}${held.endpoint.callback_number ? `, calls back ${held.endpoint.callback_number}` : ''}` : 'not found'}
+              Endpoint: {held.endpoint.found ? `${held.endpoint.status || 'found'}${held.endpoint.callback_number ? `, calls back ${held.endpoint.callback_number}` : ''}${held.endpoint.caller_name ? `, as ${held.endpoint.caller_name}` : ''}` : 'not found'}
             </div>
+            {held.expected && (
+              <div className="tnum mt-1 opacity-80">
+                Sent if registered now: {held.expected.callback_number || 'no number'}, as {held.expected.caller_name}
+              </div>
+            )}
           </div>
         )}
 
@@ -737,6 +983,21 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           </div>
         )}
 
+        {target.callback_gap && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+            <p className="font-medium">What the carrier holds for this phone is not what would be sent now</p>
+            <p className="mt-0.5 text-xs">{target.callback_gap}</p>
+            {target.may_be_typed && carrierHolds && form.callback_number.trim() !== carrierHolds && (
+              <div className="mt-2">
+                <Button size="sm" onClick={() => set({ callback_number: carrierHolds })}>
+                  Keep {carrierHolds}
+                </Button>
+                <span className="ml-2 text-xs">puts it in the callback number below as typed. Then save.</span>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Street address" className="sm:col-span-2" error={fieldError(save.error, 'street')}>
             <Input value={form.street} onChange={(e) => set({ street: e.target.value })} placeholder="1400 Carnegie Ave" />
@@ -762,26 +1023,50 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           </Field>
           <Field
             label="Callback number"
+            className="sm:col-span-2"
             hint={
-              target.direct_number && !target.callback_number
-                ? `What a dispatcher rings if the call drops. Filled in with this line's direct number, ${target.direct_number}`
-                : 'What a dispatcher rings if the call drops — must reach this person, not an internal extension'
+              form.callback_number.trim()
+                ? `Typed for this phone: it is sent as it is, and kept every time the phone is registered. Type it with its country code, like +15125550199; ten digits are read as a US or Canadian number. Clear it to let the portal choose${target.direct_number ? ` (${target.direct_number}, which ${target.direct_rings})` : ''}.`
+                : target.direct_number
+                  ? `What a dispatcher rings if the call drops. Leave blank and the portal sends ${target.direct_number}, which ${target.direct_rings}. Type a number only to send a different one — it must reach this person, not an internal extension.`
+                  : 'What a dispatcher rings if the call drops. This account has no number the portal can send: type one that reaches this person, or give the account a number.'
             }
             error={fieldError(save.error, 'callback_number')}
           >
             <Input
               value={form.callback_number}
               onChange={(e) => set({ callback_number: e.target.value })}
-              placeholder="+12165550123"
+              placeholder={target.direct_number || '+12165550123'}
             />
           </Field>
+          {(carrierHolds || (!form.callback_number.trim() && target.direct_warning)) && (
+            <div className="space-y-1 text-xs sm:col-span-2">
+              {carrierHolds && (
+                <p className="tnum text-slate-600 dark:text-neutral-300">
+                  The carrier holds {carrierHolds} for this phone
+                  {target.calls_back_rings ? `, which ${target.calls_back_rings}` : ''}. It keeps that number until the
+                  phone is registered again.
+                </p>
+              )}
+              {!form.callback_number.trim() && target.direct_warning && (
+                <p className="font-medium text-amber-800 dark:text-amber-300">{target.direct_warning}</p>
+              )}
+            </div>
+          )}
           <Field
             label="Name sent to the dispatcher"
             className="sm:col-span-2"
-            hint="Leave blank to send the company name and the device holder's name"
+            hint={
+              form.caller_name.trim()
+                ? 'Typed for this phone: it is sent as it is, whoever the phone is given to later. Clear it to send the company name and the name of the person the phone belongs to.'
+                : `Leave blank to send the company name and the name of the person the phone belongs to${target.sent_name ? ` — ${target.sent_name}` : ''}`
+            }
           >
             <Input value={form.caller_name} onChange={(e) => set({ caller_name: e.target.value })} />
           </Field>
+          {target.name_note && (
+            <p className="text-xs font-medium text-amber-800 dark:text-amber-300 sm:col-span-2">{target.name_note}</p>
+          )}
           {!isCustomer && (
             <Field
               label="Validation status"

@@ -921,7 +921,7 @@ describe('the road a 911 call leaves by', () => {
       assert.equal(row.call_status, 'CHANUNAVAIL');
       assert.equal(row.call_cause, '1');
       assert.match(row.call_reason, /^The carrier refused this call as the phone is registered \(by trunk-\d+\): the carrier answered 404 -- this phone's number or address is not enabled for emergency calls there \(CHANUNAVAIL, cause 1\)\./);
-      assert.match(row.call_reason, /The switch offered it again by the same trunk, presenting the line's own number and no registered address\./);
+      assert.match(row.call_reason, /The switch offered it again by the same trunk, presenting the phone's callback number and no registered address\./);
       assert.match(row.call_reason, /Nothing has reported that attempt failing\./);
       assert.match(row.call_reason, /a national centre that is not given the address/);
       assert.doesNotMatch(row.call_reason, /DID NOT CONNECT|the call connected|did not connect/i);
@@ -983,7 +983,7 @@ describe('the road a 911 call leaves by', () => {
       assert.equal(row.call_cause, '21');
       assert.match(row.call_reason, /^Tried by two roads, and then again as an unregistered caller\. First telnyx-emergency: the switch has no emergency trunk it can use/);
       assert.match(row.call_reason, /Then the account's own carrier trunk \(trunk-\d+\), as the phone is registered: the carrier answered 404 [^.]* \(CHANUNAVAIL, cause 1\)\./);
-      assert.match(row.call_reason, /Then the same trunk again, presenting the line's own number and no registered address: the carrier refused the call \(401 or 403\) [^.]*\(CHANUNAVAIL, cause 21\)\.$/);
+      assert.match(row.call_reason, /Then the same trunk again, presenting the phone's callback number and no registered address: the carrier refused the call \(401 or 403\) [^.]*\(CHANUNAVAIL, cause 21\)\.$/);
       // A real call: both messages are sent, the second saying the worse thing.
       assert.equal(refusedMails().length, 1);
       assert.equal(header(failureMails()[0].raw, 'Subject'), 'Acme: A 911 CALL DID NOT CONNECT');

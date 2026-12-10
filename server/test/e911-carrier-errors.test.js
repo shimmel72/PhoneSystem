@@ -175,7 +175,7 @@ describe('the address as the dynamic emergency endpoint wants it', () => {
     const seen = [];
     globalThis.fetch = async (url, init) => {
       seen.push({ url: String(url), body: JSON.parse(init.body) });
-      const data = seen.length === 1 ? { id: 'addr-1', status: 'activated' } : { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
+      const data = seen.length === 1 ? { id: 'addr-1', status: 'activated' } : { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1', status: 'activated' };
       return new Response(JSON.stringify({ data }), { status: 200 });
     };
     const p = await provider();
@@ -194,7 +194,7 @@ describe('waiting for Telnyx to activate the address', () => {
   // A dynamic emergency address is created pending and validated in the
   // background. An endpoint on a pending one is refused: "Dynamic Emergency
   // Address must be activated to use" -- the first real registration.
-  const endpoint = { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1' };
+  const endpoint = { id: 'ep-1', sip_from_id: 'from-1', sip_geolocation_id: 'geo-1', status: 'activated' };
   const reply = (data, status = 200) => new Response(JSON.stringify({ data }), { status });
 
   test('the endpoint is only created once the address is activated', async () => {
@@ -227,7 +227,7 @@ describe('waiting for Telnyx to activate the address', () => {
       n += 1;
       if (n === 1) return reply({ id: 'addr-1', status: 'pending' });
       if (n === 2) return reply({ id: 'addr-1', status: 'activated', sip_geolocation_id: 'geo-from-address' });
-      return reply({ id: 'ep-1', sip_from_id: 'from-1' });
+      return reply({ id: 'ep-1', sip_from_id: 'from-1', status: 'activated' });
     };
     const p = await provider();
     const result = await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' });
@@ -238,7 +238,7 @@ describe('waiting for Telnyx to activate the address', () => {
     globalThis.fetch = async () => {
       n += 1;
       if (n === 1) return reply({ id: 'addr-1', status: 'activated' });
-      return reply({ id: 'ep-1', sip_from_id: 'from-1' });
+      return reply({ id: 'ep-1', sip_from_id: 'from-1', status: 'activated' });
     };
     const q = await provider();
     assert.equal((await q.provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' })).sip_geolocation_id, '');
@@ -297,6 +297,136 @@ describe('waiting for Telnyx to activate the address', () => {
     });
     assert.equal(calls[1], 'POST /dynamic_emergency_addresses');
     assert.equal(result.address_id, 'addr-2');
+  });
+});
+
+describe('waiting for Telnyx to activate the endpoint', () => {
+  // An endpoint has a status of its own, and Telnyx says a 911 call placed
+  // before it is activated reaches a national call centre without the
+  // address. So nothing is handed back as registered until it is activated,
+  // and an endpoint that never gets there is not left at the carrier.
+  const reply = (data, status = 200) => new Response(JSON.stringify({ data }), { status });
+  /** Telnyx, with the endpoint saying each of `said` in turn as it is read back. */
+  const carrier = (said, { failDelete = false } = {}) => {
+    const calls = [];
+    let reads = 0;
+    globalThis.fetch = async (url, init) => {
+      const call = `${init?.method ?? 'GET'} ${String(url).replace(/^.*\/v2/, '')}`;
+      calls.push(call);
+      if (call === 'POST /dynamic_emergency_addresses') return reply({ id: 'addr-1', status: 'activated' });
+      if (call === 'POST /dynamic_emergency_endpoints') return reply({ id: 'ep-1', sip_from_id: 'from-1', status: said[0] });
+      if (call === 'GET /dynamic_emergency_endpoints/ep-1') {
+        reads += 1;
+        return reply({ id: 'ep-1', sip_from_id: 'from-1', status: said[Math.min(reads, said.length - 1)] });
+      }
+      if (call === 'DELETE /dynamic_emergency_endpoints/ep-1') {
+        return failDelete
+          ? new Response(JSON.stringify({ errors: [{ detail: 'Try again later' }] }), { status: 500 })
+          : reply({ id: 'ep-1' });
+      }
+      return reply({}, 404);
+    };
+    return calls;
+  };
+  const register = async () =>
+    (await provider()).provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme' });
+
+  test('a pending endpoint is read back until it is activated, and only then handed back', async () => {
+    const calls = carrier(['pending', 'pending', 'activated']);
+    const result = await register();
+    assert.equal(result.endpoint_id, 'ep-1');
+    assert.deepEqual(calls, [
+      'POST /dynamic_emergency_addresses',
+      'POST /dynamic_emergency_endpoints',
+      'GET /dynamic_emergency_endpoints/ep-1',
+      'GET /dynamic_emergency_endpoints/ep-1',
+    ]);
+  });
+
+  test('one Telnyx rejects is deleted again and said as a refusal', async () => {
+    const calls = carrier(['pending', 'rejected']);
+    await assert.rejects(register(), (err) => {
+      assert.equal(err.status, 422);
+      assert.match(err.message, /^Telnyx rejected the emergency endpoint for this phone, so it was not registered\. Check the callback number \(\+12165550123\)/);
+      assert.deepEqual(err.details, { endpoint_rejected: true });
+      return true;
+    });
+    assert.equal(calls.at(-1), 'DELETE /dynamic_emergency_endpoints/ep-1');
+  });
+
+  test('one still not activated when the wait runs out is deleted again, and nothing is registered', async () => {
+    const calls = carrier(['pending']);
+    await assert.rejects(register(), (err) => {
+      assert.equal(err.status, 409);
+      assert.match(err.message, /had not activated it after 1 second\(s\) \(it said "pending"\)\. A 911 call under an endpoint that is not activated would not carry the address, so it was deleted again and nothing was registered\./);
+      assert.deepEqual(err.details, { endpoint_not_activated: true }, 'not the pending address, which the next attempt would carry on from');
+      return true;
+    });
+    assert.equal(calls.at(-1), 'DELETE /dynamic_emergency_endpoints/ep-1');
+    assert.ok(calls.filter((c) => c.startsWith('GET /dynamic_emergency_endpoints/')).length >= 2, 'not read back');
+  });
+
+  test('for a phone with nothing to lose, one still pending is kept and said to be pending; a rejected one is not', async () => {
+    let calls = carrier(['pending']);
+    const kept = await (await provider()).provision({
+      address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', acceptPending: true,
+    });
+    assert.deepEqual([kept.endpoint_id, kept.endpoint_status], ['ep-1', 'pending']);
+    assert.ok(!calls.some((c) => c.startsWith('DELETE ')), 'not deleted');
+
+    calls = carrier(['pending', 'rejected']);
+    await assert.rejects(
+      (await provider()).provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', acceptPending: true }),
+      (err) => err.status === 422 && err.details.endpoint_rejected,
+    );
+    assert.equal(calls.at(-1), 'DELETE /dynamic_emergency_endpoints/ep-1');
+
+    calls = carrier(['activated']);
+    const done = await register();
+    assert.equal(done.endpoint_status, 'activated');
+  });
+
+  test('a carrier that says no status is not taken as having activated it', async () => {
+    const calls = carrier([undefined]);
+    await assert.rejects(register(), (err) => err.status === 409 && /it said "nothing"/.test(err.message));
+    assert.equal(calls.at(-1), 'DELETE /dynamic_emergency_endpoints/ep-1');
+  });
+
+  test('one that cannot be deleted again is named, so somebody can delete it', async () => {
+    carrier(['rejected'], { failDelete: true });
+    await assert.rejects(register(), (err) => err.status === 422 && /delete the endpoint ep-1 in the Telnyx portal\./.test(err.message));
+  });
+});
+
+describe('the simulated carrier, which has no endpoint to wait for', () => {
+  const simulated = async (status) => {
+    delete process.env.E911_PROVIDER;
+    if (status) process.env.E911_SIMULATED_ENDPOINT_STATUS = status;
+    else delete process.env.E911_SIMULATED_ENDPOINT_STATUS;
+    const mod = await import(`../src/services/telnyx.js?case=${Math.random().toString(36).slice(2)}`);
+    return mod.emergencyProvider();
+  };
+  afterEach(() => delete process.env.E911_SIMULATED_ENDPOINT_STATUS);
+
+  test('says activated, as Telnyx does of an endpoint in service, unless asked for another of its words', async () => {
+    let p = await simulated('');
+    assert.equal(p.name, 'simulated');
+    assert.ok((await p.provision({ address: ADDRESS, callbackNumber: '+12165550123' })).endpoint_id);
+    assert.equal((await p.inspect({ addressId: 'sim-addr-1', endpointId: 'sim-ep-1' })).endpoint.status, 'activated');
+
+    p = await simulated('rejected');
+    await assert.rejects(p.provision({ address: ADDRESS, callbackNumber: '+12165550123' }), (err) => err.status === 422 && err.details.endpoint_rejected);
+    assert.equal((await p.inspect({ addressId: 'sim-addr-1', endpointId: 'sim-ep-1' })).endpoint.status, 'rejected');
+
+    p = await simulated('pending');
+    await assert.rejects(p.provision({ address: ADDRESS, callbackNumber: '+12165550123' }), (err) => err.status === 409 && err.details.endpoint_not_activated);
+    // Kept, as Telnyx's is, for a phone with no registration to lose.
+    assert.ok((await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', acceptPending: true })).endpoint_id);
+    assert.equal((await p.inspect({ addressId: 'sim-addr-1', endpointId: 'sim-ep-1' })).endpoint.status, 'pending');
+
+    // Anything else is not a word Telnyx uses, and changes nothing.
+    p = await simulated('bogus');
+    assert.ok((await p.provision({ address: ADDRESS, callbackNumber: '+12165550123' })).endpoint_id);
   });
 });
 

@@ -5,6 +5,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
   coverage, locationFor, isDispatchable, isComplete, isProvisioned, formatAddress, callerName, missingFields,
+  emergencyCallback, emergencyName, nameNote, callbackState, callbackNumbers, callbackE164, phoneFor,
 } from '../services/e911.js';
 import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
@@ -31,28 +32,49 @@ export const router = Router();
  * asked after an incident is what the system held at the time of the call.
  */
 
-/** The number a dispatcher could ring back: the line's own direct number, else the account's first. */
-function directNumberFor(device) {
-  const own = device.extension_id
-    ? db
-        .prepare(
-          `SELECT e164 FROM dids WHERE destination_type = 'extension' AND destination_id = ? AND status = 'active' ORDER BY id LIMIT 1`,
-        )
-        .get(device.extension_id)?.e164
-    : null;
-  return (
-    own ??
-    db.prepare(`SELECT e164 FROM dids WHERE tenant_id = ? AND status = 'active' ORDER BY id LIMIT 1`).get(device.tenant_id)?.e164 ??
-    null
-  );
-}
+/**
+ * The callback number of a 911 call is chosen in one place, emergencyCallback
+ * in services/e911.js, and nothing here chooses one. This file used to: a
+ * number routed to the line, else the account's first by id, in three copies
+ * (the register default, this page's list and the coverage report) that asked
+ * nowhere whether the number rang anything.
+ */
+
+/** What a plain user is not shown about a colleague's phone, beside the address. */
+const NOT_THEIRS = {
+  calls_back: null, calls_back_rings: null, calls_back_answers: null, calls_back_reach: null, calls_back_source: null,
+  callback_warning: null, callback_gap: null, reregister: false, may_be_typed: false,
+  would_send: null, would_send_rings: null, would_send_source: null, would_send_warning: null,
+  rule_number: null, rule_rings: null, rule_warning: null, direct_rings: null, direct_warning: null,
+  callback_source: null, registered_callback: null, registered_name: null, sent_name: null, name_note: null,
+};
 
 /** Every device on the account and the location a 911 call from it would send. */
 router.get(
   '/coverage',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    res.json({ data: coverage(tenant.id) });
+    const report = coverage(tenant.id);
+    if (req.user.role !== 'customer_user') return res.json({ data: report });
+
+    // What the report says about a phone's callback number -- which number,
+    // what it rings, what is wrong with it -- is for the people who can put
+    // it right. A plain user is given it for their own phones and not for a
+    // colleague's, as on the list of locations. Everything this report said
+    // before is answered as it always was.
+    const veiled = (d) =>
+      d.user_id === req.user.id
+        ? d
+        : { ...d, ...Object.fromEntries(Object.entries(NOT_THEIRS).filter(([key]) => key in d)) };
+    const mine = new Set(report.devices.filter((d) => d.user_id === req.user.id).map((d) => d.device_id));
+    res.json({
+      data: {
+        ...report,
+        devices: report.devices.map(veiled),
+        gaps: report.gaps.map(veiled),
+        callback_gaps: report.callback_gaps.filter((g) => mine.has(g.device_id)),
+      },
+    });
   }),
 );
 
@@ -93,35 +115,50 @@ router.get(
                 -- registration: every row read "not registered" with the
                 -- endpoint sitting in the table beside it.
                 l.callback_number, l.provider, l.provider_endpoint_id, l.provider_error, l.sip_from_id,
-                -- What the callback defaults to: the line's own direct number,
-                -- else the account's first.
-                coalesce(
-                  (SELECT n.e164 FROM dids n
-                    WHERE n.destination_type = 'extension' AND n.destination_id = e.id AND n.status = 'active'
-                    ORDER BY n.id LIMIT 1),
-                  (SELECT n.e164 FROM dids n WHERE n.tenant_id = d.tenant_id AND n.status = 'active' ORDER BY n.id LIMIT 1)
-                ) AS direct_number
+                -- Who chose the callback number, and what the carrier was
+                -- given when the phone was registered.
+                l.callback_source, l.registered_callback, l.registered_name,
+                d.extension_id, lu.name AS line_holder
            FROM devices d
            LEFT JOIN users u          ON u.id = d.user_id
            LEFT JOIN extensions e     ON e.id = d.extension_id
+           LEFT JOIN users lu         ON lu.id = e.user_id
            LEFT JOIN e911_locations l ON l.device_id = d.id
           WHERE d.tenant_id = ?
           ORDER BY u.name, d.label`,
       )
       .all(tenant.id);
 
+    const numbers = callbackNumbers(tenant.id);
     res.json({
       data: rows.map((r) => {
         // A plain user sees only their own addresses; where a colleague works
         // from is not theirs to read.
         const hidden = req.user.role === 'customer_user' && r.user_id !== req.user.id;
+        const loc = r.location_id ? r : null;
+        const phone = { id: r.device_id, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
+        // The number a 911 call from this phone calls back to and what it
+        // reaches, worked out by the function the coverage report and the
+        // switch's location table use.
+        const callback = callbackState(tenant, phone, loc, { numbers });
         return {
           ...r,
+          // What the callback number is when nobody types one. Still under
+          // the name it had when that was the line's direct number.
+          direct_number: callback.rule_number || null,
+          direct_rings: callback.rule_rings,
+          direct_warning: callback.rule_warning,
+          ...callback,
+          sent_name: emergencyName(loc, tenant, phone),
+          name_note: nameNote(loc, phone),
           is_mine: r.user_id === req.user.id,
           ...(hidden
-            ? { street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null, callback_number: null }
+            ? {
+                street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null, callback_number: null,
+                ...NOT_THEIRS,
+              }
             : {}),
-          dispatchable: isDispatchable(r.location_id ? r : null),
+          dispatchable: isDispatchable(loc),
           formatted: r.location_id && !hidden ? formatAddress(r) : '',
         };
       }),
@@ -135,25 +172,48 @@ router.get(
     const device = loadDevice(req, { write: false });
     const loc = locationFor(device.id);
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
-    const holder = device.user_id
-      ? db.prepare('SELECT name FROM users WHERE id = ?').get(device.user_id)
-      : null;
     res.json({
       data: {
         device_id: device.id,
         label: device.label,
-        user_name: holder?.name ?? null,
+        user_name: device.holder ?? null,
         company_name: tenant.name,
         location: loc,
         dispatchable: isDispatchable(loc),
         formatted: formatAddress(loc),
-        caller_name: callerName(loc, { company: tenant.name, person: holder?.name ?? device.label }),
+        caller_name: emergencyName(loc, tenant, device),
+        // The number a 911 call from this phone calls back to, and what
+        // registering it now would send.
+        callback: callbackState(tenant, device, loc),
       },
     });
   }),
 );
 
 const FIELD_LABELS = { street: 'street address', city: 'city', state: 'state', postal_code: 'ZIP code' };
+
+/** What to type, said wherever a callback number is refused. */
+const CALLBACK_WORDS = 'Type the callback number with its country code, like +15125550199';
+
+/**
+ * A callback number as a person typed it, with its + and its country code,
+ * or '' when it cannot be told what number was meant.
+ *
+ * The form used to take a number without its + and put back only the + --
+ * so ten digits, which is how a number is written in the country this is
+ * for, became a number somewhere else: 5125550199 was kept as +5125550199,
+ * which is in Peru, and would have been sent to the carrier as the number a
+ * dispatcher rings. Ten digits are a US or Canadian number and are given
+ * their 1; eleven starting with 1 already have it. Anything else without a +
+ * could be either, so it is refused with words that say what to type.
+ */
+function typedCallback(value) {
+  const text = String(value ?? '').trim();
+  if (/^\+[1-9]\d{7,14}$/.test(text)) return text;
+  if (/^[2-9]\d{9}$/.test(text)) return `+1${text}`;
+  if (/^1\d{10}$/.test(text)) return `+${text}`;
+  return '';
+}
 
 const locationSchema = z.object({
   street: z.string().min(1, 'Street address is required'),
@@ -164,13 +224,61 @@ const locationSchema = z.object({
   country: z.string().length(2, 'Use a two-letter country code').optional(),
   caller_name: z.string().optional(),
   // What a PSAP rings back if the call drops. E.164, and it has to reach a
-  // human -- an internal extension is no use to a dispatcher.
-  callback_number: z.string().regex(/^\+?[1-9]\d{7,14}$/, 'Enter a callback number in E.164 form').optional().or(z.literal('')),
+  // human -- an internal extension is no use to a dispatcher. The shape is
+  // checked here; which spellings without a + are taken is decided in
+  // callbackOnSave, which can see the number already on the row.
+  callback_number: z
+    .string()
+    .regex(/^\+?[1-9]\d{7,14}$/, CALLBACK_WORDS)
+    .optional()
+    .or(z.literal('')),
+  // Sent by the page when a person typed the number, so that one posted back
+  // unchanged, or filled in for them, is not taken for a choice. See
+  // callbackOnSave.
+  callback_typed: z.boolean().optional(),
   notes: z.string().optional(),
   // Only the operator says an address passed carrier validation; a customer
   // marking their own address "verified" would mean nothing.
   status: z.enum(['unverified', 'verified', 'rejected', 'pending']).optional(),
 });
+
+/**
+ * The callback number a save leaves on the row, and who chose it.
+ *
+ * A typed number is kept through every later registration and a chosen one
+ * is chosen afresh, so the difference has to be recorded -- and a form cannot
+ * be trusted to show it. The page used to fill the field with the number the
+ * portal would choose and post it back, which made every default look typed;
+ * a copy of that page still open in somebody's browser does so today.
+ *
+ *   nothing sent     the number and its mark stay as they are;
+ *   sent empty       nothing is typed: the rule chooses when the phone is
+ *                    registered;
+ *   marked as typed  the page says a person typed it: typed;
+ *   the number the   posted back, not chosen: the mark stays what it was --
+ *   row has          a row from before marks were kept stays unmarked;
+ *   the number the   filled in by an older page: the rule's, not the
+ *   rule gives       person's;
+ *   anything else    a person typed it.
+ *
+ * Stored with its + and its country code (typedCallback): it is compared
+ * with the account's numbers, which are, and it is what the carrier is sent.
+ * A spelling that cannot be read that way is refused -- unless it is the
+ * number already on the row, posted back by the form. That one was taken
+ * once, and a save of the address must not start failing over it.
+ */
+function callbackOnSave(tenant, device, before, body) {
+  const kept = { number: before?.callback_number ?? '', source: before?.callback_source ?? '' };
+  if (body.callback_number === undefined) return kept;
+  if (!String(body.callback_number).trim()) return { number: '', source: '' };
+  const postedBack = Boolean(before) && String(before.callback_number ?? '').trim() === String(body.callback_number).trim();
+  const number = typedCallback(body.callback_number) || (postedBack ? callbackE164(body.callback_number) : '');
+  if (!number) throw new HttpError(422, `${CALLBACK_WORDS}. Ten digits are read as a US or Canadian number.`);
+  if (body.callback_typed) return { number, source: 'typed' };
+  if (before && callbackE164(before.callback_number) === number) return { number, source: kept.source };
+  if (emergencyCallback(tenant, device).e164 === number) return { number, source: 'rule' };
+  return { number, source: 'typed' };
+}
 
 /** Register or correct the location for one device. */
 router.put(
@@ -193,12 +301,32 @@ router.put(
         ? 'unverified'
         : before.status
       : (body.status ?? (addressChanged ? 'unverified' : before.status));
+    const callback = callbackOnSave(tenant, device, before, body);
+
+    // A phone registered before the portal kept what it gave the carrier has
+    // only the number on file to say what that was. It is about to be
+    // written over, so it is kept first: the carrier goes on ringing that
+    // number back until the phone is registered again, whatever is saved here.
+    // The name likewise, as the portal made it in those days -- from the
+    // name typed for the phone, else the account and the phone's own user.
+    if (before?.provider_endpoint_id && !before.registered_callback && before.callback_number) {
+      db.prepare('UPDATE e911_locations SET registered_callback = ? WHERE device_id = ?').run(
+        callbackE164(before.callback_number),
+        device.id,
+      );
+    }
+    if (before?.provider_endpoint_id && !before.registered_name) {
+      db.prepare('UPDATE e911_locations SET registered_name = ? WHERE device_id = ?').run(
+        callerName(before, { company: tenant.name, person: device.holder ?? device.label }),
+        device.id,
+      );
+    }
 
     db.prepare(
       `INSERT INTO e911_locations
          (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
-          postal_code, country, status, callback_number, notes, verified_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
+          postal_code, country, status, callback_number, callback_source, notes, verified_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
        ON CONFLICT(device_id) DO UPDATE SET
          caller_name = excluded.caller_name,
          company_name = excluded.company_name,
@@ -210,6 +338,7 @@ router.put(
          country = excluded.country,
          status = excluded.status,
          callback_number = excluded.callback_number,
+         callback_source = excluded.callback_source,
          notes = excluded.notes,
          verified_at = excluded.verified_at,
          updated_at = datetime('now')`,
@@ -225,7 +354,8 @@ router.put(
       body.postal_code,
       (body.country ?? 'US').toUpperCase(),
       status,
-      body.callback_number ?? before?.callback_number ?? '',
+      callback.number,
+      callback.source,
       body.notes ?? '',
       status === 'verified' ? new Date().toISOString() : null,
     );
@@ -237,7 +367,7 @@ router.put(
       db.prepare(
         `UPDATE e911_locations
             SET provider_endpoint_id='', sip_from_id='', sip_geolocation_id='',
-                provisioned_at=NULL,
+                provisioned_at=NULL, registered_callback='', registered_name='',
                 provider_error='Address changed since it was registered -- re-register with the carrier'
           WHERE device_id = ?`,
       ).run(device.id);
@@ -256,6 +386,16 @@ router.put(
         from: before ? formatAddress(before) : null,
         to: formatAddress(after),
         status: after.status,
+        // And the callback number, when the save changed it or who chose it.
+        ...((before?.callback_number ?? '') !== after.callback_number || (before?.callback_source ?? '') !== after.callback_source
+          ? {
+              callback: {
+                from: before?.callback_number || null,
+                to: after.callback_number || null,
+                chosen_by: after.callback_source === 'typed' ? 'a person' : 'the portal, when the phone is registered',
+              },
+            }
+          : {}),
       },
     });
 
@@ -299,7 +439,9 @@ router.delete(
  * not something the rest of the office needs.
  */
 function loadDevice(req, { write }) {
-  const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.deviceId));
+  // With the names of whoever holds the phone and its line, which the name a
+  // 911 call carries is made from (emergencyName).
+  const device = phoneFor(req.params.deviceId);
   // 404 rather than 403 across a tenant boundary, as everywhere else, so the
   // API never confirms which device ids exist.
   if (!device) throw new HttpError(404, 'Device not found');
@@ -361,20 +503,68 @@ router.get(
     }
     const held = await provider.inspect({ addressId: loc.provider_address_id, endpointId: loc.provider_endpoint_id });
     const fromMatches = held.endpoint.found && (!held.endpoint.sip_from_id || held.endpoint.sip_from_id === loc.sip_from_id);
+    // The number the carrier would ring back and the name it would show are
+    // the carrier's own copies, fixed when the phone was registered. They are
+    // compared with what would be sent today, because this is the one place
+    // the portal hears them from the carrier and not from its own record --
+    // for a phone registered before the portal kept that record, the only
+    // place. A carrier that does not say (the simulated one) is not compared.
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+    const expected = {
+      callback_number: emergencyCallback(tenant, device, { location: loc }).e164,
+      caller_name: emergencyName(loc, tenant, device),
+    };
+    const theirNumber = callbackE164(held.endpoint.callback_number);
+    const numberDiffers = Boolean(
+      theirNumber && expected.callback_number && theirNumber !== callbackE164(expected.callback_number),
+    );
+    // Names are compared as words, not as bytes: a carrier that stores a name
+    // in capitals, or with its spaces tidied, holds the same name, and a
+    // verdict that said "Register again" for that would say it for ever.
+    const asWords = (name) => String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const nameDiffers = Boolean(held.endpoint.caller_name && asWords(held.endpoint.caller_name) !== asWords(expected.caller_name));
+    const stale = numberDiffers
+      ? `The carrier holds this address and an endpoint for this device, and would call back ${theirNumber}. ` +
+        `The callback number for this phone is now ${expected.callback_number}. Register again so the carrier has it.`
+      : nameDiffers
+        ? `The carrier holds this address and an endpoint for this device, under the name "${held.endpoint.caller_name}". ` +
+          `The name for this phone is now "${expected.caller_name}". Register again so the carrier has it.`
+        : '';
+    // The endpoint has a status of its own, and the carrier says a 911 call
+    // placed before it is activated goes to a national call centre without
+    // the address. So it is judged as the address is: activated, or not.
+    const endpointStatus = String(held.endpoint.status ?? '').toLowerCase();
+    const endpointDown = endpointStatus !== 'activated';
     const verdict = !held.endpoint.found
       ? 'The carrier has no endpoint under the id the portal stored. A 911 call from this device would carry no location. Register again.'
       : !held.address.found
         ? 'The carrier has the endpoint but not the address it was registered to. Register again.'
         : String(held.address.status).toLowerCase() !== 'activated'
           ? `The carrier holds the address as "${held.address.status || 'unknown'}", not activated. Register again, or check it in the carrier portal.`
-          : !fromMatches
-            ? 'The carrier holds an endpoint, but its identity differs from the one the portal stored. Register again so the two agree.'
-            : 'The carrier holds this address, activated, and an endpoint for this device. A 911 call from it will carry this location.';
+          : endpointStatus === 'rejected'
+            ? 'The carrier holds the address, activated, but has rejected the endpoint for this device. A 911 call from it would carry no location. Register again.'
+            : endpointDown
+              ? `The carrier holds the address, activated, but holds the endpoint for this device as "${held.endpoint.status || 'unknown'}", not activated. Until it is, a 911 call from this device reaches a national call centre without this address. Check again in a minute; if it stays so, register again or ask the carrier why.`
+              : !fromMatches
+                ? 'The carrier holds an endpoint, but its identity differs from the one the portal stored. Register again so the two agree.'
+                : stale ||
+                  'The carrier holds this address, activated, and an endpoint for this device. A 911 call from it will carry this location.';
+    // The carrier has since activated an endpoint the phone was registered
+    // under before it had: the note saying so comes off the row, and the
+    // page stops showing the phone as not yet activated.
+    if (loc.provider_error === NOT_YET_ACTIVATED && held.endpoint.found && !endpointDown && fromMatches) {
+      db.prepare(`UPDATE e911_locations SET provider_error='' WHERE device_id=? AND provider_error=?`)
+        .run(device.id, NOT_YET_ACTIVATED);
+    }
     res.json({
       data: {
         provider: provider.name,
-        ok: held.endpoint.found && held.address.found && String(held.address.status).toLowerCase() === 'activated' && fromMatches,
+        ok:
+          held.endpoint.found && held.address.found && String(held.address.status).toLowerCase() === 'activated' &&
+          !endpointDown && fromMatches && !stale,
         verdict,
+        // What the portal would send today, beside what the carrier says it holds.
+        expected,
         ...held,
         stored: {
           address_id: loc.provider_address_id,
@@ -389,13 +579,287 @@ router.get(
 );
 
 /**
- * Registers this device's location with the carrier and stores the ids the
- * dialplan needs.
- *
- * This is the step that makes an address real. Until it succeeds the address
- * is a row in our database and nothing more -- a 911 call would reach the
- * carrier with no location attached to it.
+ * Kept on the row of a phone registered under an endpoint the carrier had yet
+ * to activate, and taken off by the first "Check with carrier" that finds it
+ * activated.
  */
+const NOT_YET_ACTIVATED =
+  'The carrier took this registration but had not activated it yet. Until it does, a 911 call from this phone ' +
+  'reaches a national call centre without this address. Press "Check with carrier" in a few minutes; ' +
+  'test with 933 once it says activated.';
+
+/**
+ * What a refused registration of a phone that keeps its registration adds:
+ * see "ONE THING THIS ORDER ASSUMES" below.
+ */
+const SECOND_ENDPOINT_REFUSED =
+  " If the carrier's words say it will not take a second registration on an address it already holds, send " +
+  'those words to whoever looks after this system before doing anything else (see "Not yet proven" in the ' +
+  'deployment guide). The only way round it today is to change the address, save and register: that registers ' +
+  'the address afresh, but the phone has no registration from the save until that succeeds, and the old one ' +
+  'has to be deleted in the carrier\'s portal afterwards.';
+
+/**
+ * Registers one phone's location with the carrier and stores the ids the
+ * dialplan needs. Shared by the button on one phone and the one that
+ * registers every flagged phone of an account again.
+ *
+ * THE NUMBER AND THE NAME are chosen here, at the moment of registering, by
+ * the functions everything else reads (emergencyCallback, emergencyName). A
+ * number a person typed for the phone is kept. Any other -- chosen by the
+ * portal last time, or on a row from before that was recorded -- is chosen
+ * afresh, because the carrier keeps what it is given until the next
+ * registration, and a default written down once went on being sent long after
+ * the number had stopped ringing anything. What the carrier was given is kept
+ * on the row beside it (registered_callback, registered_name), so the page can
+ * say when the two have come apart.
+ *
+ * A PHONE THAT IS ALREADY REGISTERED keeps that registration until the new
+ * one exists. The carrier has no way to change an endpoint, so a new number
+ * or name means a new endpoint; the old one used to be deleted first, and for
+ * as long as the rest took -- or for good, if the carrier then refused -- the
+ * phone had no location at the carrier while the switch went on sending the
+ * id of the one just deleted. Now the new endpoint is created first, on the
+ * address the carrier already holds and has activated; its ids are saved; and
+ * only then is the old endpoint removed. If the carrier refuses, the row and
+ * the old endpoint are exactly as they were, and the refusal says so. What is
+ * left is the time until the switch is next given its configuration (a minute
+ * at most): until then it sends the old endpoint's id, which by then is gone.
+ * That gap cannot be closed from here -- the carrier issues a new id with
+ * every endpoint -- and it is why a phone registered again should be tested
+ * with 933 a minute later, not at once.
+ *
+ * AND IT IS NOT MOVED ONTO AN ENDPOINT THE CARRIER HAS YET TO ACTIVATE. The
+ * carrier gives a new endpoint a status of its own, and a 911 call under one
+ * it has not activated reaches a national call centre without the address --
+ * worse than the registration being replaced, wrong number and all. So the
+ * driver reads the new endpoint back until the carrier says it is activated,
+ * bounded like the wait for an address. One the carrier rejects, or has not
+ * activated when the time is up, the driver deletes again and reports as a
+ * refusal; here that is a failure like any other, so the row and the old
+ * endpoint are exactly as they were and the person is told so.
+ *
+ * ONE THING THIS ORDER ASSUMES AND NOBODY HAS PROVED: that the carrier takes
+ * a second endpoint on an address while the first is still there. If it
+ * refuses, the phone keeps what it had, and the refusal says what can be
+ * done and what that costs. Deleting the old endpoint first to get round it
+ * is the owner's decision, not this code's.
+ */
+async function registerWithCarrier(req, device) {
+  const loc = locationFor(device.id);
+  if (!loc) throw new HttpError(400, 'Register an address for this device first');
+  // Named, so there is something to fix. A previous rejection by the
+  // carrier is not a reason to refuse here: registering again is how a
+  // rejected address is retried.
+  if (!isComplete(loc)) {
+    const missing = missingFields(loc).map((f) => FIELD_LABELS[f] ?? f);
+    throw new HttpError(422, `The address is missing: ${missing.join(', ')}. Fill ${missing.length === 1 ? 'it' : 'them'} in and save before registering.`);
+  }
+
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+  const callback = emergencyCallback(tenant, device, { location: loc });
+  if (!callback.e164) {
+    throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back, and this account has no number to use');
+  }
+  const name = emergencyName(loc, tenant, device);
+  const provider = emergencyProvider();
+
+  // The registration a 911 call from this phone is using now, if it has one
+  // with this carrier. It is what must not be lost to a failed attempt.
+  const live = loc.provider === provider.name && isDispatchable(loc);
+
+  let result;
+  try {
+    result = await provider.provision({
+      address: loc,
+      callbackNumber: callback.e164,
+      callerName: name,
+      // An address the carrier already has for this phone: the one a live
+      // registration stands on (the address has not changed since, or the
+      // save that changed it would have cleared the registration), or one it
+      // was still validating last time. Carry on from it rather than
+      // creating another.
+      existingAddressId:
+        (live || loc.status === 'pending') && loc.provider === provider.name ? loc.provider_address_id : '',
+      // A phone with no working registration has nothing to lose to an
+      // endpoint the carrier is still activating, and keeps it as it always
+      // did; one with a working registration is not moved onto it.
+      acceptPending: !live,
+    });
+  } catch (err) {
+    // Not a failure: the carrier has the address and has not finished
+    // validating it. Kept as pending with the carrier's id, so the next
+    // attempt finishes rather than starting over. An endpoint the phone
+    // already had is still at the carrier, and still on the row.
+    if (err?.details?.pending) {
+      // A phone with a registration that stands is not marked as waiting: it
+      // is registered, and a 911 call from it carries its location. Only the
+      // address the carrier is validating is noted, for the next attempt.
+      db.prepare(
+        `UPDATE e911_locations
+            SET status = CASE WHEN ? THEN status ELSE 'pending' END,
+                provider=?, provider_address_id=?, provider_error=''
+          WHERE device_id=?`,
+      ).run(live ? 1 : 0, provider.name, String(err.details.address_id ?? ''), device.id);
+      audit(req, {
+        action: 'e911.register_pending',
+        entity: 'e911_location',
+        entityId: loc.id,
+        tenantId: device.tenant_id,
+        detail: {
+          device: device.label,
+          provider: provider.name,
+          address_id: err.details.address_id,
+          ...(live ? { kept: 'the registration it already had' } : {}),
+        },
+      });
+      if (!live) throw err;
+      throw new HttpError(
+        err.status,
+        'The carrier is still validating this emergency address, so the phone has not been registered again yet. ' +
+          'The registration it already had was left as it was: press Register again in a minute to finish.',
+        err.details,
+      );
+    }
+    // The carrier's own words are what the person fixing this needs, so
+    // they are stored rather than flattened into "provisioning failed" --
+    // unless the phone has a registration that still stands. That one is
+    // left exactly as it was: marking it rejected would take a working
+    // location away from the phone because a replacement could not be made.
+    // An endpoint the carrier had not activated in time was not refused, so
+    // a phone with no registration is not marked as refused for it either:
+    // the words are kept, and pressing again tries afresh.
+    const notYet = Boolean(err?.details?.endpoint_not_activated);
+    if (!live && notYet) {
+      db.prepare(`UPDATE e911_locations SET provider_error=? WHERE device_id=?`).run(err.message, device.id);
+    } else if (!live) {
+      db.prepare(
+        `UPDATE e911_locations SET status='rejected', provider_error=?, provider=? WHERE device_id=?`,
+      ).run(err.message, provider.name, device.id);
+    }
+    audit(req, {
+      action: 'e911.register_failed',
+      entity: 'e911_location',
+      entityId: loc.id,
+      tenantId: device.tenant_id,
+      detail: { device: device.label, error: err.message, ...(live ? { kept: 'the registration it already had' } : {}) },
+    });
+    // A refusal, as against a failure, of a phone that keeps its registration
+    // could be the one this order cannot get past: the new endpoint was to
+    // stand on the address that already carries the old one, and a carrier
+    // that will not have two there refuses every press. Nobody has seen it
+    // do so; if it does, the person is told the only way round that exists
+    // today, what it costs, and to send the carrier's words on.
+    // (The driver says a carrier that failed -- a 5xx -- as 424; only the
+    // carrier turning the request down, 422, is such a refusal.)
+    const refused = Number.isInteger(err.status) && err.status < 500;
+    const turnedDown = err.status === 422;
+    const kept = !live
+      ? ''
+      : ' The registration this phone already had was left as it was.' +
+        (turnedDown && !notYet ? SECOND_ENDPOINT_REFUSED : '');
+    // The carrier's words do not always end a sentence; ours start a new one.
+    const withKept = (message) => (kept ? `${message}${/[.!?]$/.test(message) ? '' : '.'}${kept}` : message);
+    // Whatever failed, the person registering sees what it was. An error
+    // without a status used to reach them as "The server could not
+    // complete that" -- and so did one with a 5xx, because a web server in
+    // front of the portal replaces a 502 body with its own page. 424: the
+    // request depended on the carrier, and the carrier failed.
+    if (refused) {
+      if (!kept) throw err;
+      throw new HttpError(err.status, withKept(err.message), err.details);
+    }
+    throw new HttpError(424, withKept(`Registering with the carrier failed: ${err.message}`));
+  }
+
+  // An endpoint is the same one when the carrier hands back the id the row
+  // already has -- the simulated carrier does, for the same address and
+  // number. There is then nothing new to take back and nothing old to remove.
+  const previous = loc.provider === provider.name ? loc.provider_endpoint_id : '';
+  const replaced = Boolean(previous) && previous !== String(result.endpoint_id ?? '');
+  const typed = callback.source === 'typed';
+  // Said on the row, where the page shows a carrier's words, until the next
+  // registration or check replaces it: a phone the carrier has yet to
+  // activate is registered, and its 911 call does not carry the address yet.
+  const stillPending = String(result.endpoint_status ?? 'activated').toLowerCase() === 'pending';
+  const pendingNote = stillPending ? NOT_YET_ACTIVATED : '';
+
+  // The carrier has it; now the portal has to. A save that fails here
+  // leaves an endpoint at the carrier nobody knows about, so it is taken
+  // back, and the failure is said as what it is rather than as a generic
+  // server error -- which is how three endpoints came to exist at Telnyx
+  // for one phone while the page said only that the server could not
+  // complete it.
+  try {
+    db.prepare(
+      `UPDATE e911_locations
+          SET provider=?, provider_address_id=?, provider_endpoint_id=?,
+              sip_from_id=?, sip_geolocation_id=?, provider_error=?,
+              status='verified', verified_at=datetime('now'), provisioned_at=datetime('now'),
+              callback_number=?, callback_source=?, registered_callback=?, registered_name=?
+        WHERE device_id=?`,
+    ).run(
+      provider.name,
+      String(result.address_id ?? ''),
+      String(result.endpoint_id ?? ''),
+      String(result.sip_from_id ?? ''),
+      String(result.sip_geolocation_id ?? ''),
+      pendingNote,
+      callback.e164,
+      typed ? 'typed' : 'rule',
+      callback.e164,
+      name,
+      device.id,
+    );
+  } catch (err) {
+    if (!previous || replaced) await provider.deprovision({ endpointId: result.endpoint_id }).catch(() => {});
+    throw new HttpError(
+      424,
+      `The carrier registered the address, but the portal could not save the result (${err.message}). ` +
+        'The registration was taken back so it can be tried again.' +
+        (live ? ' The registration this phone already had was left as it was.' : ''),
+    );
+  }
+
+  // An endpoint from an earlier registration is replaced, not joined: the
+  // carrier would otherwise hold one per attempt for this device, and only
+  // the newest is the one a 911 call names. Removed last, once the new one is
+  // on the row. If the carrier will not remove it, the registration stands
+  // all the same -- a spare endpoint nothing names is untidy, not unsafe --
+  // and it is written down so somebody can clear it.
+  let leftover = '';
+  if (replaced) {
+    try {
+      await provider.deprovision({ endpointId: previous });
+    } catch (err) {
+      leftover = String(err?.message ?? err);
+      console.error(`[e911] the endpoint ${previous} that device ${device.id} was registered under before could not be removed at the carrier: ${leftover}`);
+    }
+  }
+
+  audit(req, {
+    action: 'e911.registered_with_carrier',
+    entity: 'e911_location',
+    entityId: loc.id,
+    tenantId: device.tenant_id,
+    detail: {
+      device: device.label,
+      provider: provider.name,
+      address: formatAddress(loc),
+      endpoint_id: result.endpoint_id,
+      // What the carrier now rings back and shows, and who chose the number.
+      callback_number: callback.e164,
+      callback_chosen_by: typed ? 'a person' : `the portal (${callback.source})`,
+      caller_name: name,
+      ...(replaced ? { replaced_endpoint: previous } : {}),
+      ...(leftover ? { replaced_endpoint_not_removed: leftover } : {}),
+      ...(stillPending ? { endpoint_status: 'pending' } : {}),
+    },
+  });
+
+  return locationFor(device.id);
+}
+
 router.post(
   '/:deviceId/register',
   wrap(async (req, res) => {
@@ -404,135 +868,85 @@ router.post(
     // name, so it is an administrator's action even though editing the
     // address is not.
     requireCustomerAdmin(req);
+    const after = await registerWithCarrier(req, device);
+    res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
+  }),
+);
 
-    const loc = locationFor(device.id);
-    if (!loc) throw new HttpError(400, 'Register an address for this device first');
-    // Named, so there is something to fix. A previous rejection by the
-    // carrier is not a reason to refuse here: registering again is how a
-    // rejected address is retried.
-    if (!isComplete(loc)) {
-      const missing = missingFields(loc).map((f) => FIELD_LABELS[f] ?? f);
-      throw new HttpError(422, `The address is missing: ${missing.join(', ')}. Fill ${missing.length === 1 ? 'it' : 'them'} in and save before registering.`);
-    }
-    // A blank callback is the line's own direct number, or the account's
-    // first: a dispatcher needs a number that rings back, and the one the
-    // phone already has is the right default. Kept on the row, so what was
-    // registered is what the form shows afterwards.
-    if (!loc.callback_number) {
-      const fallback = directNumberFor(device);
-      if (!fallback) {
-        throw new HttpError(422, 'A callback number is required — a PSAP needs a number that rings back, and this account has no number to use');
+/** How many phones one press of "Register all again" works through. */
+const REREGISTER_AT_ONCE = 25;
+/**
+ * And for how long. Each phone may wait on the carrier to activate an
+ * address and an endpoint, and a web server in front of the portal gives up
+ * on a request long before twenty-five such waits have passed -- the person
+ * would see its error page for work that was in fact being done, and not
+ * which phones were done. No phone is started after this; the ones not
+ * reached are counted in `remaining`, for the next press, not as failed.
+ * Settable for the tests; nothing has to set it.
+ */
+const REREGISTER_FOR_MS = Number(process.env.E911_REREGISTER_FOR_MS || 40_000);
+
+/**
+ * Registers again every phone on the account that the coverage report flags
+ * as registered under a number or a name that is no longer the one it would
+ * send -- the phones listed under "Gaps to close" with a "Register again"
+ * button, in one press.
+ *
+ * Nothing registers a phone again by itself: not an update, not a start, not
+ * a sync. It is a change at the carrier under the account's name, and it is
+ * a person's to make. This is that person making it for many phones at once
+ * -- an account administrator, or the staff who look after the account, the
+ * same people who may press the button on one phone.
+ *
+ * Each phone is registered by the function the one-phone button uses, so
+ * each keeps the registration it has if the carrier refuses the new one, and
+ * each is audited on its own. One phone failing does not stop the rest; the
+ * answer says which were done and which were not, in the carrier's words.
+ * A press works through a bounded number, for a bounded time, so a large
+ * account cannot hold one request open for minutes; `remaining` says how many
+ * are left for the next.
+ *
+ * A phone whose number at the carrier may have been typed on purpose is not
+ * done here. Its row is from before the portal recorded who chose the
+ * number, the number is not one of the account's, and one press for every
+ * phone would replace a remote worker's mobile with the main menu. Its own
+ * button stays, beside a line that says what to look at first.
+ */
+router.post(
+  '/reregister-flagged',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+
+    // Not the phones whose number at the carrier a person may have typed on
+    // purpose (may_be_typed): replacing one of those is decided phone by
+    // phone, by somebody who has read its line.
+    const flagged = coverage(tenant.id).callback_gaps.filter((g) => g.reregister && !g.may_be_typed);
+    const registered = [];
+    const failed = [];
+    const started = Date.now();
+    let begun = 0;
+    for (const gap of flagged.slice(0, REREGISTER_AT_ONCE)) {
+      if (begun && Date.now() - started > REREGISTER_FOR_MS) break;
+      begun += 1;
+      const device = phoneFor(gap.device_id);
+      // Read a moment ago under this account; checked again all the same,
+      // since what follows is a change at the carrier.
+      if (!device || device.tenant_id !== tenant.id) continue;
+      try {
+        const after = await registerWithCarrier(req, device);
+        registered.push({ device_id: device.id, label: device.label, callback_number: after.registered_callback });
+      } catch (err) {
+        failed.push({ device_id: device.id, label: device.label, error: String(err?.message ?? err) });
       }
-      db.prepare('UPDATE e911_locations SET callback_number = ? WHERE device_id = ?').run(fallback, device.id);
-      loc.callback_number = fallback;
     }
 
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
-    const holder = device.user_id
-      ? db.prepare('SELECT name FROM users WHERE id = ?').get(device.user_id)
-      : null;
-    const provider = emergencyProvider();
-
-    // An endpoint from an earlier registration is replaced, not joined: the
-    // carrier would otherwise hold one per attempt for this device, and only
-    // the newest is the one a 911 call names.
-    if (loc.provider === provider.name && loc.provider_endpoint_id) {
-      await provider.deprovision({ endpointId: loc.provider_endpoint_id }).catch(() => {});
-    }
-
-    let result;
-    try {
-      result = await provider.provision({
-        address: loc,
-        callbackNumber: loc.callback_number,
-        callerName: callerName(loc, { company: tenant.name, person: holder?.name ?? device.label }),
-        // An address the carrier was still validating last time: carry on
-        // from it rather than creating another.
-        existingAddressId:
-          loc.status === 'pending' && loc.provider === provider.name ? loc.provider_address_id : '',
-      });
-    } catch (err) {
-      // Not a failure: the carrier has the address and has not finished
-      // validating it. Kept as pending with the carrier's id, so the next
-      // attempt finishes rather than starting over.
-      if (err?.details?.pending) {
-        db.prepare(
-          `UPDATE e911_locations SET status='pending', provider=?, provider_address_id=?, provider_error='' WHERE device_id=?`,
-        ).run(provider.name, String(err.details.address_id ?? ''), device.id);
-        audit(req, {
-          action: 'e911.register_pending',
-          entity: 'e911_location',
-          entityId: loc.id,
-          tenantId: device.tenant_id,
-          detail: { device: device.label, provider: provider.name, address_id: err.details.address_id },
-        });
-        throw err;
-      }
-      // The carrier's own words are what the person fixing this needs, so
-      // they are stored rather than flattened into "provisioning failed".
-      db.prepare(
-        `UPDATE e911_locations SET status='rejected', provider_error=?, provider=? WHERE device_id=?`,
-      ).run(err.message, provider.name, device.id);
-      audit(req, {
-        action: 'e911.register_failed',
-        entity: 'e911_location',
-        entityId: loc.id,
-        tenantId: device.tenant_id,
-        detail: { device: device.label, error: err.message },
-      });
-      // Whatever failed, the person registering sees what it was. An error
-      // without a status used to reach them as "The server could not
-      // complete that" -- and so did one with a 5xx, because a web server in
-      // front of the portal replaces a 502 body with its own page. 424: the
-      // request depended on the carrier, and the carrier failed.
-      if (Number.isInteger(err.status) && err.status < 500) throw err;
-      throw new HttpError(424, `Registering with the carrier failed: ${err.message}`);
-    }
-
-    // The carrier has it; now the portal has to. A save that fails here
-    // leaves an endpoint at the carrier nobody knows about, so it is taken
-    // back, and the failure is said as what it is rather than as a generic
-    // server error -- which is how three endpoints came to exist at Telnyx
-    // for one phone while the page said only that the server could not
-    // complete it.
-    try {
-      db.prepare(
-        `UPDATE e911_locations
-            SET provider=?, provider_address_id=?, provider_endpoint_id=?,
-                sip_from_id=?, sip_geolocation_id=?, provider_error='',
-                status='verified', verified_at=datetime('now'), provisioned_at=datetime('now')
-          WHERE device_id=?`,
-      ).run(
-        provider.name,
-        String(result.address_id ?? ''),
-        String(result.endpoint_id ?? ''),
-        String(result.sip_from_id ?? ''),
-        String(result.sip_geolocation_id ?? ''),
-        device.id,
-      );
-    } catch (err) {
-      await provider.deprovision({ endpointId: result.endpoint_id }).catch(() => {});
-      throw new HttpError(
-        424,
-        `The carrier registered the address, but the portal could not save the result (${err.message}). ` +
-          'The registration was taken back so it can be tried again.',
-      );
-    }
-
-    audit(req, {
-      action: 'e911.registered_with_carrier',
-      entity: 'e911_location',
-      entityId: loc.id,
-      tenantId: device.tenant_id,
-      detail: {
-        device: device.label,
-        provider: provider.name,
-        address: formatAddress(loc),
-        endpoint_id: result.endpoint_id,
+    res.json({
+      data: {
+        registered,
+        failed,
+        remaining: Math.max(0, flagged.length - begun),
       },
     });
-
-    const after = locationFor(device.id);
-    res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
   }),
 );

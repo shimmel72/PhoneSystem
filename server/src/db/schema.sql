@@ -422,7 +422,16 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   call_cause       TEXT NOT NULL DEFAULT '',
   call_reason      TEXT NOT NULL DEFAULT '',
   call_alerted_at  TEXT,
-  call_alert_error TEXT NOT NULL DEFAULT ''
+  call_alert_error TEXT NOT NULL DEFAULT '',
+  -- The number a dispatcher would ring back for this call, as far as the
+  -- portal can know it: for a phone that dialled as registered, the number
+  -- the carrier was given with its endpoint; for any other, the number the
+  -- call presented. Worked out from the portal's own record when the call is
+  -- announced -- the switch does not report it -- and replaced with the plain
+  -- number when the call is offered again as an unregistered caller. Empty on
+  -- every row written before it was recorded. caller_id above is the NAME the
+  -- call carried, whatever it is called.
+  callback_number  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
 
@@ -1042,6 +1051,21 @@ CREATE TABLE IF NOT EXISTS e911_locations (
   -- What a PSAP dials back if the call drops. Must be a real number that
   -- reaches this caller -- an internal extension is no use to a dispatcher.
   callback_number TEXT NOT NULL DEFAULT '',
+  -- Who chose callback_number: 'typed' when a person typed it for this phone,
+  -- 'rule' when the portal chose it (emergencyCallback in services/e911.js),
+  -- and '' on every row written before this was recorded, where nobody can
+  -- say. A typed number is kept when the phone is registered again; any other
+  -- is chosen afresh.
+  callback_source TEXT NOT NULL DEFAULT '',
+  -- What the carrier was given with the endpoint it holds now: the number its
+  -- 933 recording reads back and a dispatcher rings, and the name it shows.
+  -- They are fixed at the carrier when the phone is registered and change
+  -- only when it is registered again, so they are kept beside what the portal
+  -- would send today and the two can be compared. Empty on a row registered
+  -- before they were recorded: there the number is taken to be
+  -- callback_number, and the name is not known.
+  registered_callback TEXT NOT NULL DEFAULT '',
+  registered_name     TEXT NOT NULL DEFAULT '',
   -- Carrier provisioning. An address sitting in this table that the carrier
   -- has never been told about will not reach a PSAP, so the ids it hands
   -- back are what proves the location is actually live.

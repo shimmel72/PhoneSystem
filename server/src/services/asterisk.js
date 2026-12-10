@@ -24,7 +24,7 @@ import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
-import { emergencyIdentity } from './e911.js';
+import { emergencyIdentity, emergencyCallback, callbackNumbers } from './e911.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
@@ -5122,7 +5122,7 @@ const platformTouchCode = () => {
  *   presents the carrier's id for that address, in a form taken from the
  *   carrier's written example and proved by nothing yet. If the carrier
  *   answers that with a refusal, the call is offered once more by the same
- *   trunk as the number the line's ordinary calls present, with no location
+ *   trunk as the phone's callback number (emergencyCallback), with no location
  *   id -- which is what an unregistered phone on the same account presents,
  *   and what the carrier documents connecting (to a national centre that has
  *   to ask where the caller is, and at a charge). Without it, registering a
@@ -5326,8 +5326,8 @@ const EMERGENCY_RETRIED_EVENT = 'EmergencyCallRetried';
  * account, which presents a plain number, would have been connected.
  *
  * So the call is offered again by the same trunk as that plain number --
- * E911_CALLBACK, the one the line's ordinary outside calls present, written
- * into the location table beside the ids -- and with the location id
+ * E911_CALLBACK, the number a dispatcher would ring this phone back on,
+ * written into the location table beside the ids -- and with the location id
  * cleared, so the pre-dial handler adds no header. The carrier documents
  * connecting such a call as an unregistered caller. That is a worse call
  * than a registered one (a national centre answers and has to ask where the
@@ -6079,19 +6079,30 @@ export function serviceCallFailure(event) {
  * carrier would take the call as "location unknown". The carrier documents
  * the opposite: an emergency call with a missing caller id is refused (404),
  * while one from a valid number with no address behind it is connected as an
- * unregistered caller. So an unregistered phone presents the number its
- * ordinary outside calls do -- the line's own, else the account's, chosen and
- * checked by presentedBy() exactly as [cid-<tenant>] does -- which is also a
- * number the dispatcher can ring back. Only an account that holds no number
- * at all still sends none; there is nothing true to send.
+ * unregistered caller. So an unregistered phone presents a number, and it
+ * is the one a dispatcher would ring back -- which makes it a different
+ * question from what the line's ordinary calls present, and it used to be
+ * answered as that one. presentedBy() chooses a number to be shown: the
+ * line's caller id, the account's, else its lowest. Nothing in that asks
+ * whether the number rings anything, and on the first account to dial 933 it
+ * did not. emergencyCallback() in services/e911.js chooses a number to be
+ * answered -- one routed to the phone's own line first -- and it is also what
+ * registering the phone gives the carrier, so the two cannot come to differ.
+ * Where the caller id already rings the phone, or the account has nothing
+ * routed at all, it is the number presentedBy() gave and this table is the
+ * one it was. Ordinary calls are untouched: [cid-<tenant>] still asks
+ * presentedBy(). Only an account that holds no number at all still sends
+ * none; there is nothing true to send.
  */
 function renderEmergencyLocations(tenant) {
   const devices = db
     .prepare(
-      `SELECT d.id, d.sip_username, d.label, e.number, e.outbound_cid, u.name AS holder
+      `SELECT d.id, d.sip_username, d.label, d.extension_id, e.number, e.outbound_cid,
+              u.name AS holder, lu.name AS line_holder
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
          LEFT JOIN users u      ON u.id = d.user_id
+         LEFT JOIN users lu     ON lu.id = e.user_id
         WHERE d.tenant_id = ?
         ORDER BY d.sip_username`,
     )
@@ -6104,10 +6115,14 @@ function renderEmergencyLocations(tenant) {
   ];
 
   // Nothing but a telephone number is written as one: this goes straight into
-  // the caller id of the one call that must not be refused over it.
-  const callback = (extension) => {
-    const { e164 } = presentedBy(extension, tenant);
-    return /^\+?\d{7,15}$/.test(e164) ? e164 : '';
+  // the caller id of the one call that must not be refused over it. `phone`
+  // is null for the entry no phone of the portal's matches, which has no line
+  // and is given the account's number. The account's numbers are read once,
+  // for every phone in the table.
+  const numbers = callbackNumbers(tenant.id);
+  const callback = (phone, location = null) => {
+    const { dialplan } = emergencyCallback(tenant, phone, { location, numbers });
+    return /^\+?\d{7,15}$/.test(dialplan) ? dialplan : '';
   };
   const lastResort = emergencyRoutes(tenant.id).length > 1;
 
@@ -6145,12 +6160,12 @@ function renderEmergencyLocations(tenant) {
       // an account with a trunk of its own -- so every other account's table
       // is the one it had. A Set() of a number checked above: it can no more
       // hold the call than the lines around it.
-      if (lastResort) L.push(` same => n,Set(E911_CALLBACK=${callback(d)})`);
+      if (lastResort) L.push(` same => n,Set(E911_CALLBACK=${callback(d, loc)})`);
     } else {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,
         ' same => n,Set(E911_ADDRESS=UNREGISTERED)',
-        ` same => n,Set(E911_FROM_ID=${callback(d)})`,
+        ` same => n,Set(E911_FROM_ID=${callback(d, loc)})`,
         ' same => n,Set(E911_GEO_ID=)',
         ` same => n,NoOp(WARNING no registered location for ${d.sip_username}${
           loc ? ' -- address on file but not registered with the carrier' : ''

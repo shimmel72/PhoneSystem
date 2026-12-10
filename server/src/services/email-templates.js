@@ -985,7 +985,7 @@ export function emergencyCallFailedEmail({
           : `${account}: A 911 CALL WAS REFUSED AS REGISTERED and offered again without its address`,
         opening: test
           ? `Somebody at ${account} dialled 933, the 911 test number, and the carrier refused the call as that phone is registered. The phone switch offered it again as an unregistered caller. A real 911 call from that phone would go the same way.`
-          : `A 911 call was placed at ${account} and the carrier REFUSED IT AS THE PHONE IS REGISTERED. The phone switch offered it again as an unregistered caller, with the line's own number and no address.`,
+          : `A 911 call was placed at ${account} and the carrier REFUSED IT AS THE PHONE IS REGISTERED. The phone switch offered it again as an unregistered caller, with the phone's callback number and no address.`,
         meaning: test
           ? 'Nobody was in danger. This is a failed test even if the carrier then answered: until it is fixed, a 911 call from this phone reaches a centre that does not know where the caller is, or nobody at all.'
           : 'If that last attempt connected, whoever dialled is speaking to a national centre that was not given their address and has to ask for it; if it did not, a second message follows this one within moments. Either way, ring the account now and make sure the responders know where to go.',
