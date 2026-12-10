@@ -52,7 +52,16 @@ router.get(
   '/coverage',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    res.json({ data: coverage(tenant.id) });
+    const data = coverage(tenant.id);
+    if (req.user.role !== 'customer_user') return res.json({ data });
+
+    // A plain user sees only their own addresses, as on GET /e911: where a
+    // colleague works from, and the number that rings them back, is not
+    // theirs to read. The counts are the account's and stay whole -- every
+    // device is still covered or a gap -- only the details are veiled.
+    const veil = (d) =>
+      d.user_id === req.user.id ? d : { ...d, address: '', caller_name: '', callback_number: '' };
+    res.json({ data: { ...data, devices: data.devices.map(veil), gaps: data.gaps.map(veil) } });
   }),
 );
 
