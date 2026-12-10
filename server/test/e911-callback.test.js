@@ -1682,33 +1682,52 @@ describe('registering a phone with the carrier', () => {
     }
   });
 
-  test('a phone with no registration is not registered under an endpoint the carrier has not activated', async () => {
+  test('a phone with no registration keeps an endpoint the carrier is still activating, said as not yet activated', async () => {
+    // It has nothing to lose: its 911 call carries no address either way until
+    // the carrier activates the endpoint, and deleting it would mean a carrier
+    // that takes longer than the wait could never register the phone at all.
     reset({ eli: true });
     await save(101);
-    const saved = row(101);
     carrier.endpointSays = ['pending'];
     let res = await register(101);
-    assert.equal(res.status, 409);
-    assert.match(res.body.error, /had not activated it .* nothing was registered/);
-    assert.equal(carrier.endpoints.size, 0, 'left at the carrier');
-    // Not marked as refused, since it was not; the words are kept.
-    assert.deepEqual(
-      [row(101).status, row(101).provider_endpoint_id, row(101).sip_from_id],
-      [saved.status, '', ''],
-    );
-    assert.match(row(101).provider_error, /had not activated it/);
-    assert.equal((await coverageOf()).devices.find((d) => d.device_id === 101).dispatchable, false);
-    // Rejected is the carrier's refusal, and is marked as one, as before.
-    carrier.endpointSays = ['rejected'];
-    res = await register(101);
+    assert.equal(res.status, 200, res.body.error);
+    const made = row(101).provider_endpoint_id;
+    assert.ok(made, 'kept on the row');
+    assert.deepEqual([...carrier.endpoints.keys()], [made], 'kept at the carrier, not deleted');
+    assert.equal(carrier.calls.filter((c) => c.startsWith('DELETE ')).length, 0);
+    assert.deepEqual([row(101).status, row(101).registered_callback], ['verified', ELI]);
+    assert.match(row(101).provider_error, /^The carrier took this registration but had not activated it yet\./);
+    assert.equal(audits('e911.registered_with_carrier').at(-1).detail.endpoint_status, 'pending');
+    // The page says so rather than showing it as done.
+    assert.match(fs.readFileSync(new URL('../../web/src/pages/Emergency.tsx', import.meta.url), 'utf8'), /registered, not yet activated/);
+
+    // Checked while still pending: the note stays.
+    res = await api('/e911/101/carrier', { token: tokens.admin });
+    assert.equal(res.body.data.ok, false);
+    assert.match(row(101).provider_error, /had not activated it yet/);
+    // Checked once the carrier has activated it: the note comes off.
+    carrier.endpoints.get(made).status = 'activated';
+    carrier.reads.delete(made);
+    res = await api('/e911/101/carrier', { token: tokens.admin });
+    assert.equal(res.body.data.ok, true, res.body.data.verdict);
+    assert.equal(row(101).provider_error, '');
+  });
+
+  test('a phone with no registration is marked refused when the carrier rejects the endpoint', async () => {
+    reset({ eli: true });
+    await save(101);
+    carrier.endpointSays = ['pending', 'rejected'];
+    let res = await register(101);
     assert.equal(res.status, 422);
     assert.equal(row(101).status, 'rejected');
+    assert.equal(carrier.endpoints.size, 0, 'nothing left at the carrier');
     assert.doesNotMatch(res.body.error, /second registration/, 'there was no registration for a second to join');
-    // And once the carrier activates them, it registers.
+    assert.equal((await coverageOf()).devices.find((d) => d.device_id === 101).dispatchable, false);
+    // And once the carrier activates them, it registers, with no note.
     carrier.endpointSays = ['activated'];
     res = await register(101);
     assert.equal(res.status, 200, res.body.error);
-    assert.deepEqual([row(101).status, row(101).registered_callback], ['verified', ELI]);
+    assert.deepEqual([row(101).status, row(101).registered_callback, row(101).provider_error], ['verified', ELI, '']);
   });
 
   test('"Check with carrier" judges the endpoint\'s own status, and a name only by its words', async () => {

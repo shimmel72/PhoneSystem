@@ -418,6 +418,19 @@ export function Emergency() {
             </span>
           );
         }
+        // Registered, with the carrier's words still on the row: the endpoint
+        // it had yet to activate when the phone was registered. Not shown as
+        // done, because until it is activated the address does not go.
+        if (l.provider_error) {
+          return (
+            <span title={l.provider_error}>
+              <Badge tone="warning">
+                <StatusDot tone="warning" />
+                registered, not yet activated
+              </Badge>
+            </span>
+          );
+        }
         return (
           <Badge tone="good">
             <StatusDot tone="good" />

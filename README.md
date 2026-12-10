@@ -752,7 +752,10 @@ about forty seconds and reports the phones it did not reach as remaining).
 Registering again creates the new endpoint before removing the old one,
 reads it back until the carrier says it is activated, and leaves the phone on
 the registration it had — the new endpoint deleted again — if the carrier
-refuses, rejects it, or has not activated it in time. Whether the carrier
+refuses, rejects it, or has not activated it in time. A phone registered for
+the first time keeps an endpoint the carrier is still activating, as it
+always did, and shows *registered, not yet activated* until **Check with
+carrier** finds it activated. Whether the carrier
 takes a second endpoint on an address it already holds is not yet proven; if
 it refuses, the phone keeps what it had and the refusal says what to do (see
 *Not yet proven* in the guide). Nothing registers a phone again

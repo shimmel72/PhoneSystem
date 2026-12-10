@@ -549,6 +549,13 @@ router.get(
                 ? 'The carrier holds an endpoint, but its identity differs from the one the portal stored. Register again so the two agree.'
                 : stale ||
                   'The carrier holds this address, activated, and an endpoint for this device. A 911 call from it will carry this location.';
+    // The carrier has since activated an endpoint the phone was registered
+    // under before it had: the note saying so comes off the row, and the
+    // page stops showing the phone as not yet activated.
+    if (loc.provider_error === NOT_YET_ACTIVATED && held.endpoint.found && !endpointDown && fromMatches) {
+      db.prepare(`UPDATE e911_locations SET provider_error='' WHERE device_id=? AND provider_error=?`)
+        .run(device.id, NOT_YET_ACTIVATED);
+    }
     res.json({
       data: {
         provider: provider.name,
@@ -570,6 +577,16 @@ router.get(
     });
   }),
 );
+
+/**
+ * Kept on the row of a phone registered under an endpoint the carrier had yet
+ * to activate, and taken off by the first "Check with carrier" that finds it
+ * activated.
+ */
+const NOT_YET_ACTIVATED =
+  'The carrier took this registration but had not activated it yet. Until it does, a 911 call from this phone ' +
+  'reaches a national call centre without this address. Press "Check with carrier" in a few minutes; ' +
+  'test with 933 once it says activated.';
 
 /**
  * What a refused registration of a phone that keeps its registration adds:
@@ -664,6 +681,10 @@ async function registerWithCarrier(req, device) {
       // creating another.
       existingAddressId:
         (live || loc.status === 'pending') && loc.provider === provider.name ? loc.provider_address_id : '',
+      // A phone with no working registration has nothing to lose to an
+      // endpoint the carrier is still activating, and keeps it as it always
+      // did; one with a working registration is not moved onto it.
+      acceptPending: !live,
     });
   } catch (err) {
     // Not a failure: the carrier has the address and has not finished
@@ -757,6 +778,11 @@ async function registerWithCarrier(req, device) {
   const previous = loc.provider === provider.name ? loc.provider_endpoint_id : '';
   const replaced = Boolean(previous) && previous !== String(result.endpoint_id ?? '');
   const typed = callback.source === 'typed';
+  // Said on the row, where the page shows a carrier's words, until the next
+  // registration or check replaces it: a phone the carrier has yet to
+  // activate is registered, and its 911 call does not carry the address yet.
+  const stillPending = String(result.endpoint_status ?? 'activated').toLowerCase() === 'pending';
+  const pendingNote = stillPending ? NOT_YET_ACTIVATED : '';
 
   // The carrier has it; now the portal has to. A save that fails here
   // leaves an endpoint at the carrier nobody knows about, so it is taken
@@ -768,7 +794,7 @@ async function registerWithCarrier(req, device) {
     db.prepare(
       `UPDATE e911_locations
           SET provider=?, provider_address_id=?, provider_endpoint_id=?,
-              sip_from_id=?, sip_geolocation_id=?, provider_error='',
+              sip_from_id=?, sip_geolocation_id=?, provider_error=?,
               status='verified', verified_at=datetime('now'), provisioned_at=datetime('now'),
               callback_number=?, callback_source=?, registered_callback=?, registered_name=?
         WHERE device_id=?`,
@@ -778,6 +804,7 @@ async function registerWithCarrier(req, device) {
       String(result.endpoint_id ?? ''),
       String(result.sip_from_id ?? ''),
       String(result.sip_geolocation_id ?? ''),
+      pendingNote,
       callback.e164,
       typed ? 'typed' : 'rule',
       callback.e164,
@@ -826,6 +853,7 @@ async function registerWithCarrier(req, device) {
       caller_name: name,
       ...(replaced ? { replaced_endpoint: previous } : {}),
       ...(leftover ? { replaced_endpoint_not_removed: leftover } : {}),
+      ...(stillPending ? { endpoint_status: 'pending' } : {}),
     },
   });
 

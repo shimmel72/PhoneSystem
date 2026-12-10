@@ -1542,13 +1542,20 @@ Telnyx connection, and one part of it is a judgement:
   national call centre without the address. It does not say how long
   activation takes. After creating an endpoint the portal reads it back
   until Telnyx says *activated*, for as long as it waits for an address
-  (twenty seconds, `E911_ACTIVATION_WAIT_MS`). If Telnyx rejects it, or has
-  not activated it by then, the portal deletes that new endpoint again and
-  says so; a phone that was registered **keeps the registration it had**,
-  exactly as it was, and a phone that was not stays unregistered. Press
-  again a few minutes later. If it never activates in time, report Telnyx's
-  words. **Check with carrier** fails a registration whose endpoint Telnyx
-  does not hold as *activated*.
+  (twenty seconds, `E911_ACTIVATION_WAIT_MS`). If Telnyx rejects it, the
+  portal deletes that new endpoint again and says so. If Telnyx has simply
+  not activated it by then:
+  - a phone that was already registered **keeps the registration it had**,
+    exactly as it was, and the new endpoint is deleted again. Press again a
+    few minutes later; if it never activates in time, report Telnyx's words.
+  - a phone that was not registered keeps the new endpoint, as it always
+    did, and shows **registered, not yet activated**: it has nothing to
+    lose, and once Telnyx activates the endpoint its 911 calls carry the
+    address. Press **Check with carrier** a few minutes later; when it says
+    activated the warning clears, and then test with 933.
+
+  **Check with carrier** fails a registration whose endpoint Telnyx does
+  not hold as *activated*.
 
 A 933 call that passes settles the first four of them; the last two show
 themselves the first time a phone is registered again. One that does not is what to take

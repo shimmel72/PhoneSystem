@@ -189,7 +189,7 @@ class TelnyxEmergency {
    * phone could be moved onto half-made -- and said as a refusal, which the
    * caller treats like any other: the phone keeps whatever it had.
    */
-  async provision({ address, callbackNumber, callerName, existingAddressId = '' }) {
+  async provision({ address, callbackNumber, callerName, existingAddressId = '', acceptPending = false }) {
     let created = null;
     if (existingAddressId) {
       // An earlier attempt left an address Telnyx was still validating. Read
@@ -218,7 +218,15 @@ class TelnyxEmergency {
     }
     endpoint = await this.#awaitEndpoint(endpoint);
     const status = statusOf(endpoint);
-    if (status !== 'activated') {
+    // A phone with no registration at all is not made worse by an endpoint
+    // the carrier is still activating: until then its 911 call goes, as it
+    // does now, to a national call centre without the address, and once the
+    // carrier activates it the address is carried. So for such a phone
+    // (acceptPending) one still pending when the time is up is kept, as it
+    // always was, and said to be pending. Only a phone that already has a
+    // working registration -- which the caller would move off it -- refuses
+    // an endpoint that is not activated. A rejected one is refused for both.
+    if (status !== 'activated' && !(acceptPending && status !== 'rejected')) {
       // Taken back, so that nothing is left at the carrier for this phone
       // that no 911 call names. If even that fails, the id is said, so that
       // somebody can delete it in the Telnyx portal.
@@ -234,6 +242,8 @@ class TelnyxEmergency {
       address_id: created.id,
       endpoint_id: endpoint.id,
       sip_from_id: endpoint.sip_from_id,
+      // 'activated', or -- only where the caller allowed it -- 'pending'.
+      endpoint_status: status,
       // The geolocation id belongs to the address, not the endpoint: it is
       // what identifies the dispatchable location. Read from wherever Telnyx
       // put it -- the first live registration returned it on neither the
@@ -375,11 +385,15 @@ class SimulatedEmergency {
     return said === 'pending' || said === 'rejected' ? said : 'activated';
   }
 
-  async provision({ address, callbackNumber }) {
+  async provision({ address, callbackNumber, acceptPending = false }) {
     const check = await this.validateAddress(address);
     if (!check.valid) throw new HttpError(422, check.errors.join('; '));
-    // Never activated here, so never left anywhere: refused as Telnyx's is.
-    if (this.endpointStatus !== 'activated') throw endpointRefusal(this.endpointStatus, { callbackNumber, waitedMs: 0 });
+    // Refused as Telnyx's is: rejected always, pending unless the caller
+    // has no registration to lose (see TelnyxEmergency.provision).
+    const said = this.endpointStatus;
+    if (said !== 'activated' && !(acceptPending && said === 'pending')) {
+      throw endpointRefusal(said, { callbackNumber, waitedMs: 0 });
+    }
     // Stable ids so re-provisioning the same device twice does not invent a
     // new identity each time.
     const seed = hash(`${address.street}|${address.unit}|${callbackNumber}`);
@@ -388,6 +402,7 @@ class SimulatedEmergency {
       endpoint_id: `sim-ep-${seed}`,
       sip_from_id: `sim-from-${seed}`,
       sip_geolocation_id: `sim-geo-${seed}`,
+      endpoint_status: said,
     };
   }
 

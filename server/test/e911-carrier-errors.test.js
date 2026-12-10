@@ -366,6 +366,26 @@ describe('waiting for Telnyx to activate the endpoint', () => {
     assert.ok(calls.filter((c) => c.startsWith('GET /dynamic_emergency_endpoints/')).length >= 2, 'not read back');
   });
 
+  test('for a phone with nothing to lose, one still pending is kept and said to be pending; a rejected one is not', async () => {
+    let calls = carrier(['pending']);
+    const kept = await (await provider()).provision({
+      address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', acceptPending: true,
+    });
+    assert.deepEqual([kept.endpoint_id, kept.endpoint_status], ['ep-1', 'pending']);
+    assert.ok(!calls.some((c) => c.startsWith('DELETE ')), 'not deleted');
+
+    calls = carrier(['pending', 'rejected']);
+    await assert.rejects(
+      (await provider()).provision({ address: ADDRESS, callbackNumber: '+12165550123', callerName: 'Acme', acceptPending: true }),
+      (err) => err.status === 422 && err.details.endpoint_rejected,
+    );
+    assert.equal(calls.at(-1), 'DELETE /dynamic_emergency_endpoints/ep-1');
+
+    calls = carrier(['activated']);
+    const done = await register();
+    assert.equal(done.endpoint_status, 'activated');
+  });
+
   test('a carrier that says no status is not taken as having activated it', async () => {
     const calls = carrier([undefined]);
     await assert.rejects(register(), (err) => err.status === 409 && /it said "nothing"/.test(err.message));
@@ -400,6 +420,8 @@ describe('the simulated carrier, which has no endpoint to wait for', () => {
 
     p = await simulated('pending');
     await assert.rejects(p.provision({ address: ADDRESS, callbackNumber: '+12165550123' }), (err) => err.status === 409 && err.details.endpoint_not_activated);
+    // Kept, as Telnyx's is, for a phone with no registration to lose.
+    assert.ok((await p.provision({ address: ADDRESS, callbackNumber: '+12165550123', acceptPending: true })).endpoint_id);
     assert.equal((await p.inspect({ addressId: 'sim-addr-1', endpointId: 'sim-ep-1' })).endpoint.status, 'pending');
 
     // Anything else is not a word Telnyx uses, and changes nothing.
