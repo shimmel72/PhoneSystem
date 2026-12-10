@@ -23,6 +23,9 @@
  *               again every six hours while it stays wrong; and once when
  *               it is right again. Each says what is wrong, since when, what
  *               customers are experiencing, and the first command to run.
+ *               A check that flaps is quietened on its own, and what the
+ *               owner has said to leave alone (WATCHDOG_IGNORE) is shown
+ *               and never sent.
  *   delivery    by email, through the portal's own mail settings but not
  *               through the portal, which may be the thing that is down.
  *               And, each only when set: a text (ALERT_SMS), a webhook
@@ -194,7 +197,7 @@ async function gather({ settings, run, isRoot, memory, now }) {
 
   const asterisk = await guard('asterisk', 'Asterisk', () => checkAsterisk({ run, isRoot }));
   results.push(asterisk);
-  results.push(await guard('trunks', 'The carrier trunk', () => checkTrunks({ run, asterisk: asterisk.level })));
+  results.push(await guard('trunks', 'The carrier trunk', () => checkTrunks({ run, asterisk: asterisk.level, ignore: settings.ignore.trunks })));
   results.push(await guard('phones', 'Registered phones', () => {
     const found = checkPhones({ run, asterisk: asterisk.level, memory: phones, now });
     phones = found.memory;
@@ -215,27 +218,36 @@ async function gather({ settings, run, isRoot, memory, now }) {
     });
   }));
   results.push(await guard('sync', 'Configuration sync', () => checkSync({ run, now })));
-  results.push(await guard('backups', 'Backups', () => checkBackups({ statusFile: settings.backupStatusFile, timerFile: settings.backupTimerFile, now })));
+  results.push(await guard('backups', 'Backups', () => checkBackups({ statusFile: settings.backupStatusFile, timerFile: settings.backupTimerFile, now, run })));
   results.push(await guard('fail2ban', 'fail2ban', () => checkFail2ban({ run, isRoot, ourJail: fs.existsSync(settings.sipJailFile) })));
 
   // Nothing a command printed or a server answered leaves with a credential
   // in it, whatever it was.
   const clean = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? scrub(v, secrets).slice(0, 600) : v]));
-  return { results: results.map(clean), memory: { ...memory, phones } };
+  // What WATCHDOG_IGNORE names keeps what was found, so the Security page
+  // and a look by hand still show it; it is marked, and nothing is sent.
+  const mark = (r) => (settings.ignore.checks.includes(r.id) ? { ...r, ignored: true } : r);
+  return { results: results.map(clean).map(mark), memory: { ...memory, phones } };
 }
 
+// What is wrong and ignored (WATCHDOG_IGNORE) is counted apart: it is not
+// what stops the outside check being visited, or what the exit code says.
 const counts = (results) => {
-  const n = { ok: 0, warn: 0, fail: 0, skip: 0 };
-  for (const r of results) n[r.level] += 1;
+  const n = { ok: 0, warn: 0, fail: 0, skip: 0, ignored: 0 };
+  for (const r of results) {
+    if (r.ignored && (r.level === 'warn' || r.level === 'fail')) n.ignored += 1;
+    else n[r.level] += 1;
+  }
   return n;
 };
-const tally = (n) => `${n.ok} working, ${n.warn} warning${n.warn === 1 ? '' : 's'}, ${n.fail} broken, ${n.skip} not checked`;
+const tally = (n) => `${n.ok} working, ${n.warn} warning${n.warn === 1 ? '' : 's'}, ${n.fail} broken, ${n.skip} not checked` +
+  (n.ignored ? `, ${n.ignored} wrong and left alone (WATCHDOG_IGNORE)` : '');
 
 function print(results, { all }) {
   for (const r of results) {
     const wrong = r.level === 'warn' || r.level === 'fail';
     if (!all && !wrong) continue;
-    say(`[${MARK[r.level]}] ${r.name} -- ${wrong && r.title ? `${r.title}: ` : ''}${r.detail}`);
+    say(`[${MARK[r.level]}] ${r.name} -- ${wrong && r.title ? `${r.title}: ` : ''}${r.detail}${r.ignored && wrong ? '   (WATCHDOG_IGNORE: nobody is told about this)' : ''}`);
     if (wrong) {
       if (r.impact) say(`           for customers: ${r.impact}`);
       if (r.fix) say(`           run first: ${r.fix}`);
@@ -254,6 +266,8 @@ function printRoutes(routes, settings) {
   say(settings.ping.url
     ? `An outside check at ${settings.ping.host} is visited after every run that finds nothing broken.`
     : 'No outside check is set (WATCHDOG_PING_URL): if this whole server dies, nothing will tell you.');
+  const ignoring = [...settings.ignore.checks, ...settings.ignore.trunks];
+  if (ignoring.length) say(`Never sent, because WATCHDOG_IGNORE says to leave it alone: ${ignoring.join(', ')}.`);
   for (const p of settings.problems) say(`  ! ${p}`);
 }
 
@@ -364,16 +378,24 @@ async function main() {
   const deliverable = Object.values(routes).some((r) => r.configured);
   const already = sentInLastDay(state.sent, now);
   const quiet = already >= MAX_MESSAGES_PER_DAY;
-  const { open, notify } = advance({ open: state.open, results, now, deliverable: deliverable && !quiet });
+  const step = (canSend) => advance({
+    open: state.open, results, now, deliverable: canSend, flaps: memory.flaps, ignore: settings.ignore.checks,
+  });
+  let { open, notify, flaps } = step(deliverable);
   let message = composeMessage({
     notify, host, brand: settings.brand, now, timeZone: settings.timeZone,
     note: already === MAX_MESSAGES_PER_DAY - 1
-      ? `This is message ${MAX_MESSAGES_PER_DAY} from this watchdog in a day, and it sends no more than that: for up to a day it says nothing further, ` +
-        'whatever happens. What is wrong meanwhile is on the Security page of the portal and in the command above.'
+      ? `This is message ${MAX_MESSAGES_PER_DAY} from this watchdog in a day. Until the day is up it sends no more reminders; ` +
+        'anything newly broken, and anything that comes right, is still sent. What is wrong meanwhile is on the Security page of the portal and in the command above.'
       : '',
   });
-  if (message && quiet) {
-    say(`watchdog: ${MAX_MESSAGES_PER_DAY} messages have gone in the last day, which is the most it sends, so this was NOT sent: ${message.subject}`);
+  // Only a message of nothing but reminders is held back by the day's
+  // count: one that says something is newly broken, or working again, goes
+  // whatever came before it. The reminders are not marked as sent, so they
+  // go once the day is up.
+  if (message && quiet && message.kind === 'reminder') {
+    say(`watchdog: ${MAX_MESSAGES_PER_DAY} messages have gone in the last day, and after that many only what is newly broken or working again is sent, so this reminder was NOT sent (it goes once the day is up): ${message.subject}`);
+    ({ open, flaps } = step(false));
     message = null;
   } else if (message && !deliverable) {
     say(`watchdog: NOBODY WAS TOLD, because no route for alerts is set: ${message.subject}`);
@@ -404,7 +426,10 @@ async function main() {
   for (const d of report.dropped) say(`watchdog: gave up sending by ${d.route}, because ${d.why}: ${d.subject}`);
 
   // ---- the outside check: only when nothing is broken, so that it raises
-  // the alarm by itself when this server cannot. A warning is not broken.
+  // the alarm by itself when this server cannot. A warning is not broken,
+  // and neither is what WATCHDOG_IGNORE names: the owner has said they know,
+  // and an outside alarm that rings for good over it would be ignored on the
+  // day the whole server is gone.
   const beforePing = state.routes.ping ?? {};
   nextRoutes.ping = {
     configured: Boolean(settings.ping.url), to: settings.ping.host, why: settings.ping.problem,
@@ -430,7 +455,7 @@ async function main() {
     tookMs: Date.now() - started,
     checks: results,
     open,
-    memory,
+    memory: { ...memory, flaps },
     routes: nextRoutes,
     outbox: report.outbox,
     sent,

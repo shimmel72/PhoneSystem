@@ -30,7 +30,8 @@ import { readWatchdogState, watchdogPaths } from '../../server/src/lib/watchdog-
  *   the alerting   advance(): a check has to be wrong on two runs in a row
  *                  before anybody is told, they are told once, reminded every
  *                  six hours while it stays wrong, and told once when it is
- *                  right again.
+ *                  right again. A check that flaps is quietened on its own,
+ *                  and what WATCHDOG_IGNORE names is never told.
  *   the delivery   dispatch(): each route -- email, a text, a webhook -- is
  *                  tried on its own, and what one of them could not send is
  *                  kept and tried again on the next run.
@@ -53,13 +54,31 @@ export const ALERT_AFTER_RUNS = 2;
 /** While it stays wrong, they are told again this often. */
 export const REMIND_AFTER_MS = 6 * HOUR;
 /**
- * The most messages in any 24 hours, whatever happens. Nothing ordinary comes
- * near it: one fault is a message, four reminders a day and a recovery. It is
- * for a check that flaps -- wrong, right, wrong again, all day -- which would
- * otherwise fill a mailbox until somebody filters the watchdog out of it, and
- * a watchdog nobody reads is the same as none.
+ * The most messages in any 24 hours that carry nothing but reminders.
+ *
+ * Only reminders. Something newly broken, and something that has come right
+ * again, are always sent: a cap that counted them was used up in three hours
+ * by one check flapping, and then said nothing for the rest of the day about
+ * Asterisk stopping. A check that flaps is quietened on its own instead (see
+ * FLAP_RECOVERIES below), so it cannot fill a mailbox and teach somebody to
+ * filter the watchdog out of it.
  */
 export const MAX_MESSAGES_PER_DAY = 24;
+
+/**
+ * A check that has come right this many times in the last day is flapping:
+ * wrong, right, wrong again. From then on its "working again" waits until it
+ * has stayed working for FLAP_SETTLE_MS -- twice as long for each further
+ * time in the day, up to REMIND_AFTER_MS -- and if it goes wrong again while
+ * waiting, nothing new is sent: as far as anybody was told it never stopped
+ * being wrong, and the reminders every six hours carry on. So a check that
+ * flaps all day is a handful of messages, not one every quarter of an hour.
+ */
+export const FLAP_RECOVERIES = 2;
+export const FLAP_SETTLE_MS = HOUR;
+
+/** The checks there are, by the name WATCHDOG_IGNORE uses for each. */
+export const CHECK_IDS = ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban'];
 
 /**
  * Disk: a warning below 15% free, a failure below 7% free or below 1 GB.
@@ -153,6 +172,41 @@ export function validatePingUrl(raw) {
 }
 
 /**
+ * WATCHDOG_IGNORE: what the owner has said to stop being told about.
+ *
+ * Some things stay wrong on purpose, or for somebody else to put right: a
+ * customer's own carrier trunk with a password they never fixed, a check
+ * that cannot be made sense of on this one server. Without a way to say so,
+ * the only way to stop a reminder every six hours -- and to get the outside
+ * check visited again, which stops while anything is broken -- was to
+ * switch the whole watchdog off.
+ *
+ * A comma-separated list of check names (CHECK_IDS), and of single carrier
+ * trunks by the name the switch gives them (trunk-12), so that one
+ * customer's trunk can be left alone while the platform's own is still
+ * watched. What is ignored is still checked and still shown on the Security
+ * page and by `--once --verbose`; it is only never sent, and does not stop
+ * the outside check. A name that is neither is said, not guessed at.
+ */
+export function ignoreSettings(raw) {
+  const checks = [];
+  const trunks = [];
+  const unknown = [];
+  for (const part of String(raw ?? '').split(/[\s,;]+/)) {
+    const name = part.trim().toLowerCase();
+    if (!name) continue;
+    if (CHECK_IDS.includes(name)) checks.includes(name) || checks.push(name);
+    else if (/^trunk-\d+$/.test(name)) trunks.includes(name) || trunks.push(name);
+    else unknown.push(name.slice(0, 40));
+  }
+  const problems = unknown.length
+    ? [`WATCHDOG_IGNORE names ${unknown.slice(0, 5).map((u) => `"${u}"`).join(', ')}, which ${unknown.length === 1 ? 'is' : 'are'} not something the watchdog checks, so ${unknown.length === 1 ? 'it changes' : 'they change'} nothing. ` +
+      `It takes these names: ${CHECK_IDS.join(', ')}, or one carrier trunk as trunk-<number>.`]
+    : [];
+  return { checks, trunks, problems };
+}
+
+/**
  * Every setting, with a default that is safe on the server as it is.
  *
  * None of them has to be set. With nothing set the watchdog still runs every
@@ -211,6 +265,8 @@ export function watchdogSettings({ env = process.env, serverDir }) {
   if (webhook.problem) problems.push(webhook.problem);
   const ping = validatePingUrl(value('WATCHDOG_PING_URL'));
   if (ping.problem) problems.push(ping.problem);
+  const ignore = ignoreSettings(value('WATCHDOG_IGNORE'));
+  problems.push(...ignore.problems);
 
   // ---- what is watched, found the way the portal finds it
   const port = /^\d+$/.test(value('PORT')) ? Number(value('PORT')) : 4000;
@@ -234,6 +290,7 @@ export function watchdogSettings({ env = process.env, serverDir }) {
     smsProfile: value('TELNYX_MESSAGING_PROFILE_ID'),
     webhook,
     ping,
+    ignore: { checks: ignore.checks, trunks: ignore.trunks },
     healthUrl: `http://127.0.0.1:${port}/api/health`,
     dbPath: backup.dbPath,
     backupStatusFile: backup.statusFile,
@@ -547,7 +604,7 @@ const providerAor = (aor) => aor === 'ai-agent';
  * database: the portal's own column for a trunk's state says "registered"
  * whatever is true.
  */
-export function checkTrunks({ run, asterisk = 'ok' }) {
+export function checkTrunks({ run, asterisk = 'ok', ignore = [] }) {
   const NAME = 'The carrier trunk';
   if (asterisk !== 'ok') return skip('trunks', NAME, notAsked(asterisk));
   const regs = run('asterisk', ['-rx', 'pjsip show registrations']);
@@ -569,16 +626,29 @@ export function checkTrunks({ run, asterisk = 'ok' }) {
 
   const registrations = parseRegistrations(regs.stdout);
   const carrier = parseContacts(contacts.stdout).filter((c) => carrierAor(c.aor));
-  const down = registrations.filter((r) => r.status !== 'Registered');
-  const silent = carrier.filter((c) => unreachable(c.status));
+  // A trunk WATCHDOG_IGNORE names is still looked at, and said, but is not
+  // what makes this a failure: its registration is <trunk>-reg and its
+  // carrier address is <trunk>.
+  const ignored = (name) => ignore.some((t) => name === t || name === `${t}-reg`);
+  const allDown = registrations.filter((r) => r.status !== 'Registered');
+  const allSilent = carrier.filter((c) => unreachable(c.status));
+  const down = allDown.filter((r) => !ignored(r.name));
+  const silent = allSilent.filter((c) => !ignored(c.aor));
+  const leftAlone = [
+    ...allDown.filter((r) => ignored(r.name)).map((r) => `${r.name} is ${r.status}`),
+    ...allSilent.filter((c) => ignored(c.aor)).map((c) => `${c.aor} is not answering`),
+  ];
+  const aside = leftAlone.length ? ` (${leftAlone.join('; ')}, which WATCHDOG_IGNORE says to leave alone)` : '';
   if (!registrations.length && !carrier.length) {
     return skip('trunks', NAME, `not checked: the switch has no carrier trunk loaded to check (${DOCTOR} says whether it should have)`);
   }
   if (!down.length && !silent.length) {
     const parts = [];
-    if (registrations.length) parts.push(`${registrations.length} registration${registrations.length === 1 ? '' : 's'} with the carrier in place`);
-    if (carrier.length) parts.push(`${carrier.length} carrier address${carrier.length === 1 ? '' : 'es'} answering`);
-    return ok('trunks', NAME, parts.join(', '));
+    const fine = registrations.length - allDown.length;
+    const answering = carrier.length - allSilent.length;
+    if (registrations.length) parts.push(`${fine} registration${fine === 1 ? '' : 's'} with the carrier in place`);
+    if (carrier.length) parts.push(`${answering} carrier address${answering === 1 ? '' : 'es'} answering`);
+    return ok('trunks', NAME, `${parts.join(', ')}${aside}`);
   }
 
   const lines = [
@@ -592,7 +662,7 @@ export function checkTrunks({ run, asterisk = 'ok' }) {
   if (emergency) impact.push('The route kept for 911 and 933 is not reaching the carrier, so an emergency call may not connect by that road.');
   return wrong('fail', 'trunks', NAME, {
     title: ordinary ? 'The carrier trunk is down' : 'The emergency route to the carrier is not answering',
-    detail: lines.join('; '),
+    detail: `${lines.join('; ')}${aside}`,
     impact: impact.join(' '),
     fix: `${look}   (then the whole picture: ${DOCTOR})`,
   });
@@ -877,9 +947,24 @@ export function checkSync({ run, now = new Date() }) {
  * offsite, the key on the same disk -- is how the server was set up and
  * stays true until somebody changes it; an alert about it every six hours
  * would teach the owner to ignore the one that says the backups stopped.
+ *
+ * And only while the nightly timer is switched on. scripts/update.sh leaves a
+ * timer somebody switched off alone, as their decision, and the doctor says
+ * it is off every time it runs. Here it would become "the backups have
+ * stopped" two days later and stay that way for good: a reminder every six
+ * hours, and the outside check never visited again, over something the owner
+ * chose. When systemd cannot be asked, this goes by the status file alone.
  */
-export function checkBackups({ statusFile, timerFile, now = new Date(), read = readStatus }) {
+export function checkBackups({ statusFile, timerFile, now = new Date(), read = readStatus, run = null }) {
   const NAME = 'Backups';
+  const timer = run ? unitProperties(run, 'phonesystem-backup.timer', ['LoadState', 'ActiveState', 'UnitFileState']) : null;
+  const off = timer && timer.LoadState && timer.LoadState !== 'not-found'
+    && (['disabled', 'masked'].includes(timer.UnitFileState) || timer.ActiveState === 'inactive');
+  if (off) {
+    return skip('backups', NAME,
+      `not checked: the nightly backup timer is switched off (systemd says it is ${[timer.UnitFileState, timer.ActiveState].filter(Boolean).join(' and ')}), ` +
+      `so no backup is expected. The doctor says so too (${DOCTOR}); to switch it back on: sudo systemctl enable --now phonesystem-backup.timer`);
+  }
   const got = read(statusFile);
   const runNow = 'sudo systemctl start phonesystem-backup   (then: sudo journalctl -u phonesystem-backup -n 40 --no-pager)';
   const lose = "Nothing for customers today. But if this server is lost now, so is everything since the last good backup -- or all of it, if there is none: every customer's configuration, voicemail and billing history.";
@@ -1014,28 +1099,70 @@ const rank = (level) => (level === 'fail' ? 2 : level === 'warn' ? 1 : 0);
  *
  * With `deliverable` false -- no route to send anything by -- nothing is
  * marked as told, so the day a route is set the first run says it all.
+ *
+ * A check that flaps is held back (FLAP_RECOVERIES): `flaps` is when each
+ * check last came right, by check, as the last run returned it, and the new
+ * one is returned with the rest. While its "working again" waits, the entry
+ * stays in `open` with `okSince`, and `held` lists it.
+ *
+ * What `ignore` names (WATCHDOG_IGNORE) is never told about, and anything
+ * already open for it is let go without a "working again".
  */
 // A time as this file writes one, or null: what an earlier run left is read
 // back from a file, and a file can hold anything.
 const stamp = (value) => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : null);
 
-export function advance({ open = {}, results, now = new Date(), deliverable = true }) {
+/** When a check came right in the last day, oldest first, from what a file held. */
+const lastDay = (list, now) => (Array.isArray(list) ? list : [])
+  .map(stamp)
+  .filter((s) => s && now.getTime() - Date.parse(s) < DAY && Date.parse(s) <= now.getTime())
+  .sort()
+  .slice(-20);
+
+/** How long a flapping check's "working again" waits, given how often it has come right today; 0 for one that is not flapping. */
+export function settleFor(recoveries) {
+  if (recoveries < FLAP_RECOVERIES) return 0;
+  return Math.min(REMIND_AFTER_MS, FLAP_SETTLE_MS * 2 ** (recoveries - FLAP_RECOVERIES));
+}
+
+export function advance({ open = {}, results, now = new Date(), deliverable = true, flaps = {}, ignore = [] }) {
   const next = {};
   const fresh = [];
   const reminders = [];
   const recovered = [];
+  const held = [];
   const at = now.toISOString();
   const told = [];
+  const nextFlaps = {};
+  for (const [id, list] of Object.entries(flaps && typeof flaps === 'object' && !Array.isArray(flaps) ? flaps : {})) {
+    const kept = lastDay(list, now);
+    if (kept.length) nextFlaps[id] = kept;
+  }
 
   for (const r of results) {
     const was = open[r.id];
+    if (ignore.includes(r.id)) continue;
     if (r.level === 'skip') {
       if (was && typeof was === 'object') next[r.id] = was;
       continue;
     }
     if (r.level === 'ok') {
       if (stamp(was?.alertedAt)) {
-        recovered.push({ id: r.id, name: r.name, title: String(was.title || r.name), detail: r.detail, since: stamp(was.since) ?? at, level: was.level });
+        const okSince = stamp(was.okSince) ?? at;
+        const times = nextFlaps[r.id] ?? [];
+        const settle = settleFor(times.length);
+        if (settle && now.getTime() - Date.parse(okSince) < settle) {
+          // Told it was wrong, and it has come and gone too often today to
+          // be told it is right on the strength of a few minutes.
+          next[r.id] = { ...was, okSince };
+          held.push({ id: r.id, name: r.name, title: String(was.title || r.name), detail: r.detail, okSince, settle });
+          continue;
+        }
+        recovered.push({
+          id: r.id, name: r.name, title: String(was.title || r.name), detail: r.detail, since: stamp(was.since) ?? at, level: was.level,
+          until: okSince === at ? null : okSince, flapped: times.length,
+        });
+        if (deliverable) nextFlaps[r.id] = [...times, at].slice(-20);
       }
       continue;
     }
@@ -1045,6 +1172,10 @@ export function advance({ open = {}, results, now = new Date(), deliverable = tr
       alertedAt: stamp(was?.alertedAt),
       alertedLevel: was?.alertedLevel === 'warn' || was?.alertedLevel === 'fail' ? was.alertedLevel : null,
       remindedAt: stamp(was?.remindedAt),
+      // How many times it came right and went wrong again while its
+      // "working again" was waiting: said in the reminders, which would
+      // otherwise read as though it had never stopped being wrong.
+      bounces: (Number.isInteger(was?.bounces) && was.bounces > 0 ? was.bounces : 0) + (stamp(was?.okSince) && stamp(was?.alertedAt) ? 1 : 0),
       name: r.name,
       level: r.level,
       title: r.title || r.name,
@@ -1073,7 +1204,7 @@ export function advance({ open = {}, results, now = new Date(), deliverable = tr
   // What was already reported and is not due a reminder: said under any
   // message that does go out, so one message is the whole picture.
   const still = due ? [] : told;
-  return { open: next, notify: { fresh, reminders, recovered, still } };
+  return { open: next, notify: { fresh, reminders, recovered, still, held }, flaps: nextFlaps };
 }
 
 /** A date as the owner would say it, in the platform's time zone when it names one. */
@@ -1104,7 +1235,7 @@ export function whenText(date, timeZone) {
  * lists are what a webhook is given.
  */
 export function composeMessage({ notify, host = os.hostname(), brand = 'Phone system', now = new Date(), timeZone = '', note = '' }) {
-  const { fresh = [], reminders = [], recovered = [], still = [] } = notify;
+  const { fresh = [], reminders = [], recovered = [], still = [], held = [] } = notify;
   if (!fresh.length && !reminders.length && !recovered.length) return null;
   const kind = fresh.length ? 'problem' : reminders.length ? 'reminder' : 'recovered';
   const lead = fresh[0] ?? reminders[0] ?? recovered[0];
@@ -1121,6 +1252,9 @@ export function composeMessage({ notify, host = os.hostname(), brand = 'Phone sy
     `   Since:          ${whenText(item.since, timeZone)} (${span(now.getTime() - Date.parse(item.since))} ago)`,
     `   For customers:  ${item.impact || 'Not known.'}`,
     `   Run first:      ${item.fix || LOOK}`,
+    ...(item.bounces > 0
+      ? [`   On and off:     it has come right and gone wrong again ${item.bounces === 1 ? 'once' : `${item.bounces} times`} since then. "Working again" is sent once it stays working.`]
+      : []),
     '',
   ];
   const L = [`This is the watchdog on ${host}. It checks the phone service every five minutes.`, ''];
@@ -1139,17 +1273,28 @@ export function composeMessage({ notify, host = os.hostname(), brand = 'Phone sy
   if (recovered.length) {
     L.push('WORKING AGAIN', '');
     for (const item of recovered) {
+      const end = item.until ? Date.parse(item.until) : now.getTime();
       L.push(`${++n}. ${item.name || item.title} -- working again${item.name ? ` (it was: ${item.title})` : ''}.`,
         `   Now:            ${item.detail}`,
-        `   It lasted:      ${span(now.getTime() - Date.parse(item.since))}, from ${whenText(item.since, timeZone)}`,
-        '');
+        `   It lasted:      ${span(end - Date.parse(item.since))}, from ${whenText(item.since, timeZone)}`);
+      if (item.until) {
+        L.push(`   Working since:  ${whenText(item.until, timeZone)}. It had come and gone ${item.flapped === 1 ? 'once' : `${item.flapped} times`} in the day before, so this waited until it had stayed working.`);
+      }
+      L.push('');
     }
   }
   if (still.length) {
     L.push('ALSO STILL WRONG (reported earlier)', '');
     for (const item of still) L.push(`-  ${item.title}: ${item.detail}`, `   Run first: ${item.fix || LOOK}`, '');
-  } else if (kind === 'recovered') {
+  } else if (kind === 'recovered' && !held.length) {
     L.push('Nothing else that was checked is wrong.', '');
+  }
+  if (held.length) {
+    L.push('WORKING FOR NOW (reported earlier as wrong)', '');
+    for (const item of held) {
+      L.push(`-  ${item.name || item.title}: working since ${whenText(item.okSince, timeZone)}. It has come and gone more than once today, ` +
+        `so "working again" is sent once it has stayed working for ${span(item.settle)}.`, '');
+    }
   }
   L.push(`Every check and what it found:  ${LOOK}`);
   if (note) L.push('', note);
@@ -1477,7 +1622,8 @@ export function watchdogChecks({ now = new Date(), systemd = true, timer = {}, v
       runNow);
   } else {
     const s = view.summary;
-    const wrongNow = view.checks.filter((c) => c.level === 'fail' || c.level === 'warn').map((c) => c.title || c.name);
+    const wrongNow = view.checks.filter((c) => c.level === 'fail' || c.level === 'warn')
+      .map((c) => `${c.title || c.name}${c.ignored ? ' (left alone: WATCHDOG_IGNORE)' : ''}`);
     say('ok', 'Watchdog last run',
       `${ago} ago: ${s.ok} working, ${s.warn} warning(s), ${s.fail} broken, ${s.skip} not checked` +
         (wrongNow.length ? ` -- it is reporting: ${wrongNow.join('; ')}` : ''));
@@ -1499,7 +1645,7 @@ export function watchdogChecks({ now = new Date(), systemd = true, timer = {}, v
   if (settings.sms.to && settings.sms.live) routes.push(`a text to ${maskNumber(settings.sms.to)}`);
   else if (settings.sms.to) wrongs.push(`ALERT_SMS is set, but ${settings.sms.why}`);
   if (settings.webhook.url) routes.push(`a webhook at ${settings.webhook.host}`);
-  for (const p of settings.problems) if (!/^WATCHDOG_PING_URL/.test(p)) wrongs.push(p);
+  for (const p of settings.problems) if (!/^WATCHDOG_(PING_URL|IGNORE)/.test(p)) wrongs.push(p);
   for (const name of ['email', 'sms', 'webhook']) {
     if (state(name).last_error) wrongs.push(`the last ${name === 'sms' ? 'text' : name} could not be sent: ${state(name).last_error}`);
   }
@@ -1538,6 +1684,22 @@ export function watchdogChecks({ now = new Date(), systemd = true, timer = {}, v
       `${settings.ping.host} is visited after every run that finds nothing broken` +
         (ping.last_ok_at ? `, last ${span(now.getTime() - Date.parse(ping.last_ok_at))} ago` : '') +
         ', and raises the alarm itself when the visits stop');
+  }
+
+  // ---- what the owner said to stop being told about. Only said when set:
+  // a server that ignores nothing has nothing to hear about it.
+  const ignoring = [...(settings.ignore?.checks ?? []), ...(settings.ignore?.trunks ?? [])];
+  const badNames = settings.problems.filter((p) => /^WATCHDOG_IGNORE/.test(p));
+  if (ignoring.length || badNames.length) {
+    const undo = 'Take it out of WATCHDOG_IGNORE in server/.env when it is put right (the next run reads it; no restart)';
+    say('warn', 'Watchdog ignored checks',
+      [
+        ignoring.length
+          ? `WATCHDOG_IGNORE says never to send anything about ${ignoring.join(', ')}: when ${ignoring.length === 1 ? 'that breaks' : 'one of those breaks'}, it is shown on the Security page and nobody is told`
+          : '',
+        ...badNames,
+      ].filter(Boolean).join(' -- '),
+      badNames.length ? `Correct WATCHDOG_IGNORE in server/.env -- ${cmd.doc} lists the names` : undo);
   }
   return out;
 }

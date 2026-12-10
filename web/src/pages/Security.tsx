@@ -46,6 +46,8 @@ type WatchdogCheck = {
   fix: string;
   since: string | null;
   alerted: boolean;
+  // Older servers' results do not say.
+  ignored?: boolean;
 };
 
 type WatchdogRoute = {
@@ -145,7 +147,7 @@ function WatchdogCard() {
               {c.since && (
                 <span className="text-xs text-slate-500 dark:text-neutral-400" title={c.since}>
                   since {relative(c.since)}
-                  {c.alerted ? ' · alert sent' : ' · no alert sent yet'}
+                  {c.ignored ? ' · never alerted (WATCHDOG_IGNORE)' : c.alerted ? ' · alert sent' : ' · no alert sent yet'}
                 </span>
               )}
             </div>

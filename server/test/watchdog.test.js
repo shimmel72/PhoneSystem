@@ -5,11 +5,11 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  ALERT_AFTER_RUNS, CERTIFICATE, DISK, MAX_MESSAGES_PER_DAY, OUTBOX_MAX_PER_ROUTE, REMIND_AFTER_MS,
-  advance, askHealth, certificateEndpoints, checkAsterisk, checkBackups, checkCertificates, checkDisk, checkFail2ban,
-  checkManagerLink, checkPhones, checkPortal, checkSync, checkTrunks, composeMessage, countPhones, dispatch, fetchPing,
-  loadState, phonesVerdict, postWebhook, saveState, scrub, secretsOf, testMessage, validatePingUrl, validateWebhookUrl,
-  watchdogSettings, webhookPayload,
+  ALERT_AFTER_RUNS, CERTIFICATE, CHECK_IDS, DISK, FLAP_RECOVERIES, FLAP_SETTLE_MS, MAX_MESSAGES_PER_DAY, OUTBOX_MAX_PER_ROUTE,
+  REMIND_AFTER_MS, advance, askHealth, certificateEndpoints, checkAsterisk, checkBackups, checkCertificates, checkDisk,
+  checkFail2ban, checkManagerLink, checkPhones, checkPortal, checkSync, checkTrunks, composeMessage, countPhones, dispatch,
+  fetchPing, ignoreSettings, loadState, phonesVerdict, postWebhook, saveState, scrub, secretsOf, settleFor, testMessage,
+  validatePingUrl, validateWebhookUrl, watchdogSettings, webhookPayload,
 } from '../../scripts/lib/watchdog.mjs';
 import { watchdogPaths } from '../src/lib/watchdog-state.js';
 import { makeCertificate, daysFromNow } from './helpers/certificates.js';
@@ -228,6 +228,24 @@ describe('the carrier trunk', () => {
   test('a phone that is unreachable is not the carrier', () => {
     const r = checkTrunks({ run: run({ contacts: [trunk, { aor: 't1-1001', status: 'Unavail' }] }) });
     assert.equal(r.level, 'ok', r.detail);
+  });
+
+  test('one customer\'s own trunk that WATCHDOG_IGNORE names is said, and is not a failure; the platform\'s still is', () => {
+    const byo = { aor: 'trunk-7', uri: 'sip:sip.other-carrier.test:5060', status: 'Unavail' };
+    const registrations = [{ name: 'trunk-1-reg' }, { name: 'trunk-7-reg', status: 'Rejected' }];
+    // Without the setting it is the failure the reviewer saw, for good.
+    alertable(checkTrunks({ run: run({ registrations, contacts: [trunk, byo] }) }));
+    const left = checkTrunks({ run: run({ registrations, contacts: [trunk, byo] }), ignore: ['trunk-7'] });
+    assert.equal(left.level, 'ok', left.detail);
+    assert.match(left.detail, /1 registration with the carrier in place, 1 carrier address answering/);
+    assert.match(left.detail, /trunk-7-reg is Rejected; trunk-7 is not answering, which WATCHDOG_IGNORE says to leave alone/);
+    // The platform's own trunk dropping is still a failure, with the other said beside it.
+    const both = checkTrunks({ run: run({ registrations: [{ name: 'trunk-1-reg', status: 'Rejected' }, registrations[1]], contacts: [trunk, byo] }), ignore: ['trunk-7'] });
+    alertable(both);
+    assert.match(both.detail, /^trunk-1-reg .* is Rejected/);
+    assert.doesNotMatch(both.detail.split('(')[0], /trunk-7/);
+    // trunk-1 is not trunk-10.
+    alertable(checkTrunks({ run: run({ registrations: [{ name: 'trunk-10-reg', status: 'Rejected' }], contacts: [] }), ignore: ['trunk-1'] }));
   });
 
   test('Asterisk down or not asked: not checked, because that is already reported', () => {
@@ -545,6 +563,27 @@ describe('backups', () => {
     notChecked(checkBackups({ statusFile, timerFile: path.join(dir, 'no-such.timer'), now: NOW, read: missing }), 'not installed');
   });
 
+  test('a backup timer somebody switched off is their decision: "not checked", never "the backups have stopped"', () => {
+    const stale = status({ ok: true, lastGood: good(9 * DAY) });
+    const timer = (props) => runner({ 'systemctl show phonesystem-backup.timer': unit({ LoadState: 'loaded', ...props }) });
+    for (const props of [{ UnitFileState: 'disabled', ActiveState: 'inactive' }, { UnitFileState: 'masked', ActiveState: 'inactive' }, { UnitFileState: 'enabled', ActiveState: 'inactive' }]) {
+      const r = checkBackups({ statusFile, now: NOW, read: stale, run: timer(props) });
+      notChecked(r, JSON.stringify(props));
+      assert.match(r.detail, /switched off/);
+      assert.match(r.detail, /sudo systemctl enable --now phonesystem-backup\.timer/);
+    }
+    // Never taken one, timer off: the same.
+    const timerFile = path.join(dir, 'phonesystem-backup-off.timer');
+    fs.writeFileSync(timerFile, '[Timer]\n');
+    notChecked(checkBackups({ statusFile, timerFile, now: new Date(Date.now() + 3 * DAY), read: () => ({ state: 'missing', status: null }), run: timer({ UnitFileState: 'disabled', ActiveState: 'inactive' }) }), 'never, off');
+    // Switched on, or a systemd that cannot say, or one that has no such timer: the status file decides, as before.
+    for (const run of [timer({ UnitFileState: 'enabled', ActiveState: 'active' }), timer({ UnitFileState: 'enabled', ActiveState: 'failed' }), runner(NO_SYSTEMD), runner({}), runner({ 'systemctl show': NO_UNIT }), runner({ 'systemctl show': GARBAGE })]) {
+      const r = checkBackups({ statusFile, now: NOW, read: stale, run });
+      alertable(r);
+      assert.equal(r.title, 'The backups have stopped');
+    }
+  });
+
   test('a status file that cannot be read or understood is "not checked"', () => {
     notChecked(checkBackups({ statusFile, now: NOW, read: () => ({ state: 'unreadable', status: null }) }), 'unreadable');
     notChecked(checkBackups({ statusFile, now: NOW, read: () => ({ state: 'invalid', status: null }) }), 'garbage');
@@ -599,14 +638,16 @@ describe('when somebody is told', () => {
   const notAsked = { id: 'trunks', name: 'The carrier trunk', level: 'skip', detail: 'not checked: Asterisk could not be asked' };
 
   /** Runs every five minutes from NOW, one list of results per run. Returns what each run would send. */
-  const simulate = (runs, { deliverable = true, everyMs = 5 * MINUTE } = {}) => {
+  const simulate = (runs, { deliverable = true, everyMs = 5 * MINUTE, ignore = [] } = {}) => {
     let open = {};
+    let flaps = {};
     return runs.map((results, i) => {
       const now = later(i * everyMs);
-      const step = advance({ open, results, now, deliverable: typeof deliverable === 'function' ? deliverable(i) : deliverable });
+      const step = advance({ open, results, now, flaps, ignore, deliverable: typeof deliverable === 'function' ? deliverable(i) : deliverable });
       open = step.open;
+      flaps = step.flaps;
       const message = composeMessage({ notify: step.notify, host: 'pbx1', brand: 'Skyway', now });
-      return { message, kind: message?.kind ?? null, notify: step.notify, open };
+      return { message, kind: message?.kind ?? null, notify: step.notify, open, flaps };
     });
   };
   const kinds = (sent) => sent.map((s) => s.kind);
@@ -717,6 +758,84 @@ describe('when somebody is told', () => {
       assert.ok(step.open.trunks.runs >= 1, JSON.stringify(open));
       composeMessage({ notify: step.notify, now: NOW });
     }
+    for (const flaps of [null, 'x', [], { trunks: 'often' }, { trunks: [null, 4, 'then', later(DAY).toISOString()] }]) {
+      const told = { trunks: { since: later(-HOUR).toISOString(), runs: 9, alertedAt: later(-HOUR).toISOString(), okSince: 'yesterday', bounces: 'lots' } };
+      const step = advance({ open: told, results: [trunkUp], now: NOW, flaps });
+      assert.equal(step.notify.recovered.length, 1, JSON.stringify(flaps));
+      assert.deepEqual(step.flaps.trunks, [NOW.toISOString()]);
+      composeMessage({ notify: step.notify, now: NOW });
+      assert.equal(advance({ open: told, results: [trunkDown], now: NOW, flaps }).open.trunks.bounces, 0);
+    }
+  });
+
+  // A check going wrong and right all day -- a carrier address that drops
+  // out on a lossy line, phones that come and go -- used to use up the
+  // day's 24 messages in three hours, and then nothing at all was sent, for
+  // anything, until the day was up.
+  const flapping = (cycles) => Array.from({ length: cycles }, () => [[trunkDown], [trunkDown], [trunkUp]]).flat();
+
+  test('a check that flaps is told twice, then quietened: its "working again" waits until it stays working', () => {
+    const sent = simulate([...flapping(6), ...Array.from({ length: 14 }, () => [trunkUp])]);
+    // fail, fail, ok: twice through it is said as it happens.
+    assert.deepEqual(kinds(sent.slice(0, 6)), [null, 'problem', 'recovered', null, 'problem', 'recovered']);
+    // The third time it goes wrong is said; its coming right is not, nor
+    // is anything after, while it keeps coming and going.
+    assert.deepEqual(kinds(sent.slice(6, 18)), [null, 'problem', null, null, null, null, null, null, null, null, null, null]);
+    assert.ok(sent[8].open.trunks.okSince, 'held, not forgotten: as far as anybody knows it is still wrong');
+    assert.equal(sent[17].notify.held.length, 1);
+    // It stays working from run 17: an hour later it is said, once, with how it went.
+    const after = sent.slice(18).map((s) => s.kind);
+    assert.deepEqual(after.filter(Boolean), ['recovered']);
+    const back = sent.find((s, i) => i >= 18 && s.kind === 'recovered');
+    assert.equal(sent.indexOf(back), 17 + 12, 'an hour (twelve runs) after it last came right');
+    assert.match(back.message.text, /Working since: .*It had come and gone 2 times in the day before, so this waited until it had stayed working/);
+    assert.deepEqual(back.open, {});
+    assert.equal(sent.filter((s) => s.kind).length, 6, 'six messages for two hours of flapping, not twenty-four');
+  });
+
+  test('each further time in a day it waits twice as long, up to six hours', () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 9].map(settleFor), [0, 0, HOUR, 2 * HOUR, 4 * HOUR, 6 * HOUR, 6 * HOUR, 6 * HOUR]);
+    assert.equal(FLAP_RECOVERIES, 2);
+    assert.equal(FLAP_SETTLE_MS, HOUR);
+    // And a day after, it has stopped flapping: told as it happens again.
+    const old = { trunks: [later(-25 * HOUR).toISOString(), later(-24.5 * HOUR).toISOString()] };
+    const told = { trunks: { since: later(-HOUR).toISOString(), runs: 9, alertedAt: later(-HOUR).toISOString() } };
+    assert.equal(advance({ open: told, results: [trunkUp], now: NOW, flaps: old }).notify.recovered.length, 1);
+    const recent = { trunks: [later(-3 * HOUR).toISOString(), later(-2 * HOUR).toISOString()] };
+    assert.equal(advance({ open: told, results: [trunkUp], now: NOW, flaps: recent }).notify.held.length, 1);
+  });
+
+  test('a flapping check that is held back is still in the reminders, said as on and off', () => {
+    // Held, then wrong again: no new PROBLEM, and six hours on, a reminder that says how it has been.
+    const runs = [...flapping(3), [trunkDown], [trunkUp], [trunkDown]];
+    const quick = simulate(runs);
+    assert.deepEqual(kinds(quick).filter(Boolean), ['problem', 'recovered', 'problem', 'recovered', 'problem']);
+    const last = quick.at(-1).open.trunks;
+    assert.equal(last.bounces, 2);
+    const step = advance({ open: quick.at(-1).open, results: [trunkDown], now: later(7 * HOUR), flaps: quick.at(-1).flaps });
+    const reminder = composeMessage({ notify: step.notify, now: later(7 * HOUR) });
+    assert.equal(reminder.kind, 'reminder');
+    assert.match(reminder.text, /On and off: +it has come right and gone wrong again 2 times since then/);
+  });
+
+  test('a flapping check never keeps something else from being told: Asterisk stopping still goes out at once', () => {
+    const asteriskDown = { id: 'asterisk', name: 'Asterisk', level: 'fail', title: 'Asterisk is not running', detail: 'it does not answer', impact: 'No calls.', fix: 'sudo systemctl status asterisk' };
+    const asteriskUp = { id: 'asterisk', name: 'Asterisk', level: 'ok', detail: 'running' };
+    const runs = flapping(8).map((r, i) => [...r, i >= 20 ? asteriskDown : asteriskUp]);
+    const sent = simulate(runs);
+    const told = sent.findIndex((s) => s.message?.problems.some((p) => p.id === 'asterisk'));
+    assert.equal(told, 21, 'on its second run wrong, as anything else');
+    assert.match(sent[told].message.subject, /PROBLEM: Asterisk is not running/);
+  });
+
+  test('what WATCHDOG_IGNORE names is never told, and what was already told is let go without a "working again"', () => {
+    assert.deepEqual(kinds(simulate([[trunkDown], [trunkDown], [trunkDown]], { ignore: ['trunks'] })), [null, null, null]);
+    const sent = simulate([[trunkDown, diskOk], [trunkDown, diskOk], [trunkDown, diskOk]]);
+    const step = advance({ open: sent[2].open, results: [trunkUp, diskOk], now: later(15 * MINUTE), ignore: ['trunks'] });
+    assert.equal(composeMessage({ notify: step.notify, now: later(15 * MINUTE) }), null);
+    assert.deepEqual(step.open, {});
+    // The rest is told as ever.
+    assert.deepEqual(kinds(simulate([[trunkDown, diskWarn], [trunkDown, diskWarn]], { ignore: ['trunks'] })), [null, 'problem']);
   });
 });
 
@@ -974,6 +1093,19 @@ describe('the settings', () => {
     const s = watchdogSettings({ env: { ALERT_WEBHOOK_URL: 'http://hooks.example.test/x' }, serverDir });
     assert.equal(s.webhook.url, '');
     assert.match(s.problems.join(' '), /ALERT_WEBHOOK_URL.*https:\/\//);
+  });
+
+  test('WATCHDOG_IGNORE: check names and single trunks; nothing by default; a name it does not know is said, not guessed', () => {
+    assert.deepEqual(watchdogSettings({ env: {}, serverDir }).ignore, { checks: [], trunks: [] });
+    const s = watchdogSettings({ env: { WATCHDOG_IGNORE: ' Backups, trunk-12 ;phones  backups' }, serverDir });
+    assert.deepEqual(s.ignore, { checks: ['backups', 'phones'], trunks: ['trunk-12'] });
+    assert.deepEqual(s.problems, []);
+    const bad = ignoreSettings('backup,asterisk,trunk-x');
+    assert.deepEqual(bad.checks, ['asterisk']);
+    assert.match(bad.problems[0], /WATCHDOG_IGNORE names "backup", "trunk-x", which are not something the watchdog checks/);
+    assert.match(bad.problems[0], new RegExp(`It takes these names: ${CHECK_IDS.join(', ')}`));
+    // Every check the script makes has a name it can be ignored by.
+    assert.deepEqual(CHECK_IDS, ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban']);
   });
 
   test('what is watched is found where the portal keeps it', () => {
@@ -1499,18 +1631,76 @@ describe('the script, run whole against a server in a directory', () => {
     assert.equal(box.mail().length, 1, 'the outage that was already going on is reported as soon as there is somebody to tell');
   });
 
-  test('never more than a day\'s worth of messages in a day', async () => {
+  test('a day of messages from a flapping check does not keep Asterisk stopping from being told; only reminders wait', async () => {
     const box = await fresh();
     await box.run();
+    // What a check flapping all morning leaves: the day's 24 already gone.
     const state = box.state();
-    state.sent = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => ({ at: new Date(Date.now() - i * 20 * MINUTE).toISOString(), kind: 'problem', subject: 's' }));
+    state.sent = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => ({ at: new Date(Date.now() - i * 2 * MINUTE).toISOString(), kind: i % 2 ? 'problem' : 'recovered', subject: 's' }));
     fs.writeFileSync(box.stateFile, JSON.stringify(state));
-    trunkDown(box);
+    box.scene('asterisk/down', '');
+    box.scene('systemctl/asterisk.service', 'LoadState=loaded\nActiveState=failed\nResult=signal\n');
     await box.run();
-    const r = await box.run();
-    assert.match(r.stdout, new RegExp(`${MAX_MESSAGES_PER_DAY} messages have gone in the last day, .* so this was NOT sent`));
-    assert.deepEqual(box.mail(), []);
-    assert.equal(box.state().open.trunks.alertedAt, null, 'not marked as told, so it is told when the day is up');
+    const second = await box.run();
+    assert.doesNotMatch(second.stdout, /NOT sent/);
+    assert.equal(box.mail().length, 1, 'the reviewer saw 0 here');
+    assert.match(box.mail()[0], /^Subject: \[Skyway\] PROBLEM: Asterisk is not running \(/m);
+
+    // Six hours on, still within the day: the reminder is what waits.
+    age(box, 6 * HOUR + MINUTE);
+    const remindedAt = box.state().open.asterisk.remindedAt;
+    const third = await box.run();
+    assert.match(third.stdout, new RegExp(`${MAX_MESSAGES_PER_DAY} messages have gone in the last day, and after that many only what is newly broken or working again is sent, so this reminder was NOT sent \\(it goes once the day is up\\): \\[Skyway\\] STILL WRONG`));
+    assert.equal(box.mail().length, 1);
+    assert.equal(box.state().open.asterisk.remindedAt, remindedAt, 'not marked as sent, so it goes when the day is up');
+
+    // And it coming back is said, whatever the count.
+    box.healthy();
+    await box.run();
+    assert.equal(box.mail().length, 2);
+    assert.match(box.mail()[1], /^Subject: \[Skyway\] RECOVERED: Asterisk \(/m);
+    assert.deepEqual(box.state().open, {});
+  });
+
+  test('an owner\'s decisions are not outages: a backup timer switched off and WATCHDOG_IGNORE send nothing, and the outside check is still visited', async () => {
+    const ping = await receiver('decisions');
+    try {
+      const PING = { WATCHDOG_PING_URL: `${ping.origin}/ping-token-1a2b3c4d` };
+      const box = await fresh({ ...PING, WATCHDOG_IGNORE: 'fail2ban, trunk-7' });
+      box.backup({ lastGoodAgoMs: 5 * DAY });
+      box.scene('systemctl/phonesystem-backup.timer', 'LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n');
+      box.scene('asterisk/pjsip-show-registrations', registrationsText([{ name: 'trunk-1-reg' }, { name: 'trunk-7-reg', status: 'Rejected' }]));
+      box.scene('fail2ban/status', null);
+      box.scene('systemctl/fail2ban.service', 'LoadState=loaded\nActiveState=failed\nResult=exit-code\n');
+      const runs = [];
+      for (let i = 0; i < 3; i++) runs.push(await box.run([], ping.trust));
+      assert.ok(runs.every((r) => r.code === 0));
+      assert.deepEqual(box.mail(), []);
+      assert.equal(ping.got.length, 3, 'nothing un-ignored is broken, so the outside check hears from it every run');
+      const checks = Object.fromEntries(box.state().checks.map((c) => [c.id, c]));
+      assert.equal(checks.backups.level, 'skip');
+      assert.match(checks.backups.detail, /^not checked: the nightly backup timer is switched off/);
+      assert.equal(checks.trunks.level, 'ok');
+      assert.match(checks.trunks.detail, /trunk-7-reg is Rejected, which WATCHDOG_IGNORE says to leave alone/);
+      assert.equal(checks.fail2ban.level, 'fail', 'still found, and still shown');
+      assert.equal(checks.fail2ban.ignored, true);
+      assert.deepEqual(box.state().open, {});
+      assert.match(runs[2].stdout, /\[ FAIL \] fail2ban -- fail2ban is not running: .*\(WATCHDOG_IGNORE: nobody is told about this\)/);
+      assert.match(runs[2].stdout, /watchdog: 7 working, 0 warnings, 0 broken, 2 not checked, 1 wrong and left alone \(WATCHDOG_IGNORE\)/);
+
+      // Taken out of the setting, it is an outage like any other: two runs, then told; and the outside check stops.
+      box.settings({ ...SECRETS, ...PING });
+      await box.run([], ping.trust);
+      await box.run([], ping.trust);
+      assert.equal(box.mail().length, 1);
+      const alert = box.mail()[0].replace(/=\r?\n/g, '');
+      assert.match(alert, /fail2ban is not running/);
+      assert.match(alert, /The carrier trunk is down/);
+      assert.doesNotMatch(alert, /backups have stopped/i);
+      assert.equal(ping.got.length, 3);
+    } finally {
+      await ping.close();
+    }
   });
 
   test('--once --verbose prints every check for a person, records nothing and tells nobody', async () => {

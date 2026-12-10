@@ -188,6 +188,8 @@ export function watchdogView({ now = new Date(), env = process.env, serverDir = 
       // anybody has been told.
       since: c.level === 'warn' || c.level === 'fail' ? (since === null ? null : new Date(since).toISOString()) : null,
       alerted: Boolean(open[id]?.alertedAt) && (c.level === 'warn' || c.level === 'fail'),
+      // WATCHDOG_IGNORE names it: still checked and shown, never sent.
+      ignored: c.ignored === true,
     });
     view.summary[c.level] += 1;
   }

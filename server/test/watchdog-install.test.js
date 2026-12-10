@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { askHealth, checkManagerLink, watchdogChecks, watchdogSettings } from '../../scripts/lib/watchdog.mjs';
+import { CHECK_IDS, askHealth, checkManagerLink, watchdogChecks, watchdogSettings } from '../../scripts/lib/watchdog.mjs';
 import { parseEnv } from '../../scripts/lib/load-env.mjs';
 import { WATCHDOG_STALE_AFTER_MS, watchdogPaths, watchdogView } from '../src/lib/watchdog-state.js';
 import { startServer } from './helpers/server.js';
@@ -311,6 +311,16 @@ describe('what the portal shows of it', () => {
     const shown = v.checks.find((c) => c.id === 'trunks');
     assert.deepEqual([shown.level, shown.title, shown.impact, shown.fix, shown.since, shown.alerted], ['fail', trunk.title, trunk.impact, trunk.fix, ago(40 * MINUTE), true]);
     assert.equal(v.checks.find((c) => c.id === 'portal').since, null);
+    assert.equal(shown.ignored, false);
+  });
+
+  test('what WATCHDOG_IGNORE names is still shown, marked as never sent', () => {
+    const v = server({ state: ran({ checks: [ok('portal', 'The portal'), { ...trunk, ignored: true }] }) }).view();
+    const shown = v.checks.find((c) => c.id === 'trunks');
+    assert.deepEqual([shown.level, shown.ignored, shown.alerted], ['fail', true, false]);
+    // Anything but true is not "ignored": the file is read, not believed.
+    assert.equal(server({ state: ran({ checks: [{ ...trunk, ignored: 'yes' }] }) }).view().checks[0].ignored, false);
+    assert.match(text('web/src/pages/Security.tsx'), /c\.ignored \? ' · never alerted \(WATCHDOG_IGNORE\)'/);
   });
 
   test('the watchdog has not run, once installed, is itself a problem', () => {
@@ -732,6 +742,23 @@ describe('the doctor: Watchdog', () => {
     assert.match(down.detail, /answered 404/);
   });
 
+  test('what WATCHDOG_IGNORE leaves alone is a warning, said only when set, and a name it does not know is said too', () => {
+    assert.equal(lines()['Watchdog ignored checks'], undefined);
+    const set = lines({ env: { ...SET, WATCHDOG_IGNORE: 'backups,trunk-7' } });
+    const line = set['Watchdog ignored checks'];
+    assert.equal(line.level, 'warn');
+    assert.match(line.detail, /WATCHDOG_IGNORE says never to send anything about backups, trunk-7: when one of those breaks, it is shown on the Security page and nobody is told/);
+    assert.match(line.fix, /Take it out of WATCHDOG_IGNORE in server\/\.env/);
+    assert.equal(set['Watchdog alerts'].level, 'ok', 'where alerts go is not what is wrong');
+    const typo = lines({ env: { ...SET, WATCHDOG_IGNORE: 'backup' } });
+    assert.match(typo['Watchdog ignored checks'].detail, /WATCHDOG_IGNORE names "backup", which is not something the watchdog checks/);
+    assert.match(typo['Watchdog ignored checks'].fix, /Correct WATCHDOG_IGNORE/);
+    assert.equal(typo['Watchdog alerts'].level, 'ok');
+    // What it is reporting says which of it is left alone.
+    const reporting = lines({ env: { ...SET, WATCHDOG_IGNORE: 'trunks' }, v: view({ status: 'problems', checks: [{ level: 'fail', title: 'The carrier trunk is down', ignored: true }] }) });
+    assert.match(reporting['Watchdog last run'].detail, /it is reporting: The carrier trunk is down \(left alone: WATCHDOG_IGNORE\)/);
+  });
+
   test('the doctor has the section, after Backups, asking systemd about the right unit', () => {
     const doctor = text('scripts/asterisk-doctor.mjs');
     const at = doctor.indexOf('// The watchdog: whether anything is watching');
@@ -750,13 +777,13 @@ describe('the doctor: Watchdog', () => {
 describe('the documents', () => {
   test('server/.env.example has every setting, each commented out: none has to be set', () => {
     const example = text('server/.env.example');
-    for (const name of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL', 'WATCHDOG_STATE_FILE']) {
+    for (const name of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL', 'WATCHDOG_IGNORE', 'WATCHDOG_STATE_FILE']) {
       assert.match(example, new RegExp(`^#${name}=`, 'm'), `${name} is not in server/.env.example`);
     }
     // Copied as it is, the example sets none of them: an example address
     // must not become where a real server's alerts go.
     const parsed = parseEnv(example);
-    for (const name of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL', 'WATCHDOG_STATE_FILE']) assert.equal(parsed[name], undefined, name);
+    for (const name of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL', 'WATCHDOG_IGNORE', 'WATCHDOG_STATE_FILE']) assert.equal(parsed[name], undefined, name);
     const settings = watchdogSettings({ env: parsed, serverDir: SERVER });
     assert.deepEqual(settings.email.to, [], 'the example\'s own MAIL_FROM is not somebody to alert');
     assert.deepEqual(settings.problems, []);
@@ -771,7 +798,9 @@ describe('the documents', () => {
     for (const watched of ['The portal', 'Asterisk', 'The carrier trunk', 'Registered phones', 'Disk space', 'Certificates', 'Configuration sync', 'Backups', 'fail2ban']) {
       assert.ok(section.includes(`| ${watched} |`), `${watched} is not in the table of what is watched`);
     }
-    for (const setting of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL']) assert.ok(section.includes(`\`${setting}\``), setting);
+    for (const setting of ['ALERT_EMAIL', 'ALERT_SMS', 'ALERT_WEBHOOK_URL', 'WATCHDOG_PING_URL', 'WATCHDOG_IGNORE']) assert.ok(section.includes(`\`${setting}\``), setting);
+    // Every name WATCHDOG_IGNORE takes is in the guide.
+    for (const id of CHECK_IDS) assert.ok(section.includes(`\`${id}\``), `${id} is not named in the guide`);
     assert.match(section, /sudo node \/opt\/phonesystem\/app\/scripts\/watchdog\.mjs --test-alert/);
     assert.match(section, /sudo node \/opt\/phonesystem\/app\/scripts\/watchdog\.mjs --once --verbose/);
     assert.match(section, /You still need a\ncheck from outside/);

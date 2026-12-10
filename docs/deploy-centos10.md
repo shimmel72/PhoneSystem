@@ -1866,7 +1866,7 @@ run.
 | Disk space | a disk holding the database, recordings, voicemail, `/var/log` or `/var/spool/asterisk` is low | A full disk stops voicemail, recordings and then the portal |
 | Certificates | a certificate the portal or Asterisk presents runs out in under 21 days (warning) or 7 (broken), or has run out | Phones on TLS and the browser softphone stop connecting |
 | Configuration sync | `phonesystem-sync.timer` is stopped, its last run failed, or it has not run for 10 minutes | Changes made in the portal never reach the phones |
-| Backups | the last good backup is more than two days old, or the last run failed or was refused | Nothing yet — until the day the server is lost |
+| Backups | the last good backup is more than two days old, or the last run failed or was refused (not while you have switched the backup timer off: that is your decision, and the doctor reports it) | Nothing yet — until the day the server is lost |
 | fail2ban | it is not running, or the SIP jail is not | Nothing yet — the switch is open to password guessing |
 
 **Disk space** is a warning below 15% free and broken below 7%, with two
@@ -1893,7 +1893,15 @@ alerts.
 - Several things wrong at once arrive as **one message**.
 - Every message says what is wrong, since when, what customers are
   experiencing, and the first command to run.
-- It never sends more than 24 messages in a day, whatever happens.
+- Something newly broken, and something working again, is always sent.
+  Reminders stop for the rest of the day once 24 messages have gone in a
+  day.
+- A check that keeps flapping — broken, working, broken again — is told
+  twice as it happens. After that, its "working again" waits until it has
+  stayed working for an hour (twice as long each further time that day, up
+  to six hours), and while it waits nothing new is sent about it: the
+  reminders carry on and say it has been on and off. So one flaky check is a
+  handful of messages a day, and it never stops anything else being told.
 - A message that could not be sent is kept and tried again on the next run,
   for up to a day.
 
@@ -1907,11 +1915,39 @@ All in `server/.env`; `server/.env.example` describes each.
 | `ALERT_SMS` | Also text this mobile number. Only when texting is live in the portal (a Telnyx key, and `SMS_FROM_NUMBER` or `TELNYX_MESSAGING_PROFILE_ID`) |
 | `ALERT_WEBHOOK_URL` | Also POST the alert as JSON to this address (Slack, Teams, PagerDuty). Must be `https://` |
 | `WATCHDOG_PING_URL` | An outside check to visit after every run that finds nothing broken — see below |
+| `WATCHDOG_IGNORE` | Checks never to send anything about — see below. Unset, nothing is ignored |
 
 Email is sent by the watchdog itself, through the mail settings the portal
 uses (§3), so it still arrives when the portal is down. If mail is not set
 up, or is set to `MAIL_DRIVER=file`, nothing can be emailed and the doctor
 says so.
+
+### Leaving something alone
+
+Some things stay wrong on purpose, or are for somebody else to put right — a
+customer's own carrier trunk whose password they never fixed, say. Left as
+it is, that is a reminder every six hours for good, and the outside check
+(below) is never visited while it lasts, so that service tells you the server
+is dead around the clock. Name it in `WATCHDOG_IGNORE` instead, with commas
+between:
+
+```bash
+sudoedit /opt/phonesystem/app/server/.env        # add, for example:  WATCHDOG_IGNORE=trunk-7
+```
+
+It takes the name of one check — `portal`, `manager-link`, `asterisk`,
+`trunks`, `phones`, `disk`, `certificates`, `sync`, `backups`, `fail2ban` —
+or one carrier trunk by the name the switch gives it, `trunk-` and its
+number (the name is in the alert: `trunk-7-reg is Rejected`). Naming one
+trunk leaves the platform's own trunk watched. What is named is still
+checked and still shown on the Security page and by `--once --verbose`;
+nobody is told about it, and it does not stop the outside check being
+visited. The doctor lists what is ignored every time it runs. Take it out
+again once it is put right; the next run reads it.
+
+A backup timer you have switched off yourself
+(`systemctl disable --now phonesystem-backup.timer`) needs nothing here: the
+watchdog does not report backups while the timer is off.
 
 ### The thing it cannot tell you: the whole server is gone
 
@@ -1922,9 +1958,10 @@ check from outside.** Either or both of:
 - **A dead man's switch.** Make a check at [healthchecks.io](https://healthchecks.io)
   (or any service like it), tell it to expect a visit every 5 minutes with a
   grace time of 15, and put the address it gives you in `WATCHDOG_PING_URL`.
-  The watchdog visits it after every run in which nothing is broken; when the
-  visits stop — the server is gone, or something on it is broken — that
-  service emails or texts you itself.
+  The watchdog visits it after every run in which nothing is broken (what
+  `WATCHDOG_IGNORE` names does not count); when the visits stop — the server
+  is gone, or something on it is broken — that service emails or texts you
+  itself.
 - **An uptime monitor** (UptimeRobot, Pingdom, your hosting company's)
   pointed at `https://your-portal/api/health`. From the internet that address
   answers only that the portal is up, which is all a monitor needs.
