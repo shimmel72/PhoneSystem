@@ -178,6 +178,16 @@ class TelnyxEmergency {
    * the activation, bounded, and if Telnyx is still deciding it hands the
    * address id back (a pending refusal, see below) so the next attempt
    * carries on from that address rather than creating another.
+   *
+   * The endpoint is waited for too. Telnyx gives an endpoint a status of its
+   * own -- pending, activated or rejected -- and says to confirm that both
+   * the address and the endpoint are activated, because a 911 call placed
+   * before then goes to a national call centre without its address. So the
+   * new endpoint is read back until Telnyx says it is activated, bounded
+   * like the address. One Telnyx rejects, or has not activated when the time
+   * is up, is deleted again -- nothing may be left at the carrier that a
+   * phone could be moved onto half-made -- and said as a refusal, which the
+   * caller treats like any other: the phone keeps whatever it had.
    */
   async provision({ address, callbackNumber, callerName, existingAddressId = '' }) {
     let created = null;
@@ -198,13 +208,26 @@ class TelnyxEmergency {
     }
     const activated = await this.#awaitActivation(created);
 
-    const endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
+    let endpoint = await this.#call('POST', '/dynamic_emergency_endpoints', {
       dynamic_emergency_address_id: created.id,
       callback_number: callbackNumber,
       caller_name: callerName,
     });
     if (!endpoint?.id || !endpoint?.sip_from_id) {
       throw new HttpError(424, 'Telnyx created the emergency address but returned no endpoint for it, so a 911 call would carry no location. Try again; if it repeats, check the callback number.');
+    }
+    endpoint = await this.#awaitEndpoint(endpoint);
+    const status = statusOf(endpoint);
+    if (status !== 'activated') {
+      // Taken back, so that nothing is left at the carrier for this phone
+      // that no 911 call names. If even that fails, the id is said, so that
+      // somebody can delete it in the Telnyx portal.
+      const path = `/dynamic_emergency_endpoints/${encodeURIComponent(endpoint.id)}`;
+      const left = await this.#call('DELETE', path).then(() => '', (err) => String(err?.message ?? err));
+      const leftover = left
+        ? ` It could not be deleted again (${left}): delete the endpoint ${endpoint.id} in the Telnyx portal.`
+        : '';
+      throw endpointRefusal(status, { callbackNumber, waitedMs: this.activationWaitMs, leftover });
     }
 
     return {
@@ -245,6 +268,25 @@ class TelnyxEmergency {
       await new Promise((r) => setTimeout(r, this.pollMs));
       current = await this.#call('GET', `/dynamic_emergency_addresses/${encodeURIComponent(created.id)}`);
     }
+  }
+
+  /**
+   * Reads a new endpoint back until Telnyx says it is activated or rejected,
+   * or the time -- as long as the address is given -- is up, and returns it
+   * as last seen. A read that fails leaves the endpoint as it was last seen
+   * and is tried again: it is the carrier's word on the endpoint that
+   * counts, and a lost reply is not one.
+   */
+  async #awaitEndpoint(endpoint) {
+    const deadline = Date.now() + this.activationWaitMs;
+    let current = endpoint;
+    while (!['activated', 'rejected'].includes(statusOf(current)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, this.pollMs));
+      const read = await this.#call('GET', `/dynamic_emergency_endpoints/${encodeURIComponent(endpoint.id)}`)
+        .catch(() => null);
+      if (read?.id) current = { ...current, ...read };
+    }
+    return current;
   }
 
   async deprovision({ endpointId, addressId }) {
@@ -322,9 +364,22 @@ class SimulatedEmergency {
     return { valid: problems.length === 0, suggested: null, errors: problems };
   }
 
+  /**
+   * What this stand-in says of a new endpoint. Activated, as Telnyx says of
+   * one in service; Telnyx's other two words -- pending, rejected -- can be
+   * asked for with E911_SIMULATED_ENDPOINT_STATUS, so that what the portal
+   * does with each can be seen without a carrier. Nothing has to set it.
+   */
+  get endpointStatus() {
+    const said = String(process.env.E911_SIMULATED_ENDPOINT_STATUS || '').toLowerCase();
+    return said === 'pending' || said === 'rejected' ? said : 'activated';
+  }
+
   async provision({ address, callbackNumber }) {
     const check = await this.validateAddress(address);
     if (!check.valid) throw new HttpError(422, check.errors.join('; '));
+    // Never activated here, so never left anywhere: refused as Telnyx's is.
+    if (this.endpointStatus !== 'activated') throw endpointRefusal(this.endpointStatus, { callbackNumber, waitedMs: 0 });
     // Stable ids so re-provisioning the same device twice does not invent a
     // new identity each time.
     const seed = hash(`${address.street}|${address.unit}|${callbackNumber}`);
@@ -344,9 +399,37 @@ class SimulatedEmergency {
     const found = (id) => Boolean(id && String(id).startsWith('sim-'));
     return {
       address: { found: found(addressId), status: found(addressId) ? 'activated' : '', formatted: '', sip_geolocation_id: '' },
-      endpoint: { found: found(endpointId), status: found(endpointId) ? 'active' : '', callback_number: '', caller_name: '', sip_from_id: '' },
+      endpoint: { found: found(endpointId), status: found(endpointId) ? this.endpointStatus : '', callback_number: '', caller_name: '', sip_from_id: '' },
     };
   }
+}
+
+/** The carrier's word for where an address or an endpoint stands, in lower case, or ''. */
+const statusOf = (thing) => String(thing?.status ?? '').toLowerCase();
+
+/**
+ * The refusal for a new endpoint that is not activated: rejected by the
+ * carrier, or still not activated when the wait ran out. Both carriers say it
+ * in the same words, and the details tell the caller which it was -- one not
+ * yet activated was not refused, and is not marked as if it had been.
+ */
+function endpointRefusal(status, { callbackNumber, waitedMs, leftover = '' }) {
+  if (status === 'rejected') {
+    return new HttpError(
+      422,
+      `Telnyx rejected the emergency endpoint for this phone, so it was not registered. Check the callback number (${callbackNumber}) ` +
+        `and the name sent with it, then register again; if it repeats, ask Telnyx why the endpoint was rejected.${leftover}`,
+      { endpoint_rejected: true },
+    );
+  }
+  return new HttpError(
+    409,
+    `Telnyx took the emergency endpoint for this phone but had not activated it after ${Math.max(1, Math.round(waitedMs / 1000))} ` +
+      `second(s) (it said "${status || 'nothing'}"). A 911 call under an endpoint that is not activated would not carry the ` +
+      'address, so it was deleted again and nothing was registered. Register again in a few minutes; if it keeps ' +
+      `happening, ask Telnyx how long their endpoints take to activate.${leftover}`,
+    { endpoint_not_activated: true },
+  );
 }
 
 /** Telnyx address field names, which are not ours. */

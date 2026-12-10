@@ -55,6 +55,12 @@ type Location = {
   callback_warning?: string | null;
   /** What is wrong between what the carrier holds and what would be sent now, in words. */
   callback_gap?: string | null;
+  /**
+   * The carrier holds a number that is not the account's, on a registration
+   * from before the portal recorded who chose it: a person may have typed it
+   * on purpose, and it should not be replaced without somebody looking.
+   */
+  may_be_typed?: boolean | null;
   /** The name a 911 call from this phone carries, and a note when it is worth a second look. */
   sent_name?: string | null;
   name_note?: string | null;
@@ -89,6 +95,8 @@ type Coverage = {
     calls_back: string;
     would_send: string;
     reregister: boolean;
+    /** Left out of "Register all again": see Location.may_be_typed. */
+    may_be_typed?: boolean;
   }[];
 };
 
@@ -491,7 +499,11 @@ export function Emergency() {
   // Phones with an address whose callback number, or name, at the carrier is
   // not the one they would be sent with today.
   const callbackGaps = coverage?.callback_gaps ?? [];
-  const canReregister = callbackGaps.filter((g) => g.reregister);
+  // "Register all again" does not touch a phone whose number at the carrier
+  // somebody may have typed on purpose: the server leaves those out, and so
+  // does the count on the button.
+  const canReregister = callbackGaps.filter((g) => g.reregister && !g.may_be_typed);
+  const lookFirst = callbackGaps.filter((g) => g.reregister && g.may_be_typed);
 
   // Registering a phone again is what puts the carrier right, and it is the
   // same action the dialog's "Save & register" ends with: nothing about the
@@ -695,6 +707,14 @@ export function Emergency() {
                           <span className="flex-1 text-slate-600 dark:text-neutral-300">
                             <span className="font-medium">{g.label}</span> — {g.reason}
                           </span>
+                          {g.may_be_typed && locations.some((l) => l.device_id === g.device_id) && (
+                            <Button
+                              size="sm"
+                              onClick={() => setEditing(locations.find((l) => l.device_id === g.device_id) ?? null)}
+                            >
+                              Open this phone
+                            </Button>
+                          )}
                           {g.reregister && canRegister && (
                             <Button
                               size="sm"
@@ -720,10 +740,19 @@ export function Emergency() {
                         </Button>
                       </div>
                     )}
+                    {lookFirst.length > 0 && (
+                      <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                        {lookFirst.length === 1 ? 'One phone above is' : `${lookFirst.length} phones above are`} registered
+                        under a number that is not one of this account’s, from before the portal recorded who chose
+                        it. Somebody may have typed it on purpose — a mobile, say — so “Register all again” leaves{' '}
+                        {lookFirst.length === 1 ? 'it' : 'them'} out. To keep the number, open the phone, type it in as
+                        the callback number and save. To replace it, use that phone’s own button.
+                      </p>
+                    )}
                     <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
-                      Each phone keeps the registration it has until the carrier has accepted the new one. Afterwards
-                      give the phone system a minute to take the change, then dial 933 from the phone and check the
-                      number read back is its own.
+                      Each phone keeps the registration it has until the carrier has accepted the new one and says it
+                      is activated. Afterwards give the phone system a minute to take the change, then dial 933 from
+                      the phone and check the number read back is its own.
                     </p>
                   </div>
                 )}
@@ -945,6 +974,14 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
             <p className="font-medium">What the carrier holds for this phone is not what would be sent now</p>
             <p className="mt-0.5 text-xs">{target.callback_gap}</p>
+            {target.may_be_typed && carrierHolds && form.callback_number.trim() !== carrierHolds && (
+              <div className="mt-2">
+                <Button size="sm" onClick={() => set({ callback_number: carrierHolds })}>
+                  Keep {carrierHolds}
+                </Button>
+                <span className="ml-2 text-xs">puts it in the callback number below as typed. Then save.</span>
+              </div>
+            )}
           </div>
         )}
 
@@ -976,7 +1013,7 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
             className="sm:col-span-2"
             hint={
               form.callback_number.trim()
-                ? `Typed for this phone: it is sent as it is, and kept every time the phone is registered. Clear it to let the portal choose${target.direct_number ? ` (${target.direct_number}, which ${target.direct_rings})` : ''}.`
+                ? `Typed for this phone: it is sent as it is, and kept every time the phone is registered. Type it with its country code, like +15125550199; ten digits are read as a US or Canadian number. Clear it to let the portal choose${target.direct_number ? ` (${target.direct_number}, which ${target.direct_rings})` : ''}.`
                 : target.direct_number
                   ? `What a dispatcher rings if the call drops. Leave blank and the portal sends ${target.direct_number}, which ${target.direct_rings}. Type a number only to send a different one — it must reach this person, not an internal extension.`
                   : 'What a dispatcher rings if the call drops. This account has no number the portal can send: type one that reaches this person, or give the account a number.'

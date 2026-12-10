@@ -5,8 +5,7 @@ import { alertRecipients } from './ceiling-alerts.js';
 import { emergencyNoticeEmail, emergencyNoticeGapEmail, emergencyCallFailedEmail } from './email-templates.js';
 import { noticeState } from '../lib/emergency-notify.js';
 import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
-import { emergencyIdentity, emergencyCallback, locationFor, isDispatchable, UNREGISTERED } from './e911.js';
-import { normalizeE164 } from './caller-id.js';
+import { emergencyIdentity, emergencyCallback, callbackE164, locationFor, isDispatchable, UNREGISTERED } from './e911.js';
 
 /**
  * Telling somebody on site that 911 was dialled, and keeping the evidence.
@@ -251,7 +250,7 @@ function callbackOf(tenant, device, { registered = false, plain = false } = {}) 
     if (!device) return emergencyCallback(tenant, null).dialplan;
     const location = locationFor(device.id);
     if (registered && !plain) {
-      return isDispatchable(location) ? normalizeE164(location.registered_callback || location.callback_number) : '';
+      return isDispatchable(location) ? callbackE164(location.registered_callback || location.callback_number) : '';
     }
     return emergencyCallback(tenant, device, { location }).dialplan;
   } catch (err) {
@@ -709,8 +708,14 @@ const causeOf = (value) => word(value).replace(/\D/g, '').slice(0, 3);
 const nameOf = (value) => word(value).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
 const said = (status, cause) => `(${status || 'no status'}${cause ? `, cause ${cause}` : ''})`;
 
-/** What the last resort presents, in the words the page and the email use -- see asUnregistered in services/asterisk.js. */
-const AS_UNREGISTERED = "presenting the line's own number and no registered address";
+/**
+ * What the last resort presents, in the words the page and the email use --
+ * see asUnregistered in services/asterisk.js. It is the phone's callback
+ * number, chosen by the same rule as the rest of its 911 call
+ * (emergencyCallback), which is not always the line's own number: it can be
+ * the main menu's.
+ */
+const AS_UNREGISTERED = "presenting the phone's callback number and no registered address";
 
 /** The statuses after which the emergency block tries its second road -- see afterEmergencyDial. */
 const TRIED_AGAIN = new Set(['CHANUNAVAIL', 'CONGESTION']);

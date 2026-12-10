@@ -1475,7 +1475,7 @@ under *911 calls and tests*.
 | --- | --- | --- |
 | The carrier reads back the phone's **callback number** and the **right address**, and says **emergency routing is active**. | **Pass.** This is the only pass. | Nothing. Do it once per account, and again after changing a trunk or an address. |
 | It reads an address but calls the number **unregistered**, or says routing is **inactive** / not enabled. | The call reached Telnyx, and Telnyx would not route a real one to the right dispatcher: a real 911 call would be answered by a national centre that has to ask the caller where they are, and Telnyx charges a penalty for each such call. **A fail**, however right the address sounds. | Open the phone on the Emergency page and *Save & register* again; check `E911_PROVIDER=telnyx` (§9); in the Telnyx portal check the emergency endpoint for that phone is active. Dial 933 again. |
-| The page shows **REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS**, and you are emailed `TEST (933): … the carrier REFUSED the 911 test call as registered`. You most likely heard the carrier answer and call the number unregistered. | Telnyx turned the call down as the phone is registered — the page gives its answer in words — and the switch offered it again with the line's ordinary number and no address, which is what it would do for a real 911 call rather than let it fail. **A fail**, whatever was read back: a real call from that phone would reach a national centre that does not know where the caller is, and Telnyx bills each one as unregistered. | Open the phone on the Emergency page and *Save & register* again, then dial 933 again. If it is refused again, this is the case under *Not yet proven* below: capture the call and send it to Telnyx support. |
+| The page shows **REFUSED AS REGISTERED — OFFERED AGAIN WITHOUT THE ADDRESS**, and you are emailed `TEST (933): … the carrier REFUSED the 911 test call as registered`. You most likely heard the carrier answer and call the number unregistered. | Telnyx turned the call down as the phone is registered — the page gives its answer in words — and the switch offered it again with the phone's callback number (the one shown for it on the Emergency page) and no address, which is what it would do for a real 911 call rather than let it fail. **A fail**, whatever was read back: a real call from that phone would reach a national centre that does not know where the caller is, and Telnyx bills each one as unregistered. | Open the phone on the Emergency page and *Save & register* again, then dial 933 again. If it is refused again, this is the case under *Not yet proven* below: capture the call and send it to Telnyx support. |
 | It reads back the **wrong address**, another phone's, or none. | The registration is stale, or Telnyx did not take the location from what the call carried. | Register the phone again and retest. If it is still wrong, see *Not yet proven* below — capture the call and send it to Telnyx support. |
 | The call **ends at once** or gives a fast busy; the page shows **THE CALL DID NOT CONNECT**; you are emailed `TEST (933): … DID NOT CONNECT`. | No road connected it, and a real 911 call from that phone would fail the same way. The page and the email give the reason in words. | *"the switch has no emergency trunk it can use"* — the account has no trunk and `telnyx-emergency` is not installed: give it one of the two, above. *"the carrier answered 404"* — Telnyx does not know the number or the address the call presented: register the phone; check the account holds a number. *"refused the call (401 or 403)"* — the trunk's credentials, or the carrier's IP rules. *"did not reply"* / *"could not be reached"* — DNS, the firewall, or the carrier. |
 | The call ends at once and **nothing new is listed** on the page. | The portal was never told. Either the switch is still running a dialplan from before this release, or the portal is not connected to the manager interface. | `sudo systemctl start phonesystem-sync`, then the doctor — it checks both. |
@@ -1521,8 +1521,37 @@ Telnyx connection, and one part of it is a judgement:
   and Telnyx bills such a call as unregistered. **So a 933 call from a
   registered phone that passes is the gate**: until you have heard one, 911
   from this system is connected at best without its address.
+- **Registering a phone again** (see
+  [the callback number](#emergency-calls-the-callback-number) below) makes
+  the new registration on the address Telnyx already holds for the phone,
+  while the old registration is still there — and, where only the name
+  changed, with the same callback number. Nothing Telnyx publishes says it
+  accepts a second endpoint on one address, or two with one number, and
+  nobody has pressed it against a live account. If Telnyx refuses, the phone
+  **keeps the registration it had** and the page says so, in Telnyx's words.
+  **Send those exact words from the first real press to whoever looks after
+  this system** before doing anything else: whether the portal should then
+  remove the old registration first is the owner's decision, and it has not
+  been made. The only way round it today is to change the address (even just
+  the unit), save, and register: that registers the address afresh, but the
+  phone has **no registration from the save until that succeeds**, and the
+  old registration has to be deleted in the Telnyx portal afterwards. Do it
+  only when the phone is not needed for a 911 call meanwhile.
+- Telnyx gives an endpoint a status — *pending*, *activated*, *rejected* —
+  and says a 911 call placed before the endpoint is activated reaches a
+  national call centre without the address. It does not say how long
+  activation takes. After creating an endpoint the portal reads it back
+  until Telnyx says *activated*, for as long as it waits for an address
+  (twenty seconds, `E911_ACTIVATION_WAIT_MS`). If Telnyx rejects it, or has
+  not activated it by then, the portal deletes that new endpoint again and
+  says so; a phone that was registered **keeps the registration it had**,
+  exactly as it was, and a phone that was not stays unregistered. Press
+  again a few minutes later. If it never activates in time, report Telnyx's
+  words. **Check with carrier** fails a registration whose endpoint Telnyx
+  does not hold as *activated*.
 
-A 933 call that passes settles all of them. One that does not is what to take
+A 933 call that passes settles the first four of them; the last two show
+themselves the first time a phone is registered again. One that does not is what to take
 to Telnyx support, with the call as the switch sent it:
 
 ```bash
@@ -1575,18 +1604,36 @@ calling back reaches nobody**. **Gaps to close** lists every registered phone
 whose number at the carrier:
 
 - is no longer one of the account's active numbers (it was moved, suspended
-  or released — and may now ring somebody else's customer);
+  or released — and may now ring somebody else's customer) — or, on a phone
+  registered before this release, is simply **not one of the account's
+  numbers**: the portal did not record who chose a number in those days, so
+  it cannot tell a number that left the account from one somebody typed on
+  purpose, such as a remote worker's mobile. The line says both, and what to
+  do in each case;
 - **rings nothing**, or only a voicemail box;
 - is not the one that would be sent now; or whose name at the carrier is not
   the phone's name now.
 
 Each has the number it would send instead and one button, **Register again
-with …**; **Register all … again** does every one on the account. The phone
-keeps the registration it has until the carrier has accepted the new one, and
-keeps it if the carrier refuses. A line that offers no button says what to do
+with …**; **Register all … again** does every one on the account — except a
+phone whose number may have been typed on purpose, which is left to its own
+button so that one press cannot replace a number that reaches its user. The
+phone keeps the registration it has until the carrier has accepted the new
+one and says it is activated, and keeps it if the carrier refuses. A press
+works for at most forty seconds; on a large account it says how many phones
+are left, for the next press. A line that offers no button says what to do
 first — usually: route a number to that phone's line under *Phone numbers*.
 The doctor says the same for every account at once, as a warning named
-**Emergency callback numbers**.
+**Emergency callback numbers**. If that line says it **could not be checked**
+for some accounts, nothing is known about them — it is not an all-clear.
+The usual cause is running the doctor before the portal has been restarted
+on the new release (the portal brings its database up to date when it
+starts): restart it, and run the doctor again.
+
+A callback number is typed with its country code, like `+15125550199`.
+Exactly ten digits with no `+` are read as a US or Canadian number and stored
+with `+1`, and eleven starting with `1` likewise; any other number without a
+`+` is refused, with words that say to type it with its country code.
 
 **After updating to this release, check every phone registered before it.**
 The portal did not use to record what it gave the carrier, so for those
@@ -1595,13 +1642,31 @@ account:
 
 1. Open *Emergency (E911)*. Read **Gaps to close** and the **911 calls back
    to** column.
-2. Press **Register again** on each phone listed (or **Register all**). For a
-   phone that is not listed but was registered before this release, open it
-   and press **Check with carrier**: it reads the number and the name Telnyx
-   really holds and compares them with what would be sent now.
-3. Wait a minute. Registering again gives the phone a new id at the carrier,
-   and the switch sends the old one until `phonesystem-sync` has run.
-4. Dial **933** from the phone. The number read back must be the one shown
+2. Read each line before pressing anything. Where a line says the number at
+   the carrier **is not one of this account's active numbers** and that the
+   portal cannot tell whether somebody typed it on purpose, it is one of two
+   things, and the line says both: **if it was typed on purpose, open the
+   phone, type it in as the callback number and save: it is then kept. If
+   not, register the phone again**, which sends the number the line names.
+   (**Open this phone**, then **Keep …** and **Save only** does the first;
+   that phone's own **Register again** does the second.) **Register all**
+   never touches these.
+3. Press **Register again** on each other phone listed (or **Register
+   all**). For a phone that is not listed but was registered before this
+   release, open it and press **Check with carrier**: it reads the number
+   and the name Telnyx really holds and compares them with what would be
+   sent now. If a press is refused, or says the carrier had not activated
+   the new registration in time, the phone has kept what it had: see *Not
+   yet proven* above for what to do next.
+4. Wait a minute. Registering again gives the phone a new id at the carrier
+   and removes the old one, and the switch sends the old one until
+   `phonesystem-sync` has run (about two seconds after the press where the
+   apply unit is installed, otherwise within the minute). A 911 call from
+   that phone in between names a registration the carrier no longer has;
+   what Telnyx does with one is not known, and at best it is connected
+   without its address. So do this when the phone is not in use, and do not
+   leave an account half done.
+5. Dial **933** from the phone. The number read back must be the one shown
    for that phone — its own — and the row under *911 calls and tests* shows
    the same number as "calls back". Ring it from a mobile: the phone, or
    somebody who can find its user, has to answer.

@@ -745,10 +745,22 @@ registered phone whose number at the carrier is no longer the account's,
 **rings nothing**, or is not what would be sent now — with the number it
 would send instead and a **Register again** button (`POST
 /e911/:deviceId/register`; `POST /e911/reregister-flagged` does every flagged
-phone on the account). Registering again creates the new endpoint before
-removing the old one and leaves the old one in place if the carrier refuses.
-Nothing registers a phone again automatically. `scripts/asterisk-doctor.mjs`
-warns under **Emergency callback numbers**, naming each account and phone.
+phone on the account, except one whose number at the carrier is not the
+account's and may have been typed on purpose before the portal recorded who
+chose it — that one says so and keeps its own button; one press works for
+about forty seconds and reports the phones it did not reach as remaining).
+Registering again creates the new endpoint before removing the old one,
+reads it back until the carrier says it is activated, and leaves the phone on
+the registration it had — the new endpoint deleted again — if the carrier
+refuses, rejects it, or has not activated it in time. Whether the carrier
+takes a second endpoint on an address it already holds is not yet proven; if
+it refuses, the phone keeps what it had and the refusal says what to do (see
+*Not yet proven* in the guide). Nothing registers a phone again
+automatically. `scripts/asterisk-doctor.mjs` warns under **Emergency
+callback numbers**, naming each account and phone, and warns too — never an
+all-clear — when it could not read an account. A callback number is typed
+with its country code; exactly ten digits are stored as `+1` and those
+digits, and any other number without a `+` is refused.
 
 **After updating, check each phone registered before this release** on the
 account's Emergency page; where it is flagged, register it again, wait a

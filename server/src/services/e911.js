@@ -240,7 +240,7 @@ export function emergencyCallback(tenant, device, { location = null, numbers = n
   const line = lineOf(tenant, device);
   const chosen = chooseCallback(tenant, line, book);
 
-  const typed = location?.callback_source === 'typed' ? normalizeE164(location.callback_number) : '';
+  const typed = location?.callback_source === 'typed' ? callbackE164(location.callback_number) : '';
   if (!NUMBER.test(typed)) return { ...chosen, chosen, dialplan: chosen.e164 };
 
   const said = describeNumber(typed, line, book);
@@ -256,6 +256,21 @@ export function emergencyCallback(tenant, device, { location = null, numbers = n
 
 /** Nothing but a telephone number is ever chosen, shown as one or written as one. */
 const NUMBER = /^\+?\d{7,15}$/;
+
+/**
+ * A callback number already written down -- on a row, or in what the carrier
+ * reads back -- as it is compared and shown: with its + and its country code.
+ *
+ * Ten digits with no + are a US or Canadian number and are given their 1, as
+ * the form now does when one is typed; anything else is read as it always
+ * was. Nothing is refused here: a row from before is read, not judged. What
+ * a person may type is decided where it is typed (routes/e911.js).
+ */
+export function callbackE164(value) {
+  const text = String(value ?? '').trim();
+  if (/^[2-9]\d{9}$/.test(text)) return `+1${text}`;
+  return normalizeE164(text);
+}
 
 /** Where a number can be routed that a person picks up at. */
 const SHARED = ['ring_group', 'queue', 'ivr', 'ai_receptionist'];
@@ -410,6 +425,9 @@ function chooseCallback(tenant, line, book) {
  * `reregister` says that registering the phone again would change what the
  * carrier holds -- the one press that puts it right. A gap without it is one
  * registering cannot close: the account has no better number to send.
+ * `may_be_typed` says the press should not be made without looking: the
+ * carrier holds a number that is not the account's, on a row from before the
+ * portal recorded who chose it, and a person may have typed it on purpose.
  *
  * A row registered before any of this was recorded has no registered number
  * and no registered name on it. Its number is taken to be the one on file
@@ -449,18 +467,30 @@ export function callbackState(tenant, device, location, { numbers = null } = {})
       callback_warning: now.warning,
       callback_gap: '',
       reregister: false,
+      may_be_typed: false,
       ...would,
     };
   }
 
   const typed = location.callback_source === 'typed';
-  const registered = normalizeE164(location.registered_callback || location.callback_number);
+  const registered = callbackE164(location.registered_callback || location.callback_number);
   const held = registered ? describeNumber(registered, line, book) : null;
+  // A number the account does not hold, on a row with no mark of who chose
+  // it. The form of those days only ever filled in numbers the account held,
+  // so this one was either typed by a person on purpose -- a remote worker's
+  // mobile -- or was the account's and has left it since. Nobody can say
+  // which, so neither is asserted: the line says both, and the phone is left
+  // out of "Register all again", where one press would replace a number that
+  // reaches its user with whatever the rule chooses.
+  const mayBeTyped = Boolean(held) && !held.held && !typed && location.callback_source !== 'rule';
   const nameNow = emergencyName(location, tenant, device);
   const nameThen = location.registered_name
     || callerName(location, { company: tenant?.name, person: device?.holder ?? device?.label });
   const renamed = nameThen !== nameNow;
-  const moved = Boolean(callback.e164) && callback.e164 !== registered;
+  // Compared as numbers, not as spellings: a number stored without its +
+  // (not something the portal writes, but a row can hold one) is sent as it
+  // is stored, and must not read as different from itself for ever.
+  const moved = Boolean(callback.e164) && callbackE164(callback.e164) !== registered;
   const instead = moved
     ? ` Registering it again sends ${callback.e164}, which ${callback.rings}.`
     : !callback.e164
@@ -472,8 +502,20 @@ export function callbackState(tenant, device, location, { numbers = null } = {})
   let gap = '';
   if (!held) {
     gap = `The portal has no record of the callback number the carrier holds for this phone.${instead}`;
+  } else if (mayBeTyped) {
+    gap =
+      `The carrier calls back ${registered}, which is not one of this account's active numbers. This phone was ` +
+      'registered before the portal recorded who chose its number, so it cannot tell whether somebody typed that ' +
+      'number on purpose (a mobile, say) or it was the account\'s and has since left it. If it was typed on ' +
+      'purpose, open the phone, type it in as the callback number and save: it is then kept. If not, ' +
+      (callback.e164
+        ? `register the phone again, which sends ${callback.e164}, which ${callback.rings}.`
+        : 'assign the account a number, then register the phone again.');
   } else if (!held.held && !(typed && !moved)) {
-    gap = `The carrier calls back ${registered}, which is no longer one of this account's active numbers.${instead}`;
+    // Only a number the portal chose is known to have been the account's.
+    gap = `The carrier calls back ${registered}, which is ${
+      location.callback_source === 'rule' ? 'no longer' : 'not'
+    } one of this account's active numbers.${instead}`;
   } else if (held.held && !held.answers) {
     gap = `The carrier calls back ${registered}, which ${held.rings}: a dispatcher ringing it would ${
       held.reach === 'message' ? 'only reach a voicemail box' : 'reach nobody'
@@ -484,6 +526,7 @@ export function callbackState(tenant, device, location, { numbers = null } = {})
   if (renamed) {
     gap = `${gap}${gap ? ' ' : ''}The carrier was given the name "${nameThen}"; this phone's is now "${nameNow}". Registering it again sends the new one.`;
   }
+  const reregister = Boolean(gap) && Boolean(callback.e164) && (moved || renamed);
 
   return {
     calls_back: registered,
@@ -496,7 +539,8 @@ export function callbackState(tenant, device, location, { numbers = null } = {})
     calls_back_source: typed && !moved ? 'typed' : location.callback_source === 'rule' ? 'rule' : 'not recorded',
     callback_warning: held ? held.warning : '',
     callback_gap: gap,
-    reregister: Boolean(gap) && Boolean(callback.e164) && (moved || renamed),
+    reregister,
+    may_be_typed: mayBeTyped,
     ...would,
   };
 }
@@ -615,6 +659,8 @@ export function coverage(tenantId) {
         calls_back: d.calls_back,
         would_send: d.would_send,
         reregister: d.reregister,
+        // Not one for "Register all again": see callbackState.
+        may_be_typed: d.may_be_typed,
       })),
   };
 }
@@ -631,13 +677,23 @@ export function coverage(tenantId) {
  * number that nobody answers, or for having none. Cancelled accounts have no
  * dialplan and are left out, and so is a phone that is switched off.
  *
- * Returns `level` ('ok' or 'warn'), the words, and the phones found. An
- * account that cannot be read is passed over: this is a report, and must not
- * be what stops the doctor.
+ * Returns `level` ('ok' or 'warn'), the words, the phones found and the
+ * accounts that could not be read (`unread`).
+ *
+ * AN ACCOUNT THAT CANNOT BE READ IS SAID, NEVER PASSED OVER. It used to be
+ * left out, and with every account left out the answer was "every phone in
+ * service would give a 911 dispatcher a callback number that somebody
+ * answers" -- which is what this printed, in green, on a database the portal
+ * had not yet brought up to date: the report reads columns the portal adds
+ * when it starts, and the doctor does not add them. An all-clear that means
+ * "nothing was looked at" is worse than no check. So one account failing
+ * does not stop the others being read, but the result is then a warning that
+ * names how many could not be checked and why, whatever the others showed.
  */
 export function callbackReport({ named = 4 } = {}) {
   const accounts = db.prepare(`SELECT id, name FROM tenants WHERE status != 'cancelled' ORDER BY id`).all();
   const found = [];
+  const unread = [];
   for (const account of accounts) {
     try {
       const phones = coverage(account.id)
@@ -656,26 +712,14 @@ export function callbackReport({ named = 4 } = {}) {
         }))
         .filter((p) => p.why);
       if (phones.length) found.push({ id: account.id, name: account.name, phones });
-    } catch {
-      // Said by nothing here; the account's own page is where it would show.
+    } catch (err) {
+      unread.push({ id: account.id, name: account.name, error: String(err?.message ?? err) });
     }
   }
 
   const count = found.reduce((sum, a) => sum + a.phones.length, 0);
-  if (!count) {
-    return {
-      level: 'ok',
-      headline:
-        'every phone in service would give a 911 dispatcher a callback number that somebody answers, and ' +
-        'every registered phone is registered under the number and the name it would be sent with today',
-      fix: '',
-      accounts: found,
-    };
-  }
-  return {
-    level: 'warn',
-    headline:
-      `${count} phone(s) on ${found.length} account(s) would give a 911 dispatcher a callback number that ` +
+  const listed = count
+    ? `${count} phone(s) on ${found.length} account(s) would give a 911 dispatcher a callback number that ` +
       'reaches nobody, or are registered with the carrier under a number or a name that is no longer theirs: ' +
       found
         .map(
@@ -684,15 +728,50 @@ export function callbackReport({ named = 4 } = {}) {
             a.phones.slice(0, named).map((p) => `${p.phone}: ${p.why}`).join(' ') +
             (a.phones.length > named ? ` And ${a.phones.length - named} more phone(s).` : ''),
         )
-        .join(' | '),
-    fix:
-      'The carrier keeps the callback number and the name it was given until a phone is registered again. ' +
+        .join(' | ')
+    : '';
+  const fix = count
+    ? 'The carrier keeps the callback number and the name it was given until a phone is registered again. ' +
       'For each account named: open Emergency (E911). "Gaps to close" lists each phone with the number it ' +
-      'would send instead -- press "Register again" beside it, or "Register all again". Where it says a ' +
-      "number rings nothing and offers no other, route a number to that phone's line under Phone numbers " +
+      'would send instead -- press "Register again" beside it, or "Register all again". A phone whose line ' +
+      'says its number may have been typed on purpose is left out of "Register all again": read the line, ' +
+      'and either type the number in again to keep it or register that phone by its own button. Where it ' +
+      "says a number rings nothing and offers no other, route a number to that phone's line under Phone numbers " +
       'first. Then wait a minute for the switch to take the change and dial 933 from the phone: the number ' +
       'read back must be the phone\'s own, and ring it. See "Emergency calls: the callback number" in ' +
-      'docs/deploy-centos10.md.',
-    accounts: found,
-  };
+      'docs/deploy-centos10.md.'
+    : '';
+
+  if (unread.length) {
+    const shown = Math.max(named, 10);
+    const names = unread.slice(0, shown).map((a) => a.name).join(', ');
+    const more = unread.length > shown ? ` and ${unread.length - shown} more` : '';
+    return {
+      level: 'warn',
+      headline:
+        `could not be checked for ${unread.length} of ${accounts.length} account(s) (${names}${more}): ` +
+        `${unread[0].error.slice(0, 200)}. Nothing is known about which number a 911 call from their phones ` +
+        'would be rung back on' +
+        (listed ? `. Of the accounts that could be read, ${listed}` : ''),
+      fix:
+        'Restart the portal so the database is updated, then run this again. If it says the same, open ' +
+        'Emergency (E911) for each account named: "Gaps to close" lists the same phones, and an account whose ' +
+        'page fails too is the one to report, with the words above.' +
+        (fix ? ` For the phones listed: ${fix}` : ''),
+      accounts: found,
+      unread,
+    };
+  }
+  if (!count) {
+    return {
+      level: 'ok',
+      headline:
+        'every phone in service would give a 911 dispatcher a callback number that somebody answers, and ' +
+        'every registered phone is registered under the number and the name it would be sent with today',
+      fix: '',
+      accounts: found,
+      unread,
+    };
+  }
+  return { level: 'warn', headline: listed, fix, accounts: found, unread };
 }

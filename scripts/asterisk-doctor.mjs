@@ -3307,7 +3307,13 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
 // A warning and never a failure: the call itself connects either way, and
 // putting it right is a change at the carrier under the account's name, which
 // is a person's to make from the page -- nothing here or anywhere registers a
-// phone again by itself. A database that cannot answer says so and no more.
+// phone again by itself. A database that cannot answer says so and no more --
+// and so does one that answers for some accounts and not others: the report
+// counts the accounts it could not read and comes back as a warning naming
+// them, because an all-clear printed over accounts nobody looked at is the
+// one thing this line must never say. (It did, on a database the portal had
+// not yet brought up to date: the doctor reads the database and does not
+// add the columns the portal adds when it starts.)
 {
   try {
     const report = callbackReport();
@@ -3316,7 +3322,7 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   } catch (err) {
     warn('Emergency callback numbers',
       `could not be checked (${String(err?.message ?? err).slice(0, 160)}), so this did not look at which number each phone's 911 call would be rung back on`,
-      'Open Emergency (E911) for an account: "Gaps to close" lists the same phones.');
+      'Restart the portal so the database is updated, then run this again. If it says the same, open Emergency (E911) for an account: "Gaps to close" lists the same phones.');
   }
 }
 

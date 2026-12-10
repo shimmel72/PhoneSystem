@@ -824,6 +824,57 @@ describe('the callback number of a 911 call', () => {
       assert.match(report.headline, /Acme -- [^|]*And 2 more phone\(s\)\./);
     });
 
+    test('an account that cannot be read is said, never passed over -- the database the portal has not yet updated', () => {
+      // The doctor reads the database and does not add the columns the portal
+      // adds when it starts. On such a database every account failed, and the
+      // report used to print its all-clear.
+      const dbPath = path.join(scratch, 'unmigrated.db');
+      const run = (script) =>
+        execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+          cwd: ROOT,
+          env: { ...process.env, DB_PATH: dbPath },
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      run(`
+        const { db, migrate } = await import('./src/db/index.js');
+        migrate();
+        db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
+        db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (1,1,'Acme','acme','a.x')").run();
+        db.prepare("INSERT INTO tenants (id,reseller_id,name,slug,sip_domain) VALUES (2,1,'Birch','birch','b.x')").run();
+        db.prepare("INSERT INTO extensions (id,tenant_id,number,display_name) VALUES (10,1,'100','Dana')").run();
+        db.prepare("INSERT INTO devices (id,tenant_id,extension_id,label,sip_username,sip_password) VALUES (100,1,10,'Dana desk','acme-100','pw')").run();
+        db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (1,1,'+16145550001','active')").run();
+        db.prepare(\`INSERT INTO e911_locations (tenant_id, device_id, street, city, state, postal_code, status, callback_number,
+                                               provider, provider_endpoint_id, sip_from_id, sip_geolocation_id)
+                    VALUES (1, 100, '1 Main St', 'Columbus', 'OH', '43215', 'verified', '+16145550001', 'telnyx', 'ep1', 'from1', 'geo1')\`).run();
+        for (const c of ['callback_source', 'registered_callback', 'registered_name']) db.exec('ALTER TABLE e911_locations DROP COLUMN ' + c);
+      `);
+      // Read without migrating, as the doctor reads it.
+      const report = (migrateFirst) =>
+        JSON.parse(
+          /^OUT (.*)$/m.exec(
+            run(`
+              const mod = await import('./src/db/index.js');
+              if (${migrateFirst}) mod.migrate();
+              const { callbackReport } = await import('./src/services/e911.js');
+              console.log('OUT ' + JSON.stringify(callbackReport()));
+            `),
+          )[1],
+        );
+      const before = report(false);
+      assert.equal(before.level, 'warn');
+      assert.match(before.headline, /^could not be checked for 2 of 2 account\(s\) \(Acme, Birch\): no such column: l\.callback_source\. Nothing is known about which number a 911 call from their phones would be rung back on$/);
+      assert.match(before.fix, /^Restart the portal so the database is updated, then run this again\./);
+      assert.deepEqual(before.unread.map((a) => a.name), ['Acme', 'Birch']);
+      assert.doesNotMatch(before.headline, /every phone in service/);
+      // Once the portal has brought it up to date, the phone is found.
+      const after = report(true);
+      assert.equal(after.level, 'warn');
+      assert.deepEqual(after.unread, []);
+      assert.match(after.headline, /Acme -- Dana desk \(extension 100\): The carrier calls back \+16145550001, which rings nothing/);
+    });
+
     test('the doctor prints it beside "Emergency calling", as a warning, and cannot be stopped by it', () => {
       const doctor = fs.readFileSync(path.join(REPO, 'scripts', 'asterisk-doctor.mjs'), 'utf8');
       assert.match(doctor, /const \{ callbackReport \} = await import\('\.\.\/server\/src\/services\/e911\.js'\);/);
@@ -834,6 +885,7 @@ describe('the callback number of a 911 call', () => {
       assert.match(check, /if \(report\.level === 'warn'\) warn\('Emergency callback numbers', report\.headline, report\.fix\);/);
       assert.match(check, /else ok\('Emergency callback numbers', report\.headline\);/);
       assert.match(check, /\} catch \(err\) \{\s+warn\('Emergency callback numbers',/);
+      assert.match(check, /Restart the portal so the database is updated, then run this again\./);
       // Never a failure: the call connects either way.
       assert.doesNotMatch(check, /bad\('Emergency callback numbers'/);
     });
@@ -984,6 +1036,13 @@ describe('registering a phone with the carrier', () => {
     refuseEndpoint: null,
     failDelete: false,
     newAddressStatus: 'activated',
+    // What a new endpoint says of itself when it is made, and then each time
+    // it is read back, the last word repeating: Telnyx's pending, activated
+    // and rejected.
+    endpointSays: ['activated'],
+    // How long the carrier takes to answer for a new endpoint.
+    endpointDelayMs: 0,
+    reads: new Map(),
     server: null,
     base: '',
     clear() {
@@ -991,9 +1050,12 @@ describe('registering a phone with the carrier', () => {
       this.sent = [];
       this.addresses.clear();
       this.endpoints.clear();
+      this.reads.clear();
       this.refuseEndpoint = null;
       this.failDelete = false;
       this.newAddressStatus = 'activated';
+      this.endpointSays = ['activated'];
+      this.endpointDelayMs = 0;
     },
   };
 
@@ -1044,13 +1106,19 @@ describe('registering a phone with the carrier', () => {
           const on = carrier.addresses.get(body.dynamic_emergency_address_id);
           if (on?.status !== 'activated') return refuse(422, 'Dynamic Emergency Address must be activated to use');
           const n = ++carrier.n;
-          const made = { ...body, id: `ep-${n}`, sip_from_id: `from-${n}`, status: 'activated' };
+          const made = { ...body, id: `ep-${n}`, sip_from_id: `from-${n}`, status: carrier.endpointSays[0] };
           store.set(made.id, made);
+          carrier.reads.set(made.id, { says: [...carrier.endpointSays], read: 0 });
           carrier.sent.push(body);
-          return send(201, { data: made });
+          return setTimeout(() => send(201, { data: made }), carrier.endpointDelayMs);
         }
         if (req.method === 'GET') {
           const held = store.get(id);
+          const said = !addresses && carrier.reads.get(id);
+          if (held && said) {
+            said.read += 1;
+            held.status = said.says[Math.min(said.read, said.says.length - 1)];
+          }
           return held ? send(200, { data: held }) : refuse(404, 'Resource not found');
         }
         if (req.method === 'DELETE') {
@@ -1129,6 +1197,8 @@ describe('registering a phone with the carrier', () => {
         TELNYX_API_URL: carrier.base,
         E911_ACTIVATION_WAIT_MS: '250',
         E911_ACTIVATION_POLL_MS: '20',
+        // "Register all again" stops starting phones after this long.
+        E911_REREGISTER_FOR_MS: '1000',
       },
     });
     base = proc.base;
@@ -1358,7 +1428,7 @@ describe('registering a phone with the carrier', () => {
     // Not a telephone number: refused, in words.
     const bad = await save(100, { callback_number: '+1614)x', callback_typed: true });
     assert.equal(bad.status, 422);
-    assert.match(JSON.stringify(bad.body), /Enter a callback number in E\.164 form/);
+    assert.match(JSON.stringify(bad.body), /Type the callback number with its country code, like \+15125550199/);
     assert.equal(row().callback_number, MENU);
   });
 
@@ -1418,10 +1488,16 @@ describe('registering a phone with the carrier', () => {
     carrier.refuseEndpoint = () => ({ detail: 'The callback number is not valid for emergency use.' });
     let res = await register(100);
     assert.equal(res.status, 422);
-    assert.equal(
+    assert.ok(
+      res.body.error.startsWith(
+        'Telnyx: The callback number is not valid for emergency use. The registration this phone already had was left as it was. ',
+      ),
       res.body.error,
-      'Telnyx: The callback number is not valid for emergency use. The registration this phone already had was left as it was.',
     );
+    // A refusal could be the carrier not taking a second endpoint on the
+    // address: what to do then is said, with what it costs.
+    assert.match(res.body.error, /If the carrier's words say it will not take a second registration on an address it already holds, send those words to whoever looks after this system/);
+    assert.match(res.body.error, /the phone has no registration from the save until that succeeds/);
     assert.deepEqual(row(), before);
     // Nothing was removed at the carrier, and nothing new was left there.
     assert.equal(carrier.calls.filter((c) => c.startsWith('DELETE')).length, 0);
@@ -1553,6 +1629,216 @@ describe('registering a phone with the carrier', () => {
     assert.ok(carrier.calls.every((c) => c.startsWith('GET ')));
   });
 
+  // ------------------------------------------ the new endpoint's own status ---
+
+  test('a registered phone is moved over only once the carrier says the new endpoint is activated', async () => {
+    reset();
+    const before = await registered();
+    db.prepare('DELETE FROM dids WHERE e164 = ?').run(DANA);
+    carrier.endpointSays = ['pending', 'pending', 'activated'];
+    const res = await register(100);
+    assert.equal(res.status, 200, res.body.error);
+    const made = row().provider_endpoint_id;
+    // Read back until activated, and only then is the old one removed.
+    assert.deepEqual(carrier.calls, [
+      `GET /dynamic_emergency_addresses/${before.provider_address_id}`,
+      'POST /dynamic_emergency_endpoints',
+      `GET /dynamic_emergency_endpoints/${made}`,
+      `GET /dynamic_emergency_endpoints/${made}`,
+      `DELETE /dynamic_emergency_endpoints/${before.provider_endpoint_id}`,
+    ]);
+    assert.deepEqual([row().registered_callback, row().status], [MENU, 'verified']);
+    assert.deepEqual([...carrier.endpoints.keys()], [made]);
+  });
+
+  test('one the carrier rejects, or has not activated in time, is deleted, and the phone keeps exactly what it had', async () => {
+    for (const says of [['pending', 'rejected'], ['pending']]) {
+      reset();
+      const before = await registered();
+      db.prepare('DELETE FROM dids WHERE e164 = ?').run(DANA);
+      carrier.endpointSays = says;
+      const res = await register(100);
+      const rejected = says.includes('rejected');
+      assert.equal(res.status, rejected ? 422 : 409, res.body.error);
+      assert.match(
+        res.body.error,
+        rejected
+          ? /^Telnyx rejected the emergency endpoint for this phone, so it was not registered\./
+          : /^Telnyx took the emergency endpoint for this phone but had not activated it after \d+ second\(s\) \(it said "pending"\)\. .*so it was deleted again and nothing was registered\./,
+      );
+      assert.match(res.body.error, /The registration this phone already had was left as it was\./);
+      // Not activated in time is not a refusal: the second-endpoint advice is
+      // for the carrier turning the endpoint down.
+      if (!rejected) assert.doesNotMatch(res.body.error, /second registration/);
+      // The row, and so the phone's entry in the dialplan, is as it was; the
+      // old endpoint is still at the carrier and the new one is not.
+      assert.deepEqual(row(), before);
+      assert.deepEqual([...carrier.endpoints.keys()], [before.provider_endpoint_id]);
+      assert.equal(carrier.calls.filter((c) => c === `DELETE /dynamic_emergency_endpoints/${before.provider_endpoint_id}`).length, 0);
+      assert.equal(audits('e911.register_failed').at(-1).detail.kept, 'the registration it already had');
+      const cov = await coverageOf();
+      assert.equal(cov.devices.find((d) => d.device_id === 100).dispatchable, true);
+      assert.equal(cov.callback_gaps.find((g) => g.device_id === 100).reregister, true, 'still listed, to be pressed again');
+    }
+  });
+
+  test('a phone with no registration is not registered under an endpoint the carrier has not activated', async () => {
+    reset({ eli: true });
+    await save(101);
+    const saved = row(101);
+    carrier.endpointSays = ['pending'];
+    let res = await register(101);
+    assert.equal(res.status, 409);
+    assert.match(res.body.error, /had not activated it .* nothing was registered/);
+    assert.equal(carrier.endpoints.size, 0, 'left at the carrier');
+    // Not marked as refused, since it was not; the words are kept.
+    assert.deepEqual(
+      [row(101).status, row(101).provider_endpoint_id, row(101).sip_from_id],
+      [saved.status, '', ''],
+    );
+    assert.match(row(101).provider_error, /had not activated it/);
+    assert.equal((await coverageOf()).devices.find((d) => d.device_id === 101).dispatchable, false);
+    // Rejected is the carrier's refusal, and is marked as one, as before.
+    carrier.endpointSays = ['rejected'];
+    res = await register(101);
+    assert.equal(res.status, 422);
+    assert.equal(row(101).status, 'rejected');
+    assert.doesNotMatch(res.body.error, /second registration/, 'there was no registration for a second to join');
+    // And once the carrier activates them, it registers.
+    carrier.endpointSays = ['activated'];
+    res = await register(101);
+    assert.equal(res.status, 200, res.body.error);
+    assert.deepEqual([row(101).status, row(101).registered_callback], ['verified', ELI]);
+  });
+
+  test('"Check with carrier" judges the endpoint\'s own status, and a name only by its words', async () => {
+    reset();
+    const mine = await registered();
+    const held = carrier.endpoints.get(mine.provider_endpoint_id);
+    for (const status of ['pending', 'rejected', '']) {
+      held.status = status;
+      carrier.reads.delete(mine.provider_endpoint_id);
+      const res = await api('/e911/100/carrier', { token: tokens.admin });
+      assert.equal(res.body.data.ok, false, status);
+      assert.match(res.body.data.verdict, status === 'rejected' ? /has rejected the endpoint/ : /holds the endpoint for this device as "(pending|unknown)", not activated/);
+    }
+    held.status = 'activated';
+    // The same name in capitals, with its spaces tidied differently, is the same name.
+    held.caller_name = 'ACME -  DANA BROOKS';
+    const res = await api('/e911/100/carrier', { token: tokens.admin });
+    assert.equal(res.body.data.ok, true, res.body.data.verdict);
+  });
+
+  test('a carrier that will not take a second endpoint on the address: the phone keeps its registration, and is told what to do', async () => {
+    reset();
+    const before = await registered();
+    db.prepare('DELETE FROM dids WHERE e164 = ?').run(DANA);
+    carrier.refuseEndpoint = (body) =>
+      [...carrier.endpoints.values()].some((e) => e.dynamic_emergency_address_id === body.dynamic_emergency_address_id)
+        ? { detail: 'An endpoint already exists for this address.' }
+        : null;
+    for (let press = 0; press < 2; press += 1) {
+      const res = await register(100);
+      assert.equal(res.status, 422);
+      assert.match(res.body.error, /^Telnyx: An endpoint already exists for this address\. The registration this phone already had was left as it was\. /);
+      assert.match(res.body.error, /send those words to whoever looks after this system before doing anything else \(see "Not yet proven" in the deployment guide\)/);
+      assert.match(res.body.error, /change the address, save and register/);
+      assert.deepEqual(row(), before);
+    }
+    // Nothing was deleted first to get round it.
+    assert.equal(carrier.calls.filter((c) => c.startsWith('DELETE')).length, 0);
+  });
+
+  // ---------------------------------------------------- typing a number ---
+
+  test('ten digits typed are a US number; eleven starting with 1 likewise; anything else needs its country code', async () => {
+    reset();
+    await registered();
+    let res = await save(100, { callback_number: '5125550199', callback_typed: true });
+    assert.equal(res.status, 200, res.body.error);
+    assert.deepEqual([row().callback_number, row().callback_source], ['+15125550199', 'typed']);
+    // Not +5125550199, which is in Peru, and is what it used to become.
+    res = await save(100, { callback_number: '13125551234', callback_typed: true });
+    assert.deepEqual([row().callback_number, row().callback_source], ['+13125551234', 'typed']);
+    res = await save(100, { callback_number: '445125550199', callback_typed: true });
+    assert.equal(res.body.error, 'Type the callback number with its country code, like +15125550199. Ten digits are read as a US or Canadian number.');
+    for (const typed of ['445125550199', '51255501', '0512555019', '1512555019']) {
+      res = await save(100, { callback_number: typed, callback_typed: true });
+      assert.equal(res.status, 422, typed);
+      // In the error itself, or -- for something that is not a number at
+      // all -- beside the field it is about.
+      assert.match(JSON.stringify(res.body), /Type the callback number with its country code, like \+15125550199/, typed);
+      assert.equal(row().callback_number, '+13125551234', `${typed} changed the row`);
+    }
+    // With its country code, anything the carrier could ring.
+    res = await save(100, { callback_number: '+445125550199', callback_typed: true });
+    assert.deepEqual([res.status, row().callback_number], [200, '+445125550199']);
+    // A number already on a row, from before, posted back unchanged by the
+    // form: kept, and the save goes through.
+    db.prepare(`UPDATE e911_locations SET callback_number = '445125550199', callback_source = '' WHERE device_id = 100`).run();
+    res = await save(100, { callback_number: '445125550199' });
+    assert.equal(res.status, 200, res.body.error);
+    assert.deepEqual([row().callback_number, row().callback_source], ['+445125550199', '']);
+    // And a registration sends what was stored.
+    await save(100, { callback_number: '6145550177', callback_typed: true });
+    assert.equal((await register(100)).status, 200);
+    assert.equal(carrier.sent.at(-1).callback_number, '+16145550177');
+  });
+
+  // ------------------------------- a number somebody may have typed on purpose ---
+
+  test('a registration from before the update, under a number not the account\'s: both said, kept out of "Register all"', async () => {
+    reset({ eli: true });
+    // Dana's phone, as an older page left it: a mobile, unmarked.
+    const dana = await registered(100);
+    carrier.endpoints.get(dana.provider_endpoint_id).callback_number = MOBILE;
+    db.prepare(
+      `UPDATE e911_locations SET callback_number = ?, callback_source = '', registered_callback = '', registered_name = '' WHERE device_id = 100`,
+    ).run(MOBILE);
+    // Eli's: registered under the menu, and since given a number of his own.
+    db.prepare('DELETE FROM dids WHERE e164 = ?').run(ELI);
+    const eli = await registered(101);
+    did(ELI, 'extension', 11);
+    const before = row(100);
+
+    const gaps = (await coverageOf()).callback_gaps;
+    const mine = gaps.find((g) => g.device_id === 100);
+    assert.deepEqual([mine.calls_back, mine.would_send, mine.reregister, mine.may_be_typed], [MOBILE, DANA, true, true]);
+    assert.equal(
+      mine.reason,
+      `The carrier calls back ${MOBILE}, which is not one of this account's active numbers. This phone was registered before ` +
+        'the portal recorded who chose its number, so it cannot tell whether somebody typed that number on purpose (a mobile, ' +
+        "say) or it was the account's and has since left it. If it was typed on purpose, open the phone, type it in as the " +
+        `callback number and save: it is then kept. If not, register the phone again, which sends ${DANA}, which rings this ` +
+        "phone's own line (extension 100).",
+    );
+    assert.doesNotMatch(mine.reason, /no longer/);
+    assert.equal(gaps.find((g) => g.device_id === 101).may_be_typed, false);
+    // The page's own list says the same.
+    const listed = (await api('/e911', { token: tokens.admin })).body.data.find((r) => r.device_id === 100);
+    assert.equal(listed.may_be_typed, true);
+
+    carrier.calls = [];
+    const res = await api('/e911/reregister-flagged', { method: 'POST', token: tokens.admin });
+    assert.equal(res.status, 200, res.body.error);
+    assert.deepEqual(res.body.data, { registered: [{ device_id: 101, label: 'Eli desk', callback_number: ELI }], failed: [], remaining: 0 });
+    assert.deepEqual(row(100), before, 'replaced by the press for everybody');
+    assert.ok(carrier.endpoints.has(dana.provider_endpoint_id));
+    assert.notEqual(row(101).provider_endpoint_id, eli.provider_endpoint_id);
+
+    // Kept on purpose: typed in again and saved. No change at the carrier.
+    carrier.calls = [];
+    assert.equal((await save(100, { callback_number: MOBILE, callback_typed: true })).status, 200);
+    assert.deepEqual([row(100).callback_number, row(100).callback_source, row(100).registered_callback], [MOBILE, 'typed', MOBILE]);
+    assert.deepEqual((await coverageOf()).callback_gaps, []);
+    assert.deepEqual(carrier.calls, []);
+
+    // Or, on another such phone, replaced by its own button.
+    db.prepare(`UPDATE e911_locations SET callback_source = '', registered_callback = '' WHERE device_id = 100`).run();
+    assert.equal((await register(100)).status, 200);
+    assert.deepEqual([row(100).registered_callback, row(100).callback_source], [DANA, 'rule']);
+  });
+
   // -------------------------------------------- every flagged phone at once ---
 
   describe('"Register all again"', () => {
@@ -1612,13 +1898,11 @@ describe('registering a phone with the carrier', () => {
       const res = await all(tokens.admin);
       assert.equal(res.status, 200, res.body.error);
       assert.deepEqual(res.body.data.registered, [{ device_id: 101, label: 'Eli desk', callback_number: ELI }]);
-      assert.deepEqual(res.body.data.failed, [
-        {
-          device_id: 100,
-          label: 'Dana desk',
-          error: 'Telnyx: The callback number is not valid for emergency use. The registration this phone already had was left as it was.',
-        },
-      ]);
+      assert.deepEqual(res.body.data.failed.map((f) => [f.device_id, f.label]), [[100, 'Dana desk']]);
+      assert.match(
+        res.body.data.failed[0].error,
+        /^Telnyx: The callback number is not valid for emergency use\. The registration this phone already had was left as it was\. /,
+      );
       assert.deepEqual(row(100), dana);
       assert.ok(carrier.endpoints.has(dana.provider_endpoint_id));
     });
@@ -1638,6 +1922,30 @@ describe('registering a phone with the carrier', () => {
       assert.deepEqual(res.body.data, { registered: [], failed: [], remaining: 0 });
       assert.deepEqual(carrier.calls, []);
       assert.deepEqual([row(100), row(101)], [dana, eli]);
+    });
+
+    test('stops starting phones after its time, and counts the ones it did not reach as remaining, not failed', async () => {
+      reset({ dana: false });
+      await registered(100);
+      await registered(101);
+      await registered(102);
+      did(DANA, 'extension', 10);
+      did(ELI, 'extension', 11);
+      did('+16145550102', 'extension', 12);
+      assert.equal((await coverageOf()).callback_gaps.filter((g) => g.reregister).length, 3);
+      // A carrier slow enough that the first phone takes longer than a press may.
+      carrier.endpointDelayMs = 1200;
+      let res = await all(tokens.admin);
+      assert.equal(res.status, 200, res.body.error);
+      assert.deepEqual(
+        [res.body.data.registered.map((r) => r.device_id), res.body.data.failed, res.body.data.remaining],
+        [[100], [], 2],
+      );
+      assert.equal(carrier.calls.filter((c) => c === 'POST /dynamic_emergency_endpoints').length, 1, 'a phone was started after the time');
+      // The next press does the rest.
+      carrier.endpointDelayMs = 0;
+      res = await all(tokens.admin);
+      assert.deepEqual([res.body.data.registered.map((r) => r.device_id), res.body.data.remaining], [[101, 102], 0]);
     });
 
     test('is for the people who may register one phone: an account administrator and the staff who look after the account', async () => {
@@ -1767,7 +2075,7 @@ describe('what a person reads', () => {
     assert.match(page, /`Register again with \$\{g\.would_send\}`/);
     assert.match(page, /post\(`\/e911\/reregister-flagged\$\{qs\(params\)\}`\)/);
     assert.match(page, /`Register all \$\{canReregister\.length\} again`/);
-    assert.match(page, /const canReregister = callbackGaps\.filter\(\(g\) => g\.reregister\);/);
+    assert.match(page, /const canReregister = callbackGaps\.filter\(\(g\) => g\.reregister && !g\.may_be_typed\);/);
     assert.match(page, /const \{ user, canEdit: canRegister \} = useAuth\(\);/);
   });
 
@@ -1798,6 +2106,38 @@ describe('what a person reads', () => {
     assert.match(section, /933/);
     // The checklist sends the reader there before real calls.
     assert.match(guide.slice(guide.indexOf('## 9. Before you take real calls')), /\(#emergency-calls-the-callback-number\)/);
+  });
+
+  test('a phone whose number may have been typed on purpose is opened, not swept up, and the guide says the same sentence', () => {
+    assert.match(page, /const lookFirst = callbackGaps\.filter\(\(g\) => g\.reregister && g\.may_be_typed\);/);
+    assert.match(page, /Open this phone/);
+    assert.match(page, /Keep \{carrierHolds\}/);
+    const section = flat(guide.slice(guide.indexOf('**After updating to this release, check every phone registered before it.**')));
+    // The words the page's line ends with, as the guide's step.
+    assert.match(section, /\*\*if it was typed on purpose, open the phone, type it in as the callback number and save: it is then kept\. If not, register the phone again\*\*/);
+    assert.match(section, /\*\*Register all\*\* never touches these/);
+  });
+
+  test('"Not yet proven" names the second endpoint on one address, and the endpoint\'s own activation', () => {
+    const at = guide.indexOf('**Not yet proven.**');
+    const proven = flat(guide.slice(at, guide.indexOf('A 933 call that passes settles', at)));
+    assert.match(proven, /Nothing Telnyx publishes says it accepts a second endpoint on one address/);
+    assert.match(proven, /\*\*Send those exact words from the first real press to whoever looks after this system\*\*/);
+    assert.match(proven, /whether the portal should then remove the old registration first is the owner's decision/);
+    assert.match(proven, /until Telnyx says \*activated\*/);
+    assert.match(proven, /\*\*Check with carrier\*\* fails a registration whose endpoint Telnyx does not hold as \*activated\*/);
+    // And how a typed number is read.
+    assert.match(flat(guide), /Exactly ten digits with no `\+` are read as a US or Canadian number and stored with `\+1`/);
+  });
+
+  test('nothing still says the last resort presents the line\'s own number: it presents the phone\'s callback number', () => {
+    const notice = fs.readFileSync(path.join(ROOT, 'src', 'services', 'emergency-notice.js'), 'utf8');
+    const email = fs.readFileSync(path.join(ROOT, 'src', 'services', 'email-templates.js'), 'utf8');
+    for (const [name, text] of [['notice', notice], ['email', email], ['guide', guide], ['README', readme]]) {
+      assert.doesNotMatch(text, /line's (own|ordinary) number and no/, name);
+    }
+    assert.match(notice, /const AS_UNREGISTERED = "presenting the phone's callback number and no registered address";/);
+    assert.match(email, /as an unregistered caller, with the phone's callback number and no address\./);
   });
 
   test('the README says the same in short, and points at the guide', () => {
