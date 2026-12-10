@@ -2061,6 +2061,10 @@ no update written down yet, the last thing done was already a rollback, or
 the checkout has been moved since the last update (it then gives the
 `REF=` command that goes there anyway).
 
+A rollback that stops partway — the build fails, the connection drops — is
+not written down as done. It says so, and the same command, run again,
+finishes it.
+
 Afterwards, the next ordinary `sudo ./scripts/update.sh` simply brings the
 newest code back — so run it once the problem is fixed on `main`, not
 before.
@@ -2080,6 +2084,14 @@ aside as `phonesystem.db.before-rollback-<date>` beside the database, and
 the portal is stopped only for the seconds it takes to swap them. If no copy
 was taken before that update, it refuses and says so.
 
+The copy is laid out beside the database before anything is stopped, so
+the swap itself is two renames. If the rollback is interrupted in the
+middle of them (Ctrl-C, a dropped connection), it moves the database back
+where it was, starts the portal again, and says to run the same command
+again. If the server lost power at exactly that moment, the next update —
+whatever it was asked to do — finds no database but the one moved aside,
+starts nothing, and prints the `sudo mv` commands that put it back.
+
 ### Updating to a named release instead of the newest code
 
 ```bash
@@ -2088,7 +2100,10 @@ sudo REF=3f9c2e1 ./scripts/update.sh         # or a commit
 ```
 
 It must be a tag or commit on `main` (so the next ordinary update can pull
-forward from it), and it can be older than what is running. Tagging a
+forward from it), and it can be older than what is running. Going back to
+an older one is finished by the `update.sh` that started it, as a rollback
+is, so it works even when that release's own `update.sh` is from before
+any of this. Tagging a
 release, on your own computer, once `main` is the code you want to call a
 release:
 

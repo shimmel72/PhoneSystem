@@ -190,7 +190,21 @@ before(() => {
     'shift 3',
     'exec "$@"',
   ].join('\n'));
-  stand('npm', `${note('npm $*')}\nexit 0`);
+  // npm fails on the command NPM_FAIL names (ci, say), and on no other.
+  stand('npm', `${note('npm $*')}\ncase " $* " in *" \${NPM_FAIL:-none} "*) echo "npm stand-in: \${NPM_FAIL} failed" >&2; exit 1 ;; esac\nexit 0`);
+  // cp and mv are the real ones, except where a test stops the update the
+  // way a dropped connection or Ctrl-C would, in the middle of putting the
+  // database back: KILL_IN_CP kills it outright as the copy is laid out
+  // beside the database, HUP_AT_SWAP hangs it up just before the copy is
+  // moved into the database's place.
+  stand('cp', [
+    'case "$*" in *.restoring) [ -z "${KILL_IN_CP:-}" ] || kill -KILL "$PPID" ;; esac',
+    `exec ${q(which('cp'))} "$@"`,
+  ].join('\n'));
+  stand('mv', [
+    'if [ -n "${HUP_AT_SWAP:-}" ] && [ "$1" = "$DB_PATH.restoring" ]; then kill -HUP "$PPID"; exit 1; fi',
+    `exec ${q(which('mv'))} "$@"`,
+  ].join('\n'));
   stand('git', `${note('git $*')}\nexec ${q(which('git'))} "$@"`);
   // The real node, so that release.mjs really runs: only noted on the way.
   stand('node', `${note('node $*')}\nexec ${q(process.execPath)} "$@"`);
@@ -202,6 +216,7 @@ before(() => {
     '  "list-unit-files "*) exit 1 ;;',
     '  "is-active --quiet phonesystem-sync.timer") [ -n "${SYNC_TIMER_ON:-}" ] ;;',
     '  "is-active phonesystem") echo "${PORTAL_STATE:-activating}" ;;',
+    '  "stop phonesystem.service") [ -z "${PORTAL_WONT_STOP:-}" ] ;;',
     '  *) exit 0 ;;',
     'esac',
   ].join('\n'));
@@ -210,6 +225,11 @@ before(() => {
   // then the answer the portal gives -- or never, for HEALTHY_AFTER=never.
   stand('curl', [
     note('curl $*'),
+    // As the real curl does: with a proxy in the environment, a request goes
+    // to the proxy unless it is told not to.
+    'if [ -n "${http_proxy:-}" ]; then case " $* " in *" --noproxy 127.0.0.1 "*) ;; *)',
+    '  echo "curl: (7) Failed to connect to 10.255.255.1 port 9 after 0 ms: Could not connect to server" >&2; exit 7 ;; esac',
+    'fi',
     'n=$(cat "$CURL_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$CURL_COUNT"',
     'if [ "$HEALTHY_AFTER" = never ] || [ "$n" -le "$HEALTHY_AFTER" ]; then',
     '  echo "curl: (7) Failed to connect to 127.0.0.1 port 4999: Connection refused" >&2; exit 7',
@@ -343,6 +363,18 @@ describe('after the restart, the portal has to answer', () => {
     assert.ok(at(r.events, /^systemctl restart phonesystem$/) < at(r.events, /^curl /));
     assert.match(r.stdout, new RegExp(`^Restarting the portal\\.\\.\\.\\n {2}running ${after}, and answering its health check at http://127\\.0\\.0\\.1:4999/api/health \\(after \\d+s\\)$`, 'm'));
     assert.doesNotMatch(r.out, /journalctl|FAILED/);
+  });
+
+  test('a proxy in the environment is not asked: the health check is the portal on this machine', () => {
+    // A root shell whose profile sets http_proxy sent the health check to the
+    // proxy, and a healthy update was reported FAILED and stopped before the
+    // push.
+    const d = deployment('proxy');
+    const after = d.push('A change');
+    const r = d.run([], { env: { http_proxy: 'http://10.255.255.1:9', HTTPS_PROXY: 'http://10.255.255.1:9' } });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.stdout, new RegExp(`^ {2}running ${after}, and answering its health check`, 'm'));
+    assert.ok(r.events.filter((e) => e.startsWith('curl ')).every((e) => / --noproxy 127\.0\.0\.1 /.test(e)), r.events.join('\n'));
   });
 
   test('an interface older than its code is said, though the portal answers', () => {
@@ -487,6 +519,147 @@ describe('--rollback', () => {
     const r = d.run(['--rollback', '--with-database']);
     assert.equal(r.status, 0, r.out);
     assert.ok(!r.events.some((e) => /^systemctl start phonesystem-sync\.timer$/.test(e)));
+  });
+
+  test('stopped while the copy is laid out, the database is where it was, and the same command finishes it', () => {
+    // The copy used to be made only once the portal was stopped and the
+    // database moved aside: stopped there, the server had no database, and
+    // the portal -- or a reboot -- made an empty one and took every phone off
+    // the switch.
+    const d = deployment('killed-in-cp');
+    const before = d.head();
+    d.push('A change');
+    assert.equal(d.run().status, 0);
+    addNote(d.dbFile, 'entered after the update');
+    const r = d.run(['--rollback', '--with-database'], { env: { KILL_IN_CP: '1', SYNC_TIMER_ON: '1' } });
+    assert.equal(r.signal, 'SIGKILL', r.out);
+    assert.deepEqual(notes(d.dbFile), ['there before the update', 'entered after the update']);
+    assert.deepEqual(fs.readdirSync(d.data).filter((n) => /before-rollback/.test(n)), []);
+    assert.ok(!r.events.some((e) => /^systemctl stop /.test(e)), 'something was stopped before the copy was ready');
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update'], 'the rollback was written down as done');
+
+    const again = d.run(['--rollback', '--with-database']);
+    assert.equal(again.status, 0, again.out);
+    assert.match(again.stdout, new RegExp(`^The checkout is already at ${before}: a rollback from [0-9a-f]+ was started and did not finish\\. This finishes it\\.$`, 'm'));
+    assert.equal(d.head(), before);
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+    assert.ok(!fs.existsSync(`${d.dbFile}.restoring`));
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update', 'rollback']);
+    // Done now, so not done again.
+    assert.equal(d.run(['--rollback', '--with-database']).status, 1);
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+  });
+
+  test('hung up in the middle of the swap, the database is put back where it was and the portal started again', () => {
+    const d = deployment('hup-in-swap');
+    const before = d.head();
+    d.push('A change');
+    assert.equal(d.run().status, 0);
+    addNote(d.dbFile, 'entered after the update');
+    const r = d.run(['--rollback', '--with-database'], { env: { HUP_AT_SWAP: '1', SYNC_TIMER_ON: '1' } });
+    assert.equal(r.status, 129, r.out);
+    assert.deepEqual(notes(d.dbFile), ['there before the update', 'entered after the update']);
+    assert.deepEqual(fs.readdirSync(d.data).filter((n) => /before-rollback|restoring/.test(n)), []);
+    const stop = at(r.events, /^systemctl stop phonesystem\.service$/);
+    assert.ok(stop >= 0, r.events.join('\n'));
+    assert.ok(at(r.events, /^systemctl start phonesystem$/) > stop, 'the portal was left stopped');
+    assert.ok(at(r.events, /^systemctl start phonesystem-sync\.timer$/) > stop, 'the sync was left stopped');
+    assert.match(r.stdout, /^The rollback was stopped before the database was put back\. The database is as it was\./m);
+    assert.match(r.stdout, /^ {2}sudo .*\/scripts\/update\.sh --rollback --with-database$/m);
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update']);
+
+    const again = d.run(['--rollback', '--with-database']);
+    assert.equal(again.status, 0, again.out);
+    assert.equal(d.head(), before);
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+  });
+
+  test('no database, and one moved aside by a rollback beside it: nothing is pulled or started, and how to put it back is said', () => {
+    // What a rollback stopped with no chance to tidy up (the power going, a
+    // kill -9) between moving the database aside and putting the copy in
+    // would leave. Started on that, the portal makes a new, empty database.
+    const d = deployment('left-aside');
+    d.push('A change');
+    assert.equal(d.run().status, 0);
+    const aside = `${d.dbFile}.before-rollback-20261210T101010Z`;
+    fs.renameSync(d.dbFile, aside);
+    fs.writeFileSync(`${aside}-wal`, '');
+    const after = d.push('Another change');
+    const here = d.head();
+    for (const args of [[], ['--rollback'], ['--rollback', '--with-database']]) {
+      const r = d.run(args);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.stdout, new RegExp(`^There is no database at ${d.dbFile.replace(/[.]/g, '\\.')}, but ${aside.replace(/[.]/g, '\\.')} is beside it:`, 'm'));
+      assert.ok(r.stdout.includes(`\n  sudo mv ${aside} ${d.dbFile}\n  sudo mv ${aside}-wal ${d.dbFile}-wal\n`), r.stdout);
+      assert.ok(!r.events.some((e) => / (pull|fetch|reset) |^npm |^systemctl (restart|start|stop) |release\.mjs snapshot/.test(` ${e}`)), r.events.join('\n'));
+      assert.equal(d.head(), here);
+      assert.ok(!fs.existsSync(d.dbFile));
+    }
+    // Doing what it says, the update goes on.
+    fs.renameSync(aside, d.dbFile);
+    fs.renameSync(`${aside}-wal`, `${d.dbFile}-wal`);
+    const r = d.run();
+    assert.equal(r.status, 0, r.out);
+    assert.equal(d.head(), after);
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+  });
+
+  test('a rollback whose build fails is not written down as done, and the same command finishes it', () => {
+    const d = deployment('rollback-build-fails');
+    const before = d.head();
+    const after = d.push('A change');
+    assert.equal(d.run().status, 0);
+    addNote(d.dbFile, 'entered after the update');
+    const r = d.run(['--rollback', '--with-database'], { env: { NPM_FAIL: 'ci' } });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.stderr, /^error: npm ci failed$/m);
+    assert.match(r.stdout, new RegExp(`^The checkout is at ${before}, the commit the rollback goes back to, but it is not built:`, 'm'));
+    assert.match(r.stdout, /^ {2}sudo .*\/scripts\/update\.sh --rollback --with-database$/m);
+    assert.ok(!r.events.some((e) => /^systemctl (stop|restart) /.test(e)), r.events.join('\n'));
+    assert.deepEqual(notes(d.dbFile), ['there before the update', 'entered after the update']);
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update']);
+
+    const again = d.run(['--rollback', '--with-database']);
+    assert.equal(again.status, 0, again.out);
+    assert.equal(d.head(), before);
+    assert.match(again.stdout, new RegExp(`^Already at ${before}, where the update at \\S+ started\\.$`, 'm'));
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+    assert.deepEqual(d.releases().map((row) => row.slice(1, 4)), [['update', before, after], ['rollback', after, before]]);
+
+    // A plain rollback is finished the same way.
+    const p = deployment('plain-build-fails');
+    const pBefore = p.head();
+    p.push('A change');
+    assert.equal(p.run().status, 0);
+    const failed = p.run(['--rollback'], { env: { NPM_FAIL: 'build' } });
+    assert.equal(failed.status, 1, failed.out);
+    assert.match(failed.stdout, /^ {2}sudo .*\/scripts\/update\.sh --rollback$/m);
+    const done = p.run(['--rollback']);
+    assert.equal(done.status, 0, done.out);
+    assert.equal(p.head(), pBefore);
+    assert.deepEqual(p.releases().map((row) => row[1]), ['update', 'rollback']);
+  });
+
+  test('a database that could not be put back is not written down as put back, and the same command tries again', () => {
+    const d = deployment('wont-stop');
+    const before = d.head();
+    d.push('A change');
+    assert.equal(d.run().status, 0);
+    addNote(d.dbFile, 'entered after the update');
+    const r = d.run(['--rollback', '--with-database'], { env: { PORTAL_WONT_STOP: '1' } });
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.stdout, /^ {2}The portal would not stop, so the database was NOT put back\. It is as it was\.$/m);
+    assert.match(r.stdout, new RegExp(`^The code went back to ${before}, but the database did NOT: it is the one from before the rollback`, 'm'));
+    assert.match(r.stdout, /^ {2}sudo .*\/scripts\/update\.sh --rollback --with-database$/m);
+    assert.equal(d.head(), before);
+    assert.deepEqual(notes(d.dbFile), ['there before the update', 'entered after the update']);
+    assert.ok(!fs.existsSync(`${d.dbFile}.restoring`));
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update']);
+
+    const again = d.run(['--rollback', '--with-database']);
+    assert.equal(again.status, 0, again.out);
+    assert.deepEqual(notes(d.dbFile), ['there before the update']);
+    assert.deepEqual(d.releases().map((row) => row[1]), ['update', 'rollback']);
   });
 
   test('refuses, having changed nothing, when nothing is written down to go back to', () => {
@@ -765,6 +938,60 @@ describe('REF= updates to a named release', () => {
   });
 });
 
+describe('REF= back to a release whose update.sh is older', () => {
+  // An update.sh from before the hand-over: it pulls, whatever it is told,
+  // and does the rest itself.
+  const PRE_HANDOVER = [
+    '#!/usr/bin/env bash',
+    'set -eu',
+    'APP="$(cd "$(dirname "$0")/.." && pwd)"',
+    'printf "%s\\n" "the older update.sh ran" >> "$EVENTS"',
+    'sudo -u "$(stat -c %U "$APP")" -H git -C "$APP" pull -q --ff-only origin "${BRANCH:-main}"',
+    '',
+  ].join('\n');
+
+  test('is finished by the copy that went back, and stays there', () => {
+    const d = deployment('ref-pre-handover', { script: PRE_HANDOVER });
+    const old = d.head();
+    d.tag('v-old');
+    const tip = d.push('The update.sh that hands over', { 'scripts/update.sh': SCRIPT });
+    git(d.app, 'pull', '-q', '--ff-only', 'origin', 'main');
+    const r = d.run([], { env: { REF: 'v-old' } });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(d.head(), old, 'the older copy pulled the newest code back');
+    assert.ok(!r.events.includes('the older update.sh ran'), r.events.join('\n'));
+    assert.doesNotMatch(r.stdout, /That pull changed|Continuing the update/);
+    assert.match(r.stdout, new RegExp(`^Went back ${tip} -> ${old}\\. No longer running:`, 'm'));
+    assert.ok(at(r.events, /^npm .* run build/) > at(r.events, /^git .* reset -q --keep /));
+    assert.match(r.stdout, new RegExp(`^ {2}running ${old}, and answering its health check`, 'm'));
+    assert.deepEqual(d.releases().map((row) => row.slice(1, 4)), [['update', tip, old]]);
+    // The copy now there knows no --rollback, so it is not offered.
+    assert.doesNotMatch(r.stdout, /--rollback/);
+    assert.match(r.stdout, /^The update\.sh now in the checkout is from before there were rollbacks\. To go forward again, to the newest\ncode on origin\/main:\n {2}sudo .*\/scripts\/update\.sh$/m);
+
+    // And where the release does not come up, the same.
+    const f = deployment('ref-pre-handover-fails', { script: PRE_HANDOVER });
+    f.tag('v-old');
+    f.push('The update.sh that hands over', { 'scripts/update.sh': SCRIPT });
+    git(f.app, 'pull', '-q', '--ff-only', 'origin', 'main');
+    const failed = f.run([], { env: { REF: 'v-old', HEALTHY_AFTER: 'never', UPDATE_HEALTH_WAIT: '1' } });
+    assert.equal(failed.status, 1, failed.out);
+    assert.match(failed.stdout, /^Nothing has been undone\.\nThe update\.sh now in the checkout is from before there were rollbacks\./m);
+    assert.doesNotMatch(failed.stdout, /--rollback|REF=/);
+  });
+
+  test('going forward to a release, the copy it brings still does the rest', () => {
+    const d = deployment('ref-forward');
+    const v2 = d.push('Release two', { 'scripts/update.sh': `${SCRIPT}# release two\n` });
+    d.tag('v2');
+    d.push('Not released yet');
+    const r = d.run([], { env: { REF: 'v2' } });
+    assert.equal(r.status, 0, r.out);
+    assert.equal(d.head(), v2);
+    assert.match(r.stdout, /^Continuing the update with the new copy/m);
+  });
+});
+
 describe('what the owner reads, and what CI checks', () => {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
@@ -776,6 +1003,7 @@ describe('what the owner reads, and what CI checks', () => {
       'sudo ./scripts/update.sh --rollback', '**The\ndatabase is left as it is.**', 'sudo ./scripts/update.sh --rollback --with-database',
       '**Everything entered in the portal since that update is lost from it**', 'sudo REF=v2026.12.1 ./scripts/update.sh',
       'git tag -a', 'restore.mjs verify --latest', 'UPDATE_HEALTH_WAIT',
+      'is\nnot written down as done', 'prints the `sudo mv` commands that put it back',
     ]) assert.ok(section.includes(said), said);
     // What it quotes is what the update says.
     for (const line of ['Took a copy of the database before changing anything', 'No copy of the database was taken first:',
