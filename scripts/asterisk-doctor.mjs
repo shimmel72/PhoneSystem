@@ -156,6 +156,7 @@ const { accountsWithoutNotice, ALERT_FUNCTIONS, alertFunctionsMissing } = await 
   '../server/src/lib/emergency-notify.js'
 );
 const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
+const { callbackReport } = await import('../server/src/services/e911.js');
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
@@ -3288,6 +3289,35 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   if (verdict.level === 'bad') bad('Emergency calling', said, verdict.fix);
   else if (verdict.level === 'ok') ok('Emergency calling', said);
   else warn('Emergency calling', said, verdict.fix);
+}
+
+// And who a dispatcher reaches by ringing back.
+//
+// A 911 call that connects carries a callback number, and for a registered
+// phone it is the one the carrier was given when the phone was registered --
+// which the carrier keeps until the phone is registered again. On the first
+// account to test it, 933 read back a number that was the account's and was
+// routed nowhere, and every check here had passed: the road existed, the
+// address was registered. So each phone in service is asked the question the
+// account's own Emergency page asks (callbackReport reads that page's
+// coverage report, so the two cannot disagree): does somebody answer the
+// number this phone's 911 call would be rung back on, and is what the carrier
+// holds what would be sent today.
+//
+// A warning and never a failure: the call itself connects either way, and
+// putting it right is a change at the carrier under the account's name, which
+// is a person's to make from the page -- nothing here or anywhere registers a
+// phone again by itself. A database that cannot answer says so and no more.
+{
+  try {
+    const report = callbackReport();
+    if (report.level === 'warn') warn('Emergency callback numbers', report.headline, report.fix);
+    else ok('Emergency callback numbers', report.headline);
+  } catch (err) {
+    warn('Emergency callback numbers',
+      `could not be checked (${String(err?.message ?? err).slice(0, 160)}), so this did not look at which number each phone's 911 call would be rung back on`,
+      'Open Emergency (E911) for an account: "Gaps to close" lists the same phones.');
+  }
 }
 
 // Kari's Law: somebody on site is told when 911 is dialled.

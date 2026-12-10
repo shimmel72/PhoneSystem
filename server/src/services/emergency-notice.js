@@ -5,7 +5,8 @@ import { alertRecipients } from './ceiling-alerts.js';
 import { emergencyNoticeEmail, emergencyNoticeGapEmail, emergencyCallFailedEmail } from './email-templates.js';
 import { noticeState } from '../lib/emergency-notify.js';
 import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
-import { emergencyIdentity, UNREGISTERED } from './e911.js';
+import { emergencyIdentity, emergencyCallback, locationFor, isDispatchable, UNREGISTERED } from './e911.js';
+import { normalizeE164 } from './caller-id.js';
 
 /**
  * Telling somebody on site that 911 was dialled, and keeping the evidence.
@@ -127,10 +128,12 @@ export function deviceFor(tenantId, { deviceId, endpoint }) {
   const phone = (where, value) =>
     db
       .prepare(
-        `SELECT d.id, d.label, d.sip_username, e.number, e.display_name, u.name AS holder
+        `SELECT d.id, d.label, d.sip_username, d.extension_id, e.number, e.display_name,
+                u.name AS holder, lu.name AS line_holder
            FROM devices d
            LEFT JOIN extensions e ON e.id = d.extension_id
            LEFT JOIN users u      ON u.id = d.user_id
+           LEFT JOIN users lu     ON lu.id = e.user_id
           WHERE d.tenant_id = ? AND ${where}
           LIMIT 2`,
       )
@@ -221,6 +224,39 @@ function asRegistered(tenant, device, event) {
   } catch (err) {
     console.error(`[e911] could not read the registered name and address for a 911 notice: ${String(err?.message ?? err)}`);
     return heard;
+  }
+}
+
+/**
+ * The number a dispatcher would ring back for a call from this phone, as far
+ * as the portal can know it.
+ *
+ * The switch does not report it, so it is read from the portal's own record
+ * at the moment the call is announced. A phone that dialled as registered is
+ * rung back on the number the carrier was given with its endpoint -- that,
+ * and not what the portal would choose today, is what the carrier's 933
+ * recording reads out. Any other call is rung back on the number it
+ * presented, which is the one the location table was written with
+ * (emergencyCallback). `plain` asks for that second number whatever the phone
+ * is: it is what a call offered again as an unregistered caller presents.
+ *
+ * Empty when it cannot be said -- the switch sent the call as registered and
+ * the portal's record of that registration has since gone -- and when
+ * anything goes wrong: this is a note on the record and must not cost it.
+ * And it is the record as it stands now, so a switch still running an older
+ * dialplan may have presented something else.
+ */
+function callbackOf(tenant, device, { registered = false, plain = false } = {}) {
+  try {
+    if (!device) return emergencyCallback(tenant, null).dialplan;
+    const location = locationFor(device.id);
+    if (registered && !plain) {
+      return isDispatchable(location) ? normalizeE164(location.registered_callback || location.callback_number) : '';
+    }
+    return emergencyCallback(tenant, device, { location }).dialplan;
+  } catch (err) {
+    console.error(`[e911] could not work out the callback number of an emergency call: ${String(err?.message ?? err)}`);
+    return '';
   }
 }
 
@@ -487,8 +523,9 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
     const info = db
       .prepare(
         `INSERT INTO emergency_calls
-           (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, caller_id, location, at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+           (tenant_id, kind, uniqueid, endpoint, device_id, device_label, extension, caller_name, caller_id, location,
+            callback_number, at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         tenantId,
@@ -501,6 +538,7 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
         clean(device?.holder || device?.display_name, 120),
         sent.name,
         sent.location,
+        clean(callbackOf(tenant, device, { registered: sent.location !== UNREGISTERED }), 20),
         sqlTime(),
       );
     call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
@@ -923,6 +961,19 @@ export async function recordEmergencyCallRetry(event) {
     db.prepare(
       `UPDATE emergency_calls SET call_outcome = 'retried', call_status = ?, call_cause = ?, call_reason = ? WHERE id = ?`,
     ).run(retry.status, retry.cause, retry.reason, call.id);
+    // The attempt being made now presents the phone's plain number and not
+    // the carrier's id for its address, so that is the number a dispatcher
+    // who answers it would ring back. Written only when there is one to
+    // write: the row keeps what it had otherwise. On its own, so that a
+    // fault in a note cannot be what keeps the operator from being told.
+    try {
+      const plain = call.device_id
+        ? callbackOf(tenant, deviceFor(tenantId, { deviceId: call.device_id }), { plain: true })
+        : '';
+      if (plain) db.prepare('UPDATE emergency_calls SET callback_number = ? WHERE id = ?').run(clean(plain, 20), call.id);
+    } catch (err) {
+      console.error(`[e911] could not note the callback number of a call offered again: ${String(err?.message ?? err)}`);
+    }
 
     console.error(
       `[e911] ${kind === '933' ? 'THE 933 TEST CALL' : 'THE 911 CALL'} WAS REFUSED AS REGISTERED on ${tenant.name} (account ${tenantId}) from ` +
@@ -951,7 +1002,7 @@ export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
   const tenant = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(Number(tenantId));
   return db
     .prepare(
-      `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location,
+      `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location, callback_number,
               notify_target, notify_path, notify_status, notify_error,
               operator_alerted_at, operator_alert_error,
               call_outcome, call_status, call_cause, call_reason, call_alerted_at, call_alert_error

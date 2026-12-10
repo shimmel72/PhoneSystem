@@ -1,5 +1,7 @@
 import { db } from '../db/index.js';
 import { noticeState } from '../lib/emergency-notify.js';
+import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
+import { normalizeE164 } from './caller-id.js';
 
 /**
  * Emergency calling.
@@ -89,6 +91,66 @@ export function callerName(loc, { company, person } = {}) {
   return parts.join(' - ');
 }
 
+/**
+ * The name a 911 call from this phone carries: the one typed for the phone
+ * where there is one, else the account and the person.
+ *
+ * The person is whoever the phone is assigned to. A phone assigned to nobody
+ * that sits on somebody's line -- which is how every phone added along with
+ * its extension was left, before phones followed their people -- is that
+ * person's phone in every sense a dispatcher cares about, so the line's
+ * holder is next, and only a phone on nobody's line is named by its label.
+ *
+ * One function because three things have to say the same name: the location
+ * table the switch is given, the on-site notice, and the carrier, which is
+ * told once when the phone is registered and shows the dispatcher what it was
+ * told. `device` needs `holder`, `line_holder` and `label`.
+ */
+export function emergencyName(location, tenant, device) {
+  return callerName(location, {
+    company: tenant?.name,
+    person: device?.holder ?? device?.line_holder ?? device?.label,
+  });
+}
+
+/**
+ * What is worth a second look about the name a phone sends, or ''.
+ *
+ * Two things, and neither is a fault the portal can be sure of, so they are
+ * said beside the name and are not counted as gaps. A name typed for the
+ * phone is sent whoever holds the phone now -- it stays when the phone is
+ * handed to somebody else -- so one that does not mention the person the
+ * phone belongs to is pointed out. And a phone that belongs to nobody, on
+ * nobody's line, is named by its label, which tells a dispatcher who to ask
+ * for only if the label does.
+ */
+export function nameNote(location, device) {
+  const person = device?.holder ?? device?.line_holder ?? '';
+  const typed = String(location?.caller_name ?? '').trim();
+  if (typed) {
+    return person && !typed.toLowerCase().includes(String(person).trim().toLowerCase())
+      ? `This name was typed for the phone and does not mention ${person}, whose phone it is now. Clear it to send the account and ${person}, or type the right one.`
+      : '';
+  }
+  return person
+    ? ''
+    : "Nobody is assigned to this phone or its line, so the phone's label is sent as the person's name. Assign the phone to its user under Devices.";
+}
+
+/** One phone with the two names emergencyName() reads, or undefined. */
+export function phoneFor(deviceId) {
+  return db
+    .prepare(
+      `SELECT d.*, u.name AS holder, lu.name AS line_holder
+         FROM devices d
+         LEFT JOIN users u      ON u.id = d.user_id
+         LEFT JOIN extensions e ON e.id = d.extension_id
+         LEFT JOIN users lu     ON lu.id = e.user_id
+        WHERE d.id = ?`,
+    )
+    .get(Number(deviceId));
+}
+
 /** What stands in for the address of a phone that has none a dispatcher could be sent. */
 export const UNREGISTERED = 'UNREGISTERED';
 
@@ -118,8 +180,324 @@ export function emergencyIdentity(tenant, device) {
   return {
     location,
     dispatchable: true,
-    name: callerName(location, { company: tenant.name, person: device.holder ?? device.label }),
+    name: emergencyName(location, tenant, device),
     address: formatAddress(location),
+  };
+}
+
+// ---------------------------------------------------- the callback number ---
+
+/**
+ * The number a dispatcher rings back when a 911 call drops.
+ *
+ * It was chosen in two places, by two rules, and neither asked whether the
+ * number rings anything. Registering a phone took a number routed to its
+ * line, else the account's first number by id; the location table took the
+ * caller id of the line's ordinary calls, else the account's lowest number.
+ * On the first account to test it, 933 read back a number that was the
+ * account's and was routed nowhere: a dispatcher ringing it would have
+ * reached nobody, and nothing on any screen said so.
+ *
+ * So there is one rule, here, and it is about who answers. Only ever a number
+ * the account itself holds and that is active, in this order:
+ *
+ *   1. a number routed straight to the line the phone is on -- it rings that
+ *      phone back. Of several, the one that is also the line's caller id,
+ *      else the one the account has had longest;
+ *   2. the line's own caller id, when something answers it;
+ *   3. the account's caller id, when something answers it;
+ *   4. another number of the account that somebody answers: one that rings a
+ *      ring group, a queue, a menu or a receptionist before one that rings a
+ *      colleague's own line (a desk that may be empty), and either before one
+ *      that only reaches a voicemail box;
+ *   5. only when the account has nothing else, a number that reaches nobody
+ *      -- the line's caller id, the account's, then its lowest -- and then it
+ *      is said, in `warning`, wherever the number is shown.
+ *
+ * "Something answers it" is the test the Phone numbers page and the idle
+ * number report already share (checkDidDestination): routed, to something
+ * that exists and is switched on. That is why 2 and 3 are not simply "the
+ * caller id": a caller id is a number chosen to be shown, and one chosen for
+ * that can be routed nowhere. A fax line answers nobody and counts as 5.
+ *
+ * A number a person typed for the phone is respected and comes before all of
+ * it -- `e164` is then that number, said to be typed, with a warning when the
+ * account does not hold it (the portal cannot tell where it rings) or it
+ * reaches nobody. `chosen` is what the rule alone gives, typed or not.
+ *
+ * `dialplan` is the one for the switch: the caller id of a call on the
+ * account's own trunk, which the carrier refuses unless the account holds the
+ * number. So a typed number is used there only when it is held and active,
+ * and the rule's otherwise.
+ *
+ * `device` needs `extension_id`; pass null for a phone the portal does not
+ * know, which has no line and starts at 3. `location` is the phone's row in
+ * e911_locations, read for the typed number; `numbers` is callbackNumbers()
+ * for the account, for a caller working through many phones.
+ */
+export function emergencyCallback(tenant, device, { location = null, numbers = null } = {}) {
+  const book = numbers ?? callbackNumbers(tenant?.id);
+  const line = lineOf(tenant, device);
+  const chosen = chooseCallback(tenant, line, book);
+
+  const typed = location?.callback_source === 'typed' ? normalizeE164(location.callback_number) : '';
+  if (!NUMBER.test(typed)) return { ...chosen, chosen, dialplan: chosen.e164 };
+
+  const said = describeNumber(typed, line, book);
+  return {
+    ...said,
+    source: 'typed',
+    step: 0,
+    warning: said.warning && `${said.warning} It was typed for this phone by a person, so it is kept as it is.`,
+    chosen,
+    dialplan: said.held ? typed : chosen.e164,
+  };
+}
+
+/** Nothing but a telephone number is ever chosen, shown as one or written as one. */
+const NUMBER = /^\+?\d{7,15}$/;
+
+/** Where a number can be routed that a person picks up at. */
+const SHARED = ['ring_group', 'queue', 'ivr', 'ai_receptionist'];
+const WHAT = {
+  extension: 'extension', ring_group: 'the ring group', queue: 'the queue', ivr: 'the menu',
+  ai_receptionist: 'the receptionist',
+};
+
+/**
+ * Every number the account could be rung back on, with what ringing it
+ * reaches: 'answered' (a phone, a group, a queue, a menu, a receptionist),
+ * 'message' (a voicemail box and nothing else) or 'nobody' (routed nowhere,
+ * to a fax line, or to something deleted or switched off).
+ *
+ * The account's own and active, and nothing else -- the same two conditions
+ * as the numbers it may present (holdsNumber in services/caller-id.js). A
+ * number routed to one of this account's lines but held by another account,
+ * or by none, is not here, whatever its route says.
+ */
+export function callbackNumbers(tenantId) {
+  const id = Number(tenantId);
+  if (!Number.isInteger(id) || id <= 0) return [];
+  return db
+    .prepare(
+      `SELECT id, e164, label, destination_type, destination_id
+         FROM dids WHERE tenant_id = ? AND status = 'active' ORDER BY e164, id`,
+    )
+    .all(id)
+    .filter((n) => NUMBER.test(n.e164))
+    .map((n) => {
+      const type = n.destination_type || 'unrouted';
+      let reach = 'nobody';
+      let rings = 'rings nothing (it is not routed)';
+      try {
+        if (type === 'unrouted') {
+          // As it stands.
+        } else if (checkDidDestination(id, { type, id: n.destination_id })) {
+          rings = 'rings nothing (what it is routed to is missing or switched off)';
+        } else if (type === 'voicemail') {
+          reach = 'message';
+          rings = 'goes to a voicemail box';
+        } else if (type === 'fax') {
+          rings = `goes to a fax line (${didDestinationLabel(n)})`;
+        } else if (WHAT[type]) {
+          reach = 'answered';
+          rings = `rings ${WHAT[type]} ${didDestinationLabel(n)}`;
+        }
+      } catch {
+        // A destination that cannot be read is not one to promise a dispatcher.
+        reach = 'nobody';
+        rings = 'rings nothing the portal can confirm';
+      }
+      return { id: n.id, e164: n.e164, type, destination_id: n.destination_id, reach, rings };
+    });
+}
+
+/** The line a phone is on, when it is this account's. */
+function lineOf(tenant, device) {
+  if (!device?.extension_id) return null;
+  return (
+    db
+      .prepare('SELECT id, number, outbound_cid FROM extensions WHERE id = ? AND tenant_id = ?')
+      .get(Number(device.extension_id), Number(tenant?.id)) ?? null
+  );
+}
+
+const sameNumber = (a, b) => Boolean(a) && normalizeE164(a) === normalizeE164(b);
+
+/**
+ * One number, as a dispatcher ringing it would find it: whether the account
+ * holds it, what it reaches, and in words where it rings and what is wrong
+ * with that. `own` is true when it rings the line this phone is on.
+ */
+function describeNumber(e164, line, book) {
+  const number = normalizeE164(e164);
+  const found = book.find((n) => sameNumber(n.e164, number));
+  if (!found) {
+    return {
+      e164: number, held: false, reach: 'unknown', answers: false, own: false,
+      rings: "is not one of this account's active numbers",
+      warning: `${number} is not one of this account's active numbers, so the portal cannot tell where it rings.`,
+    };
+  }
+  const own = found.reach === 'answered' && found.type === 'extension' && Boolean(line) && found.destination_id === line.id;
+  const rings = own ? `rings this phone's own line (extension ${line.number})` : found.rings;
+  let warning = '';
+  if (found.reach === 'nobody') {
+    warning = `${found.e164} ${found.rings}: a dispatcher calling back after a dropped 911 call would reach nobody.`;
+  } else if (found.reach === 'message') {
+    warning = `${found.e164} goes to a voicemail box: a dispatcher calling back could only leave a message.`;
+  } else if (!own && line) {
+    warning = `${found.e164} is not this phone's own number: it ${found.rings}, and a dispatcher calling back reaches whoever answers there.`;
+  }
+  return { e164: found.e164, held: true, reach: found.reach, answers: found.reach === 'answered', own, rings, warning };
+}
+
+/** Steps 1 to 5 above, for one line (or none) of one account. */
+function chooseCallback(tenant, line, book) {
+  const lineCid = normalizeE164(line?.outbound_cid);
+  const accountCid = normalizeE164(tenant?.default_outbound_cid);
+  const pick = (found, source, step) => ({ ...describeNumber(found.e164, line, book), source, step });
+  const byId = (a, b) => a.id - b.id;
+
+  const answered = book.filter((n) => n.reach === 'answered');
+  const direct = line ? answered.filter((n) => n.type === 'extension' && n.destination_id === line.id) : [];
+  if (direct.length) {
+    return pick(direct.find((n) => sameNumber(n.e164, lineCid)) ?? [...direct].sort(byId)[0], 'line', 1);
+  }
+  const lineOwn = answered.find((n) => sameNumber(n.e164, lineCid));
+  if (lineOwn) return pick(lineOwn, 'line caller id', 2);
+  const accountOwn = answered.find((n) => sameNumber(n.e164, accountCid));
+  if (accountOwn) return pick(accountOwn, 'account caller id', 3);
+
+  // The book is in number order, so the first of each kind is its lowest.
+  const elsewhere = answered.find((n) => SHARED.includes(n.type)) ?? answered[0];
+  if (elsewhere) return pick(elsewhere, 'account number', 4);
+
+  for (const [reach, source, step] of [['message', 'voicemail', 4], ['nobody', 'unanswered', 5]]) {
+    const left = book.filter((n) => n.reach === reach);
+    const found =
+      left.find((n) => sameNumber(n.e164, lineCid)) ?? left.find((n) => sameNumber(n.e164, accountCid)) ?? left[0];
+    if (found) return pick(found, source, step);
+  }
+
+  return {
+    e164: '', held: false, reach: 'none', answers: false, own: false, source: 'none', step: 6,
+    rings: 'the account holds no number',
+    warning: 'This account holds no active number, so a 911 call from it has nothing to be rung back on. Assign it a number.',
+  };
+}
+
+/**
+ * Where one phone's callback number stands: the number a 911 call from it
+ * calls back to today, what that number reaches, the number registering the
+ * phone now would give the carrier, and -- for a registered phone -- what is
+ * wrong between the two, in words.
+ *
+ * A registered phone calls back to the number the carrier was given with its
+ * endpoint, not to whatever the portal would choose today: the carrier keeps
+ * what it was told until the phone is registered again, and reads that back
+ * on 933. So that number is judged as it is now -- a number can be re-routed
+ * to nothing, suspended, or moved to another account long after it was
+ * registered, and it then rings nobody or somebody else's customer -- and
+ * compared with what would be sent today. `gap` names the first of:
+ *
+ *   - the carrier's number is no longer one of the account's active numbers;
+ *   - it reaches nobody, or only a voicemail box;
+ *   - it is not the number that would be sent now (the rule's, or one typed
+ *     since);
+ *   - the carrier was given a different name from the one the phone has now.
+ *
+ * `reregister` says that registering the phone again would change what the
+ * carrier holds -- the one press that puts it right. A gap without it is one
+ * registering cannot close: the account has no better number to send.
+ *
+ * A row registered before any of this was recorded has no registered number
+ * and no registered name on it. Its number is taken to be the one on file
+ * (it was what the carrier was sent, unless somebody saved a different one
+ * afterwards without registering). Its name cannot be known; the one the
+ * portal sent in those days is worked out as it then was, and flagged only
+ * where the name now is a different one.
+ *
+ * A phone with no registered address calls back to the number its call
+ * presents, `dialplan`, and has no gap of this kind: it is listed already,
+ * for having no address.
+ */
+export function callbackState(tenant, device, location, { numbers = null } = {}) {
+  const book = numbers ?? callbackNumbers(tenant?.id);
+  const line = lineOf(tenant, device);
+  const callback = emergencyCallback(tenant, device, { location, numbers: book });
+  const would = {
+    would_send: callback.e164,
+    would_send_rings: callback.e164 ? callback.rings : '',
+    would_send_source: callback.source,
+    would_send_warning: callback.warning,
+    // And what the rule alone gives, for the form to offer when a typed
+    // number is in the way of it.
+    rule_number: callback.chosen.e164,
+    rule_rings: callback.chosen.e164 ? callback.chosen.rings : '',
+    rule_warning: callback.chosen.warning,
+  };
+
+  if (!isDispatchable(location)) {
+    const now = callback.dialplan ? describeNumber(callback.dialplan, line, book) : callback.chosen;
+    return {
+      calls_back: callback.dialplan,
+      calls_back_rings: now.rings,
+      calls_back_answers: Boolean(callback.dialplan) && now.answers,
+      calls_back_reach: now.reach,
+      calls_back_source: callback.dialplan && callback.dialplan === callback.e164 ? callback.source : callback.chosen.source,
+      callback_warning: now.warning,
+      callback_gap: '',
+      reregister: false,
+      ...would,
+    };
+  }
+
+  const typed = location.callback_source === 'typed';
+  const registered = normalizeE164(location.registered_callback || location.callback_number);
+  const held = registered ? describeNumber(registered, line, book) : null;
+  const nameNow = emergencyName(location, tenant, device);
+  const nameThen = location.registered_name
+    || callerName(location, { company: tenant?.name, person: device?.holder ?? device?.label });
+  const renamed = nameThen !== nameNow;
+  const moved = Boolean(callback.e164) && callback.e164 !== registered;
+  const instead = moved
+    ? ` Registering it again sends ${callback.e164}, which ${callback.rings}.`
+    : !callback.e164
+      ? ' The account holds no active number to send instead: assign it one, then register the phone again.'
+      : typed
+        ? ' The number was typed for this phone: clear it to let the portal choose, or route it under Phone numbers.'
+        : " Route a number to this phone's line under Phone numbers, then register the phone again.";
+
+  let gap = '';
+  if (!held) {
+    gap = `The portal has no record of the callback number the carrier holds for this phone.${instead}`;
+  } else if (!held.held && !(typed && !moved)) {
+    gap = `The carrier calls back ${registered}, which is no longer one of this account's active numbers.${instead}`;
+  } else if (held.held && !held.answers) {
+    gap = `The carrier calls back ${registered}, which ${held.rings}: a dispatcher ringing it would ${
+      held.reach === 'message' ? 'only reach a voicemail box' : 'reach nobody'
+    }.${instead}`;
+  } else if (moved) {
+    gap = `The carrier was given ${registered} (${held.rings}) when this phone was registered.${instead}`;
+  }
+  if (renamed) {
+    gap = `${gap}${gap ? ' ' : ''}The carrier was given the name "${nameThen}"; this phone's is now "${nameNow}". Registering it again sends the new one.`;
+  }
+
+  return {
+    calls_back: registered,
+    calls_back_rings: held ? held.rings : 'not recorded',
+    calls_back_answers: Boolean(held?.answers),
+    // 'answered', 'message' (a voicemail box), 'nobody', or 'unknown' for a
+    // number that is not the account's and so cannot be judged.
+    calls_back_reach: held ? held.reach : 'unknown',
+    // Who chose the number the carrier holds, where that is known.
+    calls_back_source: typed && !moved ? 'typed' : location.callback_source === 'rule' ? 'rule' : 'not recorded',
+    callback_warning: held ? held.warning : '',
+    callback_gap: gap,
+    reregister: Boolean(gap) && Boolean(callback.e164) && (moved || renamed),
+    ...would,
   };
 }
 
@@ -143,35 +521,39 @@ export function coverage(tenantId) {
               l.id AS location_id, l.caller_name, l.company_name, l.street, l.unit,
               l.city, l.state, l.postal_code, l.country, l.status AS location_status,
               l.callback_number, l.provider_endpoint_id, l.sip_from_id, l.provider_error,
-              -- What a dispatcher could ring back if nothing was typed: the
-              -- line's own direct number, else the account's first.
-              coalesce(
-                (SELECT n.e164 FROM dids n
-                  WHERE n.destination_type = 'extension' AND n.destination_id = e.id AND n.status = 'active'
-                  ORDER BY n.id LIMIT 1),
-                (SELECT n.e164 FROM dids n WHERE n.tenant_id = d.tenant_id AND n.status = 'active' ORDER BY n.id LIMIT 1)
-              ) AS direct_number
+              l.callback_source, l.registered_callback, l.registered_name,
+              d.extension_id, lu.name AS line_holder
          FROM devices d
          LEFT JOIN users u          ON u.id = d.user_id
          LEFT JOIN extensions e     ON e.id = d.extension_id
+         LEFT JOIN users lu         ON lu.id = e.user_id
          LEFT JOIN e911_locations l ON l.device_id = d.id
         WHERE d.tenant_id = ?
         ORDER BY e.number, d.label`,
     )
     .all(Number(tenantId));
 
+  // Read once for the account: every phone is judged against the same numbers.
+  const numbers = callbackNumbers(tenantId);
+
   const devices = rows.map((r) => {
     const loc = r.location_id ? { ...r, status: r.location_status } : null;
     const dispatchable = isDispatchable(loc);
+    const phone = { id: r.device_id, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
+    const callback = callbackState(tenant, phone, loc, { numbers });
     return {
       device_id: r.device_id,
       label: r.label,
       kind: r.kind,
+      device_status: r.device_status,
       number: r.number,
       display_name: r.display_name,
       user_id: r.user_id,
       user_name: r.user_name,
-      direct_number: r.direct_number ?? null,
+      // What the callback number is when nobody has typed one: the rule's
+      // choice (emergencyCallback). The name is from when that was the line's
+      // direct number or the account's first, and the page still reads it.
+      direct_number: callback.rule_number || null,
       reason: !loc
         ? // A shared handset has no holder, so nobody owns keeping its address
           // current -- worth naming separately from a person who simply has
@@ -187,7 +569,7 @@ export function coverage(tenantId) {
               ? 'the carrier is still validating the address -- register again to finish'
             : !isComplete(loc)
               ? `incomplete address: missing ${missingFields(loc).join(', ')}`
-              : !r.callback_number
+              : !callback.would_send
                 ? 'no callback number -- a PSAP would have nothing to ring back'
                 : 'address is not registered with the carrier yet',
       status: loc?.status ?? null,
@@ -195,10 +577,13 @@ export function coverage(tenantId) {
       provisioned: isProvisioned(loc),
       callback_number: r.callback_number ?? '',
       address: dispatchable ? formatAddress(loc) : '',
-      caller_name: dispatchable
-        ? callerName(loc, { company: tenant?.name, person: r.user_name ?? r.label })
-        : '',
+      caller_name: dispatchable ? emergencyName(loc, tenant, phone) : '',
+      name_note: dispatchable ? nameNote(loc, phone) : '',
       dispatchable,
+      // The number a 911 call from this phone calls back to, what it reaches,
+      // and what registering the phone now would send instead. See
+      // callbackState for each.
+      ...callback,
     };
   });
 
@@ -216,5 +601,98 @@ export function coverage(tenantId) {
     // it looks finished on screen and is not.
     awaiting_carrier: devices.filter((d) => d.complete && !d.provisioned).length,
     gaps: devices.filter((d) => !d.dispatchable),
+    // A list of its own, beside `gaps` and not in it: these phones do carry
+    // an address, and "every phone is either covered or a gap" stays true of
+    // the two counts above. What is wrong with them is the number a
+    // dispatcher would ring back, or the name the carrier was given.
+    callback_gaps: devices
+      .filter((d) => d.callback_gap)
+      .map((d) => ({
+        device_id: d.device_id,
+        label: d.label,
+        number: d.number,
+        reason: d.callback_gap,
+        calls_back: d.calls_back,
+        would_send: d.would_send,
+        reregister: d.reregister,
+      })),
+  };
+}
+
+/**
+ * Every phone in service, on every account, whose 911 call would be rung back
+ * on a number that reaches nobody, or whose registration at the carrier is
+ * not what would be sent today -- for the doctor, which is where the people
+ * who run the platform look.
+ *
+ * It reads coverage() and decides nothing of its own, so the doctor and the
+ * account's Emergency page cannot disagree about a phone. A registered phone
+ * is here for its callback gap; a phone with no registered address for a
+ * number that nobody answers, or for having none. Cancelled accounts have no
+ * dialplan and are left out, and so is a phone that is switched off.
+ *
+ * Returns `level` ('ok' or 'warn'), the words, and the phones found. An
+ * account that cannot be read is passed over: this is a report, and must not
+ * be what stops the doctor.
+ */
+export function callbackReport({ named = 4 } = {}) {
+  const accounts = db.prepare(`SELECT id, name FROM tenants WHERE status != 'cancelled' ORDER BY id`).all();
+  const found = [];
+  for (const account of accounts) {
+    try {
+      const phones = coverage(account.id)
+        .devices.filter((d) => d.device_status === 'active')
+        .map((d) => ({
+          device_id: d.device_id,
+          phone: `${d.label}${d.number ? ` (extension ${d.number})` : ''}`,
+          reregister: d.reregister,
+          why: d.dispatchable
+            ? d.callback_gap
+            : d.calls_back_answers
+              ? ''
+              : `Not registered, and its 911 call would be rung back on ${
+                  d.calls_back ? `${d.calls_back}, which ${d.calls_back_rings}` : 'nothing: the account holds no number'
+                }.`,
+        }))
+        .filter((p) => p.why);
+      if (phones.length) found.push({ id: account.id, name: account.name, phones });
+    } catch {
+      // Said by nothing here; the account's own page is where it would show.
+    }
+  }
+
+  const count = found.reduce((sum, a) => sum + a.phones.length, 0);
+  if (!count) {
+    return {
+      level: 'ok',
+      headline:
+        'every phone in service would give a 911 dispatcher a callback number that somebody answers, and ' +
+        'every registered phone is registered under the number and the name it would be sent with today',
+      fix: '',
+      accounts: found,
+    };
+  }
+  return {
+    level: 'warn',
+    headline:
+      `${count} phone(s) on ${found.length} account(s) would give a 911 dispatcher a callback number that ` +
+      'reaches nobody, or are registered with the carrier under a number or a name that is no longer theirs: ' +
+      found
+        .map(
+          (a) =>
+            `${a.name} -- ` +
+            a.phones.slice(0, named).map((p) => `${p.phone}: ${p.why}`).join(' ') +
+            (a.phones.length > named ? ` And ${a.phones.length - named} more phone(s).` : ''),
+        )
+        .join(' | '),
+    fix:
+      'The carrier keeps the callback number and the name it was given until a phone is registered again. ' +
+      'For each account named: open Emergency (E911). "Gaps to close" lists each phone with the number it ' +
+      'would send instead -- press "Register again" beside it, or "Register all again". Where it says a ' +
+      "number rings nothing and offers no other, route a number to that phone's line under Phone numbers " +
+      'first. Then wait a minute for the switch to take the change and dial 933 from the phone: the number ' +
+      'read back must be the phone\'s own, and ring it. See "Emergency calls: the callback number" in ' +
+      'docs/deploy-centos10.md.',
+    accounts: found,
   };
 }
