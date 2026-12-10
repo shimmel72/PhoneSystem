@@ -20,8 +20,13 @@ import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../s
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
 import { orbitView } from '../lib/parking.js';
+import { watchdogView } from '../lib/watchdog-state.js';
 
 export const router = Router();
+
+// server/, which is what a relative WATCHDOG_STATE_FILE is relative to: the
+// same directory the watchdog itself resolves it against.
+const SERVER_DIR = path.join(import.meta.dirname, '..', '..');
 
 /** PBX health. Everyone sees it; only the counts are scope-filtered. */
 router.get(
@@ -541,6 +546,41 @@ router.get(
   '/security/bans',
   requireRole('super_admin'),
   wrap(async (_req, res) => res.json({ data: await fail2banStatus() })),
+);
+
+/**
+ * What the watchdog last found.
+ *
+ * scripts/watchdog.mjs runs from a timer of its own, as root, and tells a
+ * person when the service breaks. This shows the same findings to whoever is
+ * already looking at the portal -- and says so, as a problem, when the
+ * watchdog itself has stopped or was never installed, which is the one
+ * failure it cannot report.
+ *
+ * Read from the file it leaves behind, never by running anything: a missing,
+ * old, damaged or unreadable file is an answer here, not an error.
+ *
+ * Platform operator only, for the reason the bans are: it is the state of
+ * the one server every account is on.
+ */
+router.get(
+  '/watchdog',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    const app = path.join(SERVER_DIR, '..');
+    res.json({
+      data: watchdogView({
+        env: process.env,
+        serverDir: SERVER_DIR,
+        // Whole commands, with where this checkout really is, because they
+        // are shown to be copied.
+        commands: {
+          update: `cd ${app} && sudo ./scripts/update.sh`,
+          look: `sudo node ${path.join(app, 'scripts', 'watchdog.mjs')} --once --verbose`,
+        },
+      }),
+    });
+  }),
 );
 
 /**

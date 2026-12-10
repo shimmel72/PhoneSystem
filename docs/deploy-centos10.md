@@ -1552,6 +1552,11 @@ sudo asterisk -rvvv
 - [ ] Send a fax and receive one; the received one should arrive by email **as
       a PDF**
 - [ ] Send a quote to yourself and accept it from the link
+- [ ] `sudo node scripts/watchdog.mjs --test-alert` has put a test message in
+      your inbox, and an outside check is set — see
+      [Being told when it breaks](#95-being-told-when-it-breaks). Without the
+      first nobody is told when the service breaks; without the second
+      nobody is told when the server itself is gone
 - [ ] `sudo node scripts/asterisk-doctor.mjs` shows **Emergency calling**
       green, and on each account a **933** call from a registered phone has
       read back the callback number and the right address **and said
@@ -1667,6 +1672,128 @@ Three places tell you what is left, and they read the same list:
 A server counts as production when `NODE_ENV=production` or `DEMO_MODE=false`
 (§3 sets both). In demo mode none of this is said: the demo is meant to be
 simulated.
+
+---
+
+## 9.5 Being told when it breaks
+
+The doctor finds what is wrong when you run it. Nothing ran it for you, so
+Asterisk could stop, the carrier trunk could drop or the disk could fill and
+the first you heard was a customer. A **watchdog** now checks every five
+minutes and tells a person. `scripts/update.sh` installs it
+(`phonesystem-watchdog.timer`); there is nothing to install by hand.
+
+**The one thing you have to do is say where alerts go, and send a test:**
+
+```bash
+sudoedit /opt/phonesystem/app/server/.env        # add:  ALERT_EMAIL=you@yourdomain.com
+sudo node /opt/phonesystem/app/scripts/watchdog.mjs --test-alert
+```
+
+The test sends one message, marked as a test, by every route that is set, and
+says which worked. Look for it in your inbox (and the spam folder) before you
+rely on it. No restart is needed: the watchdog reads `server/.env` on every
+run.
+
+### What is watched
+
+| Check | It alerts when | What customers notice |
+|---|---|---|
+| The portal | `/api/health` on the server does not answer, or the `phonesystem` service is not running | Nobody can sign in; phones cannot fetch their settings |
+| The portal's link to Asterisk | the portal says its manager connection is down | Calls still connect, but the portal shows no live calls and records no call history, so those calls are missing from billing |
+| Asterisk | it is not running, or does not answer `asterisk -rx` | No calls at all |
+| The carrier trunk | a registration to the carrier is not `Registered`, or the carrier does not answer | No calls in or out; extensions still reach each other |
+| Registered phones | the number registered falls to zero, or by more than half since the last run (when there were at least 5) | Those phones cannot make or receive calls |
+| Disk space | a disk holding the database, recordings, voicemail, `/var/log` or `/var/spool/asterisk` is low | A full disk stops voicemail, recordings and then the portal |
+| Certificates | a certificate the portal or Asterisk presents runs out in under 21 days (warning) or 7 (broken), or has run out | Phones on TLS and the browser softphone stop connecting |
+| Configuration sync | `phonesystem-sync.timer` is stopped, its last run failed, or it has not run for 10 minutes | Changes made in the portal never reach the phones |
+| Backups | the last good backup is more than two days old, or the last run failed or was refused | Nothing yet — until the day the server is lost |
+| fail2ban | it is not running, or the SIP jail is not | Nothing yet — the switch is open to password guessing |
+
+**Disk space** is a warning below 15% free and broken below 7%, with two
+adjustments so that it means the same thing on a small disk and a large one:
+under 1 GB free is always broken, and a disk with more than 20 GB free is
+never called broken (nor one with more than 100 GB free warned about),
+whatever the percentage.
+
+**Phones** registering fewer than before is only an alert when the drop is
+sudden. A drop that is still there a day later is taken as the new normal
+(an office closed, phones were removed); zero never is.
+
+A check that cannot be made on this server — no `asterisk` command, not run
+as root, no HTTPS on the portal — is reported as *not checked* and never
+alerts.
+
+### When it tells you, and when it does not
+
+- Something has to be wrong on **two runs in a row** before anybody is told,
+  so a restart or an update is not an alarm. That makes it about ten minutes
+  from breaking to the message.
+- You are told **once**, then reminded **every six hours** for as long as it
+  stays wrong, and told **once more when it is working again**.
+- Several things wrong at once arrive as **one message**.
+- Every message says what is wrong, since when, what customers are
+  experiencing, and the first command to run.
+- It never sends more than 24 messages in a day, whatever happens.
+- A message that could not be sent is kept and tried again on the next run,
+  for up to a day.
+
+### Where alerts go
+
+All in `server/.env`; `server/.env.example` describes each.
+
+| Setting | What it does |
+|---|---|
+| `ALERT_EMAIL` | Who is emailed. Several addresses with commas between them. **Set this.** Unset, alerts go to `MAIL_FROM`, which is usually a no-reply address nobody reads |
+| `ALERT_SMS` | Also text this mobile number. Only when texting is live in the portal (a Telnyx key, and `SMS_FROM_NUMBER` or `TELNYX_MESSAGING_PROFILE_ID`) |
+| `ALERT_WEBHOOK_URL` | Also POST the alert as JSON to this address (Slack, Teams, PagerDuty). Must be `https://` |
+| `WATCHDOG_PING_URL` | An outside check to visit after every run that finds nothing broken — see below |
+
+Email is sent by the watchdog itself, through the mail settings the portal
+uses (§3), so it still arrives when the portal is down. If mail is not set
+up, or is set to `MAIL_DRIVER=file`, nothing can be emailed and the doctor
+says so.
+
+### The thing it cannot tell you: the whole server is gone
+
+The watchdog runs **on** this server. If the server loses power or its
+network, the watchdog goes with it and sends nothing. **You still need a
+check from outside.** Either or both of:
+
+- **A dead man's switch.** Make a check at [healthchecks.io](https://healthchecks.io)
+  (or any service like it), tell it to expect a visit every 5 minutes with a
+  grace time of 15, and put the address it gives you in `WATCHDOG_PING_URL`.
+  The watchdog visits it after every run in which nothing is broken; when the
+  visits stop — the server is gone, or something on it is broken — that
+  service emails or texts you itself.
+- **An uptime monitor** (UptimeRobot, Pingdom, your hosting company's)
+  pointed at `https://your-portal/api/health`. From the internet that address
+  answers only that the portal is up, which is all a monitor needs.
+
+Until one of these is set the doctor warns: *if this server dies, nothing
+will tell you.*
+
+### Looking for yourself
+
+```bash
+sudo node /opt/phonesystem/app/scripts/watchdog.mjs --once --verbose   # every check, now. Records nothing, tells nobody
+sudo systemctl start phonesystem-watchdog                              # one of the timer's runs, now
+sudo journalctl -u phonesystem-watchdog -n 40 --no-pager               # what the last runs said
+systemctl list-timers phonesystem-watchdog.timer                       # when it last ran and runs next
+```
+
+The portal shows the same findings to the platform administrator on the
+**Security** page, and says so there when the watchdog itself has stopped.
+`sudo node scripts/asterisk-doctor.mjs` has a **Watchdog** section: whether
+the timer is running, when it last ran, where alerts go, and whether an
+outside check is set.
+
+What it found is kept in one small file,
+`/var/lib/phonesystem/watchdog-state.json`, replaced on each run. It writes
+nothing else, so it cannot fill the disk it is watching.
+
+To switch it off: `sudo systemctl disable --now phonesystem-watchdog.timer`.
+An update does not switch it back on.
 
 ---
 

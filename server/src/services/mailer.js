@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { signRequest } from '../lib/aws-sig.js';
-import { storageRoot } from './recording.js';
+// Not from services/recording.js, which opens the database as it loads: the
+// watchdog sends through this module when the portal is down, and it has to
+// be able to on the day the database is what broke.
+import { recordingsRoot } from '../lib/storage-root.js';
 import { telnyxFrom, telnyxBody, telnyxAttachment } from '../lib/telnyx-mail.js';
 
 /**
@@ -46,7 +49,7 @@ export class MailError extends Error {
 
 /** Where the `file` driver writes. Beside the other storage trees. */
 export const outboxRoot = () =>
-  path.resolve(process.env.MAIL_OUTBOX || path.join(storageRoot(), '..', 'outbox'));
+  path.resolve(process.env.MAIL_OUTBOX || path.join(recordingsRoot(), '..', 'outbox'));
 
 // ------------------------------------------------------------- retrying ---
 

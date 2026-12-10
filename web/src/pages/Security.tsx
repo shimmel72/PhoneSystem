@@ -36,6 +36,157 @@ type Status = {
   bans: Ban[];
 };
 
+type WatchdogCheck = {
+  id: string;
+  name: string;
+  level: 'ok' | 'warn' | 'fail' | 'skip';
+  title: string;
+  detail: string;
+  impact: string;
+  fix: string;
+  since: string | null;
+  alerted: boolean;
+};
+
+type WatchdogRoute = {
+  route: 'email' | 'sms' | 'webhook' | 'ping';
+  configured: boolean;
+  to: string;
+  why: string;
+  last_ok_at: string | null;
+  last_error: string;
+  last_error_at: string | null;
+};
+
+type Watchdog = {
+  status: 'working' | 'problems' | 'stale' | 'never' | 'unreadable' | 'not_installed';
+  installed: boolean | null;
+  headline: string;
+  fix: string | null;
+  ran_at: string | null;
+  age_seconds: number | null;
+  host: string;
+  summary: { ok: number; warn: number; fail: number; skip: number };
+  checks: WatchdogCheck[];
+  routes: WatchdogRoute[];
+  waiting_to_send: number;
+};
+
+const ROUTE_NAMES: Record<WatchdogRoute['route'], string> = {
+  email: 'Email',
+  sms: 'Text',
+  webhook: 'Webhook',
+  ping: 'Outside check',
+};
+
+/**
+ * What the watchdog last found, and whether it is running at all.
+ *
+ * The watchdog is a timer on the server that checks the service every five
+ * minutes and emails somebody when it breaks. This is the same list for
+ * whoever is already here. The state worth shouting about is not a failed
+ * check -- the watchdog has already sent that -- but the watchdog having
+ * stopped or never been installed, because that is the one thing it cannot
+ * tell anybody itself.
+ *
+ * Only what is wrong is listed. What is working is a count: nine green rows
+ * would bury the one that matters.
+ */
+function WatchdogCard() {
+  const { data } = useQuery({
+    queryKey: ['watchdog'],
+    queryFn: () => api<Watchdog>('/system/watchdog'),
+    // It runs every five minutes; asking every minute keeps "4 minutes ago"
+    // honest without pretending to be live.
+    refetchInterval: 60_000,
+  });
+  // Nothing while it loads, and nothing if it cannot be asked: this card is
+  // an addition to the page, and must not be what stops the bans showing.
+  if (!data) return null;
+
+  const stopped = data.status === 'stale' || data.status === 'never' || data.status === 'not_installed';
+  const broken = data.checks.some((c) => c.level === 'fail');
+  const tone = data.status === 'working' ? 'good' : stopped || broken ? 'critical' : 'warning';
+  const wrong = data.checks.filter((c) => c.level === 'fail' || c.level === 'warn');
+  const going = data.routes.filter((r) => r.route !== 'ping' && r.configured);
+  const ping = data.routes.find((r) => r.route === 'ping');
+  const failing = data.routes.filter((r) => r.configured && r.last_error);
+  const { ok, skip } = data.summary;
+
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title="Watchdog"
+        subtitle="Checks the service every five minutes and tells somebody when it breaks"
+        action={
+          <Badge tone={tone}>
+            <StatusDot tone={tone} />
+            {data.status === 'working'
+              ? 'working'
+              : data.status === 'problems'
+                ? broken ? 'something is broken' : 'warnings'
+                : data.status === 'unreadable' ? 'not known' : 'not running'}
+          </Badge>
+        }
+      />
+      <div className="space-y-3 p-5 text-sm">
+        <p className="text-slate-700 dark:text-neutral-300">{data.headline}</p>
+        {data.status !== 'problems' && data.fix && (
+          <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+            {data.fix}
+          </p>
+        )}
+
+        {wrong.map((c) => (
+          <div key={c.id} className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={c.level === 'fail' ? 'critical' : 'warning'}>{c.level === 'fail' ? 'broken' : 'warning'}</Badge>
+              <span className="font-medium text-slate-900 dark:text-neutral-100">{c.title || c.name}</span>
+              {c.since && (
+                <span className="text-xs text-slate-500 dark:text-neutral-400" title={c.since}>
+                  since {relative(c.since)}
+                  {c.alerted ? ' · alert sent' : ' · no alert sent yet'}
+                </span>
+              )}
+            </div>
+            <p className="mt-2 text-slate-600 dark:text-neutral-400">{c.detail}</p>
+            {c.impact && <p className="mt-1 text-slate-600 dark:text-neutral-400">For customers: {c.impact}</p>}
+            {c.fix && (
+              <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+                {c.fix}
+              </p>
+            )}
+          </div>
+        ))}
+
+        {data.ran_at && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            <span title={data.ran_at}>Last run {relative(data.ran_at)}</span>
+            {data.host ? ` on ${data.host}` : ''}: {ok} working
+            {skip ? `, ${skip} could not be checked on this server` : ''}.{' '}
+            {going.length
+              ? `Alerts go by ${going.map((r) => `${ROUTE_NAMES[r.route].toLowerCase()}${r.to ? ` (${r.to})` : ''}`).join(', ')}.`
+              : 'Alerts go nowhere: no address is set, so nobody is told. Set ALERT_EMAIL in server/.env.'}{' '}
+            {ping?.configured
+              ? 'An outside check is told after every healthy run.'
+              : 'No outside check is set, so if this whole server dies nothing will tell you.'}
+          </p>
+        )}
+        {failing.map((r) => (
+          <p key={r.route} className="text-xs text-amber-700 dark:text-amber-400">
+            {ROUTE_NAMES[r.route]} did not go through{r.last_error_at ? ` (${relative(r.last_error_at)})` : ''}: {r.last_error}
+          </p>
+        ))}
+        {data.waiting_to_send > 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            {data.waiting_to_send} alert{data.waiting_to_send === 1 ? ' is' : 's are'} waiting to be sent again on the next run.
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 /**
  * What is currently being blocked at the network edge.
  *
@@ -203,6 +354,8 @@ export function Security() {
         title="Security"
         subtitle="What fail2ban is blocking at the edge of this switch"
       />
+
+      <WatchdogCard />
 
       {isLoading ? (
         <LoadingBlock />

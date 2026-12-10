@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { db } from '../db/index.js';
+import { recordingsRoot } from '../lib/storage-root.js';
 import { archiveOne, archiveSettings, sweepArchive } from './recording-archive.js';
 import { mediaToken, verifyMediaToken } from '../lib/media-token.js';
 import { readMedia, mediaExists, mediaBytes, removeMedia, locate } from '../lib/media-vault.js';
@@ -249,12 +249,10 @@ export function consentLabel(settings) {
  * Where the audio lives. Asterisk writes into this directory (or syncs into
  * it); the portal only ever reads from it, and only through resolveFile().
  */
-const here = path.dirname(fileURLToPath(import.meta.url));
-
 export function storageRoot() {
-  return path.resolve(
-    process.env.RECORDINGS_DIR || path.join(here, '..', '..', 'data', 'recordings'),
-  );
+  // Worked out in lib/storage-root.js, which the mail module can import
+  // without opening the database the way importing this file does.
+  return recordingsRoot();
 }
 
 /**

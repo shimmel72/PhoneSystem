@@ -1,0 +1,47 @@
+# Check that the phone service is working, and tell a person when it is not.
+#
+# Started by phonesystem-watchdog.timer every five minutes, and by hand when
+# a run is wanted now:   sudo systemctl start phonesystem-watchdog
+#
+# scripts/update.sh installs both units, with the two paths below replaced by
+# where this checkout and node really are. By hand:
+#   sudo cp deploy/systemd/phonesystem-watchdog.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonesystem-watchdog.timer
+# -- and check that WorkingDirectory and ExecStart match the checkout and
+# `command -v node`: a unit naming an interpreter that is not there fails
+# with 203/EXEC, into a journal nobody reads.
+
+[Unit]
+Description=Check the PhoneSystem service and alert when it is broken
+Documentation=file:///opt/phonesystem/app/docs/deploy-centos10.md
+# No Requires= or After= on the portal or on Asterisk, deliberately: this is
+# what notices that one of them is down, so it must start without either.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/watchdog.mjs
+
+# Root, because what it asks can only be asked by root: Asterisk's console,
+# fail2ban's socket, and server/.env, which says where alerts go and which
+# only root and the service account may read.
+#
+# It keeps its network, because an alert is a connection to a mail server.
+# `full` leaves it unable to write /usr, /boot or /etc, none of which it
+# writes: one small file under /var/lib/phonesystem is all it keeps.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+
+# Looking must never be why a call breaks up.
+Nice=10
+
+# A run takes a few seconds and stops itself after a hundred. This is for the
+# run that cannot: without it a hung one would hold every later one up,
+# because the timer counts five minutes from the end of the last.
+TimeoutStartSec=120

@@ -2172,6 +2172,23 @@ bundles (`BACKUP_OFFSITE_RSYNC`, `BACKUP_OFFSITE_RCLONE`).
 touching the server, and `restore` puts one back. The runbook, with the
 rebuild on a blank server, is [docs/backup-restore.md](docs/backup-restore.md).
 
+**A production server tells a person when it breaks.** `scripts/update.sh`
+installs `phonesystem-watchdog.timer`, which runs `scripts/watchdog.mjs` every
+five minutes: is the portal answering, is Asterisk, is the carrier trunk
+registered, have the phones dropped off, is a disk filling, is a certificate
+about to run out, has the sync or the nightly backup stopped, is fail2ban
+running. What has been wrong for two runs in a row is emailed to `ALERT_EMAIL`
+once — what is wrong, since when, what customers are experiencing and the first
+command to run — again every six hours while it lasts, and once when it is
+over. The email is sent by the watchdog itself through the portal's mail
+settings, so it arrives with the portal down; a text (`ALERT_SMS`) and a
+webhook (`ALERT_WEBHOOK_URL`) are optional. `sudo node scripts/watchdog.mjs
+--test-alert` proves a message arrives, the portal's Security page shows the
+platform administrator the last results, and the doctor fails in plain words
+while no address is set. It cannot report the whole server being gone: for
+that, `WATCHDOG_PING_URL` or any outside uptime check. See
+[Being told when it breaks](docs/deploy-centos10.md#95-being-told-when-it-breaks).
+
 Unauthenticated routes are rate limited per address — sign-in (20/min), the
 prospect quote link (60/min) and fax document fetches (120/min). The limiter is
 **in-memory and counts per process**, so two instances behind a balancer allow
@@ -2224,7 +2241,9 @@ scripts/db-to-postgres.mjs SQLite -> PostgreSQL schema and data
 scripts/sync-asterisk.mjs  push config into /etc/asterisk and reload
 scripts/backup.mjs   the nightly backup: database, key (apart), media, offsite
 scripts/restore.mjs  prove a backup restores (verify), and restore one
-deploy/systemd/      units for the portal, the config sync timer and the backup
+scripts/watchdog.mjs every five minutes: is it working, and tell a person if not
+deploy/systemd/      units for the portal, the config sync timer, the backup
+                     and the watchdog
 docs/                Asterisk integration and deployment guides, screenshots
 deploy/              Dockerfile (Node 24), compose, sample Asterisk config
 .github/workflows/   CI: Node 24 + Python 3, doctor, tests, build

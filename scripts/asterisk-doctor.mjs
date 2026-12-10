@@ -56,6 +56,8 @@ import {
   tlsEndpoint, websocketContacts,
 } from './lib/asterisk-http.mjs';
 import { backupChecks, backupSettings, readStatus } from './lib/backup.mjs';
+import { watchdogChecks, watchdogSettings } from './lib/watchdog.mjs';
+import { watchdogView } from '../server/src/lib/watchdog-state.js';
 
 /**
  * Whether systemd is here *and answering*.
@@ -1885,6 +1887,59 @@ function isKnownWebProxy(address) {
       update: `sudo ${path.join(import.meta.dirname, 'update.sh')}`,
       doc: path.join(import.meta.dirname, '..', 'docs', 'backup-restore.md'),
       doctor: `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}`,
+    },
+  })) {
+    say[r.level](r.name, r.detail, r.fix);
+  }
+}
+
+// The watchdog: whether anything is watching, and whether anybody would be
+// told.
+//
+// Everything above is found by running this, and this is run by somebody who
+// already suspects something. scripts/watchdog.mjs is what runs every five
+// minutes and emails a person, so the questions here are about it: is its
+// timer running, did it run lately, and is there anywhere for an alert to
+// go. The last matters most. A watchdog with no address set sees the outage
+// and tells nobody, and nothing about that looks wrong until the day it
+// matters. What is said for each state is decided in scripts/lib/watchdog.mjs,
+// where it is tested.
+{
+  const serverDir = path.join(import.meta.dirname, '..', 'server');
+  const settings = watchdogSettings({ env: process.env, serverDir });
+  const timer = {};
+  if (hasSystemctl()) {
+    const enabled = systemctl('is-enabled', 'phonesystem-watchdog.timer');
+    const active = systemctl('is-active', 'phonesystem-watchdog.timer');
+    timer.installed = !!enabled && !/not-found|No such file/i.test(enabled);
+    timer.active = active === 'active';
+    timer.state = enabled === 'disabled' ? 'switched off' : active;
+    // When it was installed: no run yet is a fault a quarter of an hour
+    // after that, and only something to know in the minutes before.
+    try {
+      timer.since = fs.statSync(settings.paths.timerFile).mtime;
+    } catch {}
+  }
+  // The portal's own answer to "can mail be sent", from the portal's own
+  // module, so this and the watchdog cannot disagree about it.
+  let mail = {};
+  try {
+    const { mailer } = await import('../server/src/services/mailer.js');
+    const driver = mailer();
+    mail = { configured: driver.configured, name: driver.name, describe: driver.describe };
+  } catch {}
+  const say = { ok, warn, bad };
+  for (const r of watchdogChecks({
+    now: new Date(),
+    systemd: hasSystemctl(),
+    timer,
+    view: watchdogView({ env: process.env, serverDir }),
+    settings,
+    mail,
+    cmd: {
+      watchdog: path.join(import.meta.dirname, 'watchdog.mjs'),
+      update: `sudo ${path.join(import.meta.dirname, 'update.sh')}`,
+      doc: `${path.join(import.meta.dirname, '..', 'docs', 'deploy-centos10.md')} ("Being told when it breaks")`,
     },
   })) {
     say[r.level](r.name, r.detail, r.fix);

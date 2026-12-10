@@ -19,7 +19,7 @@ import { applyServerTimeouts } from './lib/server-timeouts.js';
 import { securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { scriptProbes } from './middleware/script-probes.js';
-import { asterisk, driverKind } from './services/asterisk.js';
+import { asterisk, driverKind, switchLink } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
@@ -260,6 +260,17 @@ app.get('/api/health', (_req, res) =>
     // The kind, not the spelling: health saying "AMI" while every other part
     // of the process works on "ami" is a difference somebody has to chase.
     asterisk_driver: driverKind(),
+    // Whether the link to the switch is up at this moment: true, false, or
+    // null on a node that has not opened one. The watchdog reads it, because
+    // a portal that has lost that link still answers every page while calls
+    // placed from it go nowhere.
+    asterisk_connected: (() => {
+      try {
+        return switchLink();
+      } catch {
+        return null;
+      }
+    })(),
     demo_mode: process.env.DEMO_MODE === 'true',
     // Which node answered, and whether it is the one doing the periodic work.
     //

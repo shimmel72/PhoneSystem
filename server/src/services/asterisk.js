@@ -9340,6 +9340,19 @@ export function asterisk() {
   return driver;
 }
 
+/**
+ * Whether the link to the switch is up right now: true, false, or null when
+ * this process has not opened one.
+ *
+ * For /api/health, which the watchdog reads every five minutes. It asks
+ * without making the driver the way asterisk() would: a node of a cluster
+ * that is not the one talking to the switch has none, and being asked how
+ * things are must not be what connects it.
+ */
+export function switchLink() {
+  return driver ? Boolean(driver.connected) : null;
+}
+
 // ------------------------------------------------- the generators, guarded --
 //
 // Every file the switch is configured from is generated through one of

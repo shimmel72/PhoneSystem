@@ -755,6 +755,85 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] && [ ! -f "$
   say ""
 fi
 
+# ---- being told when it breaks
+#
+# Nothing used to tell anybody when Asterisk stopped, the carrier trunk
+# dropped, the disk filled or a certificate was about to run out: the doctor
+# finds all of those, and is run by hand by somebody who already suspects
+# something. So the timer that runs scripts/watchdog.mjs every five minutes
+# is put in place here, where it cannot be a step somebody skipped
+# (docs/deploy-centos10.md, "Being told when it breaks", has what it watches).
+#
+# The same rules as the backup's units below: the repository's files with
+# where this checkout and node really are written into them, put back
+# whenever they differ, and the timer switched on once, when it is first
+# installed. Switched off since, it stays off: that is somebody's decision,
+# and the doctor says so.
+#
+# Nothing is sent from here. Where alerts go is read from server/.env by each
+# run, and the one thing an update cannot know is whether a message arrives,
+# so the owner is told how to send a test -- once, when it is first installed.
+#
+# And none of it can fail the update. A server with no watchdog is where
+# every server was yesterday.
+WATCHDOG_UNITS=/etc/systemd/system
+WATCHDOG_SRC="$APP/deploy/systemd"
+if [ -d "$WATCHDOG_UNITS" ] && [ -f "$WATCHDOG_SRC/phonesystem-watchdog.service" ] && [ -f "$WATCHDOG_SRC/phonesystem-watchdog.timer" ] \
+   && [ -f "$APP/scripts/watchdog.mjs" ] && systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+  # node, by the path the unit will run it by. Beside npm, when sudo's PATH
+  # does not have it.
+  WATCHDOG_NODE="$(command -v node || true)"
+  if [ -z "$WATCHDOG_NODE" ] && [ -x "$(dirname "$NPM")/node" ]; then
+    WATCHDOG_NODE="$(dirname "$NPM")/node"
+  fi
+  WATCHDOG_NEW=0
+  WATCHDOG_CHANGED=0
+  WATCHDOG_OK=1
+  [ -f "$WATCHDOG_UNITS/phonesystem-watchdog.timer" ] || WATCHDOG_NEW=1
+  # Both paths go into a unit file through sed, so they have to be paths and
+  # nothing sed or systemd would read as more than that.
+  if [ -n "$WATCHDOG_NODE" ] && ! printf '%s\n%s\n' "$APP" "$WATCHDOG_NODE" | grep -Evq '^/[A-Za-z0-9_./-]+$'; then
+    for WATCHDOG_UNIT in phonesystem-watchdog.service phonesystem-watchdog.timer; do
+      WATCHDOG_TMP="$(mktemp)"
+      sed -e "s|/opt/phonesystem/app|$APP|g" -e "s|/usr/bin/node|$WATCHDOG_NODE|g" "$WATCHDOG_SRC/$WATCHDOG_UNIT" > "$WATCHDOG_TMP" || WATCHDOG_OK=0
+      if [ "$WATCHDOG_OK" -eq 1 ] && ! cmp -s "$WATCHDOG_TMP" "$WATCHDOG_UNITS/$WATCHDOG_UNIT"; then
+        if install -m 0644 -o root -g root "$WATCHDOG_TMP" "$WATCHDOG_UNITS/$WATCHDOG_UNIT" 2>/dev/null; then
+          WATCHDOG_CHANGED=1
+        else
+          WATCHDOG_OK=0
+        fi
+      fi
+      rm -f "$WATCHDOG_TMP"
+    done
+  else
+    WATCHDOG_OK=0
+  fi
+  if [ "$WATCHDOG_OK" -eq 1 ] && [ "$WATCHDOG_CHANGED" -eq 1 ]; then
+    command -v restorecon >/dev/null 2>&1 \
+      && restorecon -F "$WATCHDOG_UNITS/phonesystem-watchdog.service" "$WATCHDOG_UNITS/phonesystem-watchdog.timer" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [ "$WATCHDOG_OK" -eq 0 ]; then
+    say "The watchdog's timer could NOT be installed, so nothing will tell you when the service breaks."
+    say "  $APP/deploy/systemd/phonesystem-watchdog.service says how to install it by hand."
+    say ""
+  elif [ "$WATCHDOG_NEW" -eq 1 ]; then
+    if systemctl enable --now phonesystem-watchdog.timer >/dev/null 2>&1; then
+      say "Installed a watchdog (phonesystem-watchdog.timer). Every five minutes it checks that the portal,"
+      say "Asterisk, the carrier trunk, the phones, the disk, the certificates, the sync and the backups are"
+      say "working, and emails you when one is not. It emails ALERT_EMAIL from server/.env, or the address the"
+      say "portal sends from when that is not set. Send yourself a test now, to see that it arrives:"
+      say "  sudo node $APP/scripts/watchdog.mjs --test-alert"
+      say "It cannot tell you when this whole server is gone. What can, and every setting, is in"
+      say "  $APP/docs/deploy-centos10.md  (\"Being told when it breaks\")"
+    else
+      say "Installed the watchdog's units, but the timer did not start. Nothing will tell you when the service breaks until it does:"
+      say "  sudo systemctl enable --now phonesystem-watchdog.timer"
+    fi
+    say ""
+  fi
+fi
+
 # ---- a backup every night
 #
 # Nothing used to take a copy of the database: losing this one server lost

@@ -1,0 +1,21 @@
+# Run the watchdog every five minutes.
+#
+# Enable this, not the .service: the service is the one run, the timer is
+# what makes it every five minutes.
+
+[Unit]
+Description=Check the PhoneSystem service every five minutes
+Documentation=file:///opt/phonesystem/app/docs/deploy-centos10.md
+
+[Timer]
+# Not in the first minutes after a boot, while Asterisk is still loading and
+# the phones are still coming back: every one of those would be found wrong.
+OnBootSec=3min
+# Five minutes after the last run ended. An alert needs two bad runs in a
+# row, so something broken is reported about ten minutes after it breaks:
+# soon enough to matter, and slow enough that a restart is not an alarm.
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
