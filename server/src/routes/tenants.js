@@ -18,6 +18,7 @@ import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
 import { knownZone } from '../lib/phone-time.js';
+import { noticeOfBillingEmailChange, noticeOfAddressChange } from '../services/account-notices.js';
 
 /**
  * A county as an account may carry it: one the state has a surcharge row
@@ -622,6 +623,23 @@ router.patch(
     }
 
     audit(req, { action: 'tenant.updated', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body });
+    // The billing contact is an address of record: invoices and anything
+    // about the account's money go there. Both the old and the new address
+    // are told, so a change made by somebody who should not have made it is
+    // seen by the person it was taken from.
+    if (
+      body.billing_email !== undefined &&
+      String(body.billing_email).toLowerCase() !== String(tenant.billing_email ?? '').toLowerCase()
+    ) {
+      noticeOfBillingEmailChange({ tenantId: tenant.id, before: tenant.billing_email, after: body.billing_email, actor: req.user });
+    }
+    // The postal address is an address of record too. Compared with spacing
+    // evened out, because the settings form sends the whole record back and
+    // a save that only touched the timezone must not tell anybody anything.
+    const flat = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
+    if (body.address !== undefined && flat(body.address) !== flat(tenant.address)) {
+      noticeOfAddressChange({ tenantId: tenant.id, actor: req.user });
+    }
     res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id), tax });
   }),
 );

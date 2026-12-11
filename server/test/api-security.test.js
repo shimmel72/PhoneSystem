@@ -112,6 +112,7 @@ describe('what answers without a session', () => {
     'GET /api/auth/set-password/:token': 'welcome link: the random token is the credential',
     'POST /api/auth/set-password': 'welcome link: the random token is the credential',
     'GET /api/auth/demo-accounts': 'demo mode only; empty otherwise',
+    'POST /api/auth/forgot-password': 'emails a reset link to the address typed; the same answer whoever it is, limited per address and per sender',
     'GET /api/recordings/:id/audio': 'short-lived single-recording token in the query',
     'GET /api/voicemail/:id/audio': 'short-lived single-message token in the query',
     'GET /api/voicemail/boxes/:id/greetings/:kind/audio': 'short-lived token in the query',

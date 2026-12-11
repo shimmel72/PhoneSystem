@@ -123,6 +123,14 @@ cover it. [docs/hipaa.md](docs/hipaa.md) maps the Security Rule's technical
 safeguards onto this code: what is already there, the three features that leak
 PHI by design, and what is contract work rather than engineering.
 
+Call records, numbers and invoices are CPNI under the FCC's rules.
+[docs/cpni.md](docs/cpni.md) is a draft operating policy and breach runbook,
+for a lawyer to review: who in the portal can see it, the controls the code
+provides (two-step sign-in, the audit log, "Forgot password?" and the notices
+sent when sign-in details change), the annual certification due 1 March, and
+what to do on a breach. It says which parts are the software's and which are
+yours.
+
 ---
 
 ## A guided tour
@@ -2152,7 +2160,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password`, `GET /auth/set-password/:token` and `POST /auth/set-password` (no session — the link is the credential) |
+| Auth | `POST /auth/login`, `GET /auth/me`, `POST /auth/change-password`, `POST /auth/forgot-password` (no session — always the same answer), `GET /auth/set-password/:token` and `POST /auth/set-password` (no session — the link is the credential) |
 | Overview | `GET /dashboard` (returns the aggregate matching your role) |
 | Resellers | `GET/POST/PATCH/DELETE /resellers` |
 | Accounts | `GET/POST/PATCH/DELETE /tenants` |

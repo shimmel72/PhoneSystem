@@ -27,8 +27,12 @@ import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
-import { throttle } from '../middleware/throttle.js';
-import { verifySetupToken } from '../lib/setup-token.js';
+import { throttle, countHit } from '../middleware/throttle.js';
+import { verifySetupToken, resetLink, spendResetToken, RESET_TTL_SECONDS } from '../lib/setup-token.js';
+import { mailer } from '../services/mailer.js';
+import { passwordResetEmail } from '../services/email-templates.js';
+import { brandForTenant, brandForReseller } from '../services/branding.js';
+import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 
 export const router = Router();
@@ -288,6 +292,7 @@ router.post(
       entity: req.user.is_staff ? 'staff' : 'user',
       entityId: req.user.id,
     });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'mfa_on', actor: req.user });
 
     // The only time these are ever readable. Stored as hashes, so a lost set
     // is replaced rather than recovered.
@@ -561,6 +566,7 @@ router.post(
       entityId: req.user.id,
       detail: { to: maskNumber(check.to) },
     });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'sms_added', actor: req.user });
     res.json({ ok: true, masked: maskNumber(check.to), backup_codes: codes });
   }),
 );
@@ -636,6 +642,7 @@ router.post(
       entityId: req.user.id,
       detail: { to: maskNumber(req.user.mfa_sms_number) },
     });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'sms_removed', actor: req.user });
     res.json({ ok: true });
   }),
 );
@@ -736,6 +743,7 @@ router.post(
       entityId: req.user.id,
       detail: { devices_forgotten: forgotten },
     });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'mfa_off', actor: req.user });
     res.json({ ok: true, devices_forgotten: forgotten });
   }),
 );
@@ -1090,6 +1098,144 @@ router.post(
 );
 
 /**
+ * "Forgot password?"
+ *
+ * Until this, somebody locked out of their own login needed an administrator
+ * to press reset -- and for an administrator who is the only one on their
+ * account, that meant a support call to their provider. This emails them a
+ * set-password link (lib/setup-token.js, the same one a welcome email
+ * carries) that lasts half an hour and is cancelled by asking again.
+ *
+ * Whether an email exists is never said. The answer is the same sentence for
+ * an address that is nobody, one that is a disabled login, one that was
+ * asked about too often, and one that is somebody's -- otherwise this is a
+ * form for finding out who has an account here. The timing is kept the same
+ * by doing all of the looking up after the answer has gone: what happens
+ * before it (checking the address is an address, counting the request) is
+ * identical whoever it is about.
+ *
+ * Who is sent a link follows the sign-in routes exactly: an active login, in
+ * either table. A disabled one is not -- /login refuses it with "This account
+ * is disabled", and a link it could do nothing with would only say that the
+ * address is known. Nothing else stops a sign-in today (a suspended customer
+ * account's people still sign in), so nothing else stops this. A phone
+ * account is included: it signs in to the apps, and the link tells it so.
+ */
+const forgotAnswer = () =>
+  'If that address belongs to a login here, we have emailed it a link to choose a new password. ' +
+  `It works once, for ${Math.round(RESET_TTL_SECONDS / 60)} minutes. Nothing arrived? Check your spam ` +
+  'folder, or ask your administrator.';
+
+/**
+ * Two budgets, per address and per sending address, on the same counters the
+ * other limiters use. Generous to a person (who asks once, maybe twice) and
+ * tight on somebody using this to fill a stranger's inbox -- which is what the
+ * per-email one is for, since that annoyance is the only thing a flood of
+ * reset requests can buy.
+ */
+/** A whole number of at least one, or the default: a typo in .env must not shut the door or open it. */
+const positiveOr = (raw, fallback) => {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+};
+const FORGOT_PER_ADDRESS = {
+  name: 'forgot-address',
+  limit: positiveOr(process.env.FORGOT_PASSWORD_EMAIL_LIMIT, 3),
+  windowMs: 15 * 60_000,
+};
+const FORGOT_PER_IP = {
+  name: 'forgot-ip',
+  limit: positiveOr(process.env.FORGOT_PASSWORD_IP_LIMIT, 10),
+  windowMs: 15 * 60_000,
+};
+
+/**
+ * Whether a link could actually reach anybody: a mail transport to send it
+ * and the portal's own address to point it at. The sign-in page offers
+ * "Forgot password?" only when both are true, so nobody is told a link is on
+ * its way from a server that cannot send one.
+ */
+export function canSendResetLinks() {
+  try {
+    return Boolean(mailer().configured && String(process.env.PUBLIC_BASE_URL || '').trim());
+  } catch {
+    return false;
+  }
+}
+
+const forgotSchema = z.object({
+  email: z.string().trim().max(254).email('Enter a valid email address'),
+});
+
+router.post(
+  '/forgot-password',
+  wrap(async (req, res) => {
+    const { email } = parse(forgotSchema, req.body);
+    const address = email.toLowerCase();
+    // Both counted every time, whichever is over, so neither budget can be
+    // spent without the other noticing.
+    const byAddress = countHit(FORGOT_PER_ADDRESS, address).allowed;
+    const byIp = countHit(FORGOT_PER_IP, req.ip).allowed;
+    if (byAddress && byIp) {
+      const ip = req.ip;
+      setImmediate(() => {
+        try {
+          sendResetLinks(address, ip);
+        } catch (err) {
+          // Never the address or the link: what failed, and nothing to sign in with.
+          console.error(`[auth] a password reset could not be sent: ${err.message}`);
+        }
+      });
+    }
+    res.json({ ok: true, message: forgotAnswer() });
+  }),
+);
+
+/** Looks the address up and emails each active login on it a link. Runs after the answer. */
+function sendResetLinks(address, ip) {
+  if (!canSendResetLinks()) {
+    console.log('[auth] a password reset was asked for, but no mail transport or PUBLIC_BASE_URL is set, so nothing was sent');
+    return;
+  }
+  const staff = db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(address);
+  const person = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(address);
+  const minutes = Math.round(RESET_TTL_SECONDS / 60);
+
+  // One email per login, each with its own link, when the same address is
+  // both: they are two accounts with two passwords, and the person decides
+  // which one they meant.
+  for (const [kind, account] of [['staff', staff], ['user', person]]) {
+    if (!account || account.status !== 'active') continue;
+    // A phone account signs in only through the apps, and they refuse one
+    // that is on no customer account -- so it could not sign in today either.
+    if (kind === 'user' && isPhoneAccount(account) && !account.tenant_id) continue;
+    const link = resetLink(kind, account.id);
+    if (!link) continue;
+    let brand;
+    let tenant = null;
+    let which = '';
+    if (kind === 'user' && account.tenant_id) {
+      ({ brand, tenant } = brandForTenant(account.tenant_id));
+    } else {
+      brand = kind === 'staff' ? brandForReseller(account.reseller_id) : brandForTenant(null).brand;
+      if (kind === 'staff') which = `your staff sign-in to the ${brand.name} portal`;
+    }
+    sendQuietly(
+      passwordResetEmail(account, { link, minutes, which, tenant, brand }),
+      `password reset link for ${kind} ${account.id}`,
+    );
+    // Written by nobody, because nobody is signed in: the entry says a link
+    // was sent to this login and from where it was asked for.
+    audit({ ip, user: null }, {
+      action: 'auth.password_reset_requested',
+      entity: kind,
+      entityId: account.id,
+      tenantId: account.tenant_id ?? null,
+    });
+  }
+}
+
+/**
  * Setting a password from a welcome link.
  *
  * Two routes, both public, because the person using them has no account they
@@ -1121,9 +1267,19 @@ router.get(
   wrap(async (req, res) => {
     const check = verifySetupToken(req.params.token);
     if (!check.ok) {
-      return res.json({ data: { valid: false, reason: check.reason, expired: !!check.expired, used: !!check.used } });
+      return res.json({
+        data: {
+          valid: false,
+          reason: check.reason,
+          expired: !!check.expired,
+          used: !!check.used,
+          reset: !!check.reset,
+        },
+      });
     }
-    res.json({ data: { valid: true, name: check.account.name, email: check.account.email } });
+    // `reset` so the page says "choose a new password" to somebody who asked
+    // for one, rather than welcoming them to an account they have had for years.
+    res.json({ data: { valid: true, name: check.account.name, email: check.account.email, reset: !!check.reset } });
   }),
 );
 
@@ -1158,8 +1314,40 @@ router.post(
       action: 'auth.password_set',
       entity: check.kind === 'staff' ? 'staff' : 'user',
       entityId: check.id,
-      detail: { email: fresh.email },
+      detail: { email: fresh.email, via: check.reset ? 'forgot_password' : 'welcome' },
     });
+    noticeOfChange({ kind: check.kind, id: check.id, change: check.reset ? 'password' : 'password_set', actor: BY_LINK });
+
+    const audience = !actor.is_staff && isPhoneAccount(actor) ? 'app' : 'portal';
+
+    /*
+     * A "forgot password" link sets the password and stops there.
+     *
+     * It is not a sign-in. All it proves is that somebody can read this
+     * mailbox, and a mailbox is exactly what is lost alongside a password --
+     * so a session minted here would be one that never met the second factor,
+     * and a reset link would be the way round two-step sign-in. Instead the
+     * person signs in as anybody does, with the password they just chose and
+     * then their code. No browser is remembered either, for the same reason.
+     *
+     * Every other session ends, as it does when an administrator resets a
+     * password: the new stamp already refuses their tokens, and ending the
+     * rows takes them off the list of where this login is signed in. The
+     * link is forgotten too, so it cannot be used again even before the
+     * fingerprint check would refuse it.
+     */
+    if (check.reset) {
+      spendResetToken(check.kind, check.id);
+      endAllSessions({ actor: check.kind === 'staff' ? 'staff' : 'user', actorId: check.id, reason: 'password_changed' });
+      return res.json({
+        data: {
+          token: null,
+          signin: true,
+          email: fresh.email,
+          portal: audience === 'portal',
+        },
+      });
+    }
 
     // Signed in on the spot. Having just proved they hold the address the
     // link was sent to and chosen a password, sending them to a login form to
@@ -1167,7 +1355,6 @@ router.post(
     //
     // A phone account gets the app audience, because it cannot use the portal
     // and a portal token would let it hold a session it can do nothing with.
-    const audience = !actor.is_staff && isPhoneAccount(actor) ? 'app' : 'portal';
     res.json({
       data: {
         token: signToken(actor, audience, { req }),
@@ -1282,6 +1469,7 @@ router.post(
       entityId: req.user.id,
       detail: { devices_forgotten: forgotten },
     });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'password', actor: req.user });
     // Including the one being used to make the change, so a fresh one comes
     // back with the response. Without it, changing your own password signs you
     // out on the next click -- which reads as the change having gone wrong and
@@ -1316,7 +1504,10 @@ router.post(
 router.get(
   '/demo-accounts',
   wrap(async (_req, res) => {
-    if (process.env.DEMO_MODE !== 'true') return res.json({ enabled: false, accounts: [] });
+    // Whether "Forgot password?" can work here, on the one public answer the
+    // sign-in page already reads. Added to every answer, demo or not.
+    const forgot_password = canSendResetLinks();
+    if (process.env.DEMO_MODE !== 'true') return res.json({ enabled: false, accounts: [], forgot_password });
     const accounts = db
       .prepare(
         `SELECT u.email, u.name, u.role, r.name AS reseller, t.name AS tenant
@@ -1335,7 +1526,7 @@ router.get(
                                WHEN 'customer_admin' THEN 3 ELSE 4 END, u.email`,
       )
       .all();
-    res.json({ enabled: true, password: process.env.DEMO_PASSWORD || 'demo1234', accounts });
+    res.json({ enabled: true, password: process.env.DEMO_PASSWORD || 'demo1234', accounts, forgot_password });
   }),
 );
 

@@ -264,6 +264,27 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_trusted_actor ON trusted_devices(actor, actor_id, revoked_at);
 
+-- ---------------------------------------------------- forgotten passwords
+--
+-- The one live "forgot password" link each account may have.
+--
+-- The link itself is a set-password token (lib/setup-token.js), which is
+-- already single-use and already expires. What that token cannot do on its
+-- own is be cancelled by a newer one: it is a signature, and two signatures
+-- are both valid until each runs out. So a reset link also carries a random
+-- value, only its hash is kept here, and asking again replaces the row --
+-- the link in the older email then no longer matches anything.
+--
+-- One row per account at most, so the table never grows past the number of
+-- accounts and needs no clean-up job.
+CREATE TABLE IF NOT EXISTS password_resets (
+  actor        TEXT    NOT NULL,             -- user | staff, i.e. which table actor_id is in
+  actor_id     INTEGER NOT NULL,
+  nonce_hash   TEXT    NOT NULL,             -- sha-256 of the value in the link, never the value
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (actor, actor_id)
+);
+
 -- ------------------------------------------------------------ the outbox
 --
 -- Every text this platform has ever asked the carrier to send.

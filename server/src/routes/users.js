@@ -10,6 +10,7 @@ import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
+import { noticeOfChange } from '../services/account-notices.js';
 
 export const router = Router();
 
@@ -380,6 +381,13 @@ router.patch(
     }
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
+    // The address a login answers to is where every reset link and every
+    // notice goes, so moving it is told to both: the old address, in case the
+    // move was not theirs, and the new one. Compared ignoring case, because
+    // retyping the same address in capitals moves nothing.
+    if (body.email !== undefined && String(body.email).toLowerCase() !== String(target.email).toLowerCase()) {
+      noticeOfChange({ kind: 'user', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
+    }
     res.json({
       data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price FROM users WHERE id=?').get(target.id),
     });
@@ -403,6 +411,7 @@ router.post(
       target.id,
     );
     audit(req, { action: 'user.password_reset', entity: 'user', entityId: target.id });
+    noticeOfChange({ kind: 'user', id: target.id, change: 'password', actor: req.user });
     res.json({ ok: true });
   }),
 );

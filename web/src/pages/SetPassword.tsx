@@ -5,7 +5,23 @@ import { api } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
 
-type Check = { valid: boolean; name?: string; email?: string; reason?: string; expired?: boolean; used?: boolean };
+type Check = {
+  valid: boolean;
+  name?: string;
+  email?: string;
+  reason?: string;
+  expired?: boolean;
+  used?: boolean;
+  /** A "forgot password" link rather than a welcome one. */
+  reset?: boolean;
+};
+
+/**
+ * What setting the password answered. A welcome link signs the person in on
+ * the spot; a "forgot password" link does not (`signin`), and sends them to
+ * sign in with the new password and their two-step code instead.
+ */
+type SetResult = { token: string | null; user?: User; portal: boolean; signin?: boolean; email?: string };
 
 /**
  * Where a welcome link lands.
@@ -49,11 +65,15 @@ export function SetPassword() {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ token: string; user: User; portal: boolean }>('/auth/set-password', {
+      const res = await api<SetResult>('/auth/set-password', {
         method: 'POST',
         body: { token, password },
       });
-      if (res.portal) {
+      if (res.signin || !res.token || !res.user) {
+        // A reset link proves only that somebody can read the mailbox, so it
+        // is not a sign-in: the person signs in as usual, code and all.
+        setReset({ email: res.email ?? check?.email ?? '', portal: res.portal });
+      } else if (res.portal) {
         // Signed in on the spot. Having just proved they hold the address the
         // link was sent to and chosen a password, sending them to a sign-in
         // form to type it again is a step that only ever loses people.
@@ -73,6 +93,7 @@ export function SetPassword() {
   };
 
   const [done, setDone] = useState<string | null>(null);
+  const [reset, setReset] = useState<{ email: string; portal: boolean } | null>(null);
 
   return (
     <Shell>
@@ -83,6 +104,19 @@ export function SetPassword() {
         />
       ) : isLoading ? (
         <LoadingBlock label="Checking your link" />
+      ) : reset ? (
+        reset.portal ? (
+          <Note
+            title="Password changed"
+            body={`Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.`}
+            signIn
+          />
+        ) : (
+          <Note
+            title="Password changed"
+            body={`Open the mobile or desktop app and sign in as ${reset.email} with your new password.`}
+          />
+        )
       ) : done ? (
         <Note
           title="Password set"
@@ -91,7 +125,10 @@ export function SetPassword() {
       ) : !check?.valid ? (
         <Note
           title={check?.expired ? 'That link has expired' : check?.used ? 'That link has been used' : 'That link is no good'}
-          body={check?.reason ?? 'Ask your administrator to send another.'}
+          body={
+            check?.reason ??
+            (check?.reset ? 'Ask for another from the sign-in page.' : 'Ask your administrator to send another.')
+          }
           // Only where signing in is actually the next step. Telling somebody
           // whose link merely expired to go and sign in sends them to a form
           // they have no password for.
@@ -100,7 +137,11 @@ export function SetPassword() {
       ) : (
         <>
           <h1 className="text-lg font-semibold text-slate-900 dark:text-neutral-50">
-            {check.name ? `Welcome, ${check.name.split(' ')[0]}` : 'Set your password'}
+            {check.reset
+              ? 'Choose a new password'
+              : check.name
+                ? `Welcome, ${check.name.split(' ')[0]}`
+                : 'Set your password'}
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-neutral-400">
             Choose a password for <span className="font-medium text-slate-700 dark:text-neutral-200">{check.email}</span>.
@@ -128,13 +169,14 @@ export function SetPassword() {
               />
             </Field>
             <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready}>
-              {busy ? 'Setting…' : 'Set password and sign in'}
+              {busy ? 'Setting…' : check.reset ? 'Change password' : 'Set password and sign in'}
             </Button>
           </form>
 
           <p className="mt-4 text-xs text-slate-400 dark:text-neutral-500">
-            This link works once. After you set a password it stops working, and so does any
-            temporary password you were given.
+            {check.reset
+              ? 'This link works once. Changing your password signs you out everywhere else; you then sign in with the new one.'
+              : 'This link works once. After you set a password it stops working, and so does any temporary password you were given.'}
           </p>
         </>
       )}

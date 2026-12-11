@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
+import { noticeOfChange } from '../services/account-notices.js';
 
 /**
  * Platform and reseller logins.
@@ -210,6 +211,10 @@ router.patch(
     db.prepare(`UPDATE staff SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
     audit(req, { action: 'staff.updated', entity: 'staff', entityId: target.id, detail: body });
+    // Told to the old address and the new one, as on a customer login.
+    if (body.email !== undefined && String(body.email).toLowerCase() !== String(target.email).toLowerCase()) {
+      noticeOfChange({ kind: 'staff', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
+    }
     const { password_hash, ...updated } = db.prepare('SELECT * FROM staff WHERE id=?').get(target.id);
     res.json({ data: updated });
   }),
@@ -231,6 +236,7 @@ router.post(
       target.id,
     );
     audit(req, { action: 'staff.password_reset', entity: 'staff', entityId: target.id });
+    noticeOfChange({ kind: 'staff', id: target.id, change: 'password', actor: req.user });
     res.json({ ok: true });
   }),
 );

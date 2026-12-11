@@ -97,6 +97,27 @@ export function pruneRateLimits() {
 }
 
 /**
+ * One request counted against one budget, without answering anything.
+ *
+ * The same counters throttle() uses, for the one route that must not say it
+ * was limited: "forgot password" answers identically whatever happens, so a
+ * refusal there is a message quietly not sent rather than a 429 -- a 429 for
+ * one address and not another would say which addresses somebody has been
+ * asking about.
+ */
+export function countHit({ name, limit = 30, windowMs = 60_000 }, who) {
+  const key = `${name}:${who}`;
+  // Shared when there is more than one node to share it with. A failure
+  // here falls back to the local counter rather than letting the request
+  // through: a limiter that opens when its storage hiccups is not one.
+  try {
+    return clusterEnabled() ? hitShared(key, limit, windowMs) : hit(key, limit, windowMs);
+  } catch {
+    return hit(key, limit, windowMs);
+  }
+}
+
+/**
  * @param name    groups the counter, so two routes do not share a budget
  * @param limit   requests allowed per window
  * @param windowMs
@@ -106,17 +127,7 @@ export function throttle({ name, limit = 30, windowMs = 60_000, keyBy }) {
   return (req, res, next) => {
     // `trust proxy` is on, so req.ip is the client rather than the balancer.
     const who = keyBy ? keyBy(req) : req.ip;
-    const key = `${name}:${who}`;
-    // Shared when there is more than one node to share it with. A failure
-    // here falls back to the local counter rather than letting the request
-    // through: a limiter that opens when its storage hiccups is not one.
-    let result;
-    try {
-      result = clusterEnabled() ? hitShared(key, limit, windowMs) : hit(key, limit, windowMs);
-    } catch {
-      result = hit(key, limit, windowMs);
-    }
-    const { allowed, remaining, retryAfter } = result;
+    const { allowed, remaining, retryAfter } = countHit({ name, limit, windowMs }, who);
 
     res.setHeader('RateLimit-Limit', String(limit));
     res.setHeader('RateLimit-Remaining', String(Math.max(0, remaining)));

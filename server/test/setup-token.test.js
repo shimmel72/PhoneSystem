@@ -221,4 +221,69 @@ describe('the password setup token', () => {
       if (before !== undefined) process.env.PUBLIC_BASE_URL = before;
     }
   });
+
+  // ------------------------------------------------------- forgot password ---
+
+  test('a reset link names its account and says it is a reset', async () => {
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const check = verifySetupToken(resetToken('user', userId));
+    assert.equal(check.ok, true);
+    assert.equal(check.id, userId);
+    assert.equal(check.reset, true);
+    // A welcome link is not one, so the page can tell them apart.
+    assert.equal(verifySetupToken(setupToken('user', userId)).reset, false);
+  });
+
+  test('asking again cancels the older link', async () => {
+    // The thing a bare signature cannot do, and the reason the table exists.
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const first = resetToken('user', userId);
+    const second = resetToken('user', userId);
+    const old = verifySetupToken(first);
+    assert.equal(old.ok, false);
+    assert.equal(old.replaced, true);
+    assert.match(old.reason, /newer one/);
+    assert.equal(verifySetupToken(second).ok, true);
+  });
+
+  test('a reset link is spent by using it, and stays spent', async () => {
+    const { resetToken, spendResetToken } = await import('../src/lib/setup-token.js');
+    const token = resetToken('user', userId);
+    setPassword('users', userId, 'hash-two');
+    spendResetToken('user', userId);
+    const after = verifySetupToken(token);
+    assert.equal(after.ok, false);
+    assert.equal(after.used, true);
+  });
+
+  test('a reset link expires, and says where to get another', async () => {
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const check = verifySetupToken(resetToken('user', userId, { ttlSeconds: -1 }));
+    assert.equal(check.ok, false);
+    assert.equal(check.expired, true);
+    assert.match(check.reason, /Forgot password/);
+  });
+
+  test('only a hash of the link is kept, never the link or its random part', async () => {
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const token = resetToken('staff', staffId);
+    const nonce = Buffer.from(token.split('.')[1], 'base64url').toString('utf8').split('.')[3];
+    const row = db.prepare("SELECT * FROM password_resets WHERE actor = 'staff' AND actor_id = ?").get(staffId);
+    assert.ok(row, 'a row is written');
+    const stored = JSON.stringify(row);
+    assert.ok(!stored.includes(nonce), 'the random part is not stored as it is');
+    assert.ok(!stored.includes(token), 'nor is the token');
+    assert.equal(row.nonce_hash, crypto.createHash('sha256').update(nonce).digest('base64url'));
+  });
+
+  test('a reset link cannot be cut down to a welcome link', async () => {
+    // Dropping the random part keeps the rest of the payload, but the
+    // signature covered all four parts, so what is left is not ours.
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const token = resetToken('user', userId);
+    const [kind, body, sig] = token.split('.');
+    const parts = Buffer.from(body, 'base64url').toString('utf8').split('.');
+    const shorter = Buffer.from(parts.slice(0, 3).join('.')).toString('base64url');
+    assert.equal(verifySetupToken(`${kind}.${shorter}.${sig}`).ok, false);
+  });
 });

@@ -79,6 +79,14 @@ that page or the API behind it: a reseller reading the other reseller
 agreement would learn the operator's terms of trade, and a customer reads
 the customer agreement through its order, not here.
 
+## CPNI
+
+[../cpni.md](../cpni.md) is the matching operating policy and breach runbook
+for the provider of record: what counts as CPNI here, who can see it, the
+annual certification due 1 March, and reporting a breach through
+https://www.cpnireporting.gov. It is a draft for the same lawyer to review,
+and it is not served on the Agreements page.
+
 ## Before any of these is used
 
 **These are drafts written to match how this platform works. They are not

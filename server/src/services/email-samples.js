@@ -2,6 +2,8 @@ import { PLATFORM_BRAND, brandFrom } from '../lib/email-layout.js';
 import {
   welcomeEmail,
   phoneReadyEmail,
+  passwordResetEmail,
+  accountChangeEmail,
   voicemailEmail,
   voicemailForwardEmail,
   faxEmail,
@@ -59,6 +61,24 @@ export const SAMPLE_TEMPLATES = [
     title: 'Phone ready',
     audience: 'A customer’s user',
     when: 'Service is switched on for a person: their sign-in for the portal and the apps, extension, direct number and voicemail PIN.',
+  },
+  {
+    slug: 'password-reset',
+    title: 'Forgot password link',
+    audience: 'Whoever owns the address typed on the sign-in page',
+    when: 'Somebody presses "Forgot password?" and enters an address that belongs to an active login. A one-time link to choose a new password, good for 30 minutes.',
+  },
+  {
+    slug: 'notice-password',
+    title: 'Password changed notice',
+    audience: 'The person whose login it is',
+    when: 'A password is changed: by the person, by an administrator, by support staff, or with a reset link. Also sent, worded for each, when a first password is chosen from a welcome link, when two-step sign-in is turned on or off, or when a phone for text codes is added or removed.',
+  },
+  {
+    slug: 'notice-email',
+    title: 'Sign-in email changed notice',
+    audience: 'The old address and the new one',
+    when: 'The email address a login signs in with is changed. The billing contact address on an account sends the same notice, worded for it, to its old and new address; a change of the account’s postal address is told to the billing contact.',
   },
   {
     slug: 'voicemail',
@@ -244,6 +264,35 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       return welcomeEmail(user, { tenant, invitedBy: 'Sam Vance', link: null, linkDays: 7, brand: customerBrand });
     case 'phone-ready':
       return phoneReadyEmail(user, { number: '1001' }, '482917', '+1 216 555 0123', { tenant, brand: customerBrand, password: 'Lakeshore-2026' });
+    case 'password-reset':
+      return passwordResetEmail(user, {
+        link: `${base()}/set-password?token=user.example.example`,
+        minutes: 30,
+        tenant,
+        brand: customerBrand,
+      });
+    case 'notice-password':
+      return accountChangeEmail({
+        to: user.email,
+        name: user.name,
+        change: 'password',
+        when: 'Mon, Oct 5, 2026, 10:12 AM EDT',
+        by: 'an administrator of your account',
+        support: customerBrand.support_email,
+        tenant,
+        brand: customerBrand,
+      });
+    case 'notice-email':
+      return accountChangeEmail({
+        to: 'dana.reeves@old-acme.example',
+        name: user.name,
+        change: 'email',
+        when: 'Mon, Oct 5, 2026, 10:12 AM EDT',
+        by: 'you',
+        support: customerBrand.support_email,
+        tenant,
+        brand: customerBrand,
+      });
     case 'voicemail':
       return voicemailEmail(box, {
         who: 'Sam Vance (+12165550123)',

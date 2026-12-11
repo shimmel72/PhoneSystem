@@ -30,7 +30,13 @@ export function Login() {
    * one up before it goes anywhere. Both states already hold a token, and that
    * token reaches the two-factor routes and nothing else.
    */
-  const [step, setStep] = useState<'password' | 'required' | 'enrol'>('password');
+  const [step, setStep] = useState<'password' | 'required' | 'enrol' | 'forgot'>('password');
+  /**
+   * What the server said after "send me a link". The same sentence whatever
+   * address was typed -- the server never says whether it is somebody's -- so
+   * this page shows it as it came and draws no conclusion of its own.
+   */
+  const [forgotSent, setForgotSent] = useState('');
   const [code, setCode] = useState('');
   /**
    * Which challenges this account can answer.
@@ -58,8 +64,36 @@ export function Login() {
 
   const { data: demo } = useQuery({
     queryKey: ['demo-accounts'],
-    queryFn: () => api<{ enabled: boolean; password: string; accounts: DemoAccount[] }>('/auth/demo-accounts'),
+    // Also says whether "Forgot password?" can work here: a server with no
+    // way to send mail must not offer a link that promises an email.
+    queryFn: () =>
+      api<{ enabled: boolean; password: string; accounts: DemoAccount[]; forgot_password?: boolean }>(
+        '/auth/demo-accounts',
+      ),
   });
+
+  const askForLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ ok: boolean; message: string }>('/auth/forgot-password', {
+        method: 'POST',
+        body: { email: email.trim() },
+      });
+      setForgotSent(res.message);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const backToSignIn = () => {
+    setStep('password');
+    setForgotSent('');
+    setError(null);
+  };
 
   const submit = async (e: React.FormEvent, creds?: { email: string; password: string }) => {
     e.preventDefault();
@@ -208,6 +242,42 @@ export function Login() {
               // have caught that, because it renders perfectly either way.
               intro={reason || 'This login needs an authenticator app before you can go any further.'}
             />
+          ) : step === 'forgot' ? (
+            forgotSent ? (
+              <div className="space-y-4">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Check your email</h2>
+                <p className="text-sm text-slate-600 dark:text-neutral-300">{forgotSent}</p>
+                <Button type="button" className="w-full" onClick={backToSignIn}>
+                  Back to sign in
+                </Button>
+              </div>
+            ) : (
+              <form onSubmit={askForLink} className="space-y-4">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Forgot your password?</h2>
+                <p className="text-sm text-slate-600 dark:text-neutral-300">
+                  Enter the email address you sign in with. If it belongs to a login here, we will email
+                  it a link to choose a new password. You will still need your two-step sign-in code
+                  afterwards, if your login has one.
+                </p>
+                <Field label="Email">
+                  <Input
+                    type="email" autoComplete="username" autoFocus required value={email}
+                    onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com"
+                  />
+                </Field>
+                <ErrorNote error={error} />
+                <Button type="submit" variant="primary" className="w-full" disabled={busy}>
+                  {busy ? 'Sending…' : 'Email me a link'}
+                </Button>
+                <button
+                  type="button"
+                  onClick={backToSignIn}
+                  className="w-full text-center text-sm text-brand-600 hover:underline dark:text-brand-400"
+                >
+                  Back to sign in
+                </button>
+              </form>
+            )
           ) : (
           <form onSubmit={submit} className="space-y-4">
             <Field label="Email">
@@ -226,6 +296,20 @@ export function Login() {
             <Button type="submit" variant="primary" className="w-full" disabled={busy}>
               {busy ? 'Signing in…' : 'Sign in'}
             </Button>
+            {/* Only where the server can send the email. Offered anywhere
+                else, it would promise a link that never comes. */}
+            {demo?.forgot_password && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStep('forgot');
+                  setError(null);
+                }}
+                className="w-full text-center text-sm text-brand-600 hover:underline dark:text-brand-400"
+              >
+                Forgot password?
+              </button>
+            )}
           </form>
           )}
         </Card>

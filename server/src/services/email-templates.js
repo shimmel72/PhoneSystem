@@ -234,6 +234,207 @@ export function phoneReadyEmail(user, ext, pin, did, { tenant = null, brand = PL
   };
 }
 
+// --------------------------------------------------------- forgot password ---
+
+/**
+ * Somebody asked for a link to choose a new password, from the sign-in page.
+ *
+ * Says that this address asked, not that the person did: the form is public,
+ * and the honest description of what happened is that somebody typed this
+ * address into it. Somebody who did not ask is told that ignoring it is
+ * safe, because it is -- the password stays as it was until the link is used.
+ *
+ * `which` names the sign-in when one address holds two (a staff login and a
+ * login on a customer account): each gets its own email and its own link, and
+ * the person has to be able to tell which is which. `minutes` is how long the
+ * link lasts. The link is the only secret in the message; nothing else here
+ * could be used to sign in.
+ */
+export function passwordResetEmail(account, { link, minutes = 30, which = '', tenant = null, brand = PLATFORM_BRAND } = {}) {
+  const where = which || (tenant?.name ? `your sign-in for ${tenant.name}'s phone system` : `your ${brand.name} sign-in`);
+  const lines = [
+    `Hello ${account.name},`,
+    '',
+    `Somebody asked to reset the password for ${where},`,
+    'using this email address on the sign-in page. To choose a new password, open',
+    'this link:',
+    '',
+    `  ${link}`,
+    '',
+    `The link works once and expires in ${minutes} minutes. Asking again sends a new`,
+    'link and stops this one working.',
+    '',
+    'After you choose a password you will be taken to sign in as usual, including',
+    'two-step sign-in if your account has it.',
+    '',
+    'If you did not ask for this, you can ignore this email: your password has not',
+    'changed and will not change unless the link is used.',
+  ];
+
+  const body = [
+    greeting(account.name),
+    p(`Somebody asked to reset the password for ${escapeHtml(where)}, using this email address on the sign-in page.`),
+    button(link, 'Choose a new password', { color: brand.color }),
+    linkLine(link),
+    p(
+      `The link works once and expires in <strong>${escapeHtml(String(minutes))} minutes</strong>. Asking again sends a new link and stops this one working.`,
+      { muted: true, size: 14 },
+    ),
+    p('After you choose a password you will be taken to sign in as usual, including two-step sign-in if your account has it.', { size: 14 }),
+    callout('info', 'If you did not ask for this, you can ignore this email: your password has not changed and will not change unless the link is used.'),
+  ].join('');
+
+  const subject = 'Reset your password';
+  return {
+    to: account.email,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `A link to choose a new password. It expires in ${minutes} minutes.`,
+      eyebrow: 'Your account',
+      title: 'Reset your password',
+      context: tenant?.name ?? '',
+      body,
+      footer: `You are receiving this because a password reset was asked for ${escapeHtml(account.email)}.`,
+    }),
+  };
+}
+
+// ---------------------------------------------------- sign-in change notices ---
+
+/**
+ * What each change notice says.
+ *
+ * Kept here, as words, so the wording can be edited in one place without
+ * touching the code that decides when a notice is sent. `what` is the
+ * sentence that says what changed; none of them carries the new value,
+ * because a notice that repeated a new password, a new number or a new
+ * address would hand it to whoever reads the old inbox -- which, when the
+ * change was not the account holder's, is exactly the wrong person.
+ *
+ * The FCC's CPNI rules (47 CFR 64.2010(f)) are why these exist: a customer
+ * is told at once when a password, a backup way of signing in, or an address
+ * of record is created or changed, without the changed data in the notice.
+ */
+export const ACCOUNT_CHANGES = {
+  password: {
+    subject: 'Your password was changed',
+    what: 'The password for your sign-in was changed.',
+  },
+  // A welcome link used for the first time. Created rather than changed, and
+  // worded so, but told all the same: the rules cover a password being
+  // created, and a welcome email read by the wrong person is how an account
+  // gets taken before its owner ever signs in.
+  password_set: {
+    subject: 'A password was set for your sign-in',
+    what: 'A password was chosen for your sign-in, using the link in your welcome email.',
+  },
+  mfa_on: {
+    subject: 'Two-step sign-in was turned on',
+    // Turning it on always makes a fresh set of backup codes, which replaces
+    // any set made earlier with a phone for codes -- so the notice says so.
+    what: 'Two-step sign-in with an authenticator app was turned on for your sign-in. A new set of backup codes was made with it; any backup codes you had before no longer work.',
+  },
+  mfa_off: {
+    subject: 'Two-step sign-in was turned off',
+    what: 'Two-step sign-in with an authenticator app was turned off for your sign-in. Any browsers that were remembered for it will be asked for a code again.',
+  },
+  mfa_reset: {
+    subject: 'Two-step sign-in was reset',
+    what: 'Two-step sign-in was reset for your sign-in. The authenticator app that was set up no longer works, and a new one is set up at the next sign-in.',
+  },
+  sms_added: {
+    subject: 'A phone for sign-in codes was added',
+    what: 'A mobile number was added to your sign-in for receiving sign-in codes by text message.',
+  },
+  sms_removed: {
+    subject: 'A phone for sign-in codes was removed',
+    what: 'The mobile number for receiving sign-in codes by text message was removed from your sign-in.',
+  },
+  backup_codes: {
+    subject: 'New backup codes were made',
+    what: 'New backup codes were made for your sign-in. Any backup codes you had before no longer work.',
+  },
+  email: {
+    subject: 'Your sign-in email address was changed',
+    what: 'The email address you sign in with was changed. This notice is sent to the old address and to the new one.',
+  },
+  billing_email: {
+    subject: 'The billing email address was changed',
+    what: 'The billing contact email address for this account was changed. This notice is sent to the old address and to the new one.',
+  },
+  address: {
+    subject: 'The postal address on the account was changed',
+    what: 'The postal address on record for this account was changed.',
+  },
+};
+
+/**
+ * One of the notices above, to one recipient.
+ *
+ * `by` is already worded in general terms ("you", "an administrator of your
+ * account", "your provider's support staff") -- never a name, which a notice
+ * sent to an old address would be giving away -- and `when` is already in the
+ * reader's time zone. `support` is who to tell if it was not them.
+ */
+export function accountChangeEmail({ to, name = '', change, when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
+  const words = ACCOUNT_CHANGES[change] ?? { subject: 'Your sign-in details were changed', what: 'Your sign-in details were changed.' };
+  const base = baseUrl();
+  const tell = support || 'your administrator or your provider’s support team';
+  // An address change sends reset links to the new address from now on, so
+  // somebody reading this at the old one cannot fix it themselves: they are
+  // sent to a person. Everyone else can lock the door first and then say so.
+  const notMe =
+    change === 'billing_email' || change === 'address'
+      ? `If you did not expect this, contact ${tell} straight away.`
+      : change === 'email'
+        ? `If this was not you, contact ${tell} straight away so the address can be put back.`
+        : base
+          ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
+          : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
+
+  const lines = [
+    name ? `Hello ${name},` : 'Hello,',
+    '',
+    words.what,
+    '',
+    `When:        ${when}`,
+    `Changed by:  ${by}`,
+    '',
+    'If this was you, there is nothing more to do.',
+    notMe,
+  ];
+
+  const body = [
+    greeting(name),
+    p(escapeHtml(words.what)),
+    facts([
+      ['When', when],
+      ['Changed by', by],
+    ]),
+    p('If this was you, there is nothing more to do.', { size: 14 }),
+    callout('warning', escapeHtml(notMe)),
+  ].join('');
+
+  return {
+    to,
+    subject: words.subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: words.subject,
+      preheader: `${words.what} ${when}.`,
+      eyebrow: 'Security notice',
+      title: words.subject,
+      context: tenant?.name ?? '',
+      body,
+      footer: 'Sent whenever sign-in or contact details change, so that a change you did not make does not go unnoticed.',
+    }),
+  };
+}
+
 // -------------------------------------------------------------- voicemail ---
 
 /**
