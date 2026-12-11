@@ -2068,7 +2068,10 @@ whole of it; on the server, this is what you will see:
   them, and the idle-numbers report lists them as *Account cancelled*. Its 911
   registrations stay at the carrier until somebody removes them there; the
   account's Emergency page lists them. Release the numbers and remove the 911
-  registrations yourself once you know the customer is not porting away.
+  registrations yourself once you know the customer is not porting away: both
+  are done in the carrier's own portal (Telnyx: *Numbers* to release a number,
+  and the number's or *Dynamic E911* settings to remove its emergency address).
+  Removing a phone's location on the Emergency page only forgets it here.
 
 *Reactivate* undoes all of it. Both are in the audit log.
 

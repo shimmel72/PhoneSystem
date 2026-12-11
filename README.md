@@ -1055,7 +1055,9 @@ published, each with its own checkbox above the name box; *Accept* stays off
 until each is ticked. What was accepted (version, a hash of the exact text,
 the typed name, time, address and browser) is recorded with the quote and
 copied to the account when the quote is converted, so its first
-administrator is not asked again for the same version. A quote accepted from
+administrator is not asked to accept the same terms again. The 911 notice is
+acknowledged by each administrator personally, so they are still asked for
+that once at their first sign-in. A quote accepted from
 a page opened before this release still goes through; nothing is recorded,
 and the administrator is asked at first sign-in.
 
@@ -1729,9 +1731,11 @@ What cancelling does, at once:
   left behind), and stays listed — Customers hides cancelled accounts until
   *Show cancelled* is ticked, or a search finds one.
 
-**Reactivate** puts it back exactly as it was: the account is active again,
-its people can sign in, its configuration comes back on the next push, and it
-is billed again from its next billing day. Audited as `tenant.reactivated`.
+**Reactivate** makes the account **active** again, whatever it was before it
+was cancelled (an account that was on trial or suspended comes back active,
+and so is billed by the automatic billing run). Its people can sign in, its
+configuration comes back on the next push, and it is billed again from its
+next billing day. Audited as `tenant.reactivated`.
 
 **Delete** is still there, for an account made by mistake: one with no
 invoice, payment, call record or 911/terms acceptance is deleted as before. One

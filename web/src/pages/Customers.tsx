@@ -92,7 +92,10 @@ function AcceptedCell({ accepted, earlier }: { accepted: Accepted; earlier?: Acc
 }
 
 export function Customers() {
-  const { isSuper } = useAuth();
+  const { isSuper, user } = useAuth();
+  // The acceptance record is for reseller administrators and platform staff;
+  // the server refuses a reseller technician, so do not ask or offer it.
+  const canSeeAcks = user?.role !== 'reseller_tech';
   const { open } = useTenant();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
@@ -125,6 +128,7 @@ export function Customers() {
   const { data: acks } = useQuery({
     queryKey: ['legal-accounts'],
     queryFn: () => api<Acknowledgements>('/legal/accounts'),
+    enabled: canSeeAcks,
   });
   const ackFor = new Map((acks?.accounts ?? []).map((a) => [a.tenant_id, a]));
 
@@ -313,6 +317,8 @@ export function Customers() {
             )}
             {/* The record the 911 rules ask to be kept, per account, and
                 every acceptance one per line. */}
+{canSeeAcks && (
+              <>
             <Button
               title="Whether each account accepted the current 911 notice and the service terms, and who did"
               onClick={() =>
@@ -334,6 +340,8 @@ export function Customers() {
             >
               Every acceptance
             </Button>
+              </>
+            )}
             <Button variant="primary" onClick={() => setCreating(true)}>
               New customer
             </Button>
