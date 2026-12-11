@@ -2076,9 +2076,12 @@ whole of it; on the server, this is what you will see:
 911/terms acceptance, and says to cancel it instead. An account with none of
 those (one made by mistake) is deleted as before.
 
-**How long records are kept.** Seven years from the cancellation date, unless
+**How long records are kept.** Seven years, unless
 `ACCOUNT_RECORD_RETENTION_YEARS` in `server/.env` says otherwise (whole
-years; unset or invalid means 7). After that, the platform's
+years; unset or invalid means 7), counted from the latest of the effective
+date, the day the cancellation was recorded, and the account's newest
+invoice, payment or call record. A backdated effective date therefore never
+makes records purgeable early. After that, the platform's
 super administrator — nobody else — can purge the account with Delete and its
 name typed to confirm; that removes its invoices, payments and call records
 with it. Nothing is ever purged on its own. 911 and terms acceptances are

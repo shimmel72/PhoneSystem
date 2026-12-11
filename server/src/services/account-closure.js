@@ -65,12 +65,64 @@ export function retentionYears(env = process.env) {
   return Number.isFinite(n) && n >= 1 ? n : 7;
 }
 
-/** The first day a cancelled account may be purged: its effective date plus the retention period. */
+/**
+ * The newest date on each kind of record a purge destroys, as SQL that
+ * yields one value per table. Each takes the latest of the dates a row
+ * carries, because an invoice paid years after its period is a tax record
+ * from the day it was paid.
+ *
+ * 911 calls and acceptances are not here: a purge leaves them where they are
+ * (the first has no foreign key to cascade, the second refuses deletes), so
+ * their dates cannot bring the loss of anything forward.
+ */
+const LATEST_RECORD = [
+  "SELECT max(max(period_end, issued_at, coalesce(paid_at, ''))) AS d FROM invoices WHERE tenant_id = ?",
+  'SELECT max(created_at) AS d FROM payments WHERE tenant_id = ?',
+  'SELECT max(calldate) AS d FROM cdrs WHERE tenant_id = ?',
+];
+
+/** The day of a stored date or date-time, or '' when it is not one. */
+const dayOf = (value) => {
+  const day = String(value ?? '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : '';
+};
+
+/** The newest day on any record a purge of this account would destroy, or ''. */
+function latestRecordDay(tenantId) {
+  let latest = '';
+  for (const sql of LATEST_RECORD) {
+    let day = '';
+    try {
+      day = dayOf(db.prepare(sql).get(Number(tenantId))?.d);
+    } catch {
+      // A table this version does not have holds nothing to keep.
+    }
+    if (day > latest) latest = day;
+  }
+  return latest;
+}
+
+/**
+ * The first day a cancelled account may be purged: the retention period,
+ * counted from the latest of its effective date, the day the cancellation
+ * was recorded, and the newest invoice, payment or call record it holds.
+ *
+ * Not from the effective date alone. That is a date a person types, and it
+ * may lawfully be in the past -- so a cancellation backdated, or a year
+ * mistyped in the date picker, would otherwise make an account with this
+ * month's invoices and calls purgeable today, which is the one thing this
+ * guard exists to stop. The day the cancellation was recorded is the
+ * server's own clock, and the newest record is what actually has to be
+ * kept: a payment taken after the account closed is kept its full term too.
+ * Any of them only ever moves the date later.
+ */
 export function purgeAfter(tenant) {
   // A row cancelled before the date was recorded (written by hand, or by an
-  // older version) is counted from the day it was recorded, or from today --
-  // never from nothing, which would make it purgeable at once.
-  const from = tenant?.cancelled_on || String(tenant?.cancelled_at ?? '').slice(0, 10) || localDate('UTC');
+  // older version) still has its records to count from, or today -- never
+  // nothing, which would make it purgeable at once.
+  const candidates = [dayOf(tenant?.cancelled_on), dayOf(tenant?.cancelled_at)];
+  if (tenant?.id != null) candidates.push(latestRecordDay(tenant.id));
+  const from = candidates.filter(Boolean).sort().pop() || localDate('UTC');
   return addMonths(from, retentionYears() * 12);
 }
 

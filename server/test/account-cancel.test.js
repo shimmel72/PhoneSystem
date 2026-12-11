@@ -99,6 +99,14 @@ const rendered = () => {
 const CLOSING = /tenant-1\b|5550100|closing/i;
 const NEIGHBOUR = /tenant-3\b|5550300|neighbour/i;
 
+/**
+ * A rendered line with the checkout's and the scratch directory's own paths
+ * taken out. The dialplan carries absolute paths (recordings, voicemail), and
+ * a checkout that happens to sit under a folder called "closing" must not
+ * read as the cancelled account still being there.
+ */
+const own = (line) => line.replaceAll(ROOT, '<root>').replaceAll(dir, '<tmp>');
+
 describe('cancelling an account', () => {
   let beforeFiles;
   let portalToken;
@@ -300,7 +308,8 @@ describe('cancelling an account', () => {
         was.splice(i, 1);
       }
       // Nothing of the cancelled account is left: its number routes nowhere.
-      assert.ok(!lines.some((l) => CLOSING.test(l)), `${file} still carries the cancelled account: ${lines.find((l) => CLOSING.test(l))}`);
+      const left = lines.find((l) => CLOSING.test(own(l)));
+      assert.ok(!left, `${file} still carries the cancelled account: ${left}`);
       // And everything of the neighbour's is still there.
       for (const line of beforeFiles[file].filter((l) => NEIGHBOUR.test(l))) {
         assert.ok(lines.includes(line), `${file} lost the active account's line: ${line}`);
@@ -403,10 +412,55 @@ describe('cancelling an account', () => {
     assert.equal(again.status, 409);
   });
 
+  test('a backdated effective date does not bring the purge forward', async () => {
+    // A long-standing account, as the oldest ones on a real server are, so
+    // an effective date years back is one the cancel accepts.
+    inDb(`db.prepare("UPDATE tenants SET created_at = '2015-01-01 12:00:00' WHERE id = 1").run()`);
+    const res = await api('/tenants/1/cancel', {
+      method: 'POST',
+      body: { reason: 'Year mistyped in the date picker', effective_date: '2015-06-01' },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.cancelled_on, '2015-06-01');
+    // Counted from today, when the cancel was recorded -- not from 2015,
+    // which would have made it purgeable in 2022.
+    const year = Number(today.slice(0, 4));
+    assert.equal(res.body.closure.purge_after.slice(0, 4), String(year + 7), res.body.closure.purge_after);
+    assert.equal((await api('/tenants/1')).body.data.purge_after, res.body.closure.purge_after);
+
+    const preview = await api('/tenants/1/deletion', { token: tokens.ops });
+    assert.equal(preview.body.data.deletable, false);
+    assert.equal(preview.body.data.purge_after, res.body.closure.purge_after);
+    const purge = await api('/tenants/1', { method: 'DELETE', token: tokens.ops, body: { confirm: 'Closing Co' } });
+    assert.equal(purge.status, 409, 'a backdated cancel let the super administrator purge this year\'s records');
+    assert.match(purge.body.error, /kept for 7 years/);
+    const kept = inDb(`say({
+      invoices: db.prepare("SELECT count(*) AS n FROM invoices WHERE tenant_id = 1").get().n,
+      cdrs: db.prepare("SELECT count(*) AS n FROM cdrs WHERE tenant_id = 1").get().n,
+      numbers: db.prepare("SELECT count(*) AS n FROM dids WHERE tenant_id = 1").get().n,
+    })`);
+    assert.deepEqual(kept, { invoices: 1, cdrs: 1, numbers: 1 });
+
+    assert.equal((await api('/tenants/1/reactivate', { method: 'POST', body: {} })).status, 200);
+  });
+
   test('once the records have been kept long enough, the super administrator can purge it', async () => {
     assert.equal((await api('/tenants/1/cancel', { method: 'POST', body: { reason: 'Gone for good' } })).status, 200);
-    // Cancelled eight years ago, as far as the retention clock is concerned.
-    inDb(`db.prepare("UPDATE tenants SET cancelled_on = '2018-01-01' WHERE id = 1").run()`);
+    // Cancelled eight years ago, as far as the cancellation itself goes...
+    inDb(`db.prepare("UPDATE tenants SET cancelled_on = '2018-01-01', cancelled_at = '2018-01-01 09:00:00' WHERE id = 1").run()`);
+    // ...but a payment it made this year is a record that has to be kept its
+    // full term, so the purge still waits for that.
+    const waiting = await api('/tenants/1/deletion', { token: tokens.ops });
+    assert.equal(waiting.body.data.deletable, false);
+    assert.ok(waiting.body.data.purge_after > today, waiting.body.data.purge_after);
+    const tooSoon = await api('/tenants/1', { method: 'DELETE', token: tokens.ops, body: { confirm: 'Closing Co' } });
+    assert.equal(tooSoon.status, 409, 'the purge ignored records newer than the cancellation');
+    // Every record it holds is from eight years ago too.
+    inDb(`
+      db.prepare(\`UPDATE invoices SET period_start = '2017-11-05', period_end = '2017-12-05', issued_at = '2017-12-05',
+                                       due_date = '2017-12-20', paid_at = NULL WHERE tenant_id = 1\`).run();
+      db.prepare("UPDATE payments SET created_at = '2017-12-10 10:00:00' WHERE tenant_id = 1").run();
+      db.prepare("UPDATE cdrs SET calldate = '2017-12-01 10:00:00' WHERE tenant_id = 1").run();`);
 
     const reseller = await api('/tenants/1', { method: 'DELETE', body: { confirm: 'Closing Co' } });
     assert.equal(reseller.status, 403, 'a reseller purged its customer\'s records');

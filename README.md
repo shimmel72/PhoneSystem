@@ -1738,12 +1738,15 @@ invoice, payment, call record or 911/terms acceptance is deleted as before. One
 with any of those is refused with *cancel the account instead*.
 
 **How long records are kept.** A cancelled account's records are kept for
-seven years from the day it was cancelled (`ACCOUNT_RECORD_RETENTION_YEARS` to
-change it; unset means 7). After that, and only then, the platform's super
-administrator can **purge** it — the same Delete button, with the account's
-name typed to confirm — and it goes with its invoices, payments and call
-records. Nothing is purged automatically. 911 and terms acceptances are never
-deleted, even then. The account's page shows the date a purge becomes allowed.
+seven years (`ACCOUNT_RECORD_RETENTION_YEARS` to change it; unset means 7),
+counted from the latest of its effective date, the day the cancellation was
+recorded, and its newest invoice, payment or call record — so a backdated or
+mistyped effective date never brings a purge forward. After that, and only
+then, the platform's super administrator can **purge** it — the same Delete
+button, with the account's name typed to confirm — and it goes with its
+invoices, payments and call records. Nothing is purged automatically. 911 and
+terms acceptances are never deleted, even then. The account's page shows the
+date a purge becomes allowed.
 
 **Contract dates.** Each account carries a contract start, a term in months
 (0 is month to month) and a trial end date, editable by its reseller and the

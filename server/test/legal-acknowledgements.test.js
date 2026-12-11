@@ -621,7 +621,11 @@ describe('the 911 notice and the service terms', () => {
       body: { reason: 'Closing the test account' },
     });
     assert.equal(cancelled.status, 200, cancelled.text);
-    query(`db.prepare("UPDATE tenants SET cancelled_on = '2001-01-01' WHERE id = ${convertedId}").run();`);
+    // Both dates: the retention clock counts from the later of the effective
+    // date and the day the cancel was recorded.
+    query(
+      `db.prepare("UPDATE tenants SET cancelled_on = '2001-01-01', cancelled_at = '2001-01-01 09:00:00' WHERE id = ${convertedId}").run();`,
+    );
     const res = await api(`/tenants/${convertedId}`, {
       token: tokens.super,
       method: 'DELETE',

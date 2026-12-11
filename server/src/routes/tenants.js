@@ -1017,7 +1017,8 @@ router.get(
  * opened by mistake, or never used -- is deleted exactly as it always was.
  * One with any of them is a customer whose records have to be kept: it is
  * cancelled instead, and only once the retention period has passed since it
- * was cancelled may the platform's own super administrator purge it. Not a
+ * was cancelled (and since its newest record -- see purgeAfter) may the
+ * platform's own super administrator purge it. Not a
  * reseller, and not the operator's other staff: purging destroys tax records,
  * and the platform is the one answerable for them.
  */
@@ -1043,8 +1044,8 @@ function deletionRefusal(req, tenant) {
   if (localDate('UTC') < until) {
     return new HttpError(
       409,
-      `${tenant.name}'s records (${what}) are kept for ${retentionYears()} years from the day it was cancelled, ` +
-        `so it can be purged from ${until}, not before.`,
+      `${tenant.name}'s records (${what}) are kept for ${retentionYears()} years from the day it was cancelled ` +
+        `or its newest record, whichever is later, so it can be purged from ${until}, not before.`,
     );
   }
   return null;
