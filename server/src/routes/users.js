@@ -11,6 +11,7 @@ import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
 import { noticeOfChange } from '../services/account-notices.js';
+import { spendResetToken } from '../lib/setup-token.js';
 
 export const router = Router();
 
@@ -385,7 +386,13 @@ router.patch(
     // notice goes, so moving it is told to both: the old address, in case the
     // move was not theirs, and the new one. Compared ignoring case, because
     // retyping the same address in capitals moves nothing.
+    //
+    // A "forgot password" link already sent to the old address is cancelled
+    // too. Moving somebody's address is often the answer to a lost or
+    // taken-over mailbox, and a link left working there would let whoever
+    // holds it set the password -- and read the new address off the page.
     if (body.email !== undefined && String(body.email).toLowerCase() !== String(target.email).toLowerCase()) {
+      spendResetToken('user', target.id);
       noticeOfChange({ kind: 'user', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
     }
     res.json({

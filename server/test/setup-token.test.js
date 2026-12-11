@@ -286,4 +286,30 @@ describe('the password setup token', () => {
     const shorter = Buffer.from(parts.slice(0, 3).join('.')).toString('base64url');
     assert.equal(verifySetupToken(`${kind}.${shorter}.${sig}`).ok, false);
   });
+
+  test('a reset link is not signed with the welcome key, so an older release refuses it', async () => {
+    // The release before reset links read only the first three parts and
+    // checked them against the welcome key. Rolled back to it, on the same
+    // database, a reset link signed with that key would pass as a welcome
+    // link -- and a welcome link signs its holder straight in, past two-step
+    // sign-in. This is that release's check, written out.
+    const { resetToken } = await import('../src/lib/setup-token.js');
+    const welcomeKey = (kind) =>
+      crypto.createHash('sha256').update(`${process.env.JWT_SECRET}/password-setup/v1/${kind}`).digest();
+    const olderAccepts = (token) => {
+      const [kind, body, sig] = token.split('.');
+      const payload = Buffer.from(body, 'base64url').toString('utf8');
+      const expected = crypto.createHmac('sha256', welcomeKey(kind)).update(payload).digest();
+      const given = Buffer.from(sig, 'base64url');
+      return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+    };
+
+    // The written-out check is the real one: it accepts a welcome link.
+    assert.equal(olderAccepts(setupToken('user', userId)), true);
+    for (const kind of ['user', 'staff']) {
+      const token = resetToken(kind, kind === 'user' ? userId : staffId);
+      assert.equal(verifySetupToken(token).ok, true, 'this release still takes it');
+      assert.equal(olderAccepts(token), false, `an older release refuses a ${kind} reset link`);
+    }
+  });
 });

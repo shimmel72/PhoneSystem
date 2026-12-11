@@ -154,6 +154,7 @@ before(async () => {
        u.run(7, 'Kim Session', 'kim@acme.test', hash, 'customer_admin', 'active', 'portal');
        u.run(9, 'Wren Welcome', 'wren@acme.test', hash, 'customer_admin', 'active', 'portal');
        u.run(10, 'Sol Phone', 'sol@acme.test', hash, 'customer_user', 'active', 'phone');
+       u.run(11, 'Max Moved', 'max@acme.test', hash, 'customer_admin', 'active', 'portal');
        // A phone account on no customer account: every door refuses it, so
        // it is sent no link either.
        db.prepare(\`INSERT INTO users (id,tenant_id,reseller_id,name,email,password_hash,role,status,account_kind)
@@ -163,7 +164,8 @@ before(async () => {
        s.run(2, 'Sam Both', 'both@acme.test', hash, 'reseller_admin', 1, 'active');
        s.run(3, 'Old Staff', 'gone@platform.test', hash, 'reseller_admin', 1, 'disabled');
        s.run(4, 'Nia Reseller', 'nia@northwind.test', hash, 'reseller_admin', 1, 'active');
-       s.run(5, 'Ray Reseller', 'ray@northwind.test', hash, 'reseller_tech', 1, 'active');`);
+       s.run(5, 'Ray Reseller', 'ray@northwind.test', hash, 'reseller_tech', 1, 'active');
+       s.run(6, 'Tia Moved', 'tia@northwind.test', hash, 'reseller_admin', 1, 'active');`);
 
   server = await startServer({
     cwd: ROOT,
@@ -405,6 +407,64 @@ describe('using the link', () => {
     }
     const open = query("SELECT count(*) AS n FROM sessions WHERE actor = 'user' AND actor_id = 7 AND ended_at IS NULL")[0].n;
     assert.equal(open, 0, 'and none is left listed as signed in');
+  });
+
+  test('moving the login to another address cancels a link sent to the old one', async () => {
+    // A lost or taken-over mailbox is a common reason to move somebody's
+    // address. A link already sitting in it must not still set the password,
+    // nor show whoever holds it the address the login moved to.
+    const ops = await signIn('ops@platform.test');
+    await newMail(0);
+    await forgot('max@acme.test');
+    const [mail] = await newMail(1);
+    const link = linkIn(mail);
+    assert.equal((await api(`/auth/set-password/${encodeURIComponent(link)}`)).body.data.valid, true);
+
+    const moved = await api('/users/11', { method: 'PATCH', token: ops.token, body: { email: 'max.new@elsewhere.test' } });
+    assert.equal(moved.status, 200, moved.text);
+    await newMail(2);
+
+    const check = await api(`/auth/set-password/${encodeURIComponent(link)}`);
+    assert.equal(check.body.data.valid, false);
+    assert.ok(!check.text.includes('max.new@elsewhere.test'), 'the old link does not reveal the new address');
+    const refused = await api('/auth/set-password', { method: 'POST', body: { token: link, password: NEW } });
+    assert.equal(refused.status, 410);
+    assert.ok(!refused.text.includes('max.new@elsewhere.test'));
+    assert.equal(query('SELECT password_changed_at FROM users WHERE id = 11')[0].password_changed_at, null);
+
+    // The person at the new address can still ask for, and use, a fresh one.
+    await forgot('max.new@elsewhere.test');
+    const [fresh] = await newMail(1);
+    assert.equal(fresh.to, 'max.new@elsewhere.test');
+    const set = await api('/auth/set-password', { method: 'POST', body: { token: linkIn(fresh), password: NEW } });
+    assert.equal(set.status, 200, set.text);
+    await newMail(1);
+  });
+
+  test('saving the same address in other capitals leaves a live link alone', async () => {
+    const ops = await signIn('ops@platform.test');
+    await newMail(0);
+    await forgot('max.new@elsewhere.test');
+    const [mail] = await newMail(1);
+    const res = await api('/users/11', { method: 'PATCH', token: ops.token, body: { email: 'MAX.NEW@elsewhere.test' } });
+    assert.equal(res.status, 200, res.text);
+    assert.equal((await api(`/auth/set-password/${encodeURIComponent(linkIn(mail))}`)).body.data.valid, true);
+  });
+
+  test('moving a staff login to another address cancels a link sent to the old one', async () => {
+    const ops = await signIn('ops@platform.test');
+    await newMail(0);
+    await forgot('tia@northwind.test');
+    const [mail] = await newMail(1);
+    const link = linkIn(mail);
+    const moved = await api('/staff/6', { method: 'PATCH', token: ops.token, body: { email: 'tia.new@northwind.test' } });
+    assert.equal(moved.status, 200, moved.text);
+    await newMail(2);
+    const check = await api(`/auth/set-password/${encodeURIComponent(link)}`);
+    assert.equal(check.body.data.valid, false);
+    assert.ok(!check.text.includes('tia.new@northwind.test'));
+    const refused = await api('/auth/set-password', { method: 'POST', body: { token: link, password: NEW } });
+    assert.equal(refused.status, 410);
   });
 });
 
