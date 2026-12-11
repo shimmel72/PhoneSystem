@@ -1037,10 +1037,14 @@ nobody, and the log says why in a line starting `[legal]`.
 **The service terms**, `docs/legal/customer-service-agreement.md`, are a
 draft until the platform operator publishes them, and while they are a draft
 nobody is asked to accept them anywhere. Publish them only once a lawyer has
-approved them: Agreements → *Customer Service Agreement* → *Publish this
-version*. Publishing is refused while any `[bracketed placeholder]` is left
-or the text still opens with its *Draft … not reviewed by a lawyer* note,
-and refused if the file changed since the page was loaded. The published
+approved them. The approved text reaches the server like any other change:
+commit it to `docs/legal/customer-service-agreement.md` on `main` and run
+`update.sh`. Do not edit the file on the server itself, because the next
+update stops at a file changed in place. Then: Agreements → *Customer
+Service Agreement* → *Publish this version*. Publishing is refused while
+any `[bracketed placeholder]` is left (including one that runs over a line
+break) or the text still opens with its *Draft … not reviewed by a lawyer*
+note, and refused if the file changed since the page was loaded. The published
 text is frozen in the database, so editing the file later changes nothing
 anyone accepted; publishing the edited file is a new version, and each
 account's administrators are asked again. One administrator accepts the

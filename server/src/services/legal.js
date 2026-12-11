@@ -43,7 +43,11 @@ export const TERMS = 'terms';
 const LABEL = { [NOTICE]: 'The 911 notice', [TERMS]: 'The service terms' };
 
 // Settable for the tests, which need to put a new version in front of a
-// running server; nothing has to set either.
+// running server; nothing has to set either, and a live server should not:
+// the Agreements page always shows the files in docs/legal, so a terms file
+// kept elsewhere would publish a text other than the one the operator read.
+// The finished terms reach the server the way every other change does,
+// committed to the repository and installed by update.sh.
 const noticeFile = () => process.env.NOTICE_911_FILE || path.join(LEGAL_DIR, '911-notice.md');
 const termsFile = () => process.env.TERMS_DRAFT_FILE || path.join(LEGAL_DIR, 'customer-service-agreement.md');
 
@@ -57,10 +61,18 @@ const TITLE_LINE = /^#\s+(.+?)\s*$/m;
 /**
  * A square-bracketed blank left for somebody to fill in: [STATE], [30],
  * [on receipt / within 15 days]. A Markdown link, [text](address), is not one.
+ *
+ * A blank may run over a line break -- the drafts wrap their longer choices
+ * ("[in advance for Subscriptions and\nNumbers, ...]") -- so the match does
+ * not stop at the end of a line. Stopping there let a text with only those
+ * left in it be published and shown to customers. Each one found is given
+ * back on one line, so it reads properly in an error message.
  */
-const PLACEHOLDER = /\[[^\]\n]*\](?!\()/g;
+const PLACEHOLDER = /\[[^\]]*\](?!\()/g;
 
-export const placeholdersIn = (markdown) => [...new Set(String(markdown ?? '').match(PLACEHOLDER) ?? [])];
+export const placeholdersIn = (markdown) => [
+  ...new Set((String(markdown ?? '').match(PLACEHOLDER) ?? []).map((blank) => blank.replace(/\s+/g, ' '))),
+];
 
 /**
  * The note every draft in docs/legal opens with: "> **Draft.** ... not
@@ -175,7 +187,7 @@ export function publishTerms({ expected, by }) {
   } catch {
     throw new HttpError(
       404,
-      'The Customer Service Agreement is missing from this server (docs/legal/customer-service-agreement.md). Update the server, then try again.',
+      'The Customer Service Agreement is missing from this server (docs/legal/customer-service-agreement.md). Run update.sh, then try again.',
     );
   }
   const blanks = placeholdersIn(markdown);
@@ -183,8 +195,9 @@ export function publishTerms({ expected, by }) {
     throw new HttpError(
       422,
       `This text still has ${blanks.length} bracketed placeholder${blanks.length === 1 ? '' : 's'} to fill in, such as ` +
-        `${blanks.slice(0, 3).join(', ')}. Have a lawyer finish and approve it, put the finished text in ` +
-        'docs/legal/customer-service-agreement.md, update the server, and publish it then.',
+        `${blanks.slice(0, 3).join(', ')}. Have a lawyer finish and approve it, commit the finished text to ` +
+        'docs/legal/customer-service-agreement.md on the main branch of the repository (not on this server), ' +
+        'run update.sh, and publish it then.',
       { placeholders: blanks },
     );
   }
@@ -192,7 +205,8 @@ export function publishTerms({ expected, by }) {
     throw new HttpError(
       422,
       'This text still opens with its "Draft. … not reviewed by a lawyer" note. Once a lawyer has approved it, ' +
-        'take that note out of docs/legal/customer-service-agreement.md, update the server, and publish it then.',
+        'take that note out of docs/legal/customer-service-agreement.md on the main branch of the repository ' +
+        '(not on this server), run update.sh, and publish it then.',
     );
   }
   const hash = contentHash(markdown);

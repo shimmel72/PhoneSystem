@@ -386,6 +386,9 @@ describe('the 911 notice and the service terms', () => {
       assert.deepEqual(await pending('second'), []);
       fs.writeFileSync(noticeFile, good.replace(/^\*\*Version.*$/m, ''));
       assert.deepEqual(await pending('second'), []);
+      // A blank that runs over a line break is still a blank.
+      fs.writeFileSync(noticeFile, good.replace('Please read all of it, again.', 'Call [PROVIDER SUPPORT\nNUMBER] for help.'));
+      assert.deepEqual(await pending('second'), []);
     } finally {
       fs.writeFileSync(noticeFile, good);
     }
@@ -419,7 +422,7 @@ describe('the 911 notice and the service terms', () => {
     // Every blank filled in, and the "not reviewed by a lawyer" note left at the top.
     const original = fs.readFileSync(termsFile, 'utf8');
     try {
-      fs.writeFileSync(termsFile, original.replace(/\[[^\]\n]*\](?!\()/g, 'Example Co'));
+      fs.writeFileSync(termsFile, original.replace(/\[[^\]]*\](?!\()/g, 'Example Co'));
       const draft = (await api('/legal/terms', { token: tokens.super })).body.data.draft;
       assert.deepEqual(draft.placeholders, []);
       assert.equal(draft.still_draft, true);
@@ -427,6 +430,34 @@ describe('the 911 notice and the service terms', () => {
       assert.equal(res.status, 422);
       assert.match(res.body.error, /not reviewed by a lawyer/);
       assert.equal(query(`return db.prepare("SELECT count(*) AS n FROM legal_documents WHERE document='terms'").get().n;`), 0);
+    } finally {
+      fs.writeFileSync(termsFile, original);
+    }
+  });
+
+  test('a bracketed placeholder that runs over a line break still stops publishing', async () => {
+    // The real draft wraps its longer choices over two lines. Fill in every
+    // blank that sits on one line, take the Draft note out, and what is left
+    // is exactly what a hurried edit would leave behind.
+    const original = fs.readFileSync(termsFile, 'utf8');
+    try {
+      const almost = original.replace(/\[[^\]\n]*\](?!\()/g, 'Example Co').replace(/^>\s*\*\*Draft\b.*$/m, '');
+      assert.match(almost, /\[in advance for Subscriptions and\nNumbers, and in arrears for usage\]/);
+      fs.writeFileSync(termsFile, almost);
+
+      const draft = (await api('/legal/terms', { token: tokens.super })).body.data.draft;
+      assert.equal(draft.still_draft, false);
+      assert.ok(
+        draft.placeholders.includes('[in advance for Subscriptions and Numbers, and in arrears for usage]'),
+        JSON.stringify(draft.placeholders),
+      );
+      const res = await api('/legal/terms/publish', { token: tokens.super, method: 'POST', body: { content_hash: draft.content_hash } });
+      assert.equal(res.status, 422, res.text);
+      assert.match(res.body.error, /bracketed placeholder/);
+      assert.match(res.body.error, /\[in advance for Subscriptions and Numbers/);
+      assert.match(res.body.error, /not on this server/);
+      assert.equal(query(`return db.prepare("SELECT count(*) AS n FROM legal_documents WHERE document='terms'").get().n;`), 0);
+      assert.ok(!(await pending('second')).some((d) => d.document === 'terms'));
     } finally {
       fs.writeFileSync(termsFile, original);
     }

@@ -93,14 +93,15 @@ function PublishTerms() {
             The text on the server still has {blanks.length} bracketed placeholder{blanks.length === 1 ? '' : 's'} (
             {blanks.slice(0, 4).join(', ')}
             {blanks.length > 4 ? ', …' : ''}), so it cannot be published. Have a telecommunications lawyer finish and
-            approve it, put the finished text in docs/legal/customer-service-agreement.md, update the server, and
-            publish it then.
+            approve it, commit the finished text to docs/legal/customer-service-agreement.md on the main branch of
+            the repository (not on this server), run update.sh, and publish it then.
           </p>
         ) : draft.still_draft ? (
           <p className="text-xs text-amber-800 dark:text-amber-300">
             The text on the server still opens with its “Draft … not reviewed by a lawyer” note, so it cannot be
             published. Once a lawyer has approved it, take that note out of
-            docs/legal/customer-service-agreement.md, update the server, and publish it then.
+            docs/legal/customer-service-agreement.md on the main branch of the repository (not on this server), run
+            update.sh, and publish it then.
           </p>
         ) : (
           <div className="flex flex-wrap items-center gap-3">

@@ -1762,8 +1762,13 @@ dialplan at the next sync.
       (`journalctl -u phonesystem`) has a line starting `[legal]` saying why
 - [ ] **Publish the service terms only once a lawyer has approved them.**
       Until you do, nobody is asked to accept terms, at sign-in or on a quote.
-      Edit `docs/legal/customer-service-agreement.md` until every
-      `[bracketed placeholder]` is filled in, have it approved, then as the
+      Have `docs/legal/customer-service-agreement.md` finished until every
+      `[bracketed placeholder]` is filled in, and approved. **Do not edit it
+      on this server**: the checkout belongs to `update.sh`, and a file
+      changed in place makes the next update stop with "something was edited
+      in place". Commit the approved text to the repository's `main` branch
+      (or have whoever looks after the code do it), run `sudo
+      ./scripts/update.sh` as for any update (§10), then as the
       platform operator open Agreements → *Customer Service Agreement* and
       choose *Publish this version*. The portal refuses to publish a text with
       a placeholder left in it, or with the opening *Draft … not reviewed by
