@@ -79,6 +79,24 @@ that page or the API behind it: a reseller reading the other reseller
 agreement would learn the operator's terms of trade, and a customer reads
 the customer agreement through its order, not here.
 
+## The 911 notice and publishing the terms
+
+[911-notice.md](911-notice.md) is not an agreement. It is the plain notice
+of how 911 on this service differs from a landline, which every customer
+must be given and acknowledge (47 CFR 9.11(b)(5)). The portal shows it to
+each customer administrator at sign-in, and on every quote, and records who
+accepted which version. Raise the `**Version N, dated D**` line when it
+changes and everyone is asked again. It has no placeholders on purpose: a
+copy with a `[bracketed placeholder]` in it is shown to nobody.
+
+The Customer Service Agreement is a draft until the platform operator
+publishes it from **Platform → Agreements**, and nobody is asked to accept
+it until then. Publish it only after a lawyer has approved it. The portal
+refuses while a placeholder is left or while the opening **Draft** note is
+still there (remove it once the text is approved), and the published text is kept in the
+database, so later edits here change nothing anyone has accepted until they
+are published as a new version.
+
 ## CPNI
 
 [../cpni.md](../cpni.md) is the matching operating policy and breach runbook

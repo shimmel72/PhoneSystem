@@ -2652,6 +2652,121 @@ BEGIN
   SELECT RAISE(ABORT, 'the audit log is append-only');
 END;
 
+-- ---------------------------------------------------- legal acknowledgements
+--
+-- The exact text of each version of a document somebody was asked to accept:
+-- the 911 limitations notice (docs/legal/911-notice.md) and the service terms
+-- once the platform operator publishes them. Kept here as well as in the
+-- repository because the terms file is a draft that goes on changing after a
+-- version is published, and "what did they accept" has to be answerable from
+-- this database alone. A terms row is written when the operator publishes;
+-- a notice row the first time somebody accepts that version.
+CREATE TABLE IF NOT EXISTS legal_documents (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  document           TEXT NOT NULL,              -- '911-notice' | 'terms'
+  version            TEXT NOT NULL,
+  content_hash       TEXT NOT NULL,              -- sha256 of the exact text, hex
+  title              TEXT NOT NULL DEFAULT '',
+  markdown           TEXT NOT NULL,
+  -- Who published it. Empty for a notice, which is published by being
+  -- committed to the repository.
+  published_by_id    INTEGER,
+  published_by_email TEXT NOT NULL DEFAULT '',
+  published_by_name  TEXT NOT NULL DEFAULT '',
+  published_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_legal_documents ON legal_documents(document, id);
+
+-- Every acceptance, one row each, never changed and never removed.
+--
+-- 47 CFR 9.11(b)(5) requires the provider to KEEP a record of each
+-- subscriber's acknowledgement of the 911 notice, so there is deliberately no
+-- foreign key here: closing an account or deleting a person deletes their
+-- rows everywhere else, and a cascade would take the evidence with them. The
+-- names, the email and the role are copied in for the same reason -- a row
+-- has to say who accepted after the person and the account are gone. An
+-- acceptance made on a quote link has no user and, until the quote becomes
+-- an account, no account; converting it writes a copy for the new account
+-- (source 'quote-carried', carried_from naming the original) rather than
+-- editing the original.
+CREATE TABLE IF NOT EXISTS legal_acceptances (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER,
+  tenant_name   TEXT NOT NULL DEFAULT '',
+  reseller_id   INTEGER,
+  user_id       INTEGER,                         -- users.id; never a staff login
+  user_email    TEXT NOT NULL DEFAULT '',
+  user_name     TEXT NOT NULL DEFAULT '',
+  user_role     TEXT NOT NULL DEFAULT '',        -- customer_admin | customer_user | '' on a quote
+  quote_id      INTEGER,
+  document      TEXT NOT NULL,                   -- '911-notice' | 'terms'
+  version       TEXT NOT NULL,
+  content_hash  TEXT NOT NULL,
+  typed_name    TEXT NOT NULL DEFAULT '',
+  source        TEXT NOT NULL DEFAULT 'portal',  -- portal | quote | quote-carried
+  carried_from  INTEGER,
+  ip            TEXT NOT NULL DEFAULT '',
+  user_agent    TEXT NOT NULL DEFAULT '',
+  accepted_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_legal_acceptances_tenant ON legal_acceptances(tenant_id, document, version);
+CREATE INDEX IF NOT EXISTS idx_legal_acceptances_user   ON legal_acceptances(user_id, document, version);
+CREATE INDEX IF NOT EXISTS idx_legal_acceptances_quote  ON legal_acceptances(quote_id);
+-- Append-only, like the audit log, and not deletable either: a record of
+-- acknowledgement that can be rewritten records what somebody wants it to
+-- say. The demo seed's --force drops the tables instead (db/seed.js).
+CREATE TRIGGER IF NOT EXISTS legal_acceptances_no_update BEFORE UPDATE ON legal_acceptances
+BEGIN
+  SELECT RAISE(ABORT, 'acceptances are a permanent record and cannot be changed');
+END;
+CREATE TRIGGER IF NOT EXISTS legal_acceptances_no_delete BEFORE DELETE ON legal_acceptances
+BEGIN
+  SELECT RAISE(ABORT, 'acceptances are a permanent record and cannot be deleted');
+END;
+CREATE TRIGGER IF NOT EXISTS legal_documents_no_update BEFORE UPDATE ON legal_documents
+BEGIN
+  SELECT RAISE(ABORT, 'a published document cannot be changed; publish a new version');
+END;
+CREATE TRIGGER IF NOT EXISTS legal_documents_no_delete BEFORE DELETE ON legal_documents
+BEGIN
+  SELECT RAISE(ABORT, 'a published document cannot be deleted; publish a new version');
+END;
+
+-- ------------------------------------------------------------- 933 tests
+--
+-- What a person heard when they dialled 933 from a phone, written down by an
+-- account administrator or by staff. The switch records that a 933 call was
+-- made (emergency_calls); only a person can say whether the recording read
+-- back the right number and address, so that is recorded here, with who and
+-- when.
+--
+-- The registration the phone had at the time is copied onto the row, so a
+-- pass can be told apart from a pass of an address the phone no longer has:
+-- the Emergency page flags a phone whose registration changed after its last
+-- passing test. No foreign key, like emergency_calls: a test result is part
+-- of the 911 record and outlives the phone and the account.
+CREATE TABLE IF NOT EXISTS e911_tests (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id           INTEGER NOT NULL,
+  device_id           INTEGER NOT NULL,
+  device_label        TEXT NOT NULL DEFAULT '',
+  emergency_call_id   INTEGER,                   -- the 933 call this is the result of, when known
+  result              TEXT NOT NULL,             -- passed | wrong_number | wrong_address | no_routing
+  note                TEXT NOT NULL DEFAULT '',
+  -- What the portal held for the phone when the result was written down.
+  address             TEXT NOT NULL DEFAULT '',
+  callback_number     TEXT NOT NULL DEFAULT '',
+  endpoint_id         TEXT NOT NULL DEFAULT '',
+  registered_at       TEXT,
+  recorded_by_id      INTEGER,
+  recorded_by_actor   TEXT NOT NULL DEFAULT '',  -- 'user' or 'staff': ids repeat across the two tables
+  recorded_by_email   TEXT NOT NULL DEFAULT '',
+  recorded_by_name    TEXT NOT NULL DEFAULT '',
+  recorded_by_role    TEXT NOT NULL DEFAULT '',
+  recorded_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_e911_tests ON e911_tests(tenant_id, device_id, id);
+
 -- =====================================================================
 -- Asterisk realtime (res_config_odbc) compatibility views.
 --

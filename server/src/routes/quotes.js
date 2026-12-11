@@ -54,6 +54,18 @@ publicRouter.post(
       z.object({
         decision: z.enum(['accepted', 'declined']),
         name: z.string().max(120).optional(),
+        // The documents the page showed and the prospect ticked: each by its
+        // version and the hash of its text. See checkQuoteAcknowledgement.
+        acknowledged: z
+          .array(
+            z.object({
+              document: z.string().max(32),
+              version: z.string().max(64),
+              content_hash: z.string().max(64),
+            }),
+          )
+          .max(4)
+          .optional(),
       }),
       req.body,
     );
@@ -64,6 +76,8 @@ publicRouter.post(
       // Evidence, not authentication. `trust proxy` is on, so this is the
       // client address rather than the load balancer's.
       ip: req.ip ?? '',
+      userAgent: req.get('user-agent') ?? '',
+      acknowledged: body.acknowledged,
     });
     res.json({ data: view });
   }),

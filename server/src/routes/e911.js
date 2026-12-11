@@ -10,6 +10,7 @@ import {
 import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
 
 export const router = Router();
 
@@ -94,6 +95,25 @@ router.get(
       throw new HttpError(403, 'Only account administrators can see the 911 call record');
     }
     res.json({ data: recentEmergencyCalls(tenant.id, { limit: 20 }) });
+  }),
+);
+
+/**
+ * Each phone's 933 test: the last 933 call from it, the last result somebody
+ * recorded, and whether it was never tested or has been registered
+ * differently since it last passed.
+ *
+ * For administrators and staff, like the call record above it. Mounted above
+ * /:deviceId so `tests` is never read as a phone's id.
+ */
+router.get(
+  '/tests',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    if (req.user.role === 'customer_user') {
+      throw new HttpError(403, 'Only account administrators can see the 933 test record');
+    }
+    res.json({ data: testsFor(tenant.id) });
   }),
 );
 
@@ -452,6 +472,55 @@ function loadDevice(req, { write }) {
   }
   return device;
 }
+
+const testSchema = z.object({
+  result: z.enum(Object.keys(RESULTS), { message: 'Choose what the 933 recording read back' }),
+  note: z.string().max(500).optional(),
+  // The 933 call this is the result of, when the page knew which.
+  emergency_call_id: z.coerce.number().int().positive().optional().nullable(),
+});
+
+/**
+ * Writes down what a 933 call from this phone read back.
+ *
+ * An account administrator's or staff's to record, not a plain user's: it is
+ * the account's evidence that 911 works from the phone. A phone on another
+ * account is a 404 to anybody, as everywhere here. Nothing about a phone's
+ * provisioning or registration waits on this.
+ */
+router.post(
+  '/:deviceId/tests',
+  wrap(async (req, res) => {
+    // Asked before the phone is looked up, so the answer to a plain user is
+    // the same whichever phone they name.
+    if (req.user.role === 'customer_user') {
+      throw new HttpError(403, 'Only an account administrator can record a 933 test');
+    }
+    const device = loadDevice(req, { write: true });
+    const body = parse(testSchema, req.body);
+    const row = recordTest(device, {
+      result: body.result,
+      note: body.note ?? '',
+      emergencyCallId: body.emergency_call_id ?? null,
+      by: req.user,
+    });
+    audit(req, {
+      action: 'e911.test_recorded',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: {
+        device: device.label,
+        result: row.result,
+        note: row.note || undefined,
+        address: row.address,
+        callback_number: row.callback_number,
+        emergency_call_id: row.emergency_call_id ?? undefined,
+      },
+    });
+    res.status(201).json({ data: stateOf(device.id) });
+  }),
+);
 
 // ------------------------------------------------------ carrier provisioning --
 

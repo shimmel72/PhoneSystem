@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { money } from '../lib/format';
 import { Button, Input, LoadingBlock, cx } from '../components/ui';
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
+import {
+  AcceptBox, LegalDocumentView, acknowledgementOf, checkboxText, type LegalDocument,
+} from '../components/Acknowledgement';
 
 /**
  * A quote, as the person being sold to sees it.
@@ -48,6 +51,11 @@ type PublicQuote = {
     };
   };
   can_answer: boolean;
+  /**
+   * What accepting acknowledges: the 911 notice, and the service terms once
+   * the platform has published a version. Empty once answered.
+   */
+  documents?: LegalDocument[];
   why_not: string;
   decided_by_name: string;
   decided_at: string | null;
@@ -59,6 +67,7 @@ export function PublicQuote() {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState<'accepted' | 'declined' | null>(null);
   const [problem, setProblem] = useState('');
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['public-quote', token],
@@ -66,17 +75,28 @@ export function PublicQuote() {
     retry: false,
   });
 
+  const documents = data?.documents ?? [];
+  const everyBox = documents.every((d) => ticked[d.document]);
+
   async function answer(decision: 'accepted' | 'declined') {
     setProblem('');
     setBusy(decision);
     try {
       await api(`/quotes/public/${encodeURIComponent(token)}/answer`, {
         method: 'POST',
-        body: { decision, name },
+        // Which version of each document was on the screen, so the record says
+        // what was read -- and a page left open across a new version is told
+        // to reload rather than accepting the old one.
+        body: decision === 'accepted' ? { decision, name, acknowledged: documents.map(acknowledgementOf) } : { decision, name },
       });
       await qc.invalidateQueries({ queryKey: ['public-quote', token] });
     } catch (err) {
       setProblem(err instanceof Error ? err.message : 'Something went wrong');
+      // A newer version of a document arrived while the page was open: show it.
+      if (err instanceof ApiError && err.status === 409) {
+        setTicked({});
+        await qc.invalidateQueries({ queryKey: ['public-quote', token] });
+      }
     } finally {
       setBusy(null);
     }
@@ -219,8 +239,21 @@ export function PublicQuote() {
           </p>
         ) : (
           <>
+            {documents.map((d) => (
+              <div key={d.document} className="mb-5 space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">{d.title}</h2>
+                <LegalDocumentView doc={d} />
+                <AcceptBox
+                  checked={!!ticked[d.document]}
+                  onChange={(v) => setTicked((t) => ({ ...t, [d.document]: v }))}
+                >
+                  {checkboxText(d, data.prospect_name)}
+                </AcceptBox>
+              </div>
+            ))}
             <p className="text-sm text-slate-600 dark:text-neutral-300">
-              Type your name to accept these terms. This is the same as signing the quote.
+              Type your name to accept this quote{documents.length ? ' and what you have ticked above' : ''}. This is
+              the same as signing it.
             </p>
             {problem && (
               <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
@@ -236,7 +269,7 @@ export function PublicQuote() {
               </label>
               <Button
                 variant="primary"
-                disabled={busy !== null || !name.trim()}
+                disabled={busy !== null || !name.trim() || !everyBox}
                 onClick={() => answer('accepted')}
               >
                 {busy === 'accepted' ? 'Accepting…' : 'Accept this quote'}

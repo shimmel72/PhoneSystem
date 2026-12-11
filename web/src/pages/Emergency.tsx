@@ -698,6 +698,8 @@ export function Emergency() {
             />
           </Card>
 
+          <TestsCard params={params} ready={ready} canRecord={canRegister} />
+
           {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
@@ -1088,6 +1090,264 @@ function LocationModal({ target, onClose }: { target: Location; onClose: () => v
           call is the question that gets asked.
           {isSuper && ' Registering the address with the upstream carrier is a separate step; this records it.'}
         </p>
+      </div>
+    </Modal>
+  );
+}
+
+/** What a person heard on a 933 call, as the server records it. */
+type TestResult = {
+  id: number;
+  result: string;
+  result_label: string;
+  note: string;
+  address: string;
+  callback_number: string;
+  emergency_call_id: number | null;
+  recorded_at: string;
+  recorded_by: string;
+};
+
+/** One phone's 933 test state. */
+type PhoneTest = {
+  device_id: number;
+  label: string;
+  kind: string;
+  user_name: string | null;
+  extension_number: string | null;
+  registered: boolean;
+  registration: { address: string; callback_number: string; endpoint_id: string; registered_at: string | null };
+  last_call: {
+    id: number;
+    at: string;
+    at_local: string;
+    call_outcome: string;
+    call_reason: string;
+    location: string;
+    callback_number: string;
+  } | null;
+  last_result: TestResult | null;
+  last_pass: TestResult | null;
+  /** never | passed | changed | failed */
+  state: string;
+  reason: string;
+};
+
+type Tests = { phones: PhoneTest[]; never: number; changed: number; failed: number; results: Record<string, string> };
+
+const TEST_STATE: Record<string, { label: string; tone: 'good' | 'warning' | 'critical' }> = {
+  passed: { label: 'Passed', tone: 'good' },
+  changed: { label: 'Changed since it passed', tone: 'warning' },
+  never: { label: 'Never tested', tone: 'warning' },
+  failed: { label: 'Failed', tone: 'critical' },
+};
+
+/**
+ * The 933 test, phone by phone.
+ *
+ * The switch knows a 933 call was made and whether it connected; only the
+ * person listening knows whether the recording read back the right number
+ * and address. So the last 933 call from each phone is shown beside the last
+ * result somebody recorded, and a phone is flagged when it was never tested
+ * or its registration changed after it last passed. Nothing here stops a
+ * phone being set up or used.
+ */
+function TestsCard({
+  params, ready, canRecord,
+}: { params: Record<string, string | number | undefined>; ready: boolean; canRecord: boolean }) {
+  const [recording, setRecording] = useState<PhoneTest | null>(null);
+  const { data, isPending, error } = useQuery({
+    queryKey: ['e911-tests', params],
+    queryFn: () => api<Tests>(`/e911/tests${qs(params)}`),
+    enabled: ready,
+  });
+
+  const columns: Column<PhoneTest>[] = [
+    {
+      key: 'phone',
+      header: 'Phone',
+      render: (p) => (
+        <div>
+          <p className="font-medium text-slate-900 dark:text-neutral-100">{p.label}</p>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {[p.user_name, p.extension_number ? `ext ${p.extension_number}` : '', KINDS[p.kind] ?? p.kind]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'call',
+      header: 'Last 933 call',
+      render: (p) =>
+        p.last_call ? (
+          <div>
+            <p className="text-xs text-slate-700 dark:text-neutral-300">{p.last_call.at_local}</p>
+            {p.last_call.call_outcome === 'failed' ? (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">did not connect</p>
+            ) : p.last_call.call_outcome === 'retried' ? (
+              <p className="text-xs font-medium text-red-600 dark:text-red-400">refused as registered</p>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">no failure reported</p>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400">none yet</span>
+        ),
+    },
+    {
+      key: 'result',
+      header: 'What it read back',
+      render: (p) =>
+        p.last_result ? (
+          <div className="max-w-xs">
+            <p className="text-xs text-slate-700 dark:text-neutral-300">{p.last_result.result_label}</p>
+            {p.last_result.note && (
+              <p className="text-xs text-slate-500 italic dark:text-neutral-400">“{p.last_result.note}”</p>
+            )}
+            <p className="text-[11px] text-slate-400 dark:text-neutral-500">
+              {p.last_result.recorded_by} · {relative(p.last_result.recorded_at)}
+            </p>
+          </div>
+        ) : (
+          <span className="text-xs text-slate-400">nothing recorded</span>
+        ),
+    },
+    {
+      key: 'state',
+      header: 'Status',
+      render: (p) => {
+        const s = TEST_STATE[p.state] ?? { label: p.state, tone: 'warning' as const };
+        return (
+          <div className="max-w-xs" title={p.reason}>
+            <Badge tone={s.tone}>
+              <StatusDot tone={s.tone} />
+              {s.label}
+            </Badge>
+            {p.state !== 'passed' && <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{p.reason}</p>}
+          </div>
+        );
+      },
+    },
+    ...(canRecord
+      ? [
+          {
+            key: 'record',
+            header: '',
+            align: 'right',
+            render: (p: PhoneTest) => (
+              <Button size="sm" onClick={() => setRecording(p)}>
+                Record a test
+              </Button>
+            ),
+          } as Column<PhoneTest>,
+        ]
+      : []),
+  ];
+
+  const flagged = (data?.never ?? 0) + (data?.changed ?? 0) + (data?.failed ?? 0);
+
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title="933 tests, phone by phone"
+        subtitle="Dial 933 from each phone, listen to what the recording reads back, and record it here. A phone is flagged when it has never been tested, when its last test failed, or when its 911 registration changed after it last passed."
+      />
+      <ErrorNote error={error} />
+      {data && flagged > 0 && (
+        <div className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+          {[
+            data.never && `${data.never} never tested`,
+            data.changed && `${data.changed} changed since it passed`,
+            data.failed && `${data.failed} failed`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          . A phone without a passing test still places its 911 calls — test it so you know what they carry.
+        </div>
+      )}
+      {isPending ? (
+        <LoadingBlock />
+      ) : (
+        <DataTable
+          columns={columns}
+          rows={data?.phones ?? []}
+          rowKey={(p) => p.device_id}
+          dense
+          paginate="e911-tests"
+          empty="No phones on this account yet"
+        />
+      )}
+      {recording && data && (
+        <RecordTestModal phone={recording} results={data.results} onClose={() => setRecording(null)} />
+      )}
+    </Card>
+  );
+}
+
+function RecordTestModal({
+  phone, results, onClose,
+}: { phone: PhoneTest; results: Record<string, string>; onClose: () => void }) {
+  const [result, setResult] = useState('');
+  const [note, setNote] = useState('');
+  const save = useAction({
+    request: () =>
+      post(`/e911/${phone.device_id}/tests`, {
+        result,
+        note: note.trim(),
+        // The call it is the result of: the last 933 call from this phone,
+        // when there has been one.
+        emergency_call_id: phone.last_call?.id ?? null,
+      }),
+    invalidate: [['e911-tests']],
+    success: 'Test recorded',
+    onDone: onClose,
+  });
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`933 test — ${phone.label}`}
+      description="What the carrier’s recording read back when 933 was dialled from this phone"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!result || save.isPending} onClick={() => save.mutate(undefined)}>
+            {save.isPending ? 'Saving…' : 'Record'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-neutral-900 dark:text-neutral-300">
+          <p>
+            It should read back{' '}
+            <span className="tnum font-medium">{phone.registration.callback_number || 'no number — not registered'}</span> and{' '}
+            <span className="font-medium">{phone.registration.address || 'no address — not registered'}</span>, and say
+            that emergency routing is active.
+          </p>
+          {phone.last_call ? (
+            <p className="mt-1">Last 933 call from this phone: {phone.last_call.at_local}.</p>
+          ) : (
+            <p className="mt-1">No 933 call from this phone has reached the portal yet. Dial 933 from it first.</p>
+          )}
+        </div>
+        <ErrorNote error={save.error} />
+        <Field label="What it read back">
+          <Select value={result} onChange={(e) => setResult(e.target.value)}>
+            <option value="">Choose…</option>
+            {Object.entries(results).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Note" hint="What you heard, especially when it was wrong. Up to 500 characters.">
+          <Input value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+        </Field>
       </div>
     </Modal>
   );

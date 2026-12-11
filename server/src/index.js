@@ -40,6 +40,7 @@ import { drainForgotten, sweepDeviceRedirects } from './services/device-redirect
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
+import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
 import { router as tenantRoutes } from './routes/tenants.js';
@@ -385,6 +386,10 @@ const secured = express.Router();
 // factor is a suggestion: the token issued at step one would already work.
 secured.use(authenticate, requireMfaComplete, attachScope);
 secured.use('/compliance', complianceRoutes);
+// The 911 notice and the service terms: what a person still has to read, and
+// the record of who accepted what. It records; it never refuses anything else
+// for want of an acceptance -- see services/legal.js.
+secured.use('/legal', legalRoutes);
 secured.use('/dashboard', dashboardRoutes);
 secured.use('/resellers', resellerRoutes);
 secured.use('/tenants', tenantRoutes);

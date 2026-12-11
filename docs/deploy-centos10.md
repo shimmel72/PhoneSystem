@@ -1482,6 +1482,21 @@ under *911 calls and tests*.
 | The call ends at once and **nothing new is listed** on the page. | The portal was never told. Either the switch is still running a dialplan from before this release, or the portal is not connected to the manager interface. | `sudo systemctl start phonesystem-sync`, then the doctor — it checks both. |
 | The on-site alert arrives, marked `TEST ONLY`. | The **notice** works. It says nothing about the call: the notice is sent beside the call, not after it connects. | Read the *The call itself* column and listen to what the carrier said. |
 
+**Write down what you heard.** The switch knows a 933 call was made; only the
+person listening knows what the carrier read back. On the account's
+*Emergency (E911)* page, the card *933 tests, phone by phone* lists every
+phone with its last 933 call. Choose *Record a test* on that phone and pick
+what you heard: **passed**, **wrong number**, **wrong address** or **no
+routing**, with a note if it helps. The page keeps who recorded it and when,
+and the address and callback number the phone was registered with at the
+time. It then flags three kinds of phone: those **never tested**, those
+whose last test **failed**, and those **registered differently since they
+passed** (a new address, a new callback number, or registered again at the
+carrier) -- test those again. Account administrators and staff can record a
+result; a plain user cannot. Nothing waits on a test: a phone is registered
+and works whether or not one has been recorded, so the record is only as good
+as the habit of keeping it.
+
 When a real 911 call does not connect, the same things happen without the
 word TEST: the switch logs an `ERROR` line containing `could not connect 911`,
 the page shows THE CALL DID NOT CONNECT, and the reseller's support address
@@ -1728,6 +1743,37 @@ dialplan at the next sync.
       with its result. An account that skips this still has its 911 calls
       placed; nobody on site is told, and you are emailed when it happens. See
       [The on-site notice](../README.md#the-on-site-notice-karis-law)
+- [ ] **Record each phone's 933 test** on its account's Emergency page
+      (*933 tests, phone by phone* → *Record a test*), and keep doing it when
+      a phone is added or moved: the card flags phones never tested and
+      phones registered differently since they passed
+- [ ] **Put a 911 warning sticker on every phone you send out**, and send
+      spare ones for phones the customer buys elsewhere. The rules for this
+      kind of service (47 CFR 9.11(b)(5)) expect a label on the equipment as
+      well as the notice; the portal shows the notice and records who
+      accepted it, but it cannot stick a label on a phone
+- [ ] **Read the 911 limitations notice** in `docs/legal/911-notice.md`
+      (Agreements → *911 limitations notice*). Every customer administrator
+      is asked to accept it once, at sign-in, before they can use the portal;
+      staff and resellers are never asked. If you change it, raise the
+      version line at the top (`**Version 2, dated …**`) and everyone is asked
+      again. A notice that still has a `[bracketed placeholder]` in it, or no
+      version line, is shown to nobody, and the portal's log
+      (`journalctl -u phonesystem`) has a line starting `[legal]` saying why
+- [ ] **Publish the service terms only once a lawyer has approved them.**
+      Until you do, nobody is asked to accept terms, at sign-in or on a quote.
+      Edit `docs/legal/customer-service-agreement.md` until every
+      `[bracketed placeholder]` is filled in, have it approved, then as the
+      platform operator open Agreements → *Customer Service Agreement* and
+      choose *Publish this version*. The portal refuses to publish a text with
+      a placeholder left in it, or with the opening *Draft … not reviewed by
+      a lawyer* note still at the top: take that note out once it is approved. Publishing freezes that text in the database;
+      editing the file afterwards changes nothing anyone has accepted, and
+      publishing the new text asks every account's administrator again
+- [ ] Download the evidence when you need it: Customers → *911
+      acknowledgements (CSV)* (one line per account: accepted or not, when,
+      by whom) and *Every acceptance* (every row ever recorded, including
+      accounts since closed). Resellers see their own customers
 - [ ] **Review the tax table** — it ships as 51 unverified estimates and the
       screen says so
 - [ ] **Review the Ohio surcharges** on the same screen — federal USF, state

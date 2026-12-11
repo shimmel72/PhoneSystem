@@ -52,6 +52,13 @@ if (FORCE) {
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);
   db.exec('PRAGMA foreign_keys = ON');
+  // The acceptances of the 911 notice and the terms refuse DELETE by design
+  // (see schema.sql), and the ids they name are about to be handed out again
+  // to new demo accounts. Dropped and recreated rather than emptied, so a
+  // rebuilt demo does not inherit the old one's acknowledgements. The 933
+  // results go with them for the same reason.
+  db.exec('DROP TABLE IF EXISTS legal_acceptances; DROP TABLE IF EXISTS legal_documents; DROP TABLE IF EXISTS e911_tests;');
+  migrate();
 
   // The audio is on disk, not in the database, so clearing the rows on their
   // own would leave orphaned recordings that nothing can reach or expire.

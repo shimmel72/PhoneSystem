@@ -1005,6 +1005,90 @@ current. It is a warning: a missing target never blocks a phone from being
 added or a call from being placed. (Whether the call has a road to the
 carrier is its own line, **Emergency calling**, and that one fails.)
 
+#### The 911 notice, the service terms, and 933 tests
+
+The FCC rules for this kind of service (47 CFR 9.11(b)(5)) expect every
+customer to be told plainly how 911 here differs from a landline, and the
+provider to keep a record that they were. The portal does what it can about
+that, and leaves three things to you.
+
+**The notice.** `docs/legal/911-notice.md` is the notice: power and internet
+outages, a registered address that is not a location, softphones and the
+mobile app, testing with 933, keeping the address current, and what happens
+while the service is interrupted. Its first line under the title carries a
+version (`**Version 1, dated …**`). After signing in, a customer
+administrator whose own acknowledgement of the current version is not on
+record sees a full page with the notice, a checkbox and a box for their typed
+name, and nothing else of the portal until they accept; *Sign out* still
+works. Each administrator is asked once per version. Raise the version and
+everyone is asked again. Platform staff and resellers are never asked, and
+are refused if they try to accept for a customer. Plain users are phone
+accounts that sign in only to the desktop and mobile apps, so the web portal
+never shows them the page; the server already answers `/api/legal/pending`
+and `/api/legal/accept` for their app tokens, ready for the apps to ask.
+
+**Nothing on the server waits on it.** No route refuses because an
+acknowledgement is missing: the phones, the apps, the mobile sign-in and the
+API carry on exactly as before, and if the question cannot be asked (an
+older server, a restart) the portal is shown. A notice file that is missing,
+has no version line or still holds a `[bracketed placeholder]` is shown to
+nobody, and the log says why in a line starting `[legal]`.
+
+**The service terms**, `docs/legal/customer-service-agreement.md`, are a
+draft until the platform operator publishes them, and while they are a draft
+nobody is asked to accept them anywhere. Publish them only once a lawyer has
+approved them: Agreements → *Customer Service Agreement* → *Publish this
+version*. Publishing is refused while any `[bracketed placeholder]` is left
+or the text still opens with its *Draft … not reviewed by a lawyer* note,
+and refused if the file changed since the page was loaded. The published
+text is frozen in the database, so editing the file later changes nothing
+anyone accepted; publishing the edited file is a new version, and each
+account's administrators are asked again. One administrator accepts the
+terms for the account. There is no unpublish.
+
+**On a quote.** The public quote page shows the notice, and the terms once
+published, each with its own checkbox above the name box; *Accept* stays off
+until each is ticked. What was accepted (version, a hash of the exact text,
+the typed name, time, address and browser) is recorded with the quote and
+copied to the account when the quote is converted, so its first
+administrator is not asked again for the same version. A quote accepted from
+a page opened before this release still goes through; nothing is recorded,
+and the administrator is asked at first sign-in.
+
+**The record.** Every acceptance is a row in `legal_acceptances`: account,
+person, document, version, a SHA-256 of the text they saw, when, the IP
+address, the browser, and the typed name. The table has no foreign keys and
+the database refuses to change or delete a row, so closing an account or
+removing a person leaves the evidence in place. Customers shows, per account,
+whether the current notice (and the terms, once published) were accepted,
+when and by whom, with two downloads: *911 acknowledgements (CSV)*, one line
+per account, and *Every acceptance*, every row ever recorded, including
+accounts since closed. Resellers see their own customers.
+
+**933 tests, phone by phone.** On the Emergency page, *933 tests, phone by
+phone* lists every phone with its last 933 call and what the switch recorded
+about it. Only the person listening hears what the carrier read back, so an
+account administrator or staff records it: **passed**, **wrong number**,
+**wrong address** or **no routing**, with a note. Each result keeps who
+recorded it, when, and the address, callback number and carrier endpoint the
+phone was registered with at that moment. The card flags phones never
+tested, phones whose last test failed, and phones registered differently
+since they passed (a new address, a new callback number, or registered with
+the carrier again). A plain user can neither read nor record the list. A
+missing test never holds up registering or provisioning a phone.
+
+**Softphones.** There is no softphone in the web portal, so there is no
+browser calling screen to put a 911 warning on. The notice covers the
+desktop and mobile apps, and those apps are where such a warning belongs.
+
+**What the portal cannot do for you:**
+
+- Publish the terms, and only once a lawyer has approved them.
+- Put a 911 warning sticker on every phone you send out, with spares for
+  phones the customer buys elsewhere.
+- Dial 933 from each phone, listen, and record the result on the Emergency
+  page; and do it again for every phone the card flags.
+
 #### 988, 711 and the other three-digit numbers
 
 Two more numbers connect from every line on every account, written into each
@@ -1993,6 +2077,14 @@ it unless granted, a playback token opens exactly one recording, a legal hold
 refuses deletion, deleting keeps the row, changing retention re-dates what is
 already held, and what the parties were told is fixed at the time of the
 call),
+the 911 notice and service terms (who is asked and who never is, a new
+version asks again, terms are never asked before they are published and
+cannot be published with a placeholder in them, nothing on the server is
+refused for want of an acknowledgement, a quote's acceptance is recorded and
+carried to the account, and the record outlives the account and cannot be
+changed), 933 tests (who may record one, never for another account's phone,
+and the flags for phones never tested, failed, or registered again since
+they passed),
 resources (a number a queue already answers on is refused rather than
 shadowed, the suggested extension is one nothing has taken, a number chosen at
 creation is pointed at the thing created and one already answering elsewhere is

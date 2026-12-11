@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, download } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
-import { money, number, ordinal, phone } from '../lib/format';
+import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import {
@@ -50,6 +50,44 @@ type Tenant = {
   phi_mode?: boolean | number;
 };
 
+/** Who accepted, as the server reports it for one document on one account. */
+type Accepted = { accepted_at: string; name: string; email: string; typed_name: string; source: string; version: string } | null;
+
+/** Per account: the current 911 notice and the published terms, accepted or not. */
+type Acknowledgements = {
+  notice: { version: string; dated: string } | null;
+  terms: { version: string; published_at: string } | null;
+  accounts: {
+    tenant_id: number;
+    notice: Accepted;
+    notice_earlier: Accepted;
+    people: { total: number; read: number };
+    terms: Accepted;
+  }[];
+};
+
+/** One cell: accepted, when and by whom -- or not, and whether ever. */
+function AcceptedCell({ accepted, earlier }: { accepted: Accepted; earlier?: Accepted }) {
+  if (accepted) {
+    return (
+      <div title={`${accepted.name || accepted.typed_name} <${accepted.email}> typed “${accepted.typed_name}”`}>
+        <Badge tone="good">Accepted</Badge>
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+          {dateTime(accepted.accepted_at)} · {accepted.source === 'portal' ? accepted.name || accepted.typed_name : 'on the quote'}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <Badge tone="warning">Not yet</Badge>
+      <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
+        {earlier ? `Accepted version ${earlier.version} before it changed` : `Asked at their next sign-in`}
+      </p>
+    </div>
+  );
+}
+
 export function Customers() {
   const { isSuper } = useAuth();
   const { open } = useTenant();
@@ -71,6 +109,15 @@ export function Customers() {
     queryKey: ['tenants'],
     queryFn: () => api<Tenant[]>('/tenants'),
   });
+
+  // Whether each account has accepted the current 911 notice (and the
+  // service terms, once published). Its own request, so the account list is
+  // never held up or changed by it.
+  const { data: acks } = useQuery({
+    queryKey: ['legal-accounts'],
+    queryFn: () => api<Acknowledgements>('/legal/accounts'),
+  });
+  const ackFor = new Map((acks?.accounts ?? []).map((a) => [a.tenant_id, a]));
 
   const rows = tenants.filter(
     (t) =>
@@ -145,6 +192,38 @@ export function Customers() {
         ),
     },
     {
+      key: 'notice',
+      header: '911 notice',
+      render: (t) => {
+        const a = ackFor.get(t.id);
+        if (!acks?.notice || !a) return <span className="text-xs text-slate-400">—</span>;
+        return (
+          <div>
+            <AcceptedCell accepted={a.notice} earlier={a.notice_earlier} />
+            {a.people.total > 1 && (
+              <p className="text-[11px] text-slate-400 dark:text-neutral-500">
+                {a.people.read} of {a.people.total} people have read it
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    // Only once there are terms to accept. Until the operator publishes a
+    // version nobody is asked, and a column of "not yet" would say otherwise.
+    ...(acks?.terms
+      ? [
+          {
+            key: 'terms',
+            header: 'Terms',
+            render: (t: Tenant) => {
+              const a = ackFor.get(t.id);
+              return a ? <AcceptedCell accepted={a.terms} /> : <span className="text-xs text-slate-400">—</span>;
+            },
+          } as Column<Tenant>,
+        ]
+      : []),
+    {
       key: 'actions',
       header: '',
       align: 'right',
@@ -208,6 +287,29 @@ export function Customers() {
               </Link>
             )}
             <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+            {/* The record the 911 rules ask to be kept, per account, and
+                every acceptance one per line. */}
+            <Button
+              title="Whether each account accepted the current 911 notice and the service terms, and who did"
+              onClick={() =>
+                download('/legal/accounts.csv', '911-acknowledgements.csv').catch((err) =>
+                  toast(err?.message ?? 'Could not download the list', 'critical'),
+                )
+              }
+            >
+              911 acknowledgements (CSV)
+            </Button>
+            <Button
+              variant="ghost"
+              title="Every acceptance ever recorded, one per line, including accounts since closed"
+              onClick={() =>
+                download('/legal/acceptances.csv', 'acceptances.csv').catch((err) =>
+                  toast(err?.message ?? 'Could not download the record', 'critical'),
+                )
+              }
+            >
+              Every acceptance
+            </Button>
             <Button variant="primary" onClick={() => setCreating(true)}>
               New customer
             </Button>

@@ -92,6 +92,8 @@ type Quote = {
   decided_by_name: string;
   decided_ip: string;
   decided_at: string | null;
+  /** The 911 notice, and the terms once published, as acknowledged on the link. */
+  acknowledgements?: { document: string; version: string; accepted_at: string }[];
   converted_tenant_id: number | null;
   converted_tenant_name: string | null;
   lines?: number;
@@ -491,6 +493,12 @@ function QuoteDetail({
         <Note tone="good">
           {quote.status === 'accepted' ? 'Accepted' : 'Declined'} by <strong>{quote.decided_by_name}</strong>
           {quote.decided_ip ? ` from ${quote.decided_ip}` : ''} on {dateTime(quote.decided_at ?? '')}.
+          {quote.status === 'accepted' &&
+            (quote.acknowledgements?.length
+              ? ` They acknowledged ${quote.acknowledgements
+                  .map((a) => `${a.document === '911-notice' ? 'the 911 notice' : 'the service terms'} (version ${a.version})`)
+                  .join(' and ')}, which carries to the account the quote opens.`
+              : ' No 911 notice was acknowledged with it, so the account’s administrator is asked to accept it when they first sign in.')}
         </Note>
       )}
       {quote.converted_tenant_name && (

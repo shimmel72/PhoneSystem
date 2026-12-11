@@ -4,6 +4,7 @@ import { useAuth } from './lib/auth';
 import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
+import { AcknowledgementGate } from './components/Acknowledgement';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
@@ -89,6 +90,10 @@ export function App() {
           the shell: the shell decides its nav by whether an account is
           entered, and this is the moment that changes. */}
       <Route path="/open/:id" element={<OpenAccount />} />
+      {/* The 911 notice, and the service terms once published, before the
+          portal itself -- for the people on a customer account only, and in
+          the web portal only. See components/Acknowledgement.tsx. */}
+      <Route element={<AcknowledgementGate />}>
       <Route element={<Layout />}>
         <Route element={<NeedsAnAccount />}>
         <Route index element={<Home />} />
@@ -164,6 +169,7 @@ export function App() {
 
         <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
+      </Route>
       </Route>
     </Routes>
   );

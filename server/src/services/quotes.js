@@ -10,6 +10,9 @@ import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
 import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
 import { brandForReseller, isWholesale } from './branding.js';
+import {
+  acknowledgementsOnQuote, carryQuoteAcceptances, checkQuoteAcknowledgement, recordQuoteAcceptance, requiredForQuote,
+} from './legal.js';
 
 /**
  * Quoting: what a deal would cost, and what it would earn, before it exists.
@@ -205,6 +208,10 @@ export function detailFor(quoteId) {
     totals,
     margin: marginFor(quote, totals),
     ...gapsFor(quote, items),
+    // What the prospect acknowledged when they accepted from the link: the
+    // 911 notice, and the service terms once published. Empty for a quote
+    // accepted before the page showed them, or marked accepted by the seller.
+    acknowledgements: acknowledgementsOnQuote(quote.id),
   };
 }
 
@@ -609,6 +616,11 @@ export function publicView(token) {
     status,
     // The one thing the page needs beyond the offer itself.
     can_answer: status === 'sent',
+    // What accepting acknowledges, shown on the page above the name: the 911
+    // notice always, and the service terms only once the platform operator
+    // has published a version. Only while it can still be answered -- there
+    // is nothing to read before a decision that has already been made.
+    documents: status === 'sent' ? requiredForQuote() : [],
     why_not:
       status === 'expired'
         ? `This quote expired on ${quote.valid_until}.`
@@ -632,7 +644,7 @@ export function publicView(token) {
  * is not verification -- it is the same thing a paper signature is, and
  * calling it more would be the dishonest part.
  */
-export async function decideByToken(token, { decision, name = '', ip = '' }) {
+export async function decideByToken(token, { decision, name = '', ip = '', userAgent = '', acknowledged = null }) {
   const quote = byToken(token);
   if (!quote) throw new HttpError(404, 'This link is not valid');
   if (!['accepted', 'declined'].includes(decision)) throw new HttpError(422, 'Unknown answer');
@@ -653,13 +665,21 @@ export async function decideByToken(token, { decision, name = '', ip = '' }) {
   if (decision === 'accepted' && !typed) {
     throw new HttpError(422, 'Please type your name to accept.');
   }
+  // Checked before anything is written, so a page showing an old version of
+  // the notice is told to reload rather than accepting against it.
+  const acknowledging = decision === 'accepted' ? checkQuoteAcknowledgement(acknowledged) : [];
 
-  db.prepare(
-    `UPDATE quotes
-        SET status = ?, decided_at = datetime('now'),
-            decided_by_name = ?, decided_ip = ?, updated_at = datetime('now')
-      WHERE id = ?`,
-  ).run(decision, typed, String(ip).slice(0, 60), quote.id);
+  // One transaction: an accepted quote and the acknowledgements made with it
+  // are recorded together or not at all.
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE quotes
+          SET status = ?, decided_at = datetime('now'),
+              decided_by_name = ?, decided_ip = ?, updated_at = datetime('now')
+        WHERE id = ?`,
+    ).run(decision, typed, String(ip).slice(0, 60), quote.id);
+    recordQuoteAcceptance(quote, acknowledging, { typed, ip, userAgent });
+  })();
 
   // The seller is told after the answer is safely recorded, and a failure to
   // tell them cannot undo it. Awaited so a test can observe it, but its
@@ -977,6 +997,10 @@ export function convertQuote(id, { by = '' } = {}) {
     // through a signed quote is not a lesser one, and the two paths drifting
     // apart is how half a platform ends up without a feature.
     createDefaultOrbit(tenantId);
+
+    // The 911 notice and terms the prospect acknowledged on the quote become
+    // the new account's acknowledgement.
+    carryQuoteAcceptances(quote.id, { id: tenantId, name: quote.prospect_name });
 
     return tenantId;
   });

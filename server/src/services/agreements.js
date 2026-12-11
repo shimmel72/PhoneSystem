@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
  * through it.
  */
 
-const LEGAL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'docs', 'legal');
+export const LEGAL_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'docs', 'legal');
 
 export const AGREEMENTS = [
   {

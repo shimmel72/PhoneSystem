@@ -124,6 +124,8 @@ export const SKIP_PATHS = [
   '/invoices',
   '/audit',
   '/webhooks',
+  // Accepting the 911 notice or publishing the terms changes nothing on the switch.
+  '/legal',
 ];
 
 /** For tests and the doctor: what has happened so far. */
