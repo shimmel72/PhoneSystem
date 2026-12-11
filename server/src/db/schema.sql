@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   phone           TEXT    NOT NULL DEFAULT '',
   address         TEXT    NOT NULL DEFAULT '',
   timezone        TEXT    NOT NULL DEFAULT 'America/New_York',
-  status          TEXT    NOT NULL DEFAULT 'active',  -- active | suspended | trial
+  status          TEXT    NOT NULL DEFAULT 'active',  -- active | suspended | trial | cancelled
   -- Kari's Law: dialling 911 must also alert someone on site. Email address
   -- or internal extension that gets told a 911 call was placed, and by whom.
   emergency_notify TEXT   NOT NULL DEFAULT '',

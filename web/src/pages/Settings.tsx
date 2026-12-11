@@ -12,6 +12,7 @@ import { currentZone, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
+import { ContractPanel } from '../components/account-closure';
 
 /**
  * Settings, in tabs.
@@ -125,6 +126,27 @@ export function Settings() {
               />
               <AccountForm tenant={tenant} canEdit={canEdit} />
             </Card>
+            {/* Upstream records the contract and closes the account; the
+                account's own administrator reads both. A plain user sees
+                neither -- it is not theirs to act on. */}
+            {!isPlainUser && (
+              <Card className="lg:col-span-2">
+                <CardHeader
+                  title="Status and contract"
+                  subtitle={
+                    isCustomer
+                      ? 'What your account is on, as your provider has recorded it'
+                      : 'Whether the account is in service, and the contract it was sold on'
+                  }
+                />
+                <ContractPanel
+                  key={`${tenant.id}-${tenant.status}`}
+                  tenant={tenant}
+                  canEdit={canEdit && !isCustomer}
+                  canCancel={canEdit && !isCustomer}
+                />
+              </Card>
+            )}
             <ContactsCard tenant={tenant} canEdit={canEdit} />
           </>
         )}

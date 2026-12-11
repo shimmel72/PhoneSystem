@@ -568,7 +568,7 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
             <Field label="Customer account" className="sm:col-span-2">
               <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: e.target.value })}>
                 <option value="">Choose account…</option>
-                {tenants.map((t) => (
+                {tenants.filter((t) => t.status !== 'cancelled').map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
                   </option>

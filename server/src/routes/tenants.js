@@ -13,7 +13,10 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
-import { noteServiceStarted } from '../services/billing.js';
+import { noteServiceStarted, localDate } from '../services/billing.js';
+import {
+  closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
+} from '../services/account-closure.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -35,6 +38,29 @@ function checkedCounty(state, county) {
 }
 
 export const router = Router();
+
+/**
+ * An account row as its own people see it.
+ *
+ * Why an account was cancelled, and who recorded it, are the provider's
+ * notes, written for whoever closes the file -- not something to show the
+ * customer the note is about. Everything else on the row reads as before.
+ */
+function asSeenBy(req, row) {
+  if (!row || !req.scope.isCustomer) return row;
+  const { cancel_reason: _reason, cancelled_by: _by, ...rest } = row;
+  return rest;
+}
+
+/** A calendar date, as YYYY-MM-DD, that is a real day. */
+const calendarDate = () =>
+  z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'A date, as YYYY-MM-DD')
+    .refine(
+      (v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v,
+      'That is not a date',
+    );
 
 /**
  * Customer accounts. Super admin sees all, reseller sees their book of
@@ -71,7 +97,7 @@ router.get(
           ORDER BY t.name`,
       )
       .all(...params, ...(search ? [search, search] : []));
-    res.json({ data: rows });
+    res.json({ data: rows.map((r) => asSeenBy(req, r)) });
   }),
 );
 
@@ -99,11 +125,16 @@ router.get(
     // visible before anybody is refused, rather than being reconstructed from
     // the dialplan after a complaint.
     res.json({
-      data: {
+      data: asSeenBy(req, {
         ...detail,
         outbound_ceiling: outboundCeiling(detail),
         subscriptions_held: subscriptionsHeld(db, tenant.id),
-      },
+        // Worked out from the start and the term each time; see
+        // contractRenewsOn for why it is not a stored column.
+        contract_renews_on: contractRenewsOn(detail),
+        // The first day a cancelled account's records may be purged.
+        purge_after: detail.status === 'cancelled' ? purgeAfter(detail) : null,
+      }),
     });
   }),
 );
@@ -241,7 +272,20 @@ const tenantSchema = z.object({
   // reads (lib/phone-time.js), and one nobody has heard of would be read as
   // the default without anybody being told.
   timezone: z.string().refine(knownZone, 'That is not a timezone this server recognises').optional(),
-  status: z.enum(['active', 'suspended', 'trial']).optional(),
+  // 'cancelled' is accepted so a form that sends a cancelled account's whole
+  // record back can still save its other fields. It is never *set* here:
+  // cancelling has its own route, which records the date and the reason.
+  status: z.enum(['active', 'suspended', 'trial', 'cancelled']).optional(),
+  // The contract the account was sold on. Empty clears a date; a blank term
+  // is "not recorded", and 0 is month to month.
+  contract_start: calendarDate().or(z.literal('')).nullable().optional(),
+  contract_term_months: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().int().min(0, 'A term is 0 (month to month) or more months').max(120, 'A term is at most 120 months').nullable(),
+  ).optional(),
+  // When a trial ends. Shown beside the account; nothing happens by itself
+  // on the day.
+  trial_ends: calendarDate().or(z.literal('')).nullable().optional(),
   // Kari's Law: who on site is alerted when 911 is dialled. An account
   // administrator owns this, not the reseller -- they are the ones on site.
   // One place: an email address, or an extension to ring with the spoken
@@ -334,6 +378,9 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const body = parse(tenantSchema, req.body, signInPassword);
+    if (body.status === 'cancelled') {
+      throw new HttpError(422, 'A new account cannot start out cancelled. Create it as active, trial or suspended.');
+    }
 
     // Resellers always create inside their own book; only super admin picks.
     const resellerId = req.scope.isSuper ? (body.reseller_id ?? req.scope.resellerId) : req.scope.resellerId;
@@ -519,10 +566,31 @@ router.patch(
          'international_enabled', 'premium_enabled',
          'voicemail_retention_days', 'operator_type', 'operator_id',
          'max_hops', 'hop_limit_type', 'hop_limit_id',
-         'after_hours_type', 'after_hours_id'];
+         'after_hours_type', 'after_hours_id',
+         // The contract is what was sold, so it is upstream's to record; the
+         // account's own administrator reads it and cannot change it.
+         'contract_start', 'contract_term_months', 'trial_ends'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }
+
+    // Cancelled comes and goes through its own two routes, which record the
+    // date, the reason and who. A cancelled account's record sent back as it
+    // is (the Customers form sends the whole row) is not a change of status.
+    // Setting another status on a cancelled account reactivates it -- it
+    // always could, and it is recorded as a reactivation.
+    if (body.status === 'cancelled') {
+      if (tenant.status === 'cancelled') delete body.status;
+      else {
+        throw new HttpError(
+          422,
+          'Use "Cancel account" to cancel an account. It records the date and the reason, and keeps its invoices and call records.',
+        );
+      }
+    }
+    const reactivating = !req.scope.isCustomer && tenant.status === 'cancelled' && body.status !== undefined;
+    if (body.contract_start === '') body.contract_start = null;
+    if (body.trial_ends === '') body.trial_ends = null;
     if (body.plan_id !== undefined && body.plan_id !== null) {
       assertPlanUsable(body.plan_id, tenant.reseller_id);
     }
@@ -582,8 +650,18 @@ router.patch(
       );
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    if (reactivating) sets.push(...REOPENED);
     params.push(tenant.id);
     db.prepare(`UPDATE tenants SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    if (reactivating) {
+      audit(req, {
+        action: 'tenant.reactivated',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: { name: tenant.name, status: body.status, was_cancelled_on: tenant.cancelled_on, reason: tenant.cancel_reason },
+      });
+    }
 
     // Moving the billing state re-resolves what the account's calls are costed
     // at. Forced, because the point of changing it is to change the answer --
@@ -640,7 +718,161 @@ router.patch(
     if (body.address !== undefined && flat(body.address) !== flat(tenant.address)) {
       noticeOfAddressChange({ tenantId: tenant.id, actor: req.user });
     }
-    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id), tax });
+    res.json({ data: asSeenBy(req, db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)), tax });
+  }),
+);
+
+/** What reactivating clears: the cancellation's own record, which lives on in the audit log. */
+const REOPENED = ["cancelled_on = NULL", "cancel_reason = ''", 'cancelled_at = NULL', "cancelled_by = ''"];
+
+const cancelSchema = z.object({
+  // Today, where the account is, when left out. A past date is allowed --
+  // the customer gave notice last week -- and decides which periods may
+  // still be billed and when the records may be purged.
+  effective_date: calendarDate().or(z.literal('')).optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(2, 'Say why the account is closing, for whoever reads this later')
+    .max(300, 'Keep the reason under 300 characters'),
+});
+
+/** The day an account was opened, where the account is. */
+function openedOn(tenant) {
+  const at = Date.parse(`${String(tenant.created_at ?? '').replace(' ', 'T')}Z`);
+  return Number.isFinite(at) ? localDate(tenant.timezone, new Date(at)) : null;
+}
+
+/**
+ * Cancel an account: its service stops and its records stay.
+ *
+ * The same people who may delete an account may cancel one: a reseller for
+ * its own customers, and the platform. What it does is one column, read by
+ * everything else -- the switch is given no endpoints, dialplan, trunk,
+ * mailboxes or numbers for it at the next sync, its people cannot sign in on
+ * the web or the apps, its phones are refused their settings, and no new
+ * invoice is made for a period after the effective date. Invoices already
+ * issued stay, and stay payable.
+ *
+ * Deliberately not done: anything at the carrier. Its numbers stay on its
+ * rows (and show on the idle numbers report as "Account cancelled") because
+ * the customer may want to port them away and a released number cannot be
+ * got back. Its 911 registrations stay because removing one is a decision
+ * about a real address. The answer lists both so somebody decides.
+ *
+ * Effective today or earlier, never later. Nothing in the portal cuts a
+ * customer off on its own at a future date; whoever closes the account
+ * presses this on the day.
+ */
+router.post(
+  '/:id/cancel',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const body = parse(cancelSchema, req.body ?? {});
+    if (tenant.status === 'cancelled') {
+      throw new HttpError(
+        409,
+        `${tenant.name} is already cancelled${tenant.cancelled_on ? `, from ${tenant.cancelled_on}` : ''}. Reactivate it first to change that.`,
+      );
+    }
+
+    const today = localDate(tenant.timezone);
+    const effective = body.effective_date || today;
+    if (effective > today) {
+      throw new HttpError(
+        422,
+        `An account is cancelled on the day its service stops, and ${effective} has not come yet. ` +
+          'Come back and cancel it on that day -- nothing here cuts a customer off on its own.',
+        { effective_date: 'Today or earlier' },
+      );
+    }
+    const opened = openedOn(tenant);
+    if (opened && effective < opened) {
+      throw new HttpError(422, `${tenant.name} was opened on ${opened}, so it cannot be cancelled from before that.`, {
+        effective_date: `${opened} or later`,
+      });
+    }
+
+    db.prepare(
+      `UPDATE tenants SET status = 'cancelled', cancelled_on = ?, cancel_reason = ?, cancelled_at = datetime('now'),
+                          cancelled_by = ?
+        WHERE id = ?`,
+    ).run(effective, body.reason, String(req.user.email ?? ''), tenant.id);
+
+    const after = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    const closure = closureSummary(after);
+    audit(req, {
+      action: 'tenant.cancelled',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: {
+        name: tenant.name,
+        effective_date: effective,
+        reason: body.reason,
+        previous_status: tenant.status,
+        numbers_kept: closure.numbers_kept.map((n) => n.e164),
+        e911_registered: closure.e911_registered.length,
+        outstanding_cents: closure.outstanding_cents,
+      },
+    });
+
+    res.json({
+      data: after,
+      closure: {
+        ...closure,
+        effective_date: effective,
+        // In words, for the screen and for anybody reading the answer by
+        // hand. Each one is true of the account as it stands now.
+        what_happens: [
+          'Its phones stop registering and its numbers stop reaching anything as soon as the switch takes the change, within a minute.',
+          'Its people can no longer sign in to the portal or the apps.',
+          `No new invoice is made for it from ${effective}. Invoices already issued stay, and can still be paid.`,
+          closure.numbers_kept.length
+            ? `Its ${closure.numbers_kept.length} number(s) stay with the account until you release or port them, and are still billed by the carrier until then.`
+            : 'It holds no numbers.',
+          closure.e911_registered.length
+            ? `${closure.e911_registered.length} 911 registration(s) are still held by the carrier, and stay until you remove them there. Its Emergency page lists each one.`
+            : 'The carrier holds no 911 registration for it.',
+          `Its invoices, payments and call records are kept, and it can be purged after ${closure.purge_after} (${retentionYears()} years).`,
+        ],
+      },
+    });
+  }),
+);
+
+/**
+ * Put a cancelled account back in service, as active.
+ *
+ * Everything returns because nothing was taken away: the next sync renders
+ * its phones, numbers and mailboxes again, its people can sign in, and the
+ * billing run picks it up on its next period. Its numbers and 911
+ * registrations are as they were left -- if somebody released or removed one
+ * in the meantime, it stays gone.
+ */
+router.post(
+  '/:id/reactivate',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    if (tenant.status !== 'cancelled') {
+      throw new HttpError(409, `${tenant.name} is ${tenant.status}, not cancelled, so there is nothing to reactivate.`);
+    }
+    db.prepare(`UPDATE tenants SET status = 'active', ${REOPENED.join(', ')} WHERE id = ?`).run(tenant.id);
+    audit(req, {
+      action: 'tenant.reactivated',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { name: tenant.name, status: 'active', was_cancelled_on: tenant.cancelled_on, reason: tenant.cancel_reason },
+    });
+    const after = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    const closure = closureSummary(after);
+    res.json({
+      data: after,
+      closure: { numbers_kept: closure.numbers_kept, e911_registered: closure.e911_registered },
+    });
   }),
 );
 
@@ -752,9 +984,18 @@ router.get(
       .prepare("SELECT name, provider, provider_connection_id FROM trunks WHERE owner_type='tenant' AND owner_id=?")
       .all(tenant.id);
 
+    // Whether it may be deleted at all, and if not, why -- asked before
+    // anybody types the name, so the screen can offer Cancel instead.
+    const refusal = deletionRefusal(req, tenant);
     res.json({
       data: {
-        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, status: tenant.status },
+        // The records that must be kept, if it has any.
+        records_kept: keptRecords(tenant.id),
+        deletable: !refusal,
+        refusal: refusal?.message ?? null,
+        // For a cancelled account: the first day it may be purged.
+        purge_after: tenant.status === 'cancelled' ? purgeAfter(tenant) : null,
         destroys,
         // Given back to the carrier when the account closes: billing stops,
         // and the number is gone for good.
@@ -768,6 +1009,46 @@ router.get(
     });
   }),
 );
+
+/**
+ * Why this account may not be deleted by this person today, or null.
+ *
+ * An account with no invoice, payment, call record or acceptance -- one
+ * opened by mistake, or never used -- is deleted exactly as it always was.
+ * One with any of them is a customer whose records have to be kept: it is
+ * cancelled instead, and only once the retention period has passed since it
+ * was cancelled may the platform's own super administrator purge it. Not a
+ * reseller, and not the operator's other staff: purging destroys tax records,
+ * and the platform is the one answerable for them.
+ */
+function deletionRefusal(req, tenant) {
+  const kept = keptRecords(tenant.id);
+  if (!kept.length) return null;
+  const what = kept.map((k) => `${k.count} ${k.label.toLowerCase()}`).join(', ');
+  if (tenant.status !== 'cancelled') {
+    return new HttpError(
+      409,
+      `${tenant.name} has ${what}, which have to be kept. Cancel the account instead: its service stops ` +
+        'and its records stay.',
+    );
+  }
+  const until = purgeAfter(tenant);
+  if (!(req.user.is_staff && req.user.role === 'super_admin')) {
+    return new HttpError(
+      403,
+      `${tenant.name} is cancelled and its records are being kept. Only the platform's super administrator ` +
+        `can purge it, from ${until}.`,
+    );
+  }
+  if (localDate('UTC') < until) {
+    return new HttpError(
+      409,
+      `${tenant.name}'s records (${what}) are kept for ${retentionYears()} years from the day it was cancelled, ` +
+        `so it can be purged from ${until}, not before.`,
+    );
+  }
+  return null;
+}
 
 const deleteSchema = z.object({
   // The account's own name, typed. Not a checkbox: this destroys call records
@@ -785,6 +1066,11 @@ router.delete(
     if (confirm.trim() !== tenant.name) {
       throw new HttpError(422, `Type "${tenant.name}" exactly to confirm closing this account`);
     }
+    // Before anything at the carrier is touched: a refusal must leave the
+    // account exactly as it was.
+    const refusal = deletionRefusal(req, tenant);
+    if (refusal) throw refusal;
+    const purging = keptRecords(tenant.id).length > 0;
 
     // The account's own trunk goes with it.
     //
@@ -971,11 +1257,15 @@ router.delete(
     const numbers = ours;
 
     audit(req, {
-      action: 'tenant.deleted',
+      // A purge is a delete of an account whose records were being kept, and
+      // it is named as one: "who destroyed these invoices, and when" is the
+      // question this entry will be read to answer.
+      action: purging ? 'tenant.purged' : 'tenant.deleted',
       entity: 'tenant',
       entityId: tenant.id,
       detail: {
         name: tenant.name,
+        ...(purging ? { cancelled_on: tenant.cancelled_on, cancel_reason: tenant.cancel_reason } : {}),
         trunks_removed: trunks.map((t) => t.name),
         numbers_released: released,
         numbers_kept: failed,

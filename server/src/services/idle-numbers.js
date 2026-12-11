@@ -54,7 +54,16 @@ function idleReason(d) {
       label: 'Account cancelled',
       // Cancelled is the one account state with no dialplan behind it, so
       // whatever this number points at is not rendered and cannot answer.
-      detail: `${d.tenant_name} is cancelled, so nothing this number points at is in service.`,
+      // Cancelling leaves the number on the account on purpose -- the
+      // customer may port it away, and a release cannot be undone -- so this
+      // is where somebody decides, and the 911 registrations the carrier
+      // still holds for the account are said beside it for the same reason.
+      detail:
+        `${d.tenant_name} is cancelled${d.tenant_cancelled_on ? ` (from ${d.tenant_cancelled_on})` : ''}, so nothing ` +
+        'this number points at is in service. It stays with the account until you release or port it.' +
+        (d.e911_registered
+          ? ` The carrier still holds ${d.e911_registered} 911 registration(s) for the account, listed on its Emergency page; they stay until somebody removes them at the carrier.`
+          : ''),
     };
   }
 
@@ -95,7 +104,13 @@ function idleReason(d) {
 export function idleNumbers({ where = '1=1', params = [] } = {}) {
   const rows = db
     .prepare(
-      `SELECT d.*, t.name AS tenant_name, t.status AS tenant_status, r.name AS reseller_name
+      `SELECT d.*, t.name AS tenant_name, t.status AS tenant_status, t.cancelled_on AS tenant_cancelled_on,
+              r.name AS reseller_name,
+              -- Only asked about a cancelled account, where it is said.
+              CASE WHEN t.status = 'cancelled' THEN
+                (SELECT count(*) FROM e911_locations l
+                  WHERE l.tenant_id = t.id AND (l.provider_address_id != '' OR l.provider_endpoint_id != ''))
+              ELSE 0 END AS e911_registered
          FROM dids d
          LEFT JOIN tenants t   ON t.id = d.tenant_id
          LEFT JOIN resellers r ON r.id = d.reseller_id
@@ -121,6 +136,9 @@ export function idleNumbers({ where = '1=1', params = [] } = {}) {
       // including "Missing destination", which is the whole explanation for
       // most dead ends.
       destination: d.destination_type === 'unrouted' ? null : didDestinationLabel(d),
+      // For a cancelled account: how many 911 registrations the carrier
+      // still holds for it. 0 everywhere else.
+      e911_registered: idle.reason === 'account_cancelled' ? d.e911_registered : 0,
       ...idle,
     });
   }

@@ -168,6 +168,7 @@ async function resellerDashboard(resellerId) {
         (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='active')   AS active_tenants,
         (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='trial')    AS trials,
         (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='suspended') AS suspended,
+        (SELECT count(*) FROM tenants WHERE reseller_id = @id AND status='cancelled') AS cancelled,
         (SELECT count(*) FROM extensions e JOIN tenants t ON t.id=e.tenant_id
           WHERE t.reseller_id = @id)                                                 AS extensions,
         (SELECT count(*) FROM dids WHERE reseller_id = @id)                          AS dids,

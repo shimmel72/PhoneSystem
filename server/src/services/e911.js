@@ -631,8 +631,22 @@ export function coverage(tenantId) {
     };
   });
 
+  // A cancelled account has no service, and its phones place no calls -- but
+  // cancelling does not touch the carrier, so whatever 911 registrations it
+  // had are still held there. Said on the page so they are removed on
+  // purpose rather than forgotten.
+  const cancelled = tenant?.status === 'cancelled';
   return {
     tenant_id: Number(tenantId),
+    account_cancelled: cancelled,
+    cancelled_registrations: cancelled
+      ? db
+          .prepare(
+            `SELECT count(*) AS n FROM e911_locations
+              WHERE tenant_id = ? AND (provider_address_id != '' OR provider_endpoint_id != '')`,
+          )
+          .get(Number(tenantId)).n
+      : 0,
     emergency_notify: tenant?.emergency_notify ?? '',
     // Whether the on-site alert has somewhere to go, in a sentence when it
     // does not. A target that is set is not the same as one that works: an

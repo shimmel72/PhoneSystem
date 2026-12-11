@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { startSession, touchSession, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { carriesPhi } from '../lib/phi.js';
+import { closedAccountMessage } from '../services/account-closure.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
@@ -139,6 +140,14 @@ export function authenticate(req, _res, next) {
   // every refusal counted by the SIP jail against the address the phone is on.
   if (user.status !== 'active') {
     return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, 'This account is disabled'));
+  }
+  // The same for a person whose company's account has been cancelled: every
+  // session they already hold stops on its next request, the apps included,
+  // and with the same 401 to a handset so every build of the app signs out
+  // rather than carrying on. Staff belong to no account and pass straight on.
+  const closed = closedAccountMessage(user);
+  if (closed) {
+    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, closed));
   }
 
   // A session older than the account's last password change is over.

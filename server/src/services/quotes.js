@@ -993,6 +993,16 @@ export function convertQuote(id, { by = '' } = {}) {
         WHERE id = ?`,
     ).run(tenantId, quote.id);
 
+    // The contract the customer agreed to: the quote's term, from the day
+    // they accepted it (or today, for a quote marked accepted with no date).
+    // Without it the term lived only on the quote, and nothing on the account
+    // said when it could renew or be left.
+    db.prepare('UPDATE tenants SET contract_start = ?, contract_term_months = ? WHERE id = ?').run(
+      /^\d{4}-\d{2}-\d{2}/.test(quote.decided_at ?? '') ? quote.decided_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      Number.isInteger(quote.term_months) ? quote.term_months : null,
+      tenantId,
+    );
+
     // The same orbit an account created by hand gets. An account that arrives
     // through a signed quote is not a lesser one, and the two paths drifting
     // apart is how half a platform ends up without a feature.

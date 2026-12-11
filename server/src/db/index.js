@@ -874,6 +874,21 @@ export const ADDED_COLUMNS = [
   ['e911_locations', 'registered_callback', "TEXT NOT NULL DEFAULT ''"],
   ['e911_locations', 'registered_name', "TEXT NOT NULL DEFAULT ''"],
   ['emergency_calls', 'callback_number', "TEXT NOT NULL DEFAULT ''"],
+  // Cancelling an account instead of deleting it: the day it took effect,
+  // why, when it was recorded and by whom. Empty on every account that has
+  // not been cancelled, which is every account until somebody presses
+  // Cancel. See services/account-closure.js.
+  ['tenants', 'cancelled_on', 'TEXT'],
+  ['tenants', 'cancel_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'cancelled_at', 'TEXT'],
+  ['tenants', 'cancelled_by', "TEXT NOT NULL DEFAULT ''"],
+  // The contract the account was sold on: when it began and for how many
+  // months (0 is month to month; NULL is nobody has said). The renewal date
+  // is worked out from these two, not stored -- see contractRenewsOn. And
+  // when a trial ends, which is shown and acts on nothing by itself.
+  ['tenants', 'contract_start', 'TEXT'],
+  ['tenants', 'contract_term_months', 'INTEGER'],
+  ['tenants', 'trial_ends', 'TEXT'],
 ];
 
 /**

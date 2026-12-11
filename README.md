@@ -1693,6 +1693,63 @@ crypto rather than two. Set `VOICEMAIL_DIR` to Asterisk's spool; the portal
 reads the same `msgNNNN.wav` / `.txt` pairs the handset does, so both show one
 inbox rather than two that disagree.
 
+### Closing an account
+
+**Cancel, don't delete.** Deleting an account takes its invoices, payments and
+call records with it, and those are records somebody may have to produce years
+later. So **Cancel account** (on Customers, and on the account's own Settings →
+Account → *Status and contract*) is how a customer leaves. It asks for the date
+it takes effect (today if left empty; never a date still to come, so nothing
+cuts a customer off on a timer) and a reason, and shows what will happen before
+anybody confirms. Reseller staff can cancel and reactivate their own customers;
+the platform can do it for anybody; an account's own administrator cannot.
+
+What cancelling does, at once:
+
+- **Service stops.** The account's endpoints and dialplan are taken out of the
+  switch's configuration on the next push, so its phones stop registering and
+  calls to its numbers reach nothing. Nothing else in the configuration moves.
+- **Its people cannot sign in** — on the web, the desktop app or the mobile
+  app — and sessions they already hold stop. They are told the account is
+  closed and to contact their provider (the reseller's name). The apps get the
+  answer they already sign out on; no new screen is involved.
+- **No new invoice is made for it** from that day, automatically or by hand.
+  Invoices already issued stay, and can still be paid.
+- **Its numbers stay on it.** Nothing is released at the carrier, so they keep
+  costing money there until somebody releases or ports them; the idle-numbers
+  report lists each one as *Account cancelled*.
+- **Its 911 registrations stay at the carrier** until somebody removes them
+  there. The cancel answer, the account's Emergency page and the idle-numbers
+  report all say how many it still holds.
+- It is audited (`tenant.cancelled`, with the reason, the date and what was
+  left behind), and stays listed — Customers hides cancelled accounts until
+  *Show cancelled* is ticked, or a search finds one.
+
+**Reactivate** puts it back exactly as it was: the account is active again,
+its people can sign in, its configuration comes back on the next push, and it
+is billed again from its next billing day. Audited as `tenant.reactivated`.
+
+**Delete** is still there, for an account made by mistake: one with no
+invoice, payment, call record or 911/terms acceptance is deleted as before. One
+with any of those is refused with *cancel the account instead*.
+
+**How long records are kept.** A cancelled account's records are kept for
+seven years from the day it was cancelled (`ACCOUNT_RECORD_RETENTION_YEARS` to
+change it; unset means 7). After that, and only then, the platform's super
+administrator can **purge** it — the same Delete button, with the account's
+name typed to confirm — and it goes with its invoices, payments and call
+records. Nothing is purged automatically. 911 and terms acceptances are never
+deleted, even then. The account's page shows the date a purge becomes allowed.
+
+**Contract dates.** Each account carries a contract start, a term in months
+(0 is month to month) and a trial end date, editable by its reseller and the
+platform on the account's Settings page and read-only to the account's own
+administrator. The renewal date is **worked out, not stored**: the first end of
+a term after today, so it can never go stale or disagree with the start and
+term it comes from. The trial end date is shown and nothing acts on it. Turning
+an accepted quote into an account sets the contract start to the day the quote
+was accepted and the term to the quote's term.
+
 ### Billing
 
 **Invoices are drafted automatically, and issued by a person.** An hourly

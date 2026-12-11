@@ -795,6 +795,9 @@ export function billAccount(tenantId, { periodStart, status = 'open', now = new 
   if (periodStart) {
     period = { start: periodStart, end: addMonths(periodStart, 1) };
   } else {
+    // A cancelled account with no billing day recorded is not given one now:
+    // working one out would write to it, for an invoice refused just below.
+    if (tenant.status === 'cancelled' && !tenant.service_start) throw cancelledRefusal(tenant);
     const began = tenant.service_start ?? noteServiceStarted(tenantId, now);
     if (!began) {
       throw new HttpError(400, `Nothing to bill at ${tenant.name}: nobody is on a plan and it holds no priced number`);
@@ -806,9 +809,24 @@ export function billAccount(tenantId, { periodStart, status = 'open', now = new 
 
   const before = invoiceCovering(tenantId, period.start);
   if (before) return { invoice: before, created: false, period };
+  // A cancelled account is given no new invoice at all -- by the automatic run
+  // (which bills only active accounts anyway) or by a person choosing it by
+  // name. Even a period that began before the cancel would be a full month
+  // charged for service that stopped part way, so anything still owed is
+  // billed before cancelling, or the account is reactivated to bill it.
+  // An invoice it already has for the period is returned above, untouched.
+  if (tenant.status === 'cancelled') throw cancelledRefusal(tenant);
   const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin });
   return { invoice, created: true, period };
 }
+
+/** Why a cancelled account is given no new invoice, in the words a person reads. */
+const cancelledRefusal = (tenant) =>
+  new HttpError(
+    409,
+    `${tenant.name} was cancelled${tenant.cancelled_on ? ` from ${tenant.cancelled_on}` : ''}, so no new invoice is made ` +
+      `for it. Invoices it already has stay, and can still be paid.`,
+  );
 
 /**
  * The automatic run: bills every account whose billing day has come.

@@ -241,7 +241,7 @@ function ResellerView({ d }: { d: ResellerDashboard }) {
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Customers" value={number(d.totals.tenants)}
-          sub={`${d.totals.active_tenants} active · ${d.totals.trials} trial · ${d.totals.suspended} suspended`} />
+          sub={`${d.totals.active_tenants} active · ${d.totals.trials} trial · ${d.totals.suspended} suspended${d.totals.cancelled ? ` · ${d.totals.cancelled} cancelled` : ''}`} />
         <StatTile
           label="Monthly recurring"
           value={moneyShort(d.mrr_cents)}

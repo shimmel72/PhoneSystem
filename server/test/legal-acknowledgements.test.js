@@ -580,6 +580,17 @@ describe('the 911 notice and the service terms', () => {
   test('closing an account leaves its acceptances in the record', async () => {
     const before = query(`return db.prepare("SELECT count(*) AS n FROM legal_acceptances WHERE tenant_id = ${convertedId}").get().n;`);
     assert.equal(before, 2);
+    // Acceptances are records that have to be kept, so an account holding
+    // them is cancelled rather than deleted, and only the platform purges it
+    // once the retention period is over. Wind the clock back on the cancel
+    // so the purge is allowed, and check the acceptances outlive it.
+    const cancelled = await api(`/tenants/${convertedId}/cancel`, {
+      token: tokens.super,
+      method: 'POST',
+      body: { reason: 'Closing the test account' },
+    });
+    assert.equal(cancelled.status, 200, cancelled.text);
+    query(`db.prepare("UPDATE tenants SET cancelled_on = '2001-01-01' WHERE id = ${convertedId}").run();`);
     const res = await api(`/tenants/${convertedId}`, {
       token: tokens.super,
       method: 'DELETE',

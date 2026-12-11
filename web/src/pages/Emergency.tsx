@@ -73,6 +73,9 @@ type Location = {
 
 type Coverage = {
   tenant_id: number;
+  /** The account is cancelled: no service, and its registrations are still held by the carrier. */
+  account_cancelled?: boolean;
+  cancelled_registrations?: number;
   emergency_notify: string;
   /** Why the on-site alert would reach nobody, when it would not. Empty when it has somewhere to go. */
   notify_problem?: string;
@@ -560,6 +563,21 @@ export function Emergency() {
             : `Dispatchable location for every device at ${current?.name ?? 'this account'}`
         }
       />
+
+      {/* A cancelled account places no calls, but cancelling does not touch
+          the carrier: whatever it registered there is still there until
+          somebody removes it here, on purpose. */}
+      {coverage?.account_cancelled && (
+        <Card className="mb-6 border-amber-200 bg-amber-50/60 px-5 py-4 dark:border-amber-900 dark:bg-amber-950/30">
+          <p className="text-sm font-medium text-amber-900 dark:text-amber-200">This account is cancelled</p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            Its phones have no service.{' '}
+            {coverage.cancelled_registrations
+              ? `The carrier still holds ${coverage.cancelled_registrations} 911 registration${coverage.cancelled_registrations === 1 ? '' : 's'} for it, listed below. Cancelling did not remove them: they stay until you remove each one at the carrier, once you are sure nobody is still using that phone at that address. Removing a location on this page forgets it here and does not remove it at the carrier.`
+              : 'The carrier holds no 911 registration for it.'}
+          </p>
+        </Card>
+      )}
 
       {!isPlainUser && coverage && (
         <>

@@ -8,14 +8,17 @@ import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
+import {
+  AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
+} from '../components/account-closure';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone, useToast,
+  PageHeader, Select, useToast,
   PasswordField,
 } from '../components/ui';
 
-type Tenant = {
+type Tenant = AccountRecord & {
   id: number;
   name: string;
   slug: string;
@@ -95,7 +98,13 @@ export function Customers() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Tenant | null>(null);
   const [closing, setClosing] = useState<Tenant | null>(null);
+  const [cancelling, setCancelling] = useState<Tenant | null>(null);
+  const [reactivating, setReactivating] = useState<Tenant | null>(null);
   const [search, setSearch] = useState('');
+  // Cancelled accounts are kept for years, so left in the list they would
+  // slowly outnumber the customers somebody is actually working on. Hidden
+  // unless asked for; a search still finds one by name.
+  const [showCancelled, setShowCancelled] = useState(false);
   // Arriving from a reseller: their book, not the whole platform. Held in the
   // URL rather than in state so the link is shareable and the back button
   // does what it looks like it does.
@@ -122,8 +131,12 @@ export function Customers() {
   const rows = tenants.filter(
     (t) =>
       (!search || t.name.toLowerCase().includes(search.toLowerCase())) &&
-      (resellerFilter === null || t.reseller_id === resellerFilter),
+      (resellerFilter === null || t.reseller_id === resellerFilter) &&
+      (showCancelled || search || t.status !== 'cancelled'),
   );
+  const cancelledCount = tenants.filter(
+    (t) => t.status === 'cancelled' && (resellerFilter === null || t.reseller_id === resellerFilter),
+  ).length;
 
   const resellerName =
     resellerFilter === null
@@ -147,12 +160,7 @@ export function Customers() {
     {
       key: 'status',
       header: 'Status',
-      render: (t) => (
-        <Badge tone={statusTone(t.status)}>
-          <StatusDot tone={statusTone(t.status)} />
-          {t.status}
-        </Badge>
-      ),
+      render: (t) => <AccountStatus tenant={t} />,
     },
     {
       key: 'plan', header: 'Default plan',
@@ -247,13 +255,23 @@ export function Customers() {
           <Button size="sm" onClick={() => setEditing(t)}>
             Edit
           </Button>
-          {/* Ghost, and last. Closing an account destroys its call records
-              and invoices along with its phone system, and it sits in a row
-              of buttons somebody is clicking quickly -- so it does not look
-              like the other two, and it does not act until the name has been
-              typed into the dialog behind it. */}
+          {/* Cancelling is how a customer leaves: service stops and the
+              records stay. Reactivating undoes it. */}
+          {t.status === 'cancelled' ? (
+            <Button size="sm" onClick={() => setReactivating(t)}>
+              Reactivate
+            </Button>
+          ) : (
+            <Button size="sm" variant="ghost" onClick={() => setCancelling(t)}>
+              Cancel account
+            </Button>
+          )}
+          {/* Ghost, and last. Deleting is for an account opened by mistake:
+              one with invoices, payments or call records is refused and
+              cancelled instead, and the dialog behind this says which it is
+              before anybody types a name. */}
           <Button size="sm" variant="ghost" onClick={() => setClosing(t)}>
-            Close
+            Delete
           </Button>
         </div>
       ),
@@ -287,6 +305,12 @@ export function Customers() {
               </Link>
             )}
             <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+            {cancelledCount > 0 && (
+              <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-neutral-400">
+                <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} />
+                Show cancelled ({cancelledCount})
+              </label>
+            )}
             {/* The record the 911 rules ask to be kept, per account, and
                 every acceptance one per line. */}
             <Button
@@ -352,13 +376,30 @@ export function Customers() {
         />
       )}
 
-      {closing && <CloseAccountModal tenant={closing} onClose={() => setClosing(null)} />}
+      {closing && (
+        <CloseAccountModal
+          tenant={closing}
+          onClose={() => setClosing(null)}
+          onCancelInstead={() => {
+            setCancelling(closing);
+            setClosing(null);
+          }}
+        />
+      )}
+      {cancelling && <CancelAccountModal tenant={cancelling} onClose={() => setCancelling(null)} />}
+      {reactivating && <ReactivateAccountModal tenant={reactivating} onClose={() => setReactivating(null)} />}
     </>
   );
 }
 
 /**
- * Closing an account.
+ * Deleting an account.
+ *
+ * For an account opened by mistake. One with invoices, payments, call records
+ * or a signed acceptance has records that must be kept, so the server refuses
+ * it and this dialog says so before anybody types anything -- offering Cancel
+ * instead. A cancelled account past its retention period can be purged by the
+ * platform's super administrator through the same dialog.
  *
  * Everything under a customer goes: their people, extensions, handsets,
  * mailboxes, and -- the part nobody expects -- their call records and
@@ -372,7 +413,9 @@ export function Customers() {
  * The confirmation is the account's name, typed. A checkbox is the same click
  * as the button beside it, and this one cannot be undone.
  */
-function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () => void }) {
+function CloseAccountModal({
+  tenant, onClose, onCancelInstead,
+}: { tenant: Tenant; onClose: () => void; onCancelInstead: () => void }) {
   const [typed, setTyped] = useState('');
   const toast = useToast();
 
@@ -403,41 +446,82 @@ function CloseAccountModal({ tenant, onClose }: { tenant: Tenant; onClose: () =>
     invalidate: [['tenants'], ['dids'], ['dashboard']],
     success: (res: any) => {
       const left = leftovers(res);
-      return left.length ? `${tenant.name} closed — ${left.join(', ')}` : `${tenant.name} closed`;
+      return left.length ? `${tenant.name} deleted — ${left.join(', ')}` : `${tenant.name} deleted`;
     },
     tone: (res: any) => (leftovers(res).length ? 'warning' : 'good'),
     onDone: onClose,
   });
 
   const matches = typed.trim() === tenant.name;
+  // Refused, and why: records that have to be kept, or a purge that is not
+  // this person's or not yet due. Asked before the name is typed.
+  const refused = data && data.deletable === false;
+  const purging = data && !refused && (data.records_kept?.length ?? 0) > 0;
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={`Close ${tenant.name}`}
-      description="This cannot be undone"
+      title={purging ? `Purge ${tenant.name}` : `Delete ${tenant.name}`}
+      description={refused ? 'This account has records that must be kept' : 'This cannot be undone'}
       footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button
-            variant="danger"
-            disabled={!matches || close.isPending}
-            onClick={() => {
-              if (!matches) return toast('Type the account name to confirm', 'critical');
-              close.mutate(undefined);
-            }}
-          >
-            {close.isPending ? 'Closing…' : 'Close this account'}
-          </Button>
-        </>
+        refused ? (
+          <>
+            <Button onClick={onClose}>Close</Button>
+            {tenant.status !== 'cancelled' && (
+              <Button variant="primary" onClick={onCancelInstead}>
+                Cancel the account instead
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button
+              variant="danger"
+              disabled={!matches || close.isPending}
+              onClick={() => {
+                if (!matches) return toast('Type the account name to confirm', 'critical');
+                close.mutate(undefined);
+              }}
+            >
+              {close.isPending ? 'Deleting…' : purging ? 'Purge this account and its records' : 'Delete this account'}
+            </Button>
+          </>
+        )
       }
     >
       {isLoading || !data ? (
         <LoadingBlock />
+      ) : refused ? (
+        <div className="space-y-3 text-sm text-slate-600 dark:text-neutral-400">
+          <p>{data.refusal}</p>
+          <ul className="space-y-0.5">
+            {data.records_kept.map((d: any) => (
+              <li key={d.name} className="flex justify-between">
+                <span>{d.label}</span>
+                <span className="tnum">{number(d.count)}</span>
+              </li>
+            ))}
+          </ul>
+          {tenant.status !== 'cancelled' && (
+            <p>
+              Cancelling stops its service and its sign-ins, keeps its numbers with it until you release or port
+              them, and keeps these records. It can be reactivated.
+            </p>
+          )}
+        </div>
       ) : (
         <div className="space-y-4">
           <ErrorNote error={close.error} />
+
+          {purging && (
+            <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+              This account was cancelled and its records have been kept for the retention period. Purging
+              destroys its invoices, payments and call records for good. Records of who accepted the 911 notice
+              or the terms are kept regardless.
+            </p>
+          )}
 
           <div>
             <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Deleted for good</p>
@@ -639,13 +723,23 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               ))}
             </Select>
           </Field>
-          <Field label="Status">
-            <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
-              <option value="active">Active</option>
-              <option value="trial">Trial</option>
-              <option value="suspended">Suspended</option>
-            </Select>
-          </Field>
+          {/* Cancelled comes and goes by its own buttons, which record the
+              date and the reason -- so it is shown here, not chosen. */}
+          {tenant?.status === 'cancelled' ? (
+            <Field label="Status" hint="Use Reactivate on the list to put it back in service">
+              <Select value="cancelled" disabled>
+                <option value="cancelled">Cancelled</option>
+              </Select>
+            </Field>
+          ) : (
+            <Field label="Status">
+              <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
+                <option value="active">Active</option>
+                <option value="trial">Trial</option>
+                <option value="suspended">Suspended</option>
+              </Select>
+            </Field>
+          )}
           <Field label="Concurrent call limit">
             <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />
           </Field>

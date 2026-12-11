@@ -527,7 +527,7 @@ let managerStale = false;
 // ----------------------------------------------------------------- prune ---
 
 /**
- * Files for accounts that no longer exist.
+ * Files for accounts that no longer exist, or are cancelled.
  *
  * Leaving them is not untidy, it is a live service: the endpoints in a
  * deleted account's pjsip file keep registering and its dialplan keeps
@@ -540,10 +540,10 @@ for (const dir of [PJSIP_D, EXTEN_D]) {
     if (!/^tenant-\d+\.conf$/.test(name) || keep.has(name)) continue;
     const file = path.join(dir, name);
     if (dryRun) {
-      log(`  would remove ${file}  (account gone)`);
+      log(`  would remove ${file}  (account gone or cancelled)`);
     } else {
       fs.unlinkSync(file);
-      log(`  removed      ${file}  (account gone)`);
+      log(`  removed      ${file}  (account gone or cancelled)`);
     }
     changed[dir === PJSIP_D ? 'pjsip' : 'dialplan'] = true;
     removed++;

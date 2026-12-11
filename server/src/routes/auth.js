@@ -34,6 +34,7 @@ import { passwordResetEmail } from '../services/email-templates.js';
 import { brandForTenant, brandForReseller } from '../services/branding.js';
 import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
+import { closedAccountMessage } from '../services/account-closure.js';
 
 export const router = Router();
 
@@ -78,6 +79,17 @@ function passwordMatches(password, account) {
   return Boolean(account) && matched;
 }
 
+/**
+ * Refuses a person whose company's account has been cancelled, at every door
+ * -- the portal, the desktop app and the mobile app -- with the same plain
+ * sentence. A 403, like a disabled login: the password was right and the
+ * answer is not to type it again.
+ */
+function assertAccountOpen(user) {
+  const closed = closedAccountMessage(user);
+  if (closed) throw new HttpError(403, closed);
+}
+
 const perAccount = throttle({
   name: 'login-account',
   limit: Number(process.env.LOGIN_ACCOUNT_RATE_LIMIT || 10),
@@ -118,6 +130,9 @@ router.post(
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+    // A person whose company's account has been cancelled. The password was
+    // right, so they are told what is actually wrong and who to ask.
+    assertAccountOpen(user);
     // A phone account is not a portal login. Told plainly rather than as
     // "incorrect password": the credentials are right, the door is wrong, and
     // somebody typing their app password into the portal should be told which
@@ -829,6 +844,7 @@ router.post(
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+    assertAccountOpen(user);
     // Not a credential failure, and said plainly: an administrator with no
     // line is told the two clicks that give them one.
     assertCanUseApp(user);
@@ -921,6 +937,7 @@ router.post(
       throw new HttpError(401, 'Email or password is incorrect');
     }
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
+    assertAccountOpen(user);
 
     // Everything past here is about whether this login has a phone, and says
     // so plainly. These are not credential failures and must not be reported
@@ -1117,7 +1134,8 @@ router.post(
  * Who is sent a link follows the sign-in routes exactly: an active login, in
  * either table. A disabled one is not -- /login refuses it with "This account
  * is disabled", and a link it could do nothing with would only say that the
- * address is known. Nothing else stops a sign-in today (a suspended customer
+ * address is known. Nor is a person on a cancelled account, whom every
+ * sign-in door refuses. Nothing else stops a sign-in (a suspended customer
  * account's people still sign in), so nothing else stops this. A phone
  * account is included: it signs in to the apps, and the link tells it so.
  */
@@ -1206,6 +1224,9 @@ function sendResetLinks(address, ip) {
   // which one they meant.
   for (const [kind, account] of [['staff', staff], ['user', person]]) {
     if (!account || account.status !== 'active') continue;
+    // Nor one on a cancelled account: it cannot sign in, so a link would only
+    // say the address is known.
+    if (closedAccountMessage(account)) continue;
     // A phone account signs in only through the apps, and they refuse one
     // that is on no customer account -- so it could not sign in today either.
     if (kind === 'user' && isPhoneAccount(account) && !account.tenant_id) continue;

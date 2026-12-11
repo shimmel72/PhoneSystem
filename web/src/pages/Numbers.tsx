@@ -550,7 +550,7 @@ function ClaimNumberModal({ number, onClose }: { number: CarrierNumber; onClose:
   });
   const { data: tenants = [] } = useQuery({
     queryKey: ['tenants'],
-    queryFn: () => api<{ id: number; name: string; reseller_id: number }[]>('/tenants'),
+    queryFn: () => api<{ id: number; name: string; reseller_id: number; status: string }[]>('/tenants'),
   });
   const [resellerId, setResellerId] = useState('');
   const [tenantId, setTenantId] = useState('');
@@ -567,7 +567,8 @@ function ClaimNumberModal({ number, onClose }: { number: CarrierNumber; onClose:
     onDone: onClose,
   });
 
-  const mine = tenants.filter((t) => String(t.reseller_id) === resellerId);
+  // A cancelled account cannot be given a number, so it is not offered.
+  const mine = tenants.filter((t) => String(t.reseller_id) === resellerId && t.status !== 'cancelled');
 
   return (
     <Modal
@@ -861,7 +862,9 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
               }
             >
               <option value="">Unassigned (inventory)</option>
-              {tenants.map((t) => (
+              {/* A cancelled account cannot be given a number; one it
+                  already holds still shows as where it is. */}
+              {tenants.filter((t) => t.status !== 'cancelled' || t.id === form.tenant_id).map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
                 </option>
@@ -1254,7 +1257,7 @@ function AddNumberModal({ onClose, invalidate }: { onClose: () => void; invalida
         <Field label="Assign to customer" hint="Leave unassigned to keep it as spare inventory">
           <Select value={form.tenant_id} onChange={(e) => setForm((f) => ({ ...f, tenant_id: e.target.value }))}>
             <option value="">Unassigned</option>
-            {tenants.map((t) => (
+            {tenants.filter((t) => t.status !== 'cancelled').map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
               </option>

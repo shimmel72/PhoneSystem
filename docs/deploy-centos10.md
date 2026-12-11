@@ -2039,6 +2039,53 @@ An update does not switch it back on.
 
 ---
 
+## 9.6 Closing a customer's account
+
+**Cancel it; do not delete it.** On **Customers**, *Cancel account* (or the
+account's Settings → Account → *Status and contract*) asks for the date it
+takes effect — today, or a day already past — and a reason, and lists what
+will happen before you confirm. The README's *Closing an account* has the
+whole of it; on the server, this is what you will see:
+
+- **The switch.** The push that follows (automatic, or `sudo node
+  scripts/sync-asterisk.mjs`) removes `pjsip.d/tenant-<id>.conf` and
+  `extensions.d/tenant-<id>.conf` and drops the account's numbers from the
+  inbound dialplan; it logs them as removed "(account gone or cancelled)". Its
+  phones stop registering at once. Every other account's configuration is left
+  exactly as it was.
+- **Sign-in.** The account's people are refused at every sign-in with a plain
+  message telling them to contact their provider, and sessions they already
+  had stop on their next request. Staff are not affected.
+- **Billing.** The automatic run makes nothing for it, and *Generate invoices*
+  skips it with the reason. Invoices already issued stay open and payable.
+- **Numbers and 911.** Nothing is released at the carrier. The numbers stay
+  on the account — and on your carrier bill — until somebody releases or ports
+  them, and the idle-numbers report lists them as *Account cancelled*. Its 911
+  registrations stay at the carrier until somebody removes them there; the
+  account's Emergency page lists them. Release the numbers and remove the 911
+  registrations yourself once you know the customer is not porting away.
+
+*Reactivate* undoes all of it. Both are in the audit log.
+
+**Delete** refuses an account that has any invoice, payment, call record or
+911/terms acceptance, and says to cancel it instead. An account with none of
+those (one made by mistake) is deleted as before.
+
+**How long records are kept.** Seven years from the cancellation date, unless
+`ACCOUNT_RECORD_RETENTION_YEARS` in `server/.env` says otherwise (whole
+years; unset or invalid means 7). After that, the platform's
+super administrator — nobody else — can purge the account with Delete and its
+name typed to confirm; that removes its invoices, payments and call records
+with it. Nothing is ever purged on its own. 911 and terms acceptances are
+never deleted, even by a purge. Database backups still hold whatever was in
+them when they were taken, so a purge is not complete until those age out
+too.
+
+Nothing needs doing on update: existing accounts keep their status, the new
+columns are added on the next start, and no new setting is required.
+
+---
+
 ## 10. Upgrades
 
 ```bash
