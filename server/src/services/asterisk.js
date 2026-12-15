@@ -4482,6 +4482,16 @@ function renderTrunksUnguarded() {
       // phones call out from: a stranger's free way out through the account's
       // carrier. A real call from the carrier never matches by username (its
       // From is the caller's number), so this takes nothing away from it.
+      //
+      // Nor from the two ways the carrier's calls are actually matched. In
+      // Asterisk only the username and auth_username identifiers
+      // (res_pjsip_endpoint_identifier_user.c) read an endpoint's
+      // identify_by. The ip identifier, which reads the identify section
+      // below, and the line identifier in res_pjsip_outbound_registration.c,
+      // which takes a call whose To or request URI carries the ;line= that
+      // the registration put in its Contact, never look at it. So a carrier
+      // that sends from its host, and a carrier that sends to the registered
+      // contact from somewhere else, both still reach this endpoint.
       'identify_by=ip',
       // Whose call it is, stamped by the trunk itself when the trunk belongs
       // to one account. Everything downstream -- the CDR, the billing, the
@@ -4568,7 +4578,9 @@ function renderTrunksUnguarded() {
       '',
       // Inbound identification. Matching on the carrier's host is what makes
       // an incoming INVITE belong to this endpoint rather than being an
-      // unknown caller challenged for credentials it does not have.
+      // unknown caller challenged for credentials it does not have. With
+      // identify_by=ip above, this and the registration's line= are the only
+      // ways in.
       `[${id}-identify]`,
       'type=identify',
       `endpoint=${id}`,
@@ -4688,6 +4700,15 @@ function renderAiEndpoint() {
     // switch places to it -- so an INVITE from that address lands somewhere
     // that does nothing rather than in a context that routes calls.
     'context=ai-agent-inbound',
+    // Claimed by the identify section below (the agent's host) and by
+    // nothing else -- not by a From of sip:ai-agent@anything, which is what
+    // Asterisk's default (username,ip) would accept from anybody, with no
+    // inbound auth to stop them. The context above hangs up, so that was a
+    // door to an empty room; the trunks had the same door to a dialling
+    // context (see renderTrunksUnguarded). The agent's own REFER and BYE are
+    // inside the call this endpoint placed, and Asterisk gives in-dialog
+    // requests the dialog's endpoint without identifying them again.
+    'identify_by=ip',
     'disallow=all',
     // No Opus: the leg is transcoded at the far end anyway, and a codec the
     // provider has to convert is latency added to a conversation where
@@ -4799,6 +4820,11 @@ function renderTelnyxAiEndpoint(ai) {
     `[${id}]`,
     'type=endpoint',
     'context=ai-agent-inbound',
+    // With no identify section, nothing arriving is ever matched to this
+    // endpoint -- unless identify_by keeps Asterisk's default, which also
+    // takes any INVITE "from" sip:ai-agent@anything. Calls the agent sends
+    // back inside a call this placed keep the dialog's endpoint regardless.
+    'identify_by=ip',
     'disallow=all',
     'allow=ulaw,alaw',
     `aors=${id}`,

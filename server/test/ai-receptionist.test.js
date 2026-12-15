@@ -633,6 +633,9 @@ describe('the AI receptionist', () => {
       // do-nothing context.
       assert.doesNotMatch(block, /\[ai-agent-identify\]/);
       assert.doesNotMatch(block, /match=sip\.telnyx\.com/);
+      // And no claim by name either: Asterisk's default identify_by would take
+      // any INVITE "from" sip:ai-agent@anything for this endpoint.
+      assert.match(block.split('\n\n')[0], /^identify_by=ip$/m);
       // A trunk on TLS lends its credentials but not its transport: Telnyx
       // does not take subdomain calls over TLS.
       db.prepare("UPDATE trunks SET transport='transport-tls' WHERE id=90").run();
@@ -651,6 +654,9 @@ describe('the AI receptionist', () => {
     assert.match(block, /\[ai-agent-identify\]/);
     assert.match(block, /^match=agent\.example\.com$/m);
     assert.doesNotMatch(block, /outbound_proxy/);
+    // By that host only, not by a From of sip:ai-agent@anything, which the
+    // default identify_by (username,ip) would accept from anybody.
+    assert.match(block.slice(0, block.indexOf('\n\n')), /^identify_by=ip$/m);
   });
 
   test('a refused push is recorded on the row, in their words', async () => {

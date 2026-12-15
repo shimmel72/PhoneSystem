@@ -541,6 +541,41 @@ describe('a customer account gets its own trunk', () => {
     assert.match(block, /^accountcode=tenant-1$/m);
   });
 
+  test('only the carrier gets in: matched by where it is or by its registration, never by a name in From', async () => {
+    // The trunk has no inbound auth and lands in the account's own dialling
+    // context. With Asterisk's default identify_by (username,ip), an INVITE
+    // from anywhere with From: sip:trunk-<id>@... was taken for the trunk --
+    // a way out through the account's carrier at the account's expense.
+    const { renderTrunks } = await import('../src/services/asterisk.js');
+    const conf = renderTrunks();
+    const trunk = db2.prepare("SELECT * FROM trunks WHERE owner_type='tenant'").get();
+    const id = `trunk-${trunk.id}`;
+    // From the section's header to the blank line that ends it. Not split on
+    // blank lines alone: the first section of a trunk follows its comment.
+    const sectionOf = (name, type) => {
+      const at = conf.indexOf(`[${name}]\ntype=${type}\n`);
+      return at < 0 ? '' : conf.slice(at).split(/\n\s*\n/)[0];
+    };
+
+    const endpoint = sectionOf(id, 'endpoint');
+    assert.ok(endpoint, 'the trunk endpoint is rendered');
+    assert.match(endpoint, /^identify_by=ip$/m);
+    assert.doesNotMatch(endpoint, /^identify_by=.*username/m);
+    assert.doesNotMatch(endpoint, /^auth=/m, 'still no inbound auth: the carrier is never challenged');
+
+    // The two ways the carrier's own calls are matched, neither of which
+    // reads identify_by in Asterisk: the identify section (by its host) ...
+    const identify = sectionOf(`${id}-identify`, 'identify');
+    assert.match(identify, new RegExp(`^endpoint=${id}$`, 'm'));
+    assert.match(identify, new RegExp(`^match=${trunk.host.replace(/\./g, '\\.')}$`, 'm'));
+    // ... and, for a trunk that registers, the ;line= in the registered
+    // Contact, which leads to the endpoint the registration names.
+    assert.equal(trunk.registration, 1, 'the simulated carrier issues credentials, so the trunk registers');
+    const reg = sectionOf(`${id}-reg`, 'registration');
+    assert.match(reg, /^line=yes$/m);
+    assert.match(reg, new RegExp(`^endpoint=${id}$`, 'm'));
+  });
+
   test('a cancelled customer\'s trunk is left out, not pointed at nothing', async () => {
     // Rendering it would point a live carrier registration at a context that
     // no longer exists, and falling back to the shared inbound context would
