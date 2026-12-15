@@ -15,8 +15,9 @@ import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import { noteServiceStarted, localDate } from '../services/billing.js';
 import {
-  closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
+  carrierRegistrations, closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
 } from '../services/account-closure.js';
+import { releaseLeftovers } from '../services/e911-leftovers.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -1239,7 +1240,39 @@ router.delete(
         : (connectionsKept.find((c) => c.connection_id === connectionId)?.error ?? null);
     }
 
+    /**
+     * 911 registrations the carrier still holds for the account.
+     *
+     * The ones its deleted phones left behind (e911_carrier_leftovers) were
+     * waiting to be removed, and the account's Emergency page -- the only
+     * place they could be seen or retried -- goes with it. So they are asked
+     * for once more here, never in the way of the delete, and their rows go
+     * with the account: each holds a phone's label and an address that may be
+     * somebody's home, and nothing could ever show or retry one again. What
+     * the carrier still holds afterwards -- of those, and of the phones'
+     * own registrations, which closing has always left alone -- is given in
+     * the answer and the audit log by the carrier's ids only, for removing in
+     * the carrier's portal.
+     */
+    try {
+      const waiting = db
+        .prepare('SELECT id FROM e911_carrier_leftovers WHERE tenant_id = ?')
+        .all(tenant.id)
+        .map((r) => r.id);
+      if (waiting.length) await releaseLeftovers(waiting, { req });
+    } catch (err) {
+      console.error(`[e911] could not ask the carrier to remove the 911 registrations ${tenant.name}'s deleted phones left: ${err.message}`);
+    }
+    const e911LeftAtCarrier = carrierRegistrations(tenant.id).map((r) => ({
+      device_id: r.device_id ?? null,
+      provider: r.provider || '',
+      endpoint_id: r.provider_endpoint_id || null,
+      address_id: r.provider_address_id || null,
+      ...(r.left_at_carrier ? { device_deleted_earlier: true } : {}),
+    }));
+
     db.transaction(() => {
+      db.prepare('DELETE FROM e911_carrier_leftovers WHERE tenant_id = ?').run(tenant.id);
       // Anything the carrier would not let go of stays a row somebody can see
       // and act on: back in the reseller's stock, unrouted, rather than
       // deleted along with the account and paid for forever in silence.
@@ -1278,6 +1311,7 @@ router.delete(
         connections_kept: connectionsKept,
         connections_held_elsewhere: heldElsewhere,
         provider: provider.name,
+        ...(e911LeftAtCarrier.length ? { e911_left_at_carrier: e911LeftAtCarrier } : {}),
       },
     });
     res.json({
@@ -1303,6 +1337,9 @@ router.delete(
       // Recorded against a different account, so deliberately not touched --
       // deleting one would take out somebody else's inbound calls.
       connections_held_elsewhere: heldElsewhere,
+      // 911 registrations the carrier still holds for the account's phones,
+      // by the carrier's ids, to remove in its portal. Also in the audit log.
+      e911_left_at_carrier: e911LeftAtCarrier,
     });
   }),
 );

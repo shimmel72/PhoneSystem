@@ -146,8 +146,13 @@ export function nameNote(location, device) {
  *   status        the address's own state (unverified, pending, verified,
  *                 rejected), or null when there is none
  *   needs         what is missing before it is carried: 'address' (none,
- *                 or one with a part missing), 'registration' (complete, not
- *                 live with the carrier), or null
+ *                 one with a part missing, or one the carrier refused),
+ *                 'registration' (complete, not live with the carrier), or
+ *                 null
+ *
+ * An address the carrier refused needs correcting, not sending again: an app
+ * that read 'registration' would offer its holder the button that sends the
+ * same address to be refused the same way.
  */
 export function deviceEmergency(device) {
   const location = locationFor(device.id);
@@ -157,7 +162,11 @@ export function deviceEmergency(device) {
     address: formatAddress(location),
     dispatchable,
     status: location?.status ?? null,
-    needs: dispatchable ? null : isComplete(location) ? 'registration' : 'address',
+    needs: dispatchable
+      ? null
+      : isComplete(location) && location.status !== 'rejected'
+        ? 'registration'
+        : 'address',
   };
 }
 
@@ -663,13 +672,20 @@ export function coverage(tenantId) {
   return {
     tenant_id: Number(tenantId),
     account_cancelled: cancelled,
+    // With those left at the carrier by phones already deleted, listed on the
+    // same page under "Left at the carrier".
     cancelled_registrations: cancelled
-      ? db
-          .prepare(
-            `SELECT count(*) AS n FROM e911_locations
-              WHERE tenant_id = ? AND (provider_address_id != '' OR provider_endpoint_id != '')`,
-          )
-          .get(Number(tenantId)).n
+      ? ['e911_locations', 'e911_carrier_leftovers'].reduce(
+          (n, table) =>
+            n +
+            db
+              .prepare(
+                `SELECT count(*) AS n FROM ${table}
+                  WHERE tenant_id = ? AND (provider_address_id != '' OR provider_endpoint_id != '')`,
+              )
+              .get(Number(tenantId)).n,
+          0,
+        )
       : 0,
     emergency_notify: tenant?.emergency_notify ?? '',
     // Whether the on-site alert has somewhere to go, in a sentence when it

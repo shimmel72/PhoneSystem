@@ -790,6 +790,21 @@ then the button pressed once more to clear the line. With the simulated
 carrier, `E911_SIMULATED_REMOVAL=unreachable` or `refused` makes the removal
 fail the same two ways, for trying the screens; nothing has to set it.
 
+**Changing a registered device's address** does the same for the old
+registration: the carrier cannot move an endpoint, so registering again makes
+a new one, and the old endpoint and address used to stay at the carrier with
+nothing to say so. The save now lists them under **Left at the carrier**, and
+the server's background sweep removes them a few minutes later (not at once:
+the switch can go on naming the old endpoint for up to a minute after a save).
+One the carrier refuses stays listed with its words, as above.
+
+**Deleting an account** asks once more about anything still listed there, and
+the rows go with the account. Whatever the carrier still holds for it —
+those, and its phones' own registrations, which closing has always left alone
+— is given by the carrier's ids in the delete's answer and in the audit log
+(`tenant.deleted` / `tenant.purged`, `e911_left_at_carrier`), to remove in the
+Telnyx portal. The cancellation summary counts both kinds.
+
 **Check the Telnyx portal once by hand:** an emergency address set on a phone
 *number* (Telnyx's static E911, in each number's settings in the Telnyx
 portal) is not something this portal sets, reads or removes, and on a

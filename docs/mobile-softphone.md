@@ -305,7 +305,7 @@ phone has its own.
 | `address` | The address a 911 call from this phone carries, on one line; empty when there is none. |
 | `dispatchable` | `true` when the carrier holds it and a 911 call would carry it. |
 | `status` | The carrier's word on the address (`unverified`, `pending`, `verified`, `rejected`), or `null` when none is saved. |
-| `needs` | `null` when nothing is needed; `"address"` when none is saved (or it is incomplete); `"registration"` when it is saved but the carrier has not been told -- a 911 call would still carry no address. |
+| `needs` | `null` when nothing is needed; `"address"` when none is saved, it is incomplete, or the carrier refused it (`status` is then `rejected`: the address needs correcting, not sending again); `"registration"` when it is saved but the carrier has not been told -- a 911 call would still carry no address. |
 
 An app that can show only one line should show `needs` as a warning: *"No 911
 address for this phone"* or *"911 address not registered"*. It can always be

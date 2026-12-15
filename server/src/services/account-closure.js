@@ -155,9 +155,15 @@ export function closedAccountMessage(user) {
  * being there means the carrier has been told something about where these
  * phones are. They are left alone when an account is cancelled and listed
  * here so whoever closes it can remove them deliberately.
+ *
+ * With them, the ones the carrier still holds for phones already deleted, or
+ * for an address a phone no longer has (e911_carrier_leftovers, marked
+ * `left_at_carrier`). Those are listed on the account's Emergency page, but
+ * that page goes with the account, and this list is the one whoever closes it
+ * works from.
  */
 export function carrierRegistrations(tenantId) {
-  return db
+  const registered = db
     .prepare(
       `SELECT l.device_id, d.label, l.street, l.city, l.state, l.provider,
               l.provider_address_id, l.provider_endpoint_id
@@ -167,6 +173,25 @@ export function carrierRegistrations(tenantId) {
         ORDER BY d.label, l.device_id`,
     )
     .all(Number(tenantId));
+  const left = db
+    .prepare(
+      `SELECT id, device_id, device_label, address, provider, provider_address_id, provider_endpoint_id
+         FROM e911_carrier_leftovers
+        WHERE tenant_id = ? AND (provider_address_id != '' OR provider_endpoint_id != '')
+        ORDER BY id`,
+    )
+    .all(Number(tenantId))
+    .map((r) => ({
+      device_id: r.device_id,
+      label: r.device_label,
+      address: r.address,
+      provider: r.provider,
+      provider_address_id: r.provider_address_id,
+      provider_endpoint_id: r.provider_endpoint_id,
+      leftover_id: r.id,
+      left_at_carrier: true,
+    }));
+  return [...registered, ...left];
 }
 
 /**
@@ -191,7 +216,10 @@ export function closureSummary(tenant) {
     e911_registered: carrierRegistrations(tenant.id).map((r) => ({
       device_id: r.device_id,
       label: r.label ?? '',
-      address: [r.street, r.city, r.state].filter(Boolean).join(', '),
+      address: r.left_at_carrier ? r.address : [r.street, r.city, r.state].filter(Boolean).join(', '),
+      // A phone already deleted, or an address it no longer has: listed under
+      // "Left at the carrier" on the Emergency page.
+      ...(r.left_at_carrier ? { left_at_carrier: true } : {}),
     })),
     open_invoices: owed.n,
     outstanding_cents: owed.cents,

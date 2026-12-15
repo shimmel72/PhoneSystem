@@ -458,6 +458,25 @@ describe('the mobile app is told where it stands', () => {
     assert.equal(read.body.data.dispatchable, true);
   });
 
+  test('an address the carrier refused is one to correct, not to send again', async () => {
+    // Registered by the test above; now as a carrier refusal leaves it.
+    p.query(`db.prepare("UPDATE e911_locations SET status = 'rejected' WHERE device_id = ${deviceId}").run();`);
+    const config = (await p.api('/mobile/config?install_id=iphone-1', { token })).body.data.emergency;
+    assert.equal(config.status, 'rejected');
+    assert.equal(config.dispatchable, false);
+    assert.equal(config.needs, 'address', 'the app would offer to register the refused address again');
+    const read = (await p.api('/mobile/location?install_id=iphone-1', { token })).body.data;
+    assert.equal(read.needs, 'address');
+    // Correcting it makes it one to register again.
+    const saved = await p.api('/mobile/location', {
+      token,
+      method: 'PUT',
+      body: { ...ADDRESS, unit: 'Suite 4', install_id: 'iphone-1' },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.needs, 'registration');
+  });
+
   test('the app cannot name a device that is not its own', async () => {
     const res = await p.api('/mobile/location', {
       token,
@@ -646,6 +665,155 @@ describe('deleting a device removes its registration at the carrier', () => {
     assert.equal(listed.length, 1, JSON.stringify(listed));
     assert.match(listed[0].reason, /extension 1002/);
     assert.match(listed[0].error, /Could not reach Telnyx/);
+  });
+});
+
+// ====================================== changing a registered address ==
+
+describe("changing a registered device's address lists the old registration to remove", () => {
+  const runs = [];
+  after(() => {
+    for (const r of runs) {
+      r.p?.proc.stop();
+      fs.rmSync(r.dir, { recursive: true, force: true });
+    }
+  });
+  async function start(env = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e911-moved-'));
+    const run = { dir, p: await portal(dir, env) };
+    runs.push(run);
+    return run.p;
+  }
+  const save = (p, deviceId, unit, extra = {}) =>
+    p.api(`/e911/${deviceId}`, { token: p.tokens.acme, method: 'PUT', body: { ...ADDRESS, unit, ...extra } });
+  async function registered(p, deviceId, unit) {
+    const saved = await save(p, deviceId, unit);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const reg = await p.api(`/e911/${deviceId}/register`, { token: p.tokens.acme, method: 'POST' });
+    assert.equal(reg.status, 200, JSON.stringify(reg.body));
+    return ids(p, deviceId);
+  }
+  const ids = (p, deviceId) =>
+    p.query(`return db.prepare('SELECT provider_endpoint_id, provider_address_id FROM e911_locations WHERE device_id = ${deviceId}').get();`);
+  const leftovers = async (p) => (await p.api('/e911/leftovers', { token: p.tokens.acme })).body.data;
+  /** The server's background sweep, run once, for rows it would consider old enough. */
+  const sweep = (p, env = {}) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE e911_carrier_leftovers SET created_at = datetime('now', '-5 minutes')").run();
+         const { sweepLeftovers } = await import('./src/services/e911-leftovers.js');
+         process.stdout.write('@@' + JSON.stringify(await sweepLeftovers()));`,
+      ],
+      { cwd: ROOT, env: { ...process.env, DB_PATH: p.dbPath, E911_PROVIDER: '', ...env }, stdio: 'pipe', encoding: 'utf8' },
+    );
+    return JSON.parse(out.slice(out.lastIndexOf('@@') + 2));
+  };
+
+  test('the old endpoint and address are written down, cleared from the phone, and removed by the sweep', async () => {
+    const p = await start();
+    const old = await registered(p, 3, 'Desk 9');
+    assert.ok(old.provider_endpoint_id && old.provider_address_id);
+
+    const moved = await save(p, 3, 'Desk 10');
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(moved.body.data.location.provider_endpoint_id, '');
+    assert.equal(moved.body.data.location.provider_address_id, '', "the old address's id stayed on the phone");
+    assert.equal(moved.body.data.dispatchable, false);
+
+    const listed = await leftovers(p);
+    assert.equal(listed.length, 1, 'the old registration was dropped without a trace');
+    assert.equal(listed[0].device_id, 3);
+    assert.equal(listed[0].provider_endpoint_id, old.provider_endpoint_id);
+    assert.equal(listed[0].provider_address_id, old.provider_address_id);
+    assert.match(listed[0].reason, /address was changed/);
+    // The address the carrier was given, not the one just typed.
+    assert.match(listed[0].address, /Desk 9/);
+    // Not asked at once: the switch may still be naming it for a minute.
+    assert.equal(listed[0].status, 'pending');
+    assert.equal(listed[0].attempts, 0);
+    const saveAudit = p.query(
+      "return db.prepare(\"SELECT detail FROM audit_log WHERE action = 'e911.registered' ORDER BY id DESC\").get();",
+    );
+    assert.match(saveAudit.detail, new RegExp(`previous_registration_to_remove.*${old.provider_endpoint_id}`));
+
+    // Registered again at the new address: new ids, and nothing on the row
+    // says the old endpoint was ever replaced, which is why it had to be
+    // written down at the save.
+    const now = await p.api('/e911/3/register', { token: p.tokens.acme, method: 'POST' });
+    assert.equal(now.status, 200, JSON.stringify(now.body));
+    const fresh = ids(p, 3);
+    assert.notEqual(fresh.provider_endpoint_id, old.provider_endpoint_id);
+
+    assert.deepEqual(sweep(p), { removed: 1, left: 0 });
+    assert.equal((await leftovers(p)).length, 0);
+    const removed = p.query(
+      "return db.prepare(\"SELECT detail FROM audit_log WHERE action = 'e911.removed_at_carrier'\").get();",
+    );
+    assert.match(removed.detail, new RegExp(old.provider_endpoint_id));
+    assert.doesNotMatch(removed.detail, /kept_at_carrier/);
+    assert.deepEqual(ids(p, 3), fresh, 'the sweep touched the registration the phone uses now');
+
+    // A save that does not change the address leaves the registration alone.
+    const same = await save(p, 3, 'Desk 10', { notes: 'by the window' });
+    assert.equal(same.status, 200, JSON.stringify(same.body));
+    assert.equal(same.body.data.location.provider_endpoint_id, fresh.provider_endpoint_id);
+    assert.equal((await leftovers(p)).length, 0);
+  });
+
+  test('changed and changed back: the registration the phone uses again is kept at the carrier', async () => {
+    const p = await start();
+    const first = await registered(p, 3, 'Desk 9');
+    assert.equal((await save(p, 3, 'Desk 10')).status, 200);
+    // The simulated carrier hands the same address and number the same ids.
+    const again = await registered(p, 3, 'Desk 9');
+    assert.deepEqual(again, first);
+    assert.equal((await leftovers(p)).length, 1);
+
+    assert.deepEqual(sweep(p), { removed: 1, left: 0 });
+    assert.deepEqual(ids(p, 3), first, "the phone's own registration was removed at the carrier");
+    const audit = p.query(
+      "return db.prepare(\"SELECT detail FROM audit_log WHERE action = 'e911.removed_at_carrier'\").get();",
+    );
+    assert.match(audit.detail, /kept_at_carrier/);
+  });
+
+  test('a carrier that will not remove it leaves it listed, with its words', async () => {
+    const p = await start();
+    const old = await registered(p, 3, 'Desk 9');
+    assert.equal((await save(p, 3, 'Desk 10')).status, 200);
+    assert.deepEqual(sweep(p, { E911_SIMULATED_REMOVAL: 'refused' }), { removed: 0, left: 1 });
+    const listed = await leftovers(p);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].provider_endpoint_id, old.provider_endpoint_id);
+    assert.equal(listed[0].status, 'failed');
+    assert.match(listed[0].error, /could not be deleted/);
+  });
+
+  test('an address the carrier was still validating is written down too', async () => {
+    const p = await start();
+    assert.equal((await save(p, 4, 'Back room')).status, 200);
+    p.query(
+      "db.prepare(\"UPDATE e911_locations SET status = 'pending', provider = 'simulated', provider_address_id = 'sim-addr-waiting' WHERE device_id = 4\").run();",
+    );
+    assert.equal((await save(p, 4, 'Front room')).status, 200);
+    assert.equal(ids(p, 4).provider_address_id, '');
+    const listed = await leftovers(p);
+    assert.equal(listed.length, 1);
+    assert.deepEqual(
+      [listed[0].provider_endpoint_id, listed[0].provider_address_id],
+      ['', 'sim-addr-waiting'],
+    );
+  });
+
+  test('a phone with an address and no registration leaves nothing to remove', async () => {
+    const p = await start();
+    assert.equal((await save(p, 4, 'Back room')).status, 200);
+    assert.equal((await save(p, 4, 'Front room')).status, 200);
+    assert.equal((await leftovers(p)).length, 0);
   });
 });
 

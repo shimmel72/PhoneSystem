@@ -1589,9 +1589,10 @@ Telnyx connection, and one part of it is a judgement:
   remove the old registration first is the owner's decision, and it has not
   been made. The only way round it today is to change the address (even just
   the unit), save, and register: that registers the address afresh, but the
-  phone has **no registration from the save until that succeeds**, and the
-  old registration has to be deleted in the Telnyx portal afterwards. Do it
-  only when the phone is not needed for a 911 call meanwhile.
+  phone has **no registration from the save until that succeeds**. The old
+  registration is listed on the account's Emergency page under *Left at the
+  carrier* and removed at Telnyx by the portal within about a quarter of an
+  hour. Do it only when the phone is not needed for a 911 call meanwhile.
 - Telnyx gives an endpoint a status — *pending*, *activated*, *rejected* —
   and says a 911 call placed before the endpoint is activated reaches a
   national call centre without the address. It does not say how long
@@ -2242,6 +2243,14 @@ device … is still there`, and the account's Emergency page lists it under
 **Left at the carrier** with a **Remove at carrier** button. One the carrier
 keeps refusing can be removed in the Telnyx portal by hand, and the button
 pressed once more to clear it.
+
+**Changing a registered device's address** lists its old registration there
+too (reason *its 911 address was changed*), and the server removes it at
+Telnyx within about a quarter of an hour; it waits a minute first, because the
+switch can still name the old endpoint until its next push. Deleting an
+account asks once more about anything still listed, then drops those rows
+with the account; the ids of everything Telnyx still holds for it are in the
+delete's audit entry under `e911_left_at_carrier`.
 
 **Check the Telnyx portal once, by hand.** Look through your phone numbers'
 settings in the Telnyx portal for an emergency address set on a *number*

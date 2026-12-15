@@ -11,7 +11,7 @@ import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
-import { leftoversFor, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
+import { leftoversFor, noteLeftAtCarrier, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
 
@@ -419,75 +419,110 @@ export function saveLocation(req, device, body) {
     : (body.status ?? (addressChanged ? 'unverified' : before.status));
   const callback = callbackOnSave(tenant, device, before, body);
 
-  // A phone registered before the portal kept what it gave the carrier has
-  // only the number on file to say what that was. It is about to be
-  // written over, so it is kept first: the carrier goes on ringing that
-  // number back until the phone is registered again, whatever is saved here.
-  // The name likewise, as the portal made it in those days -- from the
-  // name typed for the phone, else the account and the phone's own user.
-  if (before?.provider_endpoint_id && !before.registered_callback && before.callback_number) {
-    db.prepare('UPDATE e911_locations SET registered_callback = ? WHERE device_id = ?').run(
-      callbackE164(before.callback_number),
-      device.id,
-    );
-  }
-  if (before?.provider_endpoint_id && !before.registered_name) {
-    db.prepare('UPDATE e911_locations SET registered_name = ? WHERE device_id = ?').run(
-      callerName(before, { company: tenant.name, person: device.holder ?? device.label }),
-      device.id,
-    );
-  }
+  // One transaction: the carrier ids written down below must not outlive a
+  // save that did not happen, nor a save happen without them.
+  let leftAtCarrier = null;
+  db.transaction(() => {
+    // What the carrier holds for the address being replaced is written down
+    // before anything here changes, so the leftover row carries the address
+    // the carrier was given rather than the new one.
+    //
+    // The registration under it stops being this phone's once the address
+    // changes (below), and nothing else would ever remove it: registering
+    // again replaces only an endpoint still on the row, so every move of a
+    // softphone or an app left one more endpoint and address at the carrier,
+    // billed and listed nowhere. Written down here, it is listed on the
+    // Emergency page under "Left at the carrier" and removed there by the
+    // background sweep (services/e911-leftovers.js), which asks only about rows
+    // more than a minute old. Not at once: until the switch is next given its
+    // configuration -- within a minute -- a 911 call from the phone still
+    // names the old endpoint, and removing it under that call would change what
+    // the call carries. An endpoint or address that any device still uses,
+    // including this one once it is registered again, is never removed.
+    if (addressChanged && (before?.provider_endpoint_id || before?.provider_address_id)) {
+      noteLeftAtCarrier([device.id], { reason: 'its 911 address was changed' });
+      leftAtCarrier = {
+        endpoint_id: before.provider_endpoint_id || null,
+        address_id: before.provider_address_id || null,
+      };
+    }
 
-  db.prepare(
-    `INSERT INTO e911_locations
-       (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
-        postal_code, country, status, callback_number, callback_source, notes, verified_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
-     ON CONFLICT(device_id) DO UPDATE SET
-       caller_name = excluded.caller_name,
-       company_name = excluded.company_name,
-       street = excluded.street,
-       unit = excluded.unit,
-       city = excluded.city,
-       state = excluded.state,
-       postal_code = excluded.postal_code,
-       country = excluded.country,
-       status = excluded.status,
-       callback_number = excluded.callback_number,
-       callback_source = excluded.callback_source,
-       notes = excluded.notes,
-       verified_at = excluded.verified_at,
-       updated_at = datetime('now')`,
-  ).run(
-    device.tenant_id,
-    device.id,
-    body.caller_name ?? '',
-    tenant.name,
-    body.street,
-    body.unit ?? '',
-    body.city,
-    body.state,
-    body.postal_code,
-    (body.country ?? 'US').toUpperCase(),
-    status,
-    callback.number,
-    callback.source,
-    body.notes ?? '',
-    status === 'verified' ? new Date().toISOString() : null,
-  );
+    // A phone registered before the portal kept what it gave the carrier has
+    // only the number on file to say what that was. It is about to be
+    // written over, so it is kept first: the carrier goes on ringing that
+    // number back until the phone is registered again, whatever is saved here.
+    // The name likewise, as the portal made it in those days -- from the
+    // name typed for the phone, else the account and the phone's own user.
+    if (before?.provider_endpoint_id && !before.registered_callback && before.callback_number) {
+      db.prepare('UPDATE e911_locations SET registered_callback = ? WHERE device_id = ?').run(
+        callbackE164(before.callback_number),
+        device.id,
+      );
+    }
+    if (before?.provider_endpoint_id && !before.registered_name) {
+      db.prepare('UPDATE e911_locations SET registered_name = ? WHERE device_id = ?').run(
+        callerName(before, { company: tenant.name, person: device.holder ?? device.label }),
+        device.id,
+      );
+    }
 
-  // A changed address is no longer the one the carrier holds, so the
-  // registration it gave us is stale. Clearing it makes the device show as
-  // not dispatchable until it is pushed again -- which is the truth.
-  if (addressChanged && before?.provider_endpoint_id) {
     db.prepare(
-      `UPDATE e911_locations
-          SET provider_endpoint_id='', sip_from_id='', sip_geolocation_id='',
-              provisioned_at=NULL, registered_callback='', registered_name='',
-              provider_error='Address changed since it was registered -- re-register with the carrier'
-        WHERE device_id = ?`,
-    ).run(device.id);
-  }
+      `INSERT INTO e911_locations
+         (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
+          postal_code, country, status, callback_number, callback_source, notes, verified_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
+       ON CONFLICT(device_id) DO UPDATE SET
+         caller_name = excluded.caller_name,
+         company_name = excluded.company_name,
+         street = excluded.street,
+         unit = excluded.unit,
+         city = excluded.city,
+         state = excluded.state,
+         postal_code = excluded.postal_code,
+         country = excluded.country,
+         status = excluded.status,
+         callback_number = excluded.callback_number,
+         callback_source = excluded.callback_source,
+         notes = excluded.notes,
+         verified_at = excluded.verified_at,
+         updated_at = datetime('now')`,
+    ).run(
+      device.tenant_id,
+      device.id,
+      body.caller_name ?? '',
+      tenant.name,
+      body.street,
+      body.unit ?? '',
+      body.city,
+      body.state,
+      body.postal_code,
+      (body.country ?? 'US').toUpperCase(),
+      status,
+      callback.number,
+      callback.source,
+      body.notes ?? '',
+      status === 'verified' ? new Date().toISOString() : null,
+    );
+
+    // A changed address is no longer the one the carrier holds, so the
+    // registration it gave us is stale. Clearing it makes the device show as
+    // not dispatchable until it is pushed again -- which is the truth. The
+    // carrier's address id goes too: it is the old address's, written down
+    // above, and registering again starts from the new one.
+    if (addressChanged && before?.provider_endpoint_id) {
+      db.prepare(
+        `UPDATE e911_locations
+            SET provider_endpoint_id='', provider_address_id='', sip_from_id='', sip_geolocation_id='',
+                provisioned_at=NULL, registered_callback='', registered_name='',
+                provider_error='Address changed since it was registered -- re-register with the carrier'
+          WHERE device_id = ?`,
+      ).run(device.id);
+    } else if (addressChanged && before?.provider_address_id) {
+      // An address the carrier was still validating, with no endpoint on it:
+      // the old address's too.
+      db.prepare(`UPDATE e911_locations SET provider_address_id='' WHERE device_id = ?`).run(device.id);
+    }
+  })();
 
   const after = locationFor(device.id);
   audit(req, {
@@ -502,6 +537,8 @@ export function saveLocation(req, device, body) {
       from: before ? formatAddress(before) : null,
       to: formatAddress(after),
       status: after.status,
+      // The old address's registration, now listed to be removed at the carrier.
+      ...(leftAtCarrier ? { previous_registration_to_remove: leftAtCarrier } : {}),
       // And the callback number, when the save changed it or who chose it.
       ...((before?.callback_number ?? '') !== after.callback_number || (before?.callback_source ?? '') !== after.callback_source
         ? {
@@ -656,8 +693,9 @@ router.get(
     const device = loadDevice(req, { write: false });
     const loc = locationFor(device.id);
     // The endpoint is the registration. An address id on its own is one the
-    // carrier was still validating, or one left from a registration that a
-    // changed address has since undone -- neither is a 911 call's location.
+    // carrier was still validating, which is not a 911 call's location. (One
+    // left from a registration that a changed address has since undone used
+    // to stay here too; it is now written down to be removed, and cleared.)
     if (!loc?.provider_endpoint_id) {
       throw new HttpError(
         409,
@@ -765,8 +803,8 @@ const SECOND_ENDPOINT_REFUSED =
   " If the carrier's words say it will not take a second registration on an address it already holds, send " +
   'those words to whoever looks after this system before doing anything else (see "Not yet proven" in the ' +
   'deployment guide). The only way round it today is to change the address, save and register: that registers ' +
-  'the address afresh, but the phone has no registration from the save until that succeeds, and the old one ' +
-  'has to be deleted in the carrier\'s portal afterwards.';
+  'the address afresh, but the phone has no registration from the save until that succeeds. The old one is ' +
+  'listed on the Emergency page under "Left at the carrier" and removed there within a quarter of an hour.';
 
 /**
  * Registers one phone's location with the carrier and stores the ids the

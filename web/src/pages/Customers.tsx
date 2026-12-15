@@ -447,6 +447,8 @@ function CloseAccountModal({
       res?.numbers_kept?.length && `${res.numbers_kept.length} number(s) still billed at the carrier`,
       res?.numbers_stuck?.length && `${res.numbers_stuck.length} number(s) stuck on a connection`,
       res?.connections_kept?.length && `${res.connections_kept.length} carrier connection(s) left behind`,
+      res?.e911_left_at_carrier?.length &&
+        `${res.e911_left_at_carrier.length} 911 registration(s) still at the carrier (their ids are in the audit log)`,
     ].filter(Boolean) as string[];
 
   const close = useAction({

@@ -110,6 +110,10 @@ export function idleNumbers({ where = '1=1', params = [] } = {}) {
               CASE WHEN t.status = 'cancelled' THEN
                 (SELECT count(*) FROM e911_locations l
                   WHERE l.tenant_id = t.id AND (l.provider_address_id != '' OR l.provider_endpoint_id != ''))
+                -- And those left at the carrier by phones already deleted,
+                -- which the account's Emergency page lists the same way.
+                + (SELECT count(*) FROM e911_carrier_leftovers lo
+                    WHERE lo.tenant_id = t.id AND (lo.provider_address_id != '' OR lo.provider_endpoint_id != ''))
               ELSE 0 END AS e911_registered
          FROM dids d
          LEFT JOIN tenants t   ON t.id = d.tenant_id

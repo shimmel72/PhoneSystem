@@ -445,7 +445,24 @@ describe('cancelling an account', () => {
   });
 
   test('once the records have been kept long enough, the super administrator can purge it', async () => {
-    assert.equal((await api('/tenants/1/cancel', { method: 'POST', body: { reason: 'Gone for good' } })).status, 200);
+    // Two registrations its deleted phones left at the carrier: one the
+    // carrier can still be asked about, and one under a carrier the portal is
+    // no longer set to, which nothing here can remove.
+    inDb(`db.prepare(\`INSERT INTO e911_carrier_leftovers
+            (tenant_id, device_id, device_label, address, provider, provider_endpoint_id, provider_address_id, reason, status, error, attempts)
+          VALUES (1, 901, 'Casey old softphone', '9 Home Rd, Denver, CO, 80203', 'simulated', 'sim-ep-gone', 'sim-addr-gone', 'device deleted', 'failed', 'ECONNREFUSED', 1),
+                 (1, 902, 'Casey laptop', '9 Home Rd, Denver, CO, 80203', 'telnyx', 'ep-left', 'addr-left', 'device deleted', 'failed', 'refused', 1)\`).run();`);
+    const cancelled = await api('/tenants/1/cancel', { method: 'POST', body: { reason: 'Gone for good' } });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    // The closure list whoever closes the account works from has them, beside the phone's own.
+    const listed = cancelled.body.closure.e911_registered;
+    assert.equal(listed.length, 3, JSON.stringify(listed));
+    assert.deepEqual(
+      listed.filter((r) => r.left_at_carrier).map((r) => [r.device_id, r.label]),
+      [[901, 'Casey old softphone'], [902, 'Casey laptop']],
+    );
+    assert.equal((await api('/dids/idle')).body.data.numbers.find((x) => x.e164 === '+13035550100').e911_registered, 3);
+    assert.equal((await api('/e911/coverage?tenantId=1')).body.data.cancelled_registrations, 3);
     // Cancelled eight years ago, as far as the cancellation itself goes...
     inDb(`db.prepare("UPDATE tenants SET cancelled_on = '2018-01-01', cancelled_at = '2018-01-01 09:00:00' WHERE id = 1").run()`);
     // ...but a payment it made this year is a record that has to be kept its
@@ -479,6 +496,22 @@ describe('cancelling an account', () => {
     })`);
     // The acceptance is evidence the database itself refuses to delete.
     assert.deepEqual(left, { tenant: 0, invoices: 0, acceptances: 1, purged: 1 });
+
+    // The leftovers were asked about once more, and their rows -- a phone's
+    // label and what may be a home address -- went with the account. What the
+    // carrier still holds is in the answer and the audit, by its ids alone.
+    const e911 = inDb(`say({
+      leftovers: db.prepare("SELECT count(*) AS n FROM e911_carrier_leftovers WHERE tenant_id = 1").get().n,
+      removed: db.prepare("SELECT detail FROM audit_log WHERE action = 'e911.removed_at_carrier'").all().map((r) => r.detail),
+      purge: db.prepare("SELECT detail FROM audit_log WHERE action = 'tenant.purged'").get().detail,
+    })`);
+    assert.equal(e911.leftovers, 0, 'leftover rows outlived the account');
+    assert.equal(e911.removed.length, 1);
+    assert.match(e911.removed[0], /sim-ep-gone/);
+    const ids = res.body.e911_left_at_carrier.map((r) => [r.endpoint_id, r.address_id]).sort();
+    assert.deepEqual(ids, [['ep-1', 'addr-1'], ['ep-left', 'addr-left']]);
+    assert.match(e911.purge, /e911_left_at_carrier.*ep-left/);
+    assert.doesNotMatch(e911.purge, /9 Home Rd|Casey laptop/);
   });
 
   // ------------------------------------------------------------- contract ---

@@ -801,13 +801,15 @@ type Leftover = {
 
 /**
  * 911 registrations the carrier still holds for devices that have been
- * deleted.
+ * deleted, or for an address a device no longer has.
  *
  * Deleting a device asks the carrier to remove its address and endpoint,
  * which it keeps -- and bills for -- until somebody does. When the carrier
  * could not be reached or would not, the device was deleted all the same and
  * its ids are listed here, with the carrier's words, so they are removed on
- * purpose rather than paid for unseen. Nothing shows when there are none.
+ * purpose rather than paid for unseen. Changing a registered device's address
+ * lists the old registration here too, until the server removes it a few
+ * minutes later. Nothing shows when there are none.
  */
 function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: boolean }) {
   const { data: rows = [] } = useQuery({
@@ -825,7 +827,7 @@ function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: 
     <Card className="mb-6 border-amber-300 dark:border-amber-800">
       <CardHeader
         title="Left at the carrier"
-        subtitle="911 registrations of devices that were deleted here, which the carrier still holds and bills for until they are removed"
+        subtitle="911 registrations of devices that were deleted here, or of an address a device no longer has, which the carrier still holds and bills for until they are removed"
       />
       <div className="px-5 py-4">
         <ErrorNote error={remove.error} />
@@ -866,8 +868,9 @@ function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: 
           ))}
         </ul>
         <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
-          Nothing here is used by a phone: each device was deleted, and an endpoint or address another device
-          still uses is never removed. If the carrier keeps refusing, remove the endpoint and then the address in
+          Nothing here is used by a phone: each device was deleted or has had its address changed since, and an
+          endpoint or address a device still uses is never removed. One that has not been asked yet is removed by
+          the server within about a quarter of an hour. If the carrier keeps refusing, remove the endpoint and then the address in
           its own portal, and press the button once more to clear the line.
         </p>
       </div>
