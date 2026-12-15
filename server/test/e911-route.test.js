@@ -987,6 +987,21 @@ describe('the road a 911 call leaves by', () => {
       assert.equal(route.isCompanion(trunk), false);
     });
 
+    test('every trunk is matched to an arriving call by where it comes from, never by the name a caller puts in From', () => {
+      // With Asterisk's default (username,ip) an INVITE from anywhere with
+      // From: sip:trunk-<id>@... is taken for the trunk, which has no inbound
+      // auth, and lands in the account's own dialling context.
+      const conf = pbx.renderTrunks();
+      const endpoints = conf.split(/\n\s*\n/)
+        .map((block) => block.trim().match(/^\[([^\]]+)\]\ntype=endpoint\n([\s\S]*)$/))
+        .filter((m) => m && /^trunk-/.test(m[1]));
+      assert.ok(endpoints.length >= 2, 'a platform trunk and an account trunk are rendered');
+      for (const [, name, body] of endpoints) {
+        assert.match(body, /^identify_by=ip$/m, `${name} identifies by ip only`);
+        assert.doesNotMatch(body, /^identify_by=.*username/m, name);
+      }
+    });
+
     test('the trunk\'s own sections are written exactly as they were', () => {
       const conf = pbx.renderTrunks();
       assert.deepEqual(section(conf, `${trunk}-reg`, 'registration'), [
@@ -996,7 +1011,7 @@ describe('the road a 911 call leaves by', () => {
       ]);
       assert.deepEqual(section(conf, trunk, 'aor'), [`[${trunk}]`, 'type=aor', 'contact=sip:sip.telnyx.com:5060', 'qualify_frequency=60']);
       assert.deepEqual(section(conf, trunk, 'endpoint'), [
-        `[${trunk}]`, 'type=endpoint', 'context=tenant-1', 'accountcode=tenant-1', 'disallow=all', 'allow=opus,ulaw,alaw',
+        `[${trunk}]`, 'type=endpoint', 'context=tenant-1', 'identify_by=ip', 'accountcode=tenant-1', 'disallow=all', 'allow=opus,ulaw,alaw',
         't38_udptl=yes', 't38_udptl_ec=redundancy', 't38_udptl_maxdatagram=1440', `aors=${trunk}`, 'transport=transport-udp',
         `outbound_auth=${trunk}`, 'from_domain=sip.telnyx.com', 'send_pai=yes', 'dtmf_mode=auto_info', 'rtp_symmetric=yes',
         'force_rport=yes', 'rewrite_contact=yes', 'direct_media=no',

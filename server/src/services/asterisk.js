@@ -4472,6 +4472,17 @@ function renderTrunksUnguarded() {
       `[${id}]`,
       'type=endpoint',
       `context=${context}`,
+      // Matched to an arriving call by the identify section below (where the
+      // carrier is) and by nothing else. Asterisk's default is
+      // identify_by=username,ip, and "username" means the user part of From:
+      // so with the default, anybody anywhere could send an INVITE "from"
+      // sip:trunk-<id>@anything and be taken for this trunk -- which has no
+      // inbound auth -- and land in the context above. For an account's own
+      // trunk that context is the account's dialling context, the one its
+      // phones call out from: a stranger's free way out through the account's
+      // carrier. A real call from the carrier never matches by username (its
+      // From is the caller's number), so this takes nothing away from it.
+      'identify_by=ip',
       // Whose call it is, stamped by the trunk itself when the trunk belongs
       // to one account. Everything downstream -- the CDR, the billing, the
       // recording policy -- keys off this.
