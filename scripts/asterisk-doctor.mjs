@@ -158,7 +158,7 @@ const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { accountsWithoutNotice, ALERT_FUNCTIONS, alertFunctionsMissing } = await import(
   '../server/src/lib/emergency-notify.js'
 );
-const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
+const { EMERGENCY_ENDPOINT, companionOf, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
 const { callbackReport } = await import('../server/src/services/e911.js');
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
@@ -2951,6 +2951,9 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
       db.prepare("SELECT sip_username AS id FROM devices WHERE sip_username != ''").all()
         .map((r) => r.id)
         .concat(db.prepare('SELECT id FROM trunks').all().map((r) => `trunk-${r.id}`))
+        // A trunk's 911 companion (renderTrunks) is generated from the trunk
+        // and carries its DTMF mode, so it is the portal's too.
+        .concat(db.prepare('SELECT id FROM trunks').all().map((r) => companionOf(`trunk-${r.id}`)))
         // Generated as well, and easy to miss because it is not in any table:
         // one endpoint for the whole platform, named in the source.
         .concat([AI_ENDPOINT]),
@@ -3386,6 +3389,12 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
 // question after it reloads). A FAIL here means an emergency call from the
 // accounts named reaches nobody. What it cannot say is that the carrier
 // accepts the call -- only a 933 test does -- and every wording says so.
+//
+// A registered phone's call is placed through its trunk's 911 companion
+// (trunk-<id>-e911, the endpoint that sends the form the carrier documents).
+// One that is not on the switch -- not written, or refused by Asterisk when
+// it loaded -- is a warning naming it: those calls still go, by the trunk
+// itself in the form the carrier refused before.
 //
 // A switch that does not answer is a warning and not a failure: that it is
 // stopped is reported above, in its own words, and "911 will not connect"

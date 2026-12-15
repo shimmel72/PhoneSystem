@@ -732,6 +732,12 @@ if (!wrote && !removed && !forceReload) {
  * cannot leave the switch is a standing fault, not news about one run, so it
  * is said for as long as it is true, as the push warning above is.
  *
+ * The same question covers the 911 companion each account's trunk is given
+ * (trunk-<id>-e911, the endpoint a registered phone's call is placed
+ * through): one that is not on the switch after a reload is a warning,
+ * because those calls then go by the trunk itself in the form the carrier
+ * refused before.
+ *
  * On an unchanged run (`standing`) only that fault is printed. A switch on
  * which every account has a road says so once, when it is reloaded, and is
  * not repeated into the journal every minute.

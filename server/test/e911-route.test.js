@@ -366,29 +366,38 @@ describe('the road a 911 call leaves by', () => {
 
     for (const number of ['911', '933']) {
       test(`${number} is tried by the account's own trunk second, as the bare digits`, () => {
-        assert.deepEqual(pbx.emergencyRoutes(1), ['telnyx-emergency', trunk]);
+        assert.deepEqual(pbx.emergencyRoutes(1), ['telnyx-emergency', `${trunk}-e911`, trunk]);
         const lines = block(pbx.renderDialplan(1), number);
         const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-        // Three: the endpoint an operator may have installed, the trunk, and
-        // the trunk once more as an unregistered caller (below).
-        assert.equal(dials.length, 3);
-        const second = lines[dials[1]];
+        // Four: the endpoint an operator may have installed; the trunk's
+        // companion for a registered phone, or the trunk itself for any
+        // other (never both -- see the walk-through below); and the trunk
+        // once more as an unregistered caller (below).
+        assert.equal(dials.length, 4);
         assert.equal(
-          second,
-          ' same => n,ExecIf($["${DIALSTATUS}" = "CHANUNAVAIL" | "${DIALSTATUS}" = "CONGESTION"]?' +
-            `Dial(PJSIP/${number}@${trunk},,b(e911-out-1^s^1)))`,
+          lines[dials[1]],
+          ` same => n,ExecIf($["\${E911_AS_FILED}" = "1"]?Dial(PJSIP/${number}@${trunk}-e911,,b(e911-out-1^s^1)))`,
         );
+        assert.equal(
+          lines[dials[2]],
+          ` same => n,ExecIf($["\${E911_BY_TRUNK}" = "1"]?Dial(PJSIP/${number}@${trunk},,b(e911-out-1^s^1)))`,
+        );
+        // Whether the trunk is tried at all is the condition it always had.
+        assert.ok(lines.includes(
+          ' same => n,Set(E911_TRY=${IF($["${DIALSTATUS}" = "CHANUNAVAIL" | "${DIALSTATUS}" = "CONGESTION"]?1:0)})',
+        ));
         // Never through [outbound], whose normalising is one edit from +1911.
         assert.ok(!lines.some((l) => /outbound-tenant|Goto\(/.test(l)));
         assert.ok(!lines.some((l) => /PJSIP\/\+|PJSIP\/1?9[13][13]\d/.test(l)));
 
-        // Between the two attempts nothing can end, hold or refuse the call:
-        // a NoOp and Set() only.
-        for (const l of lines.slice(dials[0] + 1, dials[1])) {
-          assert.match(app(l), /^(?:NoOp|Set)\(/, `${number} runs something between its attempts: ${l}`);
+        // Between the attempts nothing can end, hold or refuse the call: a
+        // NoOp and Set() only, some of them under an ExecIf().
+        for (const l of lines.slice(dials[0] + 1, dials[2])) {
+          if (lines.indexOf(l) === dials[1]) continue;
+          assert.match(app(l), /^(?:NoOp|Set)\(|^ExecIf\(\$\[[^\]]*\]\?Set\(/, `${number} runs something between its attempts: ${l}`);
         }
         // And the entry still ends in the report and one Hangup.
-        assert.deepEqual(lines.slice(dials[2] + 1).map((l) => (REPORT.test(l) ? 'report' : l)), ['report', 'report', ' same => n,Hangup()']);
+        assert.deepEqual(lines.slice(dials[3] + 1).map((l) => (REPORT.test(l) ? 'report' : l)), ['report', 'report', ' same => n,Hangup()']);
       });
     }
 
@@ -406,7 +415,7 @@ describe('the road a 911 call leaves by', () => {
     const lastResort = (number) => {
       const lines = block(pbx.renderDialplan(1), number);
       const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-      return { lines, dials, between: lines.slice(dials[1] + 1, dials[2]), third: lines[dials[2]] };
+      return { lines, dials, between: lines.slice(dials[2] + 1, dials[3]), third: lines[dials[3]] };
     };
 
     for (const number of ['911', '933']) {
@@ -426,6 +435,9 @@ describe('the road a 911 call leaves by', () => {
         // cleared so the pre-dial handler adds no header for it.
         assert.ok(run.includes('Set(CALLERID(num)=${E911_CALLBACK})'));
         assert.ok(run.includes('Set(__E911_SEND_GEO=)'));
+        // And the phone's id is cleared with it: the trunk builds its own
+        // identity header, and a second one by hand is not sent beside it.
+        assert.ok(run.includes('Set(__E911_SEND_PAI=)'));
         // The portal is told before the Dial: after a call that connects
         // there is no line to tell it from.
         const told = run.findIndex((l) => l.startsWith('UserEvent(EmergencyCallRetried,'));
@@ -538,13 +550,13 @@ describe('the road a 911 call leaves by', () => {
       db.prepare("UPDATE tenants SET name = 'Acme' WHERE id = 1").run();
       const lines = block(plan, '911');
       const dials = lines.map((l, i) => (/\bDial\(/.test(l) ? i : -1)).filter((i) => i >= 0);
-      assert.equal(dials.length, 3);
-      assert.deepEqual(lines.slice(dials[1] + 1, dials[2] + 1), lastResort('911').lines.slice(dials[1] + 1, dials[2] + 1));
+      assert.equal(dials.length, 4);
+      assert.deepEqual(lines.slice(dials[0] + 1, dials[3] + 1), lastResort('911').lines.slice(dials[0] + 1, dials[3] + 1));
       assert.deepEqual(shellEscapes(plan), []);
     });
 
     test('the second attempt is made only after a status that can mean the carrier was never reached', () => {
-      const line = block(pbx.renderDialplan(1), '911').find((l) => l.includes(`@${trunk}`));
+      const line = block(pbx.renderDialplan(1), '911').find((l) => l.includes('Set(E911_TRY='));
       const condition = line.slice(line.indexOf('$[') + 2, line.indexOf(']?'));
       // The expression as Asterisk works it out for one DIALSTATUS.
       const tries = (status) =>
@@ -564,10 +576,15 @@ describe('the road a 911 call leaves by', () => {
       db.prepare("UPDATE tenants SET name = ? WHERE id = 1").run('Acme) b(x^y^1 "${EVIL}",(');
       const plan = pbx.renderDialplan(1);
       db.prepare("UPDATE tenants SET name = 'Acme' WHERE id = 1").run();
-      const line = block(plan, '911').find((l) => l.includes(`@${trunk}`));
-      const dial = line.slice(line.indexOf('Dial('));
-      assert.equal(dial, `Dial(PJSIP/911@${trunk},,b(e911-out-1^s^1)))`);
-      assert.doesNotMatch(dial, /\$\{/);
+      const lines = block(plan, '911').filter((l) => l.includes(`@${trunk}`));
+      assert.equal(lines.length, 3, 'the companion, the trunk, and the trunk as an unregistered caller');
+      const dials = lines.map((line) => line.slice(line.indexOf('Dial(')));
+      assert.deepEqual(dials, [
+        `Dial(PJSIP/911@${trunk}-e911,,b(e911-out-1^s^1)))`,
+        `Dial(PJSIP/911@${trunk},,b(e911-out-1^s^1)))`,
+        `Dial(PJSIP/911@${trunk},,b(e911-out-1^s^1)))`,
+      ]);
+      for (const dial of dials) assert.doesNotMatch(dial, /\$\{/);
       assert.deepEqual(shellEscapes(plan), []);
     });
 
@@ -575,6 +592,7 @@ describe('the road a 911 call leaves by', () => {
       const lines = block(pbx.renderDialplan(1), '911');
       const first = lines.findIndex((l) => /\bDial\(/.test(l));
       const second = lines.findIndex((l) => l.includes(`@${trunk}`));
+      assert.ok(lines[second].includes(`@${trunk}-e911,`), 'the companion is the first of the trunk attempts');
       const set = lines.indexOf(' same => n,Set(__E911_SEND_GEO=${E911_GEO_ID})');
       assert.ok(set > first && set < second);
       // The first attempt's result is kept before the second overwrites it.
@@ -585,17 +603,32 @@ describe('the road a 911 call leaves by', () => {
       assert.ok(lines.indexOf(' same => n,Set(CALLERID(pres)=allowed_not_screened)') < second);
     });
 
-    test('the pre-dial handler adds the Geolocation header as the carrier writes it, and can end nothing', () => {
+    test('the pre-dial handler adds the Geolocation header and the identity as the carrier writes them, and can end nothing', () => {
       const handler = context(pbx.renderDialplan(1), 'e911-out-1').trim().split('\n');
       assert.deepEqual(handler.slice(1), [
         'exten => s,1,ExecIf($["${E911_SEND_GEO}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=${E911_SEND_GEO}))',
+        // At the trunk's own host, which is the From header's (from_domain).
+        ' same => n,ExecIf($["${E911_SEND_PAI}" != ""]?Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:${E911_SEND_PAI}@sip.telnyx.com>))',
         ' same => n,Return()',
       ]);
       const text = handler.join('\n');
-      // No second identity beside the one send_pai builds, and nothing that
-      // could stop, hold or redirect the carrier's leg.
-      assert.doesNotMatch(text, /P-Asserted-Identity|Geolocation-Routing/);
+      // One identity at most, only when handed one, and nothing that could
+      // stop, hold or redirect the carrier's leg.
+      assert.equal(text.match(/P-Asserted-Identity/g).length, 1);
+      assert.doesNotMatch(text, /Geolocation-Routing/);
       assert.doesNotMatch(text, /Hangup|Wait|System|Playback|Answer|Goto|Dial\(/);
+
+      // The host is the trunk's, and only what a host name can hold of it.
+      const own = db.prepare("SELECT id, host FROM trunks WHERE owner_type = 'tenant' AND owner_id = 1").get();
+      db.prepare('UPDATE trunks SET host = ? WHERE id = ?').run('sip.example.net', own.id);
+      const moved = context(pbx.renderDialplan(1), 'e911-out-1');
+      db.prepare('UPDATE trunks SET host = ? WHERE id = ?').run('sip.example.net>)\nexten => s,1,System(id) ;x"', own.id);
+      const hostile = pbx.renderDialplan(1);
+      db.prepare('UPDATE trunks SET host = ? WHERE id = ?').run(own.host, own.id);
+      assert.match(moved, /<sip:\$\{E911_SEND_PAI\}@sip\.example\.net>\)\)$/m);
+      assert.match(context(hostile, 'e911-out-1'), /<sip:\$\{E911_SEND_PAI\}@sip\.example\.netextens1Systemidx>\)\)$/m);
+      assert.equal(context(hostile, 'e911-out-1').trim().split('\n').length, 4);
+      assert.deepEqual(shellEscapes(hostile), []);
     });
 
     test('the report is filtered like the event that announced the call, field for field', () => {
@@ -701,6 +734,426 @@ describe('the road a 911 call leaves by', () => {
       db.prepare("UPDATE dids SET e164 = '+12125550100' WHERE tenant_id = 2").run();
       assert.equal(fromId(plan, 2, 'birch-1001'), ' same => n,Set(E911_FROM_ID=)');
       assert.equal(plan.split('\n').filter((l) => /^exten => 911,/.test(l)).length, 1);
+    });
+  });
+
+  // ------------------------------- the registered attempt, as documented ---
+
+  describe('a registered phone\'s trunk attempt, in the form the carrier documents', () => {
+    /**
+     * The lines of one entry, run as Asterisk would run them, for one way
+     * the attempts end: `ends` maps an endpoint to [DIALSTATUS, HANGUPCAUSE].
+     * The phone's own location-table entry is run first, as the Gosub does.
+     * Returns each Dial made, with the caller id it presented and the two
+     * values the pre-dial handler is handed. Only the applications these
+     * entries use are understood; anything else fails the test, so a new
+     * kind of line cannot slip through unwalked.
+     */
+    const walk = (plan, number, endpoint, ends, over = {}) => {
+      const v = {};
+      const fill = (text) => text.replace(/\$\{([A-Za-z0-9_]+(?:\([a-z]+\))?)\}/g, (_, name) => v[name] ?? '');
+      const truth = (expression) =>
+        fill(expression).split(' | ').some((any) =>
+          any.split(' & ').every((term) => {
+            const parts = /^"([^"]*)"\s*(!?=)\s*"([^"]*)"$/.exec(term.trim());
+            assert.ok(parts, `not a comparison this test can work out: ${term}`);
+            return parts[2] === '=' ? parts[1] === parts[3] : parts[1] !== parts[3];
+          }),
+        );
+      const dials = [];
+      const run = (application) => {
+        let m;
+        if ((m = /^Set\(([A-Z0-9_]+)=\$\{IF\(\$\[(.*)\]\?1:0\)\}\)$/.exec(application))) v[m[1]] = truth(m[2]) ? '1' : '0';
+        else if ((m = /^ExecIf\(\$\[(.*?)\]\?(.*)\)$/.exec(application))) return truth(m[1]) ? run(m[2]) : true;
+        else if ((m = /^Set\(([^=]+)=(.*)\)$/.exec(application))) v[m[1].replace(/^__/, '')] = fill(m[2]);
+        else if ((m = /^Dial\(PJSIP\/(\d+)@([A-Za-z0-9_-]+),,(.*)\)$/.exec(application))) {
+          assert.equal(m[1], number, 'dialled as the bare digits');
+          dials.push({ to: m[2], from: v['CALLERID(num)'] ?? '', pai: v.E911_SEND_PAI ?? '', geo: v.E911_SEND_GEO ?? '' });
+          const [status, cause] = ends[m[2]] ?? assert.fail(`dialled ${m[2]}, which this case did not expect`);
+          v.DIALSTATUS = status;
+          v.HANGUPCAUSE = cause;
+          // A call that is answered ends the dialplan when it is hung up.
+          return status !== 'ANSWER';
+        } else if (/^(?:NoOp|Log|UserEvent|TrySystem|Gosub)\(/.test(application)) return true;
+        else if (application === 'Return()' || application === 'Hangup()') return false;
+        else assert.fail(`an application this test does not know: ${application}`);
+        return true;
+      };
+      const table = block(context(plan, 'e911-loc-1'), endpoint);
+      for (const line of table.slice(1)) if (!run(app(line))) break;
+      Object.assign(v, over);
+      for (const line of block(plan, number).slice(1)) if (!run(app(line))) break;
+      return dials;
+    };
+    const setCallback = (value, field = 'registered_callback') =>
+      db.prepare(`UPDATE e911_locations SET ${field} = ? WHERE device_id = 100`).run(value);
+    after(() => {
+      setCallback('');
+      setCallback('', 'callback_number');
+    });
+    const fromNum = (plan, endpoint) =>
+      block(context(plan, 'e911-loc-1'), endpoint).filter((l) => l.includes('E911_FROM_NUM'));
+
+    const HELD = '+16145550199'; // what the carrier was given when the phone was registered
+    const RULE = '+16145550100'; // what the rule would give today, and the last resort's number
+
+    for (const number of ['911', '933']) {
+      test(`${number}: the companion carries the held number in From and the id in P-Asserted-Identity; a refusal is offered again exactly as before`, () => {
+        setCallback(HELD);
+        const plan = pbx.renderDialplan(1);
+        const dials = walk(plan, number, 'acme-1001', {
+          'telnyx-emergency': ['CHANUNAVAIL', '3'],
+          [`${trunk}-e911`]: ['CHANUNAVAIL', '21'],
+          [trunk]: ['ANSWER', '16'],
+        });
+        assert.deepEqual(dials, [
+          { to: 'telnyx-emergency', from: 'from1', pai: '', geo: '' },
+          { to: `${trunk}-e911`, from: HELD, pai: 'from1', geo: 'geo1' },
+          // The last resort: the rule's number, no location id, no hand-made identity.
+          { to: trunk, from: RULE, pai: '', geo: '' },
+        ]);
+      });
+
+      test(`${number}: a companion that never left the switch hands the phone to the trunk in the old form, and then the last resort as before`, () => {
+        setCallback(HELD);
+        const plan = pbx.renderDialplan(1);
+        const ends = { 'telnyx-emergency': ['CHANUNAVAIL', '3'], [`${trunk}-e911`]: ['CHANUNAVAIL', '3'] };
+        assert.deepEqual(walk(plan, number, 'acme-1001', { ...ends, [trunk]: ['ANSWER', '16'] }), [
+          { to: 'telnyx-emergency', from: 'from1', pai: '', geo: '' },
+          { to: `${trunk}-e911`, from: HELD, pai: 'from1', geo: 'geo1' },
+          { to: trunk, from: 'from1', pai: '', geo: 'geo1' },
+        ]);
+        // The trunk refuses that as registered: offered once more, as before.
+        let refusals = 0;
+        const dials = walk(plan, number, 'acme-1001', {
+          ...ends,
+          get [trunk]() { refusals += 1; return refusals === 1 ? ['CHANUNAVAIL', '1'] : ['ANSWER', '16']; },
+        });
+        assert.deepEqual(dials.slice(2), [
+          { to: trunk, from: 'from1', pai: '', geo: 'geo1' },
+          { to: trunk, from: RULE, pai: '', geo: '' },
+        ]);
+      });
+
+      test(`${number}: nothing is placed twice when the carrier took the call, or did not reply`, () => {
+        setCallback(HELD);
+        const plan = pbx.renderDialplan(1);
+        const companion = `${trunk}-e911`;
+        // The first attempt connected, or reached the carrier: no second road.
+        for (const end of [['ANSWER', '16'], ['BUSY', '17'], ['NOANSWER', '19']]) {
+          assert.deepEqual(walk(plan, number, 'acme-1001', { 'telnyx-emergency': end }).map((d) => d.to), ['telnyx-emergency']);
+        }
+        // The companion connected, was answered busy, rang out, or the carrier never replied.
+        for (const end of [['ANSWER', '16'], ['BUSY', '17'], ['NOANSWER', '19'], ['CHANUNAVAIL', '18'], ['CONGESTION', '34']]) {
+          assert.deepEqual(
+            walk(plan, number, 'acme-1001', { 'telnyx-emergency': ['CONGESTION', '34'], [companion]: end }).map((d) => d.to),
+            ['telnyx-emergency', companion],
+            end.join(' '),
+          );
+        }
+      });
+
+      test(`${number}: a phone with no registered address goes by the trunk exactly as before, and never by the companion`, () => {
+        const plan = pbx.renderDialplan(1);
+        for (const end of [['CHANUNAVAIL', '21'], ['CHANUNAVAIL', '3'], ['ANSWER', '16']]) {
+          assert.deepEqual(walk(plan, number, 'acme-1002', { 'telnyx-emergency': ['CHANUNAVAIL', '3'], [trunk]: end }), [
+            { to: 'telnyx-emergency', from: RULE, pai: '', geo: '' },
+            { to: trunk, from: RULE, pai: '', geo: '' },
+          ]);
+        }
+      });
+
+      test(`${number}: a registered phone with no number to present goes by the trunk in the old form`, () => {
+        const plan = pbx.renderDialplan(1);
+        const dials = walk(plan, number, 'acme-1001', { 'telnyx-emergency': ['CHANUNAVAIL', '3'], [trunk]: ['ANSWER', '16'] }, { E911_FROM_NUM: '' });
+        assert.deepEqual(dials.map((d) => [d.to, d.from, d.pai]), [['telnyx-emergency', 'from1', ''], [trunk, 'from1', '']]);
+      });
+    }
+
+    test('the number is the one the carrier holds, else the one on file from before that was kept, else the rule\'s', () => {
+      setCallback(HELD);
+      assert.deepEqual(fromNum(pbx.renderDialplan(1), 'acme-1001'), [` same => n,Set(E911_FROM_NUM=${HELD})`]);
+      // Registered before the portal kept what it gave the carrier: the
+      // number on file is what it gave, ten digits read as +1 and those.
+      setCallback('');
+      setCallback('6145550142', 'callback_number');
+      assert.deepEqual(fromNum(pbx.renderDialplan(1), 'acme-1001'), [' same => n,Set(E911_FROM_NUM=+16145550142)']);
+      // Nothing on file at all: the rule's number, the same one E911_CALLBACK has.
+      setCallback('', 'callback_number');
+      const plan = pbx.renderDialplan(1);
+      assert.deepEqual(fromNum(plan, 'acme-1001'), [` same => n,Set(E911_FROM_NUM=${RULE})`]);
+      assert.ok(block(context(plan, 'e911-loc-1'), 'acme-1001').includes(` same => n,Set(E911_CALLBACK=${RULE})`));
+      // Written beside the ids, after the last-resort number, and nowhere else.
+      const table = block(context(plan, 'e911-loc-1'), 'acme-1001');
+      assert.equal(table.indexOf(` same => n,Set(E911_FROM_NUM=${RULE})`), table.indexOf(` same => n,Set(E911_CALLBACK=${RULE})`) + 1);
+      assert.deepEqual(fromNum(plan, 'acme-1002'), [], 'a phone with no registered address has none');
+      assert.deepEqual(fromNum(plan, '_[0-9a-z].'), []);
+    });
+
+    test('nothing but a telephone number is written as one, whatever is stored', () => {
+      for (const hostile of [
+        '+1614)\nexten => 911,1,Hangup(',
+        '+16145550199;x',
+        '+1 (614) 555-0199',
+        '${SHELL(id)}',
+        '+16145550199"',
+        '+1234567890123456789',
+        'sip:+16145550199@evil',
+      ]) {
+        setCallback(hostile);
+        setCallback(hostile, 'callback_number');
+        const plan = pbx.renderDialplan(1);
+        assert.deepEqual(fromNum(plan, 'acme-1001'), [` same => n,Set(E911_FROM_NUM=${RULE})`], JSON.stringify(hostile));
+        assert.equal(plan.split('\n').filter((l) => /^exten => 911,/.test(l)).length, 1);
+        assert.deepEqual(shellEscapes(plan), []);
+      }
+      // And with no number anywhere -- the rule's is not one either -- it is
+      // written empty, which sends the phone by the trunk in the old form.
+      const held = db.prepare('SELECT id, e164 FROM dids WHERE tenant_id = 1 ORDER BY id').all();
+      db.prepare("UPDATE dids SET e164 = 'not a number ' || id WHERE tenant_id = 1").run();
+      const none = pbx.renderDialplan(1);
+      for (const d of held) db.prepare('UPDATE dids SET e164 = ? WHERE id = ?').run(d.e164, d.id);
+      assert.deepEqual(fromNum(none, 'acme-1001'), [' same => n,Set(E911_FROM_NUM=)']);
+      setCallback('');
+      setCallback('', 'callback_number');
+    });
+
+    test('an account with no trunk of its own has no part of it: no number, no companion, no identity by hand', () => {
+      for (const tenantId of [2, 3]) {
+        const plan = pbx.renderDialplan(tenantId);
+        assert.doesNotMatch(plan, /E911_FROM_NUM|E911_SEND_PAI|E911_AS_FILED|E911_BY_TRUNK|E911_TRY|-e911\b/);
+      }
+      // The same account with its trunk disabled is back to one attempt and no companion.
+      db.prepare("UPDATE trunks SET status = 'disabled' WHERE owner_type = 'tenant' AND owner_id = 1").run();
+      const single = pbx.renderDialplan(1);
+      const trunks = pbx.renderTrunks();
+      db.prepare("UPDATE trunks SET status = 'registered' WHERE owner_type = 'tenant' AND owner_id = 1").run();
+      assert.doesNotMatch(single, /E911_FROM_NUM|E911_SEND_PAI|-e911\b/);
+      assert.doesNotMatch(trunks, /-e911\]/);
+    });
+  });
+
+  // ------------------------------------------- the companion endpoint ---
+
+  describe('the companion endpoint, beside the trunk', () => {
+    /** One section of a PJSIP file by its header, with the type to tell same-named sections apart. */
+    const section = (conf, name, type) => {
+      const at = conf.indexOf(`\n[${name}]\ntype=${type}\n`);
+      if (at < 0) return null;
+      const end = conf.indexOf('\n\n', at + 1);
+      return conf.slice(at + 1, end < 0 ? undefined : end).split('\n');
+    };
+    const id = () => trunk.replace('trunk-', '');
+
+    test('is written for the trunk the account\'s 911 calls use, with exactly these options', () => {
+      const conf = pbx.renderTrunks();
+      assert.deepEqual(section(conf, `${trunk}-e911`, 'endpoint'), [
+        `[${trunk}-e911]`,
+        'type=endpoint',
+        'context=e911-outbound-only',
+        'identify_by=ip',
+        'accountcode=tenant-1',
+        'disallow=all',
+        'allow=opus,ulaw,alaw',
+        't38_udptl=yes',
+        't38_udptl_ec=redundancy',
+        't38_udptl_maxdatagram=1440',
+        `aors=${trunk}`,
+        'transport=transport-udp',
+        `outbound_auth=${trunk}`,
+        'from_domain=sip.telnyx.com',
+        'dtmf_mode=auto_info',
+        'rtp_symmetric=yes',
+        'force_rport=yes',
+        'rewrite_contact=yes',
+        'direct_media=no',
+        'send_pai=no',
+        'send_rpid=no',
+        'trust_id_outbound=yes',
+      ]);
+      // One of each option, so no later line quietly overrides an earlier one.
+      const keys = section(conf, `${trunk}-e911`, 'endpoint').slice(1).map((l) => l.split('=')[0]);
+      assert.deepEqual(keys, [...new Set(keys)]);
+      // It only places calls: nothing registers as it, and nothing arriving is matched to it.
+      assert.equal(conf.match(new RegExp(`^\\[${trunk}-e911`, 'gm')).length, 1, 'one section of that name, and no -reg or -identify');
+      assert.doesNotMatch(conf, new RegExp(`^endpoint=${trunk}-e911$`, 'm'));
+      assert.doesNotMatch(conf, /^\[e911-outbound-only\]/m);
+      // The context it names is defined nowhere, so nothing could reach anything through it.
+      for (const tenantId of [1, 2, 3]) assert.doesNotMatch(pbx.renderDialplan(tenantId), /\[e911-outbound-only\]/);
+      // Not for the platform's trunk, which an account's 911 call never uses.
+      assert.doesNotMatch(conf, /^\[trunk-1-e911\]/m);
+      assert.match(route.companionOf(trunk), new RegExp(`^${trunk}-e911$`));
+      assert.equal(route.isCompanion(`${trunk}-e911`), true);
+      assert.equal(route.isCompanion(trunk), false);
+    });
+
+    test('the trunk\'s own sections are written exactly as they were', () => {
+      const conf = pbx.renderTrunks();
+      assert.deepEqual(section(conf, `${trunk}-reg`, 'registration'), [
+        `[${trunk}-reg]`, 'type=registration', 'transport=transport-udp', `outbound_auth=${trunk}`,
+        'server_uri=sip:sip.telnyx.com:5060', 'client_uri=sip:acmeuser@sip.telnyx.com:5060',
+        'retry_interval=60', 'forbidden_retry_interval=600', 'expiration=3600', 'line=yes', `endpoint=${trunk}`,
+      ]);
+      assert.deepEqual(section(conf, trunk, 'aor'), [`[${trunk}]`, 'type=aor', 'contact=sip:sip.telnyx.com:5060', 'qualify_frequency=60']);
+      assert.deepEqual(section(conf, trunk, 'endpoint'), [
+        `[${trunk}]`, 'type=endpoint', 'context=tenant-1', 'accountcode=tenant-1', 'disallow=all', 'allow=opus,ulaw,alaw',
+        't38_udptl=yes', 't38_udptl_ec=redundancy', 't38_udptl_maxdatagram=1440', `aors=${trunk}`, 'transport=transport-udp',
+        `outbound_auth=${trunk}`, 'from_domain=sip.telnyx.com', 'send_pai=yes', 'dtmf_mode=auto_info', 'rtp_symmetric=yes',
+        'force_rport=yes', 'rewrite_contact=yes', 'direct_media=no',
+        '; max_channels=100 raises the outbound ceiling; see [outbound-tenant-*]',
+      ]);
+      assert.deepEqual(section(conf, `${trunk}-identify`, 'identify'), [
+        `[${trunk}-identify]`, 'type=identify', `endpoint=${trunk}`, 'match=sip.telnyx.com',
+      ]);
+      // Every identify section still names the endpoint it always did.
+      assert.deepEqual([...conf.matchAll(/^endpoint=(.*)$/gm)].map((m) => m[1]), ['trunk-1', trunk, trunk]);
+      // And the companion comes after all of them, so nothing above it moved.
+      const companion = conf.indexOf(`[${trunk}-e911]`);
+      assert.ok(companion > conf.indexOf(`[${trunk}-identify]`));
+      assert.equal(
+        conf.slice(0, conf.lastIndexOf('\n; ----', companion)).length,
+        conf.indexOf('\n; ---- Acme own: the same connection'),
+      );
+    });
+
+    test('follows the trunk: encryption, no credentials, a second trunk, a cancelled account', () => {
+      const own = db.prepare("SELECT * FROM trunks WHERE owner_type = 'tenant' AND owner_id = 1").get();
+      try {
+        // On TLS the trunk requires SRTP, and so does its companion.
+        db.prepare("UPDATE trunks SET transport = 'transport-tls-carrier' WHERE id = ?").run(own.id);
+        const tls = section(pbx.renderTrunks(), `${trunk}-e911`, 'endpoint');
+        assert.ok(tls.includes('transport=transport-tls-carrier'));
+        assert.ok(tls.includes('media_encryption=sdes') && tls.includes('media_encryption_optimistic=no'));
+        db.prepare("UPDATE trunks SET transport = ? WHERE id = ?").run(own.transport, own.id);
+
+        // An IP-authenticated trunk has no credentials, and neither does the companion.
+        db.prepare("UPDATE trunks SET username = '' WHERE id = ?").run(own.id);
+        const plain = section(pbx.renderTrunks(), `${trunk}-e911`, 'endpoint');
+        assert.ok(!plain.some((l) => l.startsWith('outbound_auth=')));
+        db.prepare('UPDATE trunks SET username = ? WHERE id = ?').run(own.username, own.id);
+
+        // A second trunk of the same account is not the one 911 uses, and gets none.
+        const second = db
+          .prepare(`INSERT INTO trunks (name, host, username, owner_type, owner_id, provider) VALUES ('Acme spare', 'sip2.telnyx.com', 'spare', 'tenant', 1, 'telnyx')`)
+          .run().lastInsertRowid;
+        const both = pbx.renderTrunks();
+        db.prepare('DELETE FROM trunks WHERE id = ?').run(second);
+        assert.ok(section(both, `${trunk}-e911`, 'endpoint'));
+        assert.equal(section(both, `trunk-${second}-e911`, 'endpoint'), null);
+
+        // A cancelled account has no trunk written, and no companion.
+        db.prepare("UPDATE tenants SET status = 'cancelled' WHERE id = 1").run();
+        const gone = pbx.renderTrunks();
+        db.prepare("UPDATE tenants SET status = 'active' WHERE id = 1").run();
+        assert.doesNotMatch(gone, /-e911\]/);
+        assert.match(gone, /not configured: the account is cancelled/);
+      } finally {
+        db.prepare('UPDATE trunks SET transport = ?, username = ? WHERE id = ?').run(own.transport, own.username, own.id);
+        db.prepare("UPDATE tenants SET status = 'active' WHERE id = 1").run();
+      }
+      assert.equal(id(), String(own.id));
+    });
+
+    test('a trunk name nobody should have typed stays a comment', () => {
+      const own = db.prepare("SELECT * FROM trunks WHERE owner_type = 'tenant' AND owner_id = 1").get();
+      db.prepare('UPDATE trunks SET name = ? WHERE id = ?').run('Acme\n[trunk-1]\ntype=endpoint;(x)', own.id);
+      const conf = pbx.renderTrunks();
+      db.prepare('UPDATE trunks SET name = ? WHERE id = ?').run(own.name, own.id);
+      assert.match(conf, /^; ---- Acme \[trunk-1\] type=endpoint x: the same connection, for 911 and 933 from a registered phone$/m);
+      assert.equal(conf.match(/^\[trunk-1\]$/gm).length, 2, 'the platform trunk\'s aor and endpoint, and nothing more');
+    });
+  });
+
+  // ------------------------------- the switch's answer, about the companion ---
+
+  describe('when the companion is not on the switch', () => {
+    const accounts = () => pbx.emergencyRouteAccounts();
+
+    test('it is a warning naming it, never a failure, and an account with no road still fails', () => {
+      const v = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row('acme-1001/1001'), row(trunk)) });
+      assert.equal(v.level, 'warn');
+      assert.match(v.headline, /^REGISTERED PHONES ARE SENT TO THE CARRIER IN THE FORM IT REFUSED on 1 of 1 account\(s\)/);
+      assert.match(v.headline, new RegExp(`Acme \\(2 phones\\) -- ${trunk}-e911 is not on the switch, so its registered phones' 911 calls go by ${trunk} as before`));
+      assert.doesNotMatch(v.headline, /WILL NOT CONNECT/);
+      assert.match(v.detail, /offers it again as an unregistered caller/);
+      assert.match(v.fix, new RegExp(`sudo asterisk -rx "pjsip show endpoint ${trunk}-e911"`));
+      assert.match(v.fix, /\/var\/log\/asterisk\/messages/);
+      assert.match(v.fix, /dial 933/);
+      assert.deepEqual(v.without, []);
+
+      // With it there, it passes.
+      const fine = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row(trunk), row(`${trunk}-e911`)) });
+      assert.equal(fine.level, 'ok');
+
+      // Accounts with no road at all are still the failure, whatever else is said.
+      const worse = route.emergencyRouteVerdict(accounts(), { listing: listing(row(trunk)) });
+      assert.equal(worse.level, 'bad');
+      assert.deepEqual(worse.without.map((a) => a.name), ['Birch', 'Cedar']);
+
+      // The companion alone, with the trunk gone, is still a road.
+      const alone = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row(`${trunk}-e911`)) });
+      assert.notEqual(alone.level, 'bad');
+    });
+
+    test('the doctor counts the companion as the portal\'s own endpoint, and the sync says it is missing after a reload', () => {
+      const doctor = fs.readFileSync(path.join(REPO, 'scripts', 'asterisk-doctor.mjs'), 'utf8');
+      assert.match(doctor, /\.concat\(db\.prepare\('SELECT id FROM trunks'\)\.all\(\)\.map\(\(r\) => companionOf\(`trunk-\$\{r\.id\}`\)\)\)/);
+      assert.match(doctor, /companionOf, emergencyRouteVerdict \} = await import\('\.\.\/server\/src\/lib\/emergency-route\.js'\)/);
+
+      db.prepare("UPDATE devices SET status = 'disabled' WHERE tenant_id IN (2, 3)").run();
+      try {
+        const bin = path.join(dir, 'bin-companion');
+        fs.mkdirSync(bin, { recursive: true });
+        fs.writeFileSync(path.join(bin, 'list.txt'), listing(row(trunk)));
+        fs.writeFileSync(
+          path.join(bin, 'asterisk'),
+          `#!/bin/sh\ncase "$2" in\n  "pjsip list endpoints") cat ${bin}/list.txt ;;\n  *) echo "Module reloaded." ;;\nesac\n`,
+          { mode: 0o755 },
+        );
+        const etc = path.join(dir, 'etc-companion');
+        fs.mkdirSync(etc, { recursive: true });
+        const out = spawnSync(process.execPath, [SYNC], {
+          cwd: REPO,
+          env: {
+            ...process.env, ASTERISK_ETC: etc, APPLY_SPOOL: path.join(dir, 'spool-companion'),
+            VOICEMAIL_DIR: path.join(dir, 'vm-companion'), PATH: `${bin}:${process.env.PATH}`,
+          },
+          encoding: 'utf8',
+        });
+        assert.equal(out.status, 0, out.stderr);
+        assert.match(out.stderr, new RegExp(`WARNING {2}REGISTERED PHONES ARE SENT TO THE CARRIER IN THE FORM IT REFUSED[^\\n]*${trunk}-e911 is not on the switch`));
+        // What it wrote has the companion, for the switch to load.
+        assert.match(fs.readFileSync(path.join(etc, 'pjsip.d', 'trunks.conf'), 'utf8'), new RegExp(`^\\[${trunk}-e911\\]$`, 'm'));
+      } finally {
+        db.prepare("UPDATE devices SET status = 'active' WHERE tenant_id IN (2, 3)").run();
+      }
+    });
+
+    test('the guide says how to prove it, and how to share a capture without the credentials', () => {
+      const guide = fs.readFileSync(path.join(REPO, 'docs', 'deploy-centos10.md'), 'utf8');
+      const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8');
+      const sample = fs.readFileSync(path.join(REPO, 'deploy', 'asterisk', 'pjsip-emergency.conf'), 'utf8');
+      const step = guide.slice(guide.indexOf('#### Proving the registered form'), guide.indexOf('### Emergency calls: the callback number'));
+      assert.ok(step.length > 200, 'no "Proving the registered form" in the 911 section');
+      assert.match(step, /sudo \.\/scripts\/update\.sh/);
+      assert.match(step, /sudo asterisk -rx "pjsip show endpoint trunk-4-e911"/);
+      assert.match(step, /send_pai : false/);
+      assert.match(step, /pjsip set logger on/);
+      assert.match(step, /pjsip set logger off/);
+      assert.match(step, /\*\*Dial 933 from the desk phone\*\*/);
+      assert.match(step, /\*\*A pass reads back\*\* that phone's \*\*callback number\*\*/);
+      assert.match(step, /delete every `Authorization:` and `Proxy-Authorization:` line/);
+      // "Not yet proven" says what changed and what 933 must now read back.
+      const unproven = guide.slice(guide.indexOf('**Not yet proven.**'), guide.indexOf('#### Proving the registered form'));
+      assert.match(unproven, /\*\*What changed:\*\*/);
+      assert.match(unproven, /\*\*What the 933 test must now read back\*\*/);
+      assert.match(unproven, /P-Asserted-Identity: <sip:SIP_FROM_ID@sip\.telnyx\.com>/);
+      assert.match(readme, /`trunk-<id>-e911`/);
+      assert.match(readme, /REGISTERED PHONES ARE SENT TO THE CARRIER IN THE FORM IT REFUSED/);
+      // The hand-installed file says what it sends, and what would have to change.
+      assert.match(sample, /NOT the form Telnyx\n; documents/);
+      assert.match(sample, /send_pai=no/);
+      assert.match(sample, /trunk-<id>-e911/);
     });
   });
 
@@ -1411,7 +1864,7 @@ describe('the road a 911 call leaves by', () => {
     test('the accounts asked about are the ones with a phone, with the endpoints their entries really dial', () => {
       const list = accounts();
       assert.deepEqual(list.map((a) => [a.name, a.phones, a.routes]), [
-        ['Acme', 2, ['telnyx-emergency', trunk]],
+        ['Acme', 2, ['telnyx-emergency', `${trunk}-e911`, trunk]],
         ['Birch', 1, ['telnyx-emergency']],
         ['Cedar', 1, ['telnyx-emergency']],
       ]);
@@ -1419,8 +1872,9 @@ describe('the road a 911 call leaves by', () => {
         const dialled = block(pbx.renderDialplan(a.id), '911')
           .flatMap((l) => [...l.matchAll(/Dial\(PJSIP\/911@([A-Za-z0-9_-]+)/g)].map((m) => m[1]));
         // The trunk is dialled twice -- the second time as an unregistered
-        // caller -- and is one road: the entry names no endpoint the doctor
-        // and the sync do not ask the switch about.
+        // caller -- and is one road; its companion is asked about as well:
+        // the entry names no endpoint the doctor and the sync do not ask the
+        // switch about.
         assert.deepEqual([...new Set(dialled)], a.routes);
         assert.deepEqual(dialled.slice(0, a.routes.length), a.routes);
       }
@@ -1457,12 +1911,12 @@ describe('the road a 911 call leaves by', () => {
 
       // Nothing at all on the switch for it, trunk included.
       const none = route.emergencyRouteVerdict(accounts(), { listing: listing(row('acme-1001/1001')) });
-      assert.match(none.headline, new RegExp(`Acme \\(2 phones\\) -- telnyx-emergency is not on the switch; ${trunk} is not on the switch`));
+      assert.match(none.headline, new RegExp(`Acme \\(2 phones\\) -- telnyx-emergency is not on the switch; ${trunk}-e911 is not on the switch; ${trunk} is not on the switch`));
     });
 
     test('present: every account with a road passes, and is told that only a 933 call proves it', () => {
       // After the update on that server: the trunk carries it.
-      const own = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row(trunk)) });
+      const own = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row(trunk), row(`${trunk}-e911`)) });
       assert.equal(own.level, 'ok');
       assert.match(own.headline, /1 by its own carrier trunk \(telnyx-emergency is not installed, and does not need to be\)/);
       assert.match(own.detail, /not that the carrier accepts the call: only a 933 call/);
@@ -1470,7 +1924,7 @@ describe('the road a 911 call leaves by', () => {
 
       // A hand-installed endpoint that answers carries the accounts with no trunk.
       const both = route.emergencyRouteVerdict(accounts(), {
-        listing: listing(row(trunk), row('telnyx-emergency')), detail: DETAIL('realuser123'),
+        listing: listing(row(trunk), row(`${trunk}-e911`), row('telnyx-emergency')), detail: DETAIL('realuser123'),
       });
       assert.equal(both.level, 'ok');
       assert.match(both.headline, /3 by telnyx-emergency$/);
@@ -1499,20 +1953,22 @@ describe('the road a 911 call leaves by', () => {
     });
 
     test('unreachable: a road the carrier is not answering is no road', () => {
-      const down = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), { listing: listing(row(trunk, 'Unavailable')) });
+      const down = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), {
+        listing: listing(row(trunk, 'Unavailable'), row(`${trunk}-e911`, 'Unavailable')),
+      });
       assert.equal(down.level, 'bad');
       assert.match(down.headline, new RegExp(`WILL NOT CONNECT for 1 of 1 .*${trunk} is on the switch and the carrier is not answering it \\(Unavailable\\)`));
 
       // Straight after the SIP stack was reloaded the carrier has not had
       // time to answer, and that is not reported as an outage.
       const settling = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), {
-        listing: listing(row(trunk, 'Unavailable')), settling: true,
+        listing: listing(row(trunk, 'Unavailable'), row(`${trunk}-e911`, 'Unavailable')), settling: true,
       });
       assert.equal(settling.level, 'ok');
 
       // The dedicated endpoint down, with a trunk behind it: a warning.
       const skipped = route.emergencyRouteVerdict(accounts().filter((a) => a.id === 1), {
-        listing: listing(row(trunk), row('telnyx-emergency', 'Unavailable')), detail: DETAIL('realuser'),
+        listing: listing(row(trunk), row(`${trunk}-e911`), row('telnyx-emergency', 'Unavailable')), detail: DETAIL('realuser'),
       });
       assert.equal(skipped.level, 'warn');
       assert.match(skipped.headline, /telnyx-emergency is installed and the carrier is not answering it \(Unavailable\)/);
@@ -1637,7 +2093,7 @@ describe('the road a 911 call leaves by', () => {
     test('a switch that has every road says so once, quietly, and not again on a run that changes nothing', () => {
       db.prepare("UPDATE devices SET status = 'disabled' WHERE tenant_id IN (2, 3)").run();
       try {
-        const bin = fakeSwitch('present', { list: listing(row(trunk)) });
+        const bin = fakeSwitch('present', { list: listing(row(trunk), row(`${trunk}-e911`)) });
         const out = sync('present', bin);
         assert.equal(out.status, 0, out.stderr);
         assert.doesNotMatch(out.stderr, /911/);
@@ -1656,7 +2112,7 @@ describe('the road a 911 call leaves by', () => {
 
         // Something on the way that is wrong but leaves every account a road
         // is said when the switch is reloaded, not every minute after.
-        fs.writeFileSync(path.join(bin, 'list.txt'), listing(row('telnyx-emergency', 'Unavailable'), row(trunk)));
+        fs.writeFileSync(path.join(bin, 'list.txt'), listing(row('telnyx-emergency', 'Unavailable'), row(trunk), row(`${trunk}-e911`)));
         fs.writeFileSync(path.join(bin, 'detail.txt'), DETAIL('realuser'));
         const minor = sync('present', bin);
         assert.match(minor.stdout, /no changes/);

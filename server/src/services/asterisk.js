@@ -16,7 +16,7 @@ import {
   recordEmergencyCall, recordAlertOutcome, recordEmergencyCallFailure, recordEmergencyCallRetry, deviceFor,
 } from './emergency-notice.js';
 import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
-import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
+import { EMERGENCY_ENDPOINT, companionOf } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
@@ -24,7 +24,7 @@ import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
-import { emergencyIdentity, emergencyCallback, callbackNumbers } from './e911.js';
+import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164 } from './e911.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
@@ -4464,6 +4464,11 @@ function renderTrunksUnguarded() {
       `contact=sip:${t.host}:${port}`,
       'qualify_frequency=60',
       '',
+    );
+    // Kept as its own list, and written exactly where it always was, because
+    // the emergency companion below is made from it: every option the trunk
+    // needs to place a call reaches the companion without being listed twice.
+    const endpoint = [
       `[${id}]`,
       'type=endpoint',
       `context=${context}`,
@@ -4546,6 +4551,9 @@ function renderTrunksUnguarded() {
       ...(t.max_channels
         ? [`; max_channels=${t.max_channels} raises the outbound ceiling; see [outbound-tenant-*]`]
         : []),
+    ];
+    L.push(
+      ...endpoint,
       '',
       // Inbound identification. Matching on the carrier's host is what makes
       // an incoming INVITE belong to this endpoint rather than being an
@@ -4556,10 +4564,85 @@ function renderTrunksUnguarded() {
       `match=${t.host}`,
       '',
     );
+
+    // The trunk an account's 911 and 933 calls are offered to is its first
+    // enabled one (emergencyTrunk); only that one is given a companion.
+    if (owned && emergencyTrunk(owned.id)?.id === t.id) L.push(...renderE911Companion(t, endpoint));
   }
 
   L.push(...renderAiEndpoint());
   return L.join('\n') + '\n';
+}
+
+/**
+ * The account's own carrier connection once more, as the endpoint a
+ * registered phone's 911 and 933 calls are placed through.
+ *
+ * Telnyx's dynamic E911 wants three different things in three headers: the
+ * callback number the phone was registered with in From, the id it issued for
+ * the phone (sip_from_id) in P-Asserted-Identity, and the id of its address in
+ * Geolocation. The trunk endpoint cannot send that. It has send_pai, which
+ * builds P-Asserted-Identity from the same caller id as From, so the two can
+ * only ever be the same -- and a P-Asserted-Identity added by hand beside it
+ * is either thrown away or sent as a second one, depending on the order two
+ * modules loaded in. On the first production server both 933 calls from
+ * registered phones went out with the id in From and in P-Asserted-Identity,
+ * no telephone number anywhere, and the carrier refused both.
+ *
+ * So the same connection is written a second time with send_pai off. From is
+ * then the caller id alone (the callback number, set by the dialplan), and
+ * the one P-Asserted-Identity is the header the pre-dial handler adds on the
+ * carrier's leg (renderEmergencyOutbound) -- the way Geolocation already
+ * gets there. Everything else is the trunk's own endpoint, option for option:
+ * the same aor (where the carrier is), the same outbound auth (its
+ * credentials), transport, from_domain, codecs, media encryption, DTMF and
+ * NAT settings, and the accountcode the CDR and the billing key off. They are
+ * taken from the trunk's list rather than repeated, so a setting the trunk
+ * gains later reaches this one too.
+ *
+ * Changed, and nothing else:
+ *
+ *   send_pai=no, send_rpid=no   no identity header but the one added by hand.
+ *   trust_id_outbound=yes       From carries the caller id even where a phone
+ *                               marked its own private: an emergency call
+ *                               must never leave as Anonymous.
+ *   identify_by=ip              with no identify section naming it, nothing
+ *                               arriving can ever be matched to it. The
+ *                               default also matches the From user against
+ *                               endpoint names, which would let an INVITE
+ *                               "from" this name in.
+ *   context                     a name no dialplan defines, so if anything
+ *                               did arrive it could reach nothing.
+ *
+ * Only places calls. There is no registration (the trunk's own registers
+ * the connection, and two registrations for one credential would fight over
+ * it) and no identify section (one matching the carrier's host would take
+ * the carrier's inbound calls away from the trunk). The trunk's own sections
+ * are written exactly as before, and this follows them.
+ *
+ * Every option here is one res_pjsip has had for many releases; an unknown
+ * one would make Asterisk refuse this endpoint, and the dialplan then sends a
+ * registered phone's call by the trunk itself, as it did before (see
+ * afterEmergencyDial), while the doctor and the sync say the companion is
+ * missing.
+ */
+const E911_COMPANION_SET = /^(?:context|send_pai|send_rpid|trust_id_outbound|identify_by)=/;
+
+function renderE911Companion(trunk, endpoint) {
+  const id = companionOf(trunkId(trunk));
+  return [
+    `; ---- ${sanitize(trunk.name)}: the same connection, for 911 and 933 from a registered phone`,
+    `[${id}]`,
+    'type=endpoint',
+    'context=e911-outbound-only',
+    'identify_by=ip',
+    // The trunk's own options, its comments and the five set here left out.
+    ...endpoint.slice(2).filter((line) => !line.startsWith(';') && !E911_COMPANION_SET.test(line)),
+    'send_pai=no',
+    'send_rpid=no',
+    'trust_id_outbound=yes',
+    '',
+  ];
 }
 
 /**
@@ -5132,11 +5215,25 @@ const platformTouchCode = () => {
  *
  * WHAT THE CARRIER IS SENT
  *
- * The caller id is the id the carrier issued for this phone's registered
- * address (sip_from_id). Both endpoints build From and P-Asserted-Identity
- * from it (send_pai), which is why the trunk attempt sets the presentation
- * to allowed first: a generated trunk has no trust_id_outbound, and would
- * send "Anonymous" and no P-Asserted-Identity for a caller marked private.
+ * On the first attempt, by telnyx-emergency, the caller id is the id the
+ * carrier issued for this phone's registered address (sip_from_id), and that
+ * endpoint builds From and P-Asserted-Identity from it (send_pai) -- as it
+ * always has, because nothing ahead of the first Dial is changed.
+ *
+ * On the trunk attempt a registered phone sends what the carrier's dynamic
+ * E911 documentation asks for: the callback number the carrier holds for it
+ * in From, sip_from_id in P-Asserted-Identity, and its address id in
+ * Geolocation. The trunk endpoint cannot make From and P-Asserted-Identity
+ * differ, so that attempt is placed through a companion of the trunk -- the
+ * same carrier connection with send_pai off (renderE911Companion) -- and the
+ * identity header is added on the carrier's leg by the pre-dial handler. Sent
+ * with sip_from_id in both, as it was before, the first production server's
+ * two 933 tests from registered phones were refused. A phone with no
+ * registered address presents its callback number by the trunk, as before.
+ *
+ * The presentation is set to allowed first: the trunk has no
+ * trust_id_outbound, and would send "Anonymous" and no P-Asserted-Identity
+ * for a caller marked private.
  *
  * The PJSIP_HEADER lines before the Dial do not reach the carrier, whatever
  * they look like. They act on the channel they run on -- the phone's -- and
@@ -5146,9 +5243,10 @@ const platformTouchCode = () => {
  *
  * What does is the pre-dial handler on the trunk attempt (renderEmergencyOutbound):
  * it runs on the carrier's own leg before the INVITE is built and adds the
- * Geolocation header there, in the form the carrier's documentation shows.
- * Until a 933 call has read the right address back, that form is the
- * carrier's written example and nothing more.
+ * Geolocation header there, and on the companion's leg P-Asserted-Identity,
+ * in the form the carrier's documentation shows. Until a 933 call has read
+ * the right address back, that form is the carrier's written example and
+ * nothing more.
  */
 function renderEmergency(tenant) {
   // Where emergency calls terminate. Telnyx's documented target for dynamic
@@ -5243,8 +5341,27 @@ const E911_OUT = (tenantId) => `e911-out-${Number(tenantId)}`;
  * and the sync ask the switch about is what the dialplan really names.
  */
 export function emergencyRoutes(tenantId) {
-  const trunk = outboundTrunkFor(tenantId);
-  return trunk ? [EMERGENCY_ENDPOINT, trunkId(trunk)] : [EMERGENCY_ENDPOINT];
+  const trunk = emergencyTrunk(tenantId);
+  return trunk ? [EMERGENCY_ENDPOINT, companionOf(trunkId(trunk)), trunkId(trunk)] : [EMERGENCY_ENDPOINT];
+}
+
+/**
+ * The account's own trunk, which its 911 and 933 calls are offered to after
+ * the emergency endpoint -- the one its ordinary calls leave by -- or null.
+ * Never a platform trunk: see renderEmergency.
+ */
+function emergencyTrunk(tenantId) {
+  return outboundTrunkFor(tenantId);
+}
+
+/**
+ * The host the identity header names on a call through the account's trunk:
+ * the trunk's own, which is also the From header's (from_domain). Taken
+ * through sanitize() like everything else written into the dialplan, and then
+ * down to what a host name can hold, since it sits inside an ExecIf().
+ */
+function e911Host(trunk) {
+  return sanitize(trunk?.host).replace(/[^A-Za-z0-9.-]/g, '') || process.env.E911_TRUNK_HOST || 'sip.telnyx.com';
 }
 
 /**
@@ -5274,36 +5391,78 @@ export function emergencyRouteAccounts() {
  * its own that is the second attempt and what it needs, and after it the
  * last resort (asUnregistered); for every account it ends with the report.
  *
- * The lines ahead of the second Dial are all Set(), which returns success
- * whatever it is given, so none of them can end the call:
+ * The second attempt is one of two Dials, and never both: a registered phone
+ * with a number to present goes by the trunk's companion, in the form the
+ * carrier documents; every other phone goes by the trunk itself, exactly as
+ * before. A registered phone whose companion attempt never left the switch
+ * (cause 3) is then sent by the trunk too, as it was before the companion
+ * existed, so a companion that did not load takes nothing away. Each is
+ * decided into one variable first (E911_AS_FILED, E911_BY_TRUNK), and the
+ * lines that act on it test that variable alone.
+ *
+ * The lines ahead of each Dial are all Set(), or Set() under ExecIf(), which
+ * return success whatever they are given, so none of them can end the call:
  *
  *   The first attempt's result is kept, because DIALSTATUS and HANGUPCAUSE
  *   are about to be overwritten by the second and the report wants both --
  *   "no such endpoint, then the carrier said 404" is two different faults.
  *
  *   The location id is copied to a variable the carrier's leg inherits (two
- *   underscores). The pre-dial handler runs on that leg, where the phone's
- *   own variables do not exist. It is handed over this way and not written
- *   into the Dial: an option string with a stray parenthesis in it makes
- *   Dial() refuse to dial at all, so the b() below is a constant.
+ *   underscores), and for the companion the phone's sip_from_id too. The
+ *   pre-dial handler runs on that leg, where the phone's own variables do
+ *   not exist. They are handed over this way and not written into the Dial:
+ *   an option string with a stray parenthesis in it makes Dial() refuse to
+ *   dial at all, so the b() below is a constant. The id is cleared again
+ *   before any Dial by the trunk itself, which builds its own identity
+ *   header (send_pai).
  *
  *   The presentation is set to allowed -- see "what the carrier is sent".
  */
 function afterEmergencyDial(tenant, kind) {
-  const [first, second] = emergencyRoutes(tenant.id);
+  const first = EMERGENCY_ENDPOINT;
+  const trunk = emergencyTrunk(tenant.id);
+  const second = trunk ? trunkId(trunk) : undefined;
   const L = [];
   if (second) {
+    const companion = companionOf(second);
+    const handler = `b(${E911_OUT(tenant.id)}^s^1)`;
+    const filed = '$["${E911_AS_FILED}" = "1"]?';
+    const plainTrunk = '$["${E911_BY_TRUNK}" = "1"]?';
     L.push(
       ` same => n,NoOp(${kind} by ${first} did not connect -- \${DIALSTATUS} cause \${HANGUPCAUSE})`,
       ' same => n,Set(E911_FIRST_STATUS=${DIALSTATUS})',
       ' same => n,Set(E911_FIRST_CAUSE=${HANGUPCAUSE})',
       ' same => n,Set(__E911_SEND_GEO=${E911_GEO_ID})',
       ' same => n,Set(CALLERID(pres)=allowed_not_screened)',
+      // Whether the trunk is tried at all, decided once from the first
+      // attempt -- the condition the trunk attempt has always had.
+      ' same => n,Set(E911_TRY=${IF($["${DIALSTATUS}" = "CHANUNAVAIL" | "${DIALSTATUS}" = "CONGESTION"]?1:0)})',
+      // A registered phone with a number to present: the form the carrier
+      // documents, through the companion endpoint (renderE911Companion). The
+      // callback number the carrier holds for the phone as the caller id,
+      // which that endpoint sends in From alone, and its id handed to the
+      // carrier's leg for the pre-dial handler to put in P-Asserted-Identity.
+      // E911_FROM_NUM is written only for a registered phone on an account
+      // with a trunk, and only as a telephone number.
+      ' same => n,Set(E911_AS_FILED=${IF($["${E911_TRY}" = "1" & "${E911_FROM_NUM}" != ""]?1:0)})',
+      ` same => n,ExecIf(${filed}Set(CALLERID(num)=\${E911_FROM_NUM}))`,
+      ` same => n,ExecIf(${filed}Set(__E911_SEND_PAI=\${E911_FROM_ID}))`,
       // No time limit, as on the first attempt: nothing here should end the
       // call but the two people on it. ExecIf() hands back what Dial()
       // returns, so an answered call ends the dialplan here as it would there.
-      ` same => n,ExecIf($["\${DIALSTATUS}" = "CHANUNAVAIL" | "\${DIALSTATUS}" = "CONGESTION"]?` +
-        `Dial(PJSIP/${kind}@${second},,b(${E911_OUT(tenant.id)}^s^1)))`,
+      ` same => n,ExecIf(${filed}Dial(PJSIP/${kind}@${companion},,${handler}))`,
+      // The trunk itself, exactly as it was dialled before the companion
+      // existed: for every phone that is not registered, and for a registered
+      // one whose companion attempt never left the switch (cause 3 -- the
+      // companion is not loaded, or the carrier is not answering the
+      // connection). So a companion that failed to load costs a registered
+      // phone nothing it had before; the doctor and the sync say it is
+      // missing.
+      ' same => n,Set(E911_BY_TRUNK=${IF($["${E911_TRY}" = "1" & "${E911_AS_FILED}" != "1"]?1:0)})',
+      ' same => n,ExecIf($["${E911_AS_FILED}" = "1" & "${DIALSTATUS}" = "CHANUNAVAIL" & "${HANGUPCAUSE}" = "3"]?Set(E911_BY_TRUNK=1))',
+      ` same => n,ExecIf(${plainTrunk}Set(CALLERID(num)=\${E911_FROM_ID}))`,
+      ` same => n,ExecIf(${plainTrunk}Set(__E911_SEND_PAI=))`,
+      ` same => n,ExecIf(${plainTrunk}Dial(PJSIP/${kind}@${second},,${handler}))`,
       ...asUnregistered(tenant, kind, second),
     );
   }
@@ -5318,9 +5477,11 @@ const EMERGENCY_RETRIED_EVENT = 'EmergencyCallRetried';
  * The last resort: the account's trunk once more, as an unregistered caller.
  *
  * Reached only after the trunk attempt, and so only when nothing has
- * connected. What a registered phone presents on that attempt -- the
- * carrier's id for its address as the caller id, and the location id in a
- * header -- is the carrier's written example and has been proved by nothing.
+ * connected. What a registered phone presents on that attempt -- its
+ * callback number in From, the carrier's id for it in P-Asserted-Identity,
+ * and the location id in a header (or, where its companion did not load, the
+ * carrier's id as the caller id, as before) -- is the carrier's written
+ * example and has been proved by nothing.
  * If the carrier turns that down, the report used to be the next line: the
  * registered phone's call failed, while an unregistered phone on the same
  * account, which presents a plain number, would have been connected.
@@ -5328,7 +5489,8 @@ const EMERGENCY_RETRIED_EVENT = 'EmergencyCallRetried';
  * So the call is offered again by the same trunk as that plain number --
  * E911_CALLBACK, the number a dispatcher would ring this phone back on,
  * written into the location table beside the ids -- and with the location id
- * cleared, so the pre-dial handler adds no header. The carrier documents
+ * cleared, and the phone's id with it, so the pre-dial handler adds no
+ * header. The carrier documents
  * connecting such a call as an unregistered caller. That is a worse call
  * than a registered one (a national centre answers and has to ask where the
  * caller is, and the carrier charges for it) and a far better one than none.
@@ -5385,6 +5547,10 @@ function asUnregistered(tenant, kind, trunk) {
       `EBy: ${trunk},EEndpoint: ${eventArg('CHANNEL(endpoint)')},EDevice: \${FILTER(0-9,\${E911_DEVICE})}))`,
     ` same => n,ExecIf(${when}?Set(CALLERID(num)=\${E911_CALLBACK}))`,
     ` same => n,ExecIf(${when}?Set(__E911_SEND_GEO=))`,
+    // And no identity header by hand: the trunk builds its own from the
+    // caller id (send_pai), and the companion attempt may have left the id
+    // here for its own leg.
+    ` same => n,ExecIf(${when}?Set(__E911_SEND_PAI=))`,
     ` same => n,ExecIf(${when}?Dial(PJSIP/${kind}@${trunk},,b(${E911_OUT(id)}^s^1)))`,
   ];
 }
@@ -5452,17 +5618,20 @@ function emergencyCallFailed(tenant, kind, { first, second }) {
  * works on the channel it is run on, and run in the 911 entry that is the
  * phone's.
  *
- * One header. The carrier finds the registered address by the id it issued
- * for it, sent as the Geolocation header -- written bare, with no angle
- * brackets and no Geolocation-Routing beside it, because that is how the
- * carrier's own example writes it. Only when there is an id: a phone with no
- * registered address sends no header rather than an empty one.
+ * The carrier finds the registered address by the id it issued for it, sent
+ * as the Geolocation header -- written bare, with no angle brackets and no
+ * Geolocation-Routing beside it, because that is how the carrier's own
+ * example writes it. Only when there is an id: a phone with no registered
+ * address sends no header rather than an empty one.
  *
- * P-Asserted-Identity is deliberately not added here. The trunk endpoint
- * already builds one from the caller id (send_pai), and a second one written
- * by hand is either thrown away by that code or sent beside it, depending on
- * the order two modules happened to load in -- and two identities on an
- * emergency call is worse than one.
+ * And it finds the phone by sip_from_id in P-Asserted-Identity, at the
+ * trunk's host (the From header's too), as <sip:id@host>. Added only on the
+ * companion's leg, the one endpoint that builds no identity header of its own
+ * (send_pai=no): the dialplan hands the id over only for that Dial and clears
+ * it before every Dial by the trunk itself. There, send_pai builds one, and a
+ * second written by hand is either thrown away by that code or sent beside
+ * it, depending on the order two modules happened to load in -- and two
+ * identities on an emergency call is worse than one.
  *
  * Nothing in here may end or hold the call, so there is no Hangup(), nothing
  * that waits and nothing that runs a program. If the context were missing
@@ -5472,11 +5641,13 @@ function emergencyCallFailed(tenant, kind, { first, second }) {
  * otherwise.
  */
 function renderEmergencyOutbound(tenant) {
-  if (emergencyRoutes(tenant.id).length < 2) return [];
+  const trunk = emergencyTrunk(tenant.id);
+  if (!trunk) return [];
   return [
     '',
     `[${E911_OUT(tenant.id)}]  ; the carrier's leg of a 911 or 933 call placed by the account's own trunk`,
     'exten => s,1,ExecIf($["${E911_SEND_GEO}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=${E911_SEND_GEO}))',
+    ` same => n,ExecIf($["\${E911_SEND_PAI}" != ""]?Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_SEND_PAI}@${e911Host(trunk)}>))`,
     ' same => n,Return()',
     '',
   ];
@@ -6124,7 +6295,19 @@ function renderEmergencyLocations(tenant) {
     const { dialplan } = emergencyCallback(tenant, phone, { location, numbers });
     return /^\+?\d{7,15}$/.test(dialplan) ? dialplan : '';
   };
-  const lastResort = emergencyRoutes(tenant.id).length > 1;
+  const lastResort = Boolean(emergencyTrunk(tenant.id));
+  // The number the carrier holds for a registered phone -- what it was given
+  // when the phone was registered, which it keeps until the phone is
+  // registered again -- else the number the rule gives now. Only a value that
+  // is a telephone number as stored is used: one that is not is not dug for
+  // digits, and the rule's number is sent instead.
+  const asNumber = (value) => {
+    const text = String(value ?? '').trim();
+    const e164 = /^\+?\d{7,15}$/.test(text) ? callbackE164(text) : '';
+    return /^\+\d{7,15}$/.test(e164) ? e164 : '';
+  };
+  const heldNumber = (phone, location) =>
+    asNumber(location?.registered_callback || location?.callback_number) || asNumber(callback(phone, location));
 
   for (const d of devices) {
     // The name and the address this phone's call carries, from the one place
@@ -6161,6 +6344,11 @@ function renderEmergencyLocations(tenant) {
       // is the one it had. A Set() of a number checked above: it can no more
       // hold the call than the lines around it.
       if (lastResort) L.push(` same => n,Set(E911_CALLBACK=${callback(d, loc)})`);
+      // The number the registered attempt presents in From, beside the id it
+      // presents in P-Asserted-Identity: the callback number the carrier
+      // holds for this phone, as its documentation asks (see
+      // afterEmergencyDial). Written where E911_CALLBACK is and only there.
+      if (lastResort) L.push(` same => n,Set(E911_FROM_NUM=${sanitize(heldNumber(d, loc))})`);
     } else {
       L.push(
         ` same => n,Set(E911_NAME=${sanitize(tenant.name)} - LOCATION UNKNOWN)`,

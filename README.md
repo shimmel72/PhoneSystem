@@ -810,7 +810,9 @@ number an administrator types for a phone is used instead and kept. Both
 places that need the number read that function and nothing else: the
 registration sent to the carrier, and the caller id the location table gives
 a phone with no registered address (`E911_FROM_ID`) and a registered phone's
-last resort (`E911_CALLBACK`). Ordinary outbound calls are not affected; they
+last resort (`E911_CALLBACK`). A registered phone's own trunk attempt presents
+the number the carrier already holds for it (`E911_FROM_NUM`), which is the
+one that function gave when the phone was registered. Ordinary outbound calls are not affected; they
 present what `presentedBy()` chooses, as before. The name is likewise one
 function, `emergencyName()`: the name typed for the phone, else the account
 and the user the phone is assigned to, else the user whose line it is on.
@@ -865,7 +867,10 @@ that ordinary calls use. Each account's entry tries, in order:
    the door. A switch with no `telnyx-emergency` at all fails that first
    attempt at once, without sending anything, and goes straight on. A call
    the carrier took and answered `BUSY` or left unanswered is not placed
-   twice.
+   twice. A **registered** phone with a number to present is placed through
+   the trunk's **911 companion**, `trunk-<id>-e911`, instead (below); if that
+   attempt never left the switch (cause 3 — the companion is not loaded) it
+   is placed by `trunk-<id>` as before.
 3. **The same trunk once more, as an unregistered caller**, when the carrier
    itself *refused* the call as the phone is registered — the trunk attempt
    ended `CHANUNAVAIL` with any cause but 3 (nothing was sent) or 18 (the
@@ -887,26 +892,44 @@ every phone and trunk — and the portal cannot see an endpoint somebody
 installed by hand, so generating one would risk the entire switch to fix one
 call. Using the trunk the portal already generates adds no object at all.
 
-**What the carrier is sent.** The caller id is the device's `sip_from_id`, so
-it travels as `From` and — built by the trunk from the caller id
-(`send_pai`), never added by hand, because a hand-added one arrives twice or
-not at all — as `P-Asserted-Identity`. On the trunk attempt a pre-dial
-handler adds a `Geolocation` header on the carrier's leg holding the device's
-`sip_geolocation_id` and nothing else, the way Telnyx's example writes it,
-when the device has one. The older lines that add headers on
-the *calling phone's* channel are still in the entry and still do nothing:
-a header added there does not travel to the carrier's leg. They were left
-because removing them changes lines ahead of the first `Dial()` for no gain.
-So the hand-installed `telnyx-emergency` road sends no `Geolocation` header.
+**What the carrier is sent.** Telnyx's dynamic E911 page asks for the
+callback number in `From` (+E.164), the device's `sip_from_id` in
+`P-Asserted-Identity`, and its `sip_geolocation_id` in `Geolocation`. A
+registered phone's trunk attempt sends exactly that. The trunk endpoint
+cannot: it builds `P-Asserted-Identity` from the caller id (`send_pai`), so
+the two are always the same, and a hand-added one beside it arrives twice or
+not at all. So `renderTrunks()` writes, for the trunk an account's 911 calls
+use, a companion endpoint `trunk-<id>-e911`: the same aor, outbound auth,
+transport, `from_domain`, codecs, media encryption, DTMF and NAT settings and
+accountcode — taken from the trunk's own option list — with `send_pai=no`,
+`send_rpid=no`, `trust_id_outbound=yes`, `identify_by=ip`, a context nothing
+defines, and no registration or `identify` section, so it only ever places
+calls and the trunk's registration and inbound matching are untouched. The
+dialplan sets the caller id to `E911_FROM_NUM` — written into the location
+table for a registered phone, the callback number the carrier holds for it
+(`registered_callback`, else the number on file, else the rule's), digits and
+a leading `+` only — and the pre-dial handler `[e911-out-<account>]` adds
+`P-Asserted-Identity: <sip:sip_from_id@trunk host>` and the `Geolocation`
+header on the carrier's leg. Every other phone, and the last resort, goes by
+`trunk-<id>` exactly as before, with the id cleared so no second identity is
+added. The older lines that add headers on the *calling phone's* channel are
+still in the entry and still do nothing: a header added there does not travel
+to the carrier's leg. They were left because removing them changes lines
+ahead of the first `Dial()` for no gain. So the hand-installed
+`telnyx-emergency` road still sends the `sip_from_id` in both `From` and
+`P-Asserted-Identity` and no `Geolocation`; `deploy/asterisk/pjsip-emergency.conf`
+says what would have to change for it to send the documented form.
 
-> **Not proven against Telnyx.** Telnyx's current example for dynamic E911
-> shows the callback number in `From`, the `sip_from_id` in
-> `P-Asserted-Identity` and the id in `Geolocation`. This sends the
-> `sip_from_id` in both, because the switch builds one from the other and
-> making them differ safely needs a call trace nobody has yet. Until a 933
-> call from a registered phone reads the right address back, treat the
-> location as unproven — and when it does not, a SIP trace of that 933 call
-> is what Telnyx support will ask for.
+> **Not proven against Telnyx.** Until this release the trunk sent the
+> `sip_from_id` in both `From` and `P-Asserted-Identity`, and the first
+> production server's 933 tests from two registered phones were refused in
+> that form. That the missing number was the reason is inferred from
+> Telnyx's page, not seen in a capture. Until a 933 call from a registered
+> phone reads back its callback number and the right address and says
+> routing is active — with no *refused as registered* on the page — treat the
+> location as unproven; when it does not, a SIP trace of that 933 call is
+> what Telnyx support will ask for (see *Proving the registered form* in the
+> guide).
 
 **When no road connects, it is said — four times.** The lines after the last
 `Dial()` run only when nothing answered:
@@ -949,8 +972,12 @@ an account has no road**, whether or not that run changed anything. So it is
 in `journalctl -u phonesystem-sync` every minute until it is fixed, and in
 what `update.sh` prints whichever run happened to write the new files. (A
 switch on which every account has a road says so once, on a run that
-reloaded it, and is not repeated.) Both check the switch's side only. That
-the carrier *accepts* the call is something only 933 proves.
+reloaded it, and is not repeated.) Both also **warn** —
+`REGISTERED PHONES ARE SENT TO THE CARRIER IN THE FORM IT REFUSED`, naming
+the endpoint — when an account has a road but its trunk's `trunk-<id>-e911`
+companion is not on the switch: those calls still go, by the trunk in the old
+form. Both check the switch's side only. That the carrier *accepts* the call
+is something only 933 proves.
 
 #### The on-site notice (Kari's Law)
 

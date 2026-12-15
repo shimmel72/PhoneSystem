@@ -21,6 +21,18 @@
 /** The endpoint a 911 call is offered to first, when an operator has installed one. */
 export const EMERGENCY_ENDPOINT = 'telnyx-emergency';
 
+/**
+ * The endpoint a registered phone's 911 or 933 call is placed through: the
+ * account's own trunk's carrier connection, as a second endpoint that sends
+ * the caller id in From only (see renderTrunks in services/asterisk.js). One
+ * name, worked out here, so the file that defines it, the dialplan that dials
+ * it and the checks that ask the switch for it cannot come to disagree.
+ */
+export const companionOf = (trunk) => `${trunk}-e911`;
+
+/** Whether an endpoint name is one of those. */
+export const isCompanion = (name) => /^trunk-\d+-e911$/.test(String(name ?? ''));
+
 /** The stand-in credentials deploy/asterisk/pjsip-emergency.conf ships with. */
 const PLACEHOLDER = /YOUR_TELNYX_SIP_(?:USER|PASSWORD)/;
 
@@ -121,6 +133,13 @@ export function emergencyRouteVerdict(accounts, { listing = '', detail = '', set
 
   const list = Array.isArray(accounts) ? accounts : [];
   const without = [];
+  // Accounts that have a road, but not the endpoint a registered phone's call
+  // is meant to take (companionOf). Their registered phones are sent by the
+  // trunk itself, in the form the carrier refused on the first production
+  // server -- so the call still goes, and at worst arrives as an unregistered
+  // caller with no address. A warning, not a failure: nothing is lost that
+  // the account had before the companion existed.
+  const degraded = [];
   let byTrunk = 0;
   let byDedicated = 0;
   for (const a of list) {
@@ -132,6 +151,11 @@ export function emergencyRouteVerdict(accounts, { listing = '', detail = '', set
       const tried = routes.map((r) => trouble(r, seen));
       if (!routes.some((r) => r !== EMERGENCY_ENDPOINT)) tried.push('the account has no carrier trunk of its own');
       without.push({ id: a.id, name: a.name, phones: a.phones, why: tried.join('; ') });
+    }
+    const companion = routes.find(isCompanion);
+    if (first && companion && !usable(companion)) {
+      const trunk = routes.find((r) => r !== EMERGENCY_ENDPOINT && !isCompanion(r)) ?? 'its trunk';
+      degraded.push({ id: a.id, name: a.name, phones: a.phones, companion, trunk, why: trouble(companion, seen) });
     }
   }
 
@@ -181,6 +205,28 @@ export function emergencyRouteVerdict(accounts, { listing = '', detail = '', set
   const unproven =
     'This shows that the road exists on the switch, not that the carrier accepts the call: only a 933 ' +
     'call that reads back the right address and says emergency routing is active proves that';
+
+  if (degraded.length) {
+    return {
+      level: 'warn',
+      headline:
+        `REGISTERED PHONES ARE SENT TO THE CARRIER IN THE FORM IT REFUSED on ${degraded.length} of ${list.length} ` +
+        'account(s) with a phone in service: ' +
+        degraded
+          .map((a) => `${a.name} (${phonesOf(a)}) -- ${a.why}, so its registered phones' 911 calls go by ${a.trunk} as before`)
+          .join(' | '),
+      detail:
+        'Those calls still have a road: if the carrier refuses one as registered, the switch offers it again as an ' +
+        `unregistered caller, with no address. ${unproven}`,
+      fix:
+        'sudo systemctl start phonesystem-sync, then: ' +
+        degraded.map((a) => `sudo asterisk -rx "pjsip show endpoint ${a.companion}"`).join('; ') +
+        '. If it is still not there, the reason it did not load is in /var/log/asterisk/messages ' +
+        `(look for its name). ${prove} ` +
+        'See "Emergency calls: the road to the carrier" in docs/deploy-centos10.md.',
+      without,
+    };
+  }
 
   if (dedicated && !dedicated.reachable && !settling) {
     return {
