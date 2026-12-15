@@ -257,6 +257,13 @@ a rotated credential, or a revocation, without making somebody sign in again.
     "push_registered": false,
     "push_platform": null
   },
+  "emergency": {
+    "device_id": 7,
+    "address": "1400 Carnegie Ave, Suite 3, Cleveland, OH 44115",
+    "dispatchable": true,
+    "status": "verified",
+    "needs": null
+  },
   "warnings": []
 }
 ```
@@ -284,6 +291,45 @@ configured, no push. Show them on the app's settings screen.
 `codecs` lists opus first deliberately: it is the codec that survives a mobile
 network, and a client offering it last will be answered in G.711 by a switch
 that reads preference in order.
+
+### `emergency`: this phone's 911 address
+
+Added alongside the keys above; nothing that was there changed, so an app
+that does not read it loses nothing. A 911 address belongs to a **device** --
+this install -- not to the person signed in and not to their line: their desk
+phone has its own.
+
+| Key | Meaning |
+|---|---|
+| `device_id` | This install's device, the same as `install.device_id`. |
+| `address` | The address a 911 call from this phone carries, on one line; empty when there is none. |
+| `dispatchable` | `true` when the carrier holds it and a 911 call would carry it. |
+| `status` | The carrier's word on the address (`unverified`, `pending`, `verified`, `rejected`), or `null` when none is saved. |
+| `needs` | `null` when nothing is needed; `"address"` when none is saved (or it is incomplete); `"registration"` when it is saved but the carrier has not been told -- a 911 call would still carry no address. |
+
+An app that can show only one line should show `needs` as a warning: *"No 911
+address for this phone"* or *"911 address not registered"*. It can always be
+set in the portal (Devices, Profile, or Emergency (E911)), so the app never has
+to offer a form.
+
+An app that does offer one has two routes, both resolving the device from the
+session, never from an id in the request:
+
+| Route | What it does |
+|---|---|
+| `GET /api/mobile/location?install_id=…` | The `emergency` block, plus `location`: the saved address as fields (`street`, `unit`, `city`, `state`, `postal_code`, `country`, `caller_name`, `callback_number` -- the last only when a person typed one). |
+| `PUT /api/mobile/location` | Saves the address. The body is the portal's form: `street`, `unit`, `city`, `state`, `postal_code`, `country`, optionally `caller_name` and `callback_number` with `callback_typed: true`, and `install_id`. Answers with the same as the GET. |
+
+Saving is not registering. Because the app moves with the person holding it
+(RAY BAUM'S Act), that person may register it with the carrier themselves --
+the holder of a desk phone may not -- with the portal's own request,
+`POST /api/e911/{device_id}/register`, using the app's session. Signed in as
+a plain user, it answers `403` for any device on the account that is not
+their own mobile app or softphone (a desk phone they hold included); an
+account administrator may register any of the account's devices, as in the
+portal. A device on another account is `404` to anybody. One
+route registers a phone with the carrier, so the app and the portal cannot
+come to do it differently.
 
 ---
 
@@ -356,6 +402,7 @@ push that arrives after the caller gave up, rather than ringing about nothing.
 | `POST /api/mobile/enroll` | Re-enrol without signing in again — for an install that was revoked, or whose `install_id` changed under it after an OS restore. |
 | `POST /api/mobile/logout` | Sign out. The install is **silenced, not forgotten** — see below. |
 | `POST /api/mobile/push-test` | See above. |
+| `GET` / `PUT /api/mobile/location` | This phone's 911 address. Optional -- see *`emergency`* above. |
 
 Every one of these resolves the device from the **session**, never from an id
 in the path. An app is a phone in somebody's pocket, and the one thing it must

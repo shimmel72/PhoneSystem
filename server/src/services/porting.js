@@ -177,8 +177,8 @@ function activateNumbers(order) {
 
   const insert = db.prepare(
     `INSERT INTO dids (reseller_id, tenant_id, e164, label, destination_type, destination_id,
-                       monthly_price_cents, cnam_enabled, e911_address, status)
-     VALUES (?,?,?,?,'unrouted',NULL,?,0,'','active')`,
+                       monthly_price_cents, cnam_enabled, status)
+     VALUES (?,?,?,?,'unrouted',NULL,?,0,'active')`,
   );
 
   for (const n of numbers) {

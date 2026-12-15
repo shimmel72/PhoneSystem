@@ -169,7 +169,10 @@ const extensionSchema = z.object({
   // anything past two minutes is longer than a caller waits.
   ring_timeout: z.coerce.number().min(5).max(120).optional(),
   timezone: z.string().optional(),
-  e911_location_id: optionalId(),
+  // No e911_location_id. A line had a 911 location of its own once; a 911
+  // address belongs to a device and nothing else. A page from before still
+  // sends it, and it is dropped here like any key this does not know --
+  // ignored, never refused, so that page's other changes still save.
   // -1 follows the account default, 0 is never, above that is days.
   recording_retention_days: z.coerce.number().min(-1).max(3650).optional(),
   recording_notify_email: z.string().email().or(z.literal('')).optional(),
@@ -446,7 +449,7 @@ router.patch(
             // column in the SET clause twice.
             'display_name', 'outbound_cid', 'voicemail_enabled',
             'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'ring_timeout', 'timezone', 'e911_location_id',
+            'ring_timeout', 'timezone',
             'recording_retention_days', 'recording_notify_email', 'recording_notify_sms',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];
@@ -482,6 +485,12 @@ router.patch(
     }
 
     if (!sets.length && body.voicemail_pin === undefined) {
+      // A page from before that sent only the line's 911 location, which no
+      // longer exists, is answered as a save that changed nothing -- not
+      // refused for asking about something it was offered.
+      if (req.body && typeof req.body === 'object' && 'e911_location_id' in req.body) {
+        return res.json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id), warning: null });
+      }
       throw new HttpError(400, 'Nothing to change');
     }
 

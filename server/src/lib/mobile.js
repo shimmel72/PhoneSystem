@@ -18,6 +18,8 @@ import { assertHoldsLine, membership } from './endpoint-users.js';
 import { pushStatus, explainPushError } from '../services/push-provider.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { addressLiteral } from './known-addresses.js';
+import { deviceEmergency } from '../services/e911.js';
+import { queueCarrierRemoval } from '../services/e911-leftovers.js';
 
 /**
  * The mobile app, as the switch sees it.
@@ -437,6 +439,9 @@ function evictOldestInstalls(user, tenantId) {
   // -1 because the one about to be created takes a slot.
   const surplus = mine.slice(Math.max(0, MAX_INSTALLS - 1));
   for (const d of surplus) {
+    // Its 911 registration, if it had one, is written down before the row
+    // goes and then removed at the carrier (services/e911-leftovers.js).
+    queueCarrierRemoval([d.id], { reason: 'app install retired: over the limit of installs per person' });
     db.prepare('DELETE FROM devices WHERE id = ?').run(d.id);
     console.log(`[mobile] retired app install ${d.id} (${d.label}) for user ${user.id}: over the limit`);
   }
@@ -621,6 +626,10 @@ export function appConfig(user, device) {
       push_last_wake_reported_at: push?.last_wake_reported_at ?? null,
       push_last_wake_missed_at: push?.last_wake_missed_at ?? null,
     },
+    // This install's own 911 address: a 911 address belongs to a device, and
+    // an install is one. Added beside the keys an app already reads, none of
+    // which changed. See "Emergency address" in docs/mobile-softphone.md.
+    emergency: deviceEmergency(device),
     // Said rather than left to be discovered. Both of these produce a phone
     // that behaves oddly in ways whose cause is nowhere on the screen.
     warnings: [

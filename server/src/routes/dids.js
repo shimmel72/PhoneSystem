@@ -132,9 +132,9 @@ const didSchema = z.object({
   wholesale_price_cents: z.coerce.number().min(0).optional(),
   cnam_enabled: z.coerce.boolean().optional(),
   // No emergency address on a number. A 911 call carries the registered
-  // address of the device that dialled, which belongs to the person who
-  // holds it (Emergency, E911) -- the address follows the person, not the
-  // number. The column stays in the table for old installs; nothing reads it.
+  // address of the device that dialled (Emergency, E911): each device has
+  // its own, and a number has none. The column stays in the table for old
+  // installs; nothing reads or writes it.
   status: z.enum(['active', 'suspended']).optional(),
 });
 

@@ -1220,7 +1220,9 @@ describe('the banner', () => {
     // which is never rebuilt as staff move between pages, and nothing refetches
     // on focus -- so the only thing that can take a finished account off the
     // list short of a reload is the action that finished it.
-    const page = fs.readFileSync(path.join(REPO, 'web', 'src', 'pages', 'Emergency.tsx'), 'utf8');
+    // The address form the page opens, shared with the Devices and Profile
+    // pages, which is where saving and registering are.
+    const page = fs.readFileSync(path.join(REPO, 'web', 'src', 'components', 'e911.tsx'), 'utf8');
     const key = /queryKey: \['([a-z-]+)', user\?\.id\]/.exec(banner)?.[1];
     assert.equal(key, 'platform-providers');
     const list = /const invalidate = (\[\[.*\]\]);/.exec(page)?.[1] ?? '';

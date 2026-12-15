@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, patch, post, useAction } from '../lib/hooks';
+import { E911Badge, LocationModal, type E911Row } from '../components/e911';
 import { money, phone, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, PageHeader,
@@ -113,7 +114,8 @@ function WithoutService({ person }: { person: any }) {
           {[
             ['Name', person.name],
             ['Email', person.email],
-            ['Location', person.location?.label ?? 'Not set — no emergency address on file'],
+            // No "Location" row: a person has no 911 address. Each device has
+            // its own, and somebody without service has no device.
             ['Account', person.account?.name],
           ].map(([k, v]) => (
             <div key={k} className="flex justify-between gap-4 border-b border-slate-100 pb-2 dark:border-neutral-800">
@@ -246,7 +248,6 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
     ring_timeout: line.ring_timeout ?? 20,
     timezone: line.timezone ?? '',
     outbound_cid: line.outbound_cid ?? '',
-    e911_location_id: line.e911_location_id ?? '',
     status: line.status ?? 'active',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
@@ -298,11 +299,6 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
     invalidate: [['person'], ['dids'], ['caller-id-numbers']],
     success: 'Numbers updated',
   });
-  const { data: locations = [] } = useQuery({
-    queryKey: ['e911', person.tenant_id],
-    queryFn: () => api<any[]>(`/e911?tenantId=${person.tenant_id}`),
-  });
-
   const save = useAction({
     request: () =>
       patch(`/extensions/${line.id}`, {
@@ -310,7 +306,6 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         ring_timeout: Number(form.ring_timeout),
         timezone: form.timezone,
         outbound_cid: form.outbound_cid,
-        e911_location_id: form.e911_location_id === '' ? null : Number(form.e911_location_id),
         status: form.status,
       }),
     invalidate: [['person'], ['extensions'], ['users']],
@@ -428,14 +423,9 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               <ErrorNote error={route.error} />
             </div>
           </Field>
-          <Field label="Location" hint="Where the responders are sent if they dial 911">
-            <Select value={form.e911_location_id} onChange={(e) => set({ e911_location_id: e.target.value })}>
-              <option value="">Not set</option>
-              {locations.map((l: any) => (
-                <option key={l.id} value={l.id}>{l.label ?? l.address_line1}</option>
-              ))}
-            </Select>
-          </Field>
+          {/* No Location here. A 911 address is kept per device -- see the
+              Devices tab -- because a line rings several phones in several
+              places, and the one that dials 911 is the one that is somewhere. */}
           <Field label="Time zone" hint="Blank follows the account">
             <Input value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}
               placeholder={person.account?.timezone ?? 'America/New_York'} />
@@ -749,6 +739,25 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
   const installs = person.devices.length - counted;
   const room = allowance === null || counted < allowance;
 
+  /**
+   * Each device's 911 address, from the Emergency page's own list.
+   *
+   * Shown per device and set per device, because that is where an address
+   * is kept: this person has none of their own, and their desk phone and the
+   * app on their phone are rarely in the same place.
+   */
+  const { data: e911Rows = [] } = useQuery({
+    queryKey: ['e911', person.tenant_id],
+    queryFn: () => api<E911Row[]>(`/e911?tenantId=${person.tenant_id}`),
+  });
+  const e911ByDevice = new Map(e911Rows.map((r) => [r.device_id, r]));
+  const [locating, setLocating] = useState<E911Row | null>(null);
+  const register = useAction({
+    request: (deviceId: number) => post(`/e911/${deviceId}/register`),
+    invalidate: [['e911'], ['e911-coverage'], ['platform-providers']],
+    success: 'Registered with the carrier',
+  });
+
   return (
     <Card>
       <CardHeader
@@ -795,6 +804,13 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
                   {d.status}
                 </Badge>
               </div>
+              <DeviceAddress
+                row={e911ByDevice.get(d.id)}
+                canEdit={canEdit}
+                registering={register.isPending && register.variables === d.id}
+                onEdit={setLocating}
+                onRegister={(row) => register.mutate(row.device_id)}
+              />
             </div>
           ))}
         </div>
@@ -803,6 +819,68 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
           No handset on this line — it will ring nowhere until one is added.
         </p>
       )}
+      {register.error ? (
+        <div className="px-5 pb-4">
+          <ErrorNote error={register.error} />
+        </div>
+      ) : null}
+      {locating && <LocationModal target={locating} onClose={() => setLocating(null)} />}
     </Card>
+  );
+}
+
+/**
+ * One device's 911 address on this tab: what it is, where it stands with the
+ * carrier, and the two things to do about it.
+ *
+ * Edit opens the same form the Emergency page uses. Register is offered when
+ * there is an address to register and the server says this viewer may -- an
+ * administrator, or the person a mobile app or softphone is assigned to,
+ * since that device moves with them. A desk phone stays where it is
+ * installed, so registering it stays an administrator's job.
+ */
+function DeviceAddress({
+  row,
+  canEdit,
+  registering,
+  onEdit,
+  onRegister,
+}: {
+  row: E911Row | undefined;
+  canEdit: boolean;
+  registering: boolean;
+  onEdit: (row: E911Row) => void;
+  onRegister: (row: E911Row) => void;
+}) {
+  if (!row) return null;
+  const mayEdit = canEdit || row.is_mine;
+  const mayRegister = Boolean(row.location_id) && (row.may_register ?? canEdit);
+  return (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 dark:bg-neutral-800/50">
+      <div className="min-w-0">
+        <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">911 address</p>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          {row.formatted || 'None — a 911 call from this device would carry no address'}
+        </p>
+      </div>
+      <div className="flex items-center gap-2">
+        <E911Badge row={row} />
+        {mayEdit && (
+          <Button size="sm" onClick={() => onEdit(row)}>
+            {row.location_id ? 'Edit' : 'Set address'}
+          </Button>
+        )}
+        {mayRegister && (
+          <Button
+            size="sm"
+            variant={row.dispatchable ? undefined : 'primary'}
+            disabled={registering}
+            onClick={() => onRegister(row)}
+          >
+            {registering ? 'Registering…' : row.dispatchable ? 'Register again' : 'Register'}
+          </Button>
+        )}
+      </div>
+    </div>
   );
 }

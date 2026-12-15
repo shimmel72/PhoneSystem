@@ -2071,7 +2071,10 @@ whole of it; on the server, this is what you will see:
   registrations yourself once you know the customer is not porting away: both
   are done in the carrier's own portal (Telnyx: *Numbers* to release a number,
   and the number's or *Dynamic E911* settings to remove its emergency address).
-  Removing a phone's location on the Emergency page only forgets it here.
+  Removing a phone's location on the Emergency page, or deleting the phone,
+  now asks the carrier to remove its registration as well; what the carrier
+  could not be made to remove is listed under *Left at the carrier* there (see
+  §9.7).
 
 *Reactivate* undoes all of it. Both are in the audit log.
 
@@ -2094,6 +2097,59 @@ too.
 
 Nothing needs doing on update: existing accounts keep their status, the new
 columns are added on the next start, and no new setting is required.
+
+---
+
+## 9.7 911 addresses are per device
+
+**A 911 address belongs to a device and to nothing else** — not to the person
+holding it, not to their line, not to a phone number. The README's *Where a
+device's 911 address is set* has the whole of it; in short, every screen that
+shows a device sets its address with the same form: the **911** column and the
+edit dialog on **Devices** (and a prompt straight after a device is added),
+each device on a person's **Devices** tab under **Users**, the full list on
+**Emergency (E911)**, and the mobile app itself. The **911 (devices)** column
+on **Users** is a roll-up of the person's devices, never an address of theirs.
+
+Registering stays an account administrator's job, except that the person a
+**mobile app or softphone** is assigned to may register it themselves, since
+it moves with them. A desk phone or ATA is registered by an administrator.
+
+**What this update does on its first start.** A line used to be able to hold a
+911 location of its own (`extensions.e911_location_id`). No 911 call read it,
+and it let one account read another's address on a profile page. On the first
+start after updating, the portal writes an audit-log row for every line that
+pointed at a location (action `e911.line_location_removed`) and then removes
+the column; it logs `[db] dropped extensions.e911_location_id`. No device's
+address changes. Nothing needs doing. To see what was recorded:
+
+```bash
+cd /opt/phonesystem/app/server
+sudo -u phonesystem node --input-type=module -e \
+  "import 'dotenv/config'; const { db } = await import('./src/db/index.js');
+   console.table(db.prepare(\"SELECT created_at, tenant_id, entity_id, detail FROM audit_log WHERE action = 'e911.line_location_removed' ORDER BY id\").all());"
+```
+
+It only reads. A row with no
+`tenant_id` is one whose line pointed at another account's location, or at
+one that no longer existed; it is shown to platform staff only, and without
+the address.
+
+**Deleting a device removes its 911 registration at the carrier** — from the
+Devices page, and when a device goes with its line, its person, an app install
+retired over the limit, or a fax line. The carrier is never allowed to stop
+the delete: when it cannot be reached or refuses, the device is deleted
+anyway, the server logs `[e911] the carrier's 911 registration of deleted
+device … is still there`, and the account's Emergency page lists it under
+**Left at the carrier** with a **Remove at carrier** button. One the carrier
+keeps refusing can be removed in the Telnyx portal by hand, and the button
+pressed once more to clear it.
+
+**Check the Telnyx portal once, by hand.** Look through your phone numbers'
+settings in the Telnyx portal for an emergency address set on a *number*
+(Telnyx's static E911). The portal never sets one, and on a number that also
+carries a device's calls it can put the wrong address on a 911 call. Remove
+any you find there.
 
 ---
 

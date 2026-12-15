@@ -634,7 +634,9 @@ created.
 
 ### Emergency calling (E911)
 
-**A dispatchable location belongs to a device.** A number's billing address
+**A dispatchable location belongs to a device, and to nothing else** -- not
+to the person who holds it, not to the line it rings as, and not to a phone
+number. A number's billing address
 says nothing about where the human holding the handset is sitting, and a
 person is not in one place either — someone with a desk phone at the office
 and a softphone on their laptop at home is in two, and a single address would
@@ -698,7 +700,12 @@ Unlike plans or extension assignment, **a plain user may change the location
 of their own devices**: they are the one who moves, and making them file a
 ticket to correct the address an ambulance is sent to would be the less safe
 design. They cannot read a colleague's — where somebody works from is not the
-office's business.
+office's business. **Registering** an address with the carrier commits the
+account to a third party, so it stays an administrator's job — except for a
+**mobile app or softphone**, which moves with the person it is assigned to:
+that person may register it themselves (RAY BAUM'S Act), and the audit log
+says it was them. A desk phone, an ATA or any other device that stays where
+it is installed is registered by an administrator only.
 Every change is audited with the previous address, because the question asked
 after an incident is what the system held at the time of the call.
 
@@ -726,6 +733,69 @@ address, the right address described as *unregistered* or with routing
 *inactive*, or a call that ends at once. The same call sends the on-site
 notice, marked as a test — and the notice arriving proves the notice, not the
 call.
+
+#### Where a device's 911 address is set
+
+Every screen that shows a device sets its address, with the same form and the
+same requests (`PUT /e911/:deviceId`, *Check address*, `POST
+/e911/:deviceId/register`, *Check with carrier*):
+
+- **Devices** — a **911** column on every device (*registered and live*,
+  *saved, not registered*, *no address*); click it to set the address. The
+  edit dialog has a 911 section, and adding a device asks straight away for
+  its 911 address, since a new phone rings within a minute and nothing about
+  it says a 911 call from it would carry no address.
+- **Users → a person → Devices tab** — each of their devices with its 911
+  address and status, and **Edit** and **Register**.
+- **Users** — the **911 (devices)** column is a roll-up of the person's
+  devices (*2 of 3 devices located*), linking to their devices. A person has
+  no address of their own.
+- **Emergency (E911)** — the full list, as before.
+- **The mobile app** — the configuration it fetches carries an `emergency`
+  block, and it may set its own address; see
+  [docs/mobile-softphone.md](docs/mobile-softphone.md#emergency-this-phones-911-address).
+
+A line once had a 911 location of its own as well
+(`extensions.e911_location_id`). No 911 call ever read it — the dialplan
+looks up the calling device — and it let an administrator read another
+account's address back on their own profile page. **The update removes it**:
+on its first start the portal writes one audit-log row per line that pointed
+at a location (`e911.line_location_removed`; under the account when the
+location was its own, with the address; for platform staff only, without the
+address, when it was another account's or no longer existed) and then drops
+the column. No device's address changes, and nothing is copied anywhere. A
+browser tab opened before the update that still sends the field has it
+ignored, not refused. `dids.e911_address` is likewise no longer read or
+written; the column is kept, empty on new rows, so nothing reading `dids.*`
+breaks.
+
+#### What deleting a device does at the carrier
+
+The carrier keeps a registered device's address and endpoint — and bills for
+them — until they are removed. **Deleting a device now removes them**: from
+the Devices page, and when a device goes with its line, with a person, with an
+app install retired over the limit, or with a fax line. The ids are written to
+`e911_carrier_leftovers` with the delete, in one transaction, and then the
+carrier is asked (endpoint first, then the address); the row is deleted once
+it has answered. An endpoint or address that another device still uses is
+never removed.
+
+**The carrier never stops a device being deleted.** When it cannot be
+reached, or refuses, the device is deleted all the same, the Devices page says
+so, and the account's Emergency page lists it under **Left at the carrier**,
+with the carrier's words and a **Remove at carrier** button (`POST
+/e911/leftovers/:id/remove`, an account administrator's). One still listed
+after the carrier keeps refusing can be removed in the Telnyx portal by hand,
+then the button pressed once more to clear the line. With the simulated
+carrier, `E911_SIMULATED_REMOVAL=unreachable` or `refused` makes the removal
+fail the same two ways, for trying the screens; nothing has to set it.
+
+**Check the Telnyx portal once by hand:** an emergency address set on a phone
+*number* (Telnyx's static E911, in each number's settings in the Telnyx
+portal) is not something this portal sets, reads or removes, and on a
+number that also carries a device's calls it can put the wrong address on a
+911 call. If any number shows one that somebody set by hand, remove it there;
+addresses belong to devices.
 
 #### The callback number, and the name
 

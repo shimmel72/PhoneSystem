@@ -2070,7 +2070,12 @@ describe('registering a phone with the carrier', () => {
 // =========================================================== page and docs ==
 
 describe('what a person reads', () => {
-  const page = fs.readFileSync(path.join(REPO, 'web', 'src', 'pages', 'Emergency.tsx'), 'utf8');
+  // The address form is shared with the Devices and Profile pages, so it
+  // lives in components/e911.tsx; the page is the two together.
+  const page = [
+    fs.readFileSync(path.join(REPO, 'web', 'src', 'pages', 'Emergency.tsx'), 'utf8'),
+    fs.readFileSync(path.join(REPO, 'web', 'src', 'components', 'e911.tsx'), 'utf8'),
+  ].join('\n');
   const guide = fs.readFileSync(path.join(REPO, 'docs', 'deploy-centos10.md'), 'utf8');
   const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8');
   const flat = (text) => text.replace(/\s+/g, ' ');

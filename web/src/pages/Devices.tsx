@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
@@ -7,6 +8,7 @@ import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { fieldError, toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
+import { E911Badge, LocationModal, e911Summary, type E911Row } from '../components/e911';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, cx,
@@ -125,6 +127,15 @@ export function Devices() {
    */
   const [userFilter, setUserFilter] = useState<{ id: number; name: string } | null>(null);
   const [extFilter, setExtFilter] = useState<string | null>(null);
+  /** The device whose 911 address is being set, and the one just added without one. */
+  const [locating, setLocating] = useState<E911Row | null>(null);
+  const [justAdded, setJustAdded] = useState<Device | null>(null);
+  /**
+   * `?user=<id>` arrives from the Users page's 911 column, which links to a
+   * person's devices because that is where their 911 addresses are. Read once
+   * the list is in, since the chip wants the name and the link carries an id.
+   */
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -159,6 +170,29 @@ export function Devices() {
     refetchInterval: 10_000,
   });
   const liveByDevice = new Map((registrations.data ?? []).map((r) => [r.device_id, r]));
+
+  /**
+   * Each device's 911 address, from the same list the Emergency page reads.
+   *
+   * A 911 address belongs to a device, so this page -- where devices are
+   * added -- shows whether each one has one, and sets it. The Emergency page
+   * stays the full list; this is the same rows, joined by device.
+   */
+  const e911 = useQuery({
+    queryKey: ['e911', params],
+    queryFn: () => api<E911Row[]>(`/e911${qs(params)}`),
+    enabled: ready,
+  });
+  const e911ByDevice = new Map((e911.data ?? []).map((r) => [r.device_id, r]));
+
+  useEffect(() => {
+    const wanted = Number(searchParams.get('user'));
+    if (!wanted || !devices.length) return;
+    const held = devices.find((d) => d.user_id === wanted);
+    if (held) setUserFilter({ id: wanted, name: held.user_name ?? 'this person' });
+    searchParams.delete('user');
+    setSearchParams(searchParams, { replace: true });
+  }, [devices, searchParams, setSearchParams]);
 
   /**
    * The one line the Status column says, in order of what matters most.
@@ -222,11 +256,23 @@ export function Devices() {
     return { tone: 'critical', label: 'not registered', hint: 'No handset is registered as this device right now.' };
   };
 
+  // Deleting a device also removes its 911 registration at the carrier. The
+  // device is deleted whatever the carrier says; when the carrier could not be
+  // reached, or refused, the toast says so and the Emergency page lists what
+  // it still holds, with a button to remove it there.
   const remove = useAction({
     request: (d: Device) => del(`/devices/${d.id}`),
-    invalidate: [['devices'], ['extensions']],
-    success: 'Device removed',
+    invalidate: [['devices'], ['extensions'], ['e911'], ['e911-coverage'], ['e911-leftovers']],
+    success: (data: any) =>
+      data?.e911_carrier?.state === 'left' || data?.e911_carrier?.state === 'waiting'
+        ? `Device removed. ${data.e911_carrier.message}`
+        : 'Device removed',
+    tone: (data: any) =>
+      data?.e911_carrier?.state === 'left' || data?.e911_carrier?.state === 'waiting' ? 'warning' : 'good',
   });
+
+  /** Whether the person looking may set this device's 911 address: an administrator, or its holder. */
+  const mayLocate = (row: E911Row | undefined) => Boolean(row && (canEdit || row.is_mine));
 
   const mayTouch = (d: Device) => canEdit || d.is_mine;
 
@@ -413,6 +459,33 @@ export function Devices() {
       },
     },
     {
+      key: 'e911',
+      header: '911',
+      // Whether a 911 call from this device carries an address, and the way
+      // to give it one. Per device, because that is where an address is kept:
+      // the person holding it, and the line it rings as, have none.
+      render: (d) => {
+        const row = e911ByDevice.get(d.id);
+        if (!row) {
+          return (
+            <span className="text-xs text-slate-400 dark:text-neutral-500">{e911.isPending ? 'checking…' : '—'}</span>
+          );
+        }
+        return mayLocate(row) ? (
+          <button
+            type="button"
+            title={`${e911Summary(row).hint} Click to set this device's 911 address.`}
+            onClick={() => setLocating(row)}
+            className="rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+          >
+            <E911Badge row={row} />
+          </button>
+        ) : (
+          <E911Badge row={row} />
+        );
+      },
+    },
+    {
       key: 'seen',
       header: 'Last seen',
       // The switch's stamp when it has one, so this moves with the poll
@@ -569,15 +642,84 @@ export function Devices() {
         <DeviceModal
           device={editing}
           params={params}
+          e911={editing ? e911ByDevice.get(editing.id) ?? null : null}
+          onLocate={
+            editing && mayLocate(e911ByDevice.get(editing.id))
+              ? () => {
+                  setLocating(e911ByDevice.get(editing.id) ?? null);
+                  setEditing(null);
+                }
+              : undefined
+          }
+          onCreated={(d) => setJustAdded(d)}
           onClose={() => {
             setCreating(false);
             setEditing(null);
           }}
         />
       )}
+      {justAdded && (
+        <NoAddressYet
+          device={justAdded}
+          row={e911ByDevice.get(justAdded.id)}
+          onSet={(row) => {
+            setJustAdded(null);
+            setLocating(row);
+          }}
+          onClose={() => setJustAdded(null)}
+        />
+      )}
+      {locating && <LocationModal target={locating} onClose={() => setLocating(null)} />}
       {credentials && <CredentialsModal device={credentials} onClose={() => setCredentials(null)} />}
       {keys && <KeysModal device={keys} onClose={() => setKeys(null)} />}
     </>
+  );
+}
+
+/**
+ * Said once, straight after a device is added: it has no 911 address yet.
+ *
+ * A new phone registers and rings within a minute, and nothing about it says
+ * that a 911 call from it would reach the dispatcher with no address. This is
+ * the moment somebody knows where it is going, so it asks then -- and it can
+ * be put off, because the device is added either way.
+ */
+function NoAddressYet({
+  device,
+  row,
+  onSet,
+  onClose,
+}: {
+  device: Device;
+  row: E911Row | undefined;
+  onSet: (row: E911Row) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`${device.label} has no 911 address yet`}
+      footer={
+        <>
+          <Button onClick={onClose}>Later</Button>
+          <Button variant="primary" disabled={!row} onClick={() => row && onSet(row)}>
+            {row ? 'Set 911 address' : 'Loading…'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2 text-sm text-slate-700 dark:text-neutral-300">
+        <p>
+          A 911 call from this device would reach the dispatcher with no address until one is set and registered
+          with the carrier.
+        </p>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          Each device has its own address — where it is, not where its holder works. You can set it later from the
+          911 column on this page, or on the Emergency (E911) page.
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -672,7 +814,24 @@ function CodecPicker({ value, onChange }: { value: string; onChange: (next: stri
   );
 }
 
-function DeviceModal({ device, params, onClose }: { device: Device | null; params: any; onClose: () => void }) {
+function DeviceModal({
+  device,
+  params,
+  e911,
+  onLocate,
+  onCreated,
+  onClose,
+}: {
+  device: Device | null;
+  params: any;
+  /** This device's 911 row, when it is an existing one. */
+  e911?: E911Row | null;
+  /** Opens its 911 address form; absent when the person looking may not set it. */
+  onLocate?: () => void;
+  /** Called with a device just added, so the page can ask about its 911 address. */
+  onCreated?: (device: Device) => void;
+  onClose: () => void;
+}) {
   const { user, canEdit } = useAuth();
   const [form, setForm] = useState<any>(
     device ?? {
@@ -822,11 +981,14 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
         ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true })
         : post(`/devices${qs(params)}`, payload);
     },
-    invalidate: [['devices'], ['extensions'], ['provisioning-status']],
+    invalidate: [['devices'], ['extensions'], ['provisioning-status'], ['e911'], ['e911-coverage']],
     success: (data: any) =>
       !device ? 'Device added' : data?.transport_notice?.message ? `Device saved. ${data.transport_notice.message}` : 'Device saved',
     tone: (data: any) => (data?.transport_notice && !data.transport_notice.sent ? 'warning' : 'good'),
-    onDone: onClose,
+    onDone: (data: any) => {
+      onClose();
+      if (!device && data?.id) onCreated?.(data as Device);
+    },
   });
 
   return (
@@ -851,6 +1013,30 @@ function DeviceModal({ device, params, onClose }: { device: Device | null; param
     >
       <div className="space-y-4">
         <ErrorNote error={save.error} />
+        {device && (
+          <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">911 address</p>
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  {e911?.formatted || 'None yet — a 911 call from this device would carry no address.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <E911Badge row={e911} />
+                {onLocate && (
+                  <Button size="sm" onClick={onLocate}>
+                    {e911?.location_id ? 'Change' : 'Set address'}
+                  </Button>
+                )}
+              </div>
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500 dark:text-neutral-400">
+              Kept for this device alone, and saved on its own form. Opening it closes this dialog, so save any
+              change to the device first.
+            </p>
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           {/* A plain user's one affordance. They cannot change anything else
               here, so without this the dialog has nothing in it at all. */}

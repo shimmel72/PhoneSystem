@@ -11,6 +11,7 @@ import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
+import { leftoversFor, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
 
@@ -29,9 +30,38 @@ export const router = Router();
  * current. Making them file a ticket to correct the address the ambulance is
  * sent to would be the less safe design.
  *
+ * Registering an address with the carrier is an administrator's, with one
+ * exception for the same reason: the person a mobile app or a softphone is
+ * assigned to may register that device's address themselves. A desk phone,
+ * an ATA or any other device that stays where it is installed is registered
+ * by an administrator. See mayRegister.
+ *
  * Every write is audited with the previous address, because the question
  * asked after an incident is what the system held at the time of the call.
+ *
+ * A 911 address belongs to a device and to nothing else: not to a person,
+ * not to a line, not to a phone number. Every screen that shows a device
+ * sets its address through the routes here.
  */
+
+/** Devices that move with the person they are assigned to. */
+const MOVES_WITH_ITS_HOLDER = new Set(['mobile', 'softphone']);
+
+/**
+ * Whether this caller may register this device's address with the carrier.
+ *
+ * Anybody who is not a plain user may, as before: an account administrator,
+ * and the staff who look after the account. A plain user may register a
+ * mobile app or softphone assigned to them -- RAY BAUM'S Act expects the
+ * holder of a device that moves to be able to keep its location current, and
+ * an address they can type and not make live is not current -- and nothing
+ * else: not a desk phone, which stays where it was installed, and never
+ * somebody else's device.
+ */
+export function mayRegister(req, device) {
+  if (req.user.role !== 'customer_user') return true;
+  return device.user_id === req.user.id && MOVES_WITH_ITS_HOLDER.has(device.kind);
+}
 
 /**
  * The callback number of a 911 call is chosen in one place, emergencyCallback
@@ -117,6 +147,55 @@ router.get(
   }),
 );
 
+/**
+ * 911 registrations of deleted devices that the carrier still holds, because
+ * it could not be reached or would not remove them when the device went
+ * (services/e911-leftovers.js). For administrators and staff: they are the
+ * account's to have removed, and they name ids at the carrier.
+ *
+ * Mounted above /:deviceId so `leftovers` is never read as a phone's id.
+ */
+router.get(
+  '/leftovers',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: leftoversFor(tenant.id) });
+  }),
+);
+
+/**
+ * Asks the carrier again to remove one of them. The same people who may
+ * register a phone, since it is the same kind of change at the carrier.
+ */
+router.post(
+  '/leftovers/:id/remove',
+  wrap(async (req, res) => {
+    requireCustomerAdmin(req);
+    const row = db.prepare('SELECT * FROM e911_carrier_leftovers WHERE id = ?').get(Number(req.params.id));
+    // 404 across a tenant boundary, as everywhere, so no id is confirmed.
+    if (!row || row.tenant_id == null) throw new HttpError(404, 'Nothing left at the carrier by that id');
+    try {
+      req.scope.assertTenant(row.tenant_id);
+    } catch {
+      throw new HttpError(404, 'Nothing left at the carrier by that id');
+    }
+    const { removed, left } = await releaseLeftovers([row.id], { req });
+    if (left.length) {
+      // The row stays, with the carrier's words, for the next press.
+      audit(req, {
+        action: 'e911.remove_at_carrier_failed',
+        entity: 'device',
+        entityId: row.device_id ?? '',
+        tenantId: row.tenant_id,
+        detail: { device: row.device_label, error: left[0].error },
+      });
+      throw new HttpError(424, `The carrier still holds it: ${left[0].error}`);
+    }
+    res.json({ data: { removed: removed.length > 0, remaining: leftoversFor(row.tenant_id).length } });
+  }),
+);
+
 /** Registered locations for the account, with the devices that have none. */
 router.get(
   '/',
@@ -172,6 +251,8 @@ router.get(
           sent_name: emergencyName(loc, tenant, phone),
           name_note: nameNote(loc, phone),
           is_mine: r.user_id === req.user.id,
+          // Whether this caller may register it with the carrier (mayRegister).
+          may_register: mayRegister(req, { user_id: r.user_id, kind: r.kind }),
           ...(hidden
             ? {
                 street: null, unit: null, city: null, state: null, postal_code: null, caller_name: null, callback_number: null,
@@ -235,7 +316,7 @@ function typedCallback(value) {
   return '';
 }
 
-const locationSchema = z.object({
+export const locationSchema = z.object({
   street: z.string().min(1, 'Street address is required'),
   unit: z.string().optional(),
   city: z.string().min(1, 'City is required'),
@@ -306,124 +387,136 @@ router.put(
   wrap(async (req, res) => {
     const device = loadDevice(req, { write: true });
     const body = parse(locationSchema, req.body);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
-    const before = locationFor(device.id);
-
-    // Changing the address invalidates any previous carrier validation: the
-    // new one has not been checked, whatever the old one's state was.
-    const addressChanged =
-      !before ||
-      ['street', 'unit', 'city', 'state', 'postal_code'].some(
-        (f) => String(before[f] ?? '') !== String(body[f] ?? ''),
-      );
-    const status = req.scope.isCustomer
-      ? addressChanged
-        ? 'unverified'
-        : before.status
-      : (body.status ?? (addressChanged ? 'unverified' : before.status));
-    const callback = callbackOnSave(tenant, device, before, body);
-
-    // A phone registered before the portal kept what it gave the carrier has
-    // only the number on file to say what that was. It is about to be
-    // written over, so it is kept first: the carrier goes on ringing that
-    // number back until the phone is registered again, whatever is saved here.
-    // The name likewise, as the portal made it in those days -- from the
-    // name typed for the phone, else the account and the phone's own user.
-    if (before?.provider_endpoint_id && !before.registered_callback && before.callback_number) {
-      db.prepare('UPDATE e911_locations SET registered_callback = ? WHERE device_id = ?').run(
-        callbackE164(before.callback_number),
-        device.id,
-      );
-    }
-    if (before?.provider_endpoint_id && !before.registered_name) {
-      db.prepare('UPDATE e911_locations SET registered_name = ? WHERE device_id = ?').run(
-        callerName(before, { company: tenant.name, person: device.holder ?? device.label }),
-        device.id,
-      );
-    }
-
-    db.prepare(
-      `INSERT INTO e911_locations
-         (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
-          postal_code, country, status, callback_number, callback_source, notes, verified_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
-       ON CONFLICT(device_id) DO UPDATE SET
-         caller_name = excluded.caller_name,
-         company_name = excluded.company_name,
-         street = excluded.street,
-         unit = excluded.unit,
-         city = excluded.city,
-         state = excluded.state,
-         postal_code = excluded.postal_code,
-         country = excluded.country,
-         status = excluded.status,
-         callback_number = excluded.callback_number,
-         callback_source = excluded.callback_source,
-         notes = excluded.notes,
-         verified_at = excluded.verified_at,
-         updated_at = datetime('now')`,
-    ).run(
-      device.tenant_id,
-      device.id,
-      body.caller_name ?? '',
-      tenant.name,
-      body.street,
-      body.unit ?? '',
-      body.city,
-      body.state,
-      body.postal_code,
-      (body.country ?? 'US').toUpperCase(),
-      status,
-      callback.number,
-      callback.source,
-      body.notes ?? '',
-      status === 'verified' ? new Date().toISOString() : null,
-    );
-
-    // A changed address is no longer the one the carrier holds, so the
-    // registration it gave us is stale. Clearing it makes the device show as
-    // not dispatchable until it is pushed again -- which is the truth.
-    if (addressChanged && before?.provider_endpoint_id) {
-      db.prepare(
-        `UPDATE e911_locations
-            SET provider_endpoint_id='', sip_from_id='', sip_geolocation_id='',
-                provisioned_at=NULL, registered_callback='', registered_name='',
-                provider_error='Address changed since it was registered -- re-register with the carrier'
-          WHERE device_id = ?`,
-      ).run(device.id);
-    }
-
-    const after = locationFor(device.id);
-    audit(req, {
-      action: 'e911.registered',
-      entity: 'e911_location',
-      entityId: after.id,
-      tenantId: device.tenant_id,
-      // The previous address is kept deliberately: after an incident the
-      // question is what the system held when the call was placed.
-      detail: {
-        device: device.label,
-        from: before ? formatAddress(before) : null,
-        to: formatAddress(after),
-        status: after.status,
-        // And the callback number, when the save changed it or who chose it.
-        ...((before?.callback_number ?? '') !== after.callback_number || (before?.callback_source ?? '') !== after.callback_source
-          ? {
-              callback: {
-                from: before?.callback_number || null,
-                to: after.callback_number || null,
-                chosen_by: after.callback_source === 'typed' ? 'a person' : 'the portal, when the phone is registered',
-              },
-            }
-          : {}),
-      },
-    });
-
+    const after = saveLocation(req, device, body);
     res.json({
       data: { location: after, dispatchable: isDispatchable(after), formatted: formatAddress(after) },
     });
   }),
 );
+
+/**
+ * Saves one device's address, as a person typed it, and audits it with the
+ * address it replaced. Shared by this page's form and the mobile app's own
+ * (routes/mobile.js), so the two cannot come to save an address differently.
+ * `device` is one phoneFor() returned, already checked as this caller's to
+ * write; `body` has been through locationSchema.
+ */
+export function saveLocation(req, device, body) {
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
+  const before = locationFor(device.id);
+
+  // Changing the address invalidates any previous carrier validation: the
+  // new one has not been checked, whatever the old one's state was.
+  const addressChanged =
+    !before ||
+    ['street', 'unit', 'city', 'state', 'postal_code'].some(
+      (f) => String(before[f] ?? '') !== String(body[f] ?? ''),
+    );
+  const status = req.scope.isCustomer
+    ? addressChanged
+      ? 'unverified'
+      : before.status
+    : (body.status ?? (addressChanged ? 'unverified' : before.status));
+  const callback = callbackOnSave(tenant, device, before, body);
+
+  // A phone registered before the portal kept what it gave the carrier has
+  // only the number on file to say what that was. It is about to be
+  // written over, so it is kept first: the carrier goes on ringing that
+  // number back until the phone is registered again, whatever is saved here.
+  // The name likewise, as the portal made it in those days -- from the
+  // name typed for the phone, else the account and the phone's own user.
+  if (before?.provider_endpoint_id && !before.registered_callback && before.callback_number) {
+    db.prepare('UPDATE e911_locations SET registered_callback = ? WHERE device_id = ?').run(
+      callbackE164(before.callback_number),
+      device.id,
+    );
+  }
+  if (before?.provider_endpoint_id && !before.registered_name) {
+    db.prepare('UPDATE e911_locations SET registered_name = ? WHERE device_id = ?').run(
+      callerName(before, { company: tenant.name, person: device.holder ?? device.label }),
+      device.id,
+    );
+  }
+
+  db.prepare(
+    `INSERT INTO e911_locations
+       (tenant_id, device_id, caller_name, company_name, street, unit, city, state,
+        postal_code, country, status, callback_number, callback_source, notes, verified_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, datetime('now'))
+     ON CONFLICT(device_id) DO UPDATE SET
+       caller_name = excluded.caller_name,
+       company_name = excluded.company_name,
+       street = excluded.street,
+       unit = excluded.unit,
+       city = excluded.city,
+       state = excluded.state,
+       postal_code = excluded.postal_code,
+       country = excluded.country,
+       status = excluded.status,
+       callback_number = excluded.callback_number,
+       callback_source = excluded.callback_source,
+       notes = excluded.notes,
+       verified_at = excluded.verified_at,
+       updated_at = datetime('now')`,
+  ).run(
+    device.tenant_id,
+    device.id,
+    body.caller_name ?? '',
+    tenant.name,
+    body.street,
+    body.unit ?? '',
+    body.city,
+    body.state,
+    body.postal_code,
+    (body.country ?? 'US').toUpperCase(),
+    status,
+    callback.number,
+    callback.source,
+    body.notes ?? '',
+    status === 'verified' ? new Date().toISOString() : null,
+  );
+
+  // A changed address is no longer the one the carrier holds, so the
+  // registration it gave us is stale. Clearing it makes the device show as
+  // not dispatchable until it is pushed again -- which is the truth.
+  if (addressChanged && before?.provider_endpoint_id) {
+    db.prepare(
+      `UPDATE e911_locations
+          SET provider_endpoint_id='', sip_from_id='', sip_geolocation_id='',
+              provisioned_at=NULL, registered_callback='', registered_name='',
+              provider_error='Address changed since it was registered -- re-register with the carrier'
+        WHERE device_id = ?`,
+    ).run(device.id);
+  }
+
+  const after = locationFor(device.id);
+  audit(req, {
+    action: 'e911.registered',
+    entity: 'e911_location',
+    entityId: after.id,
+    tenantId: device.tenant_id,
+    // The previous address is kept deliberately: after an incident the
+    // question is what the system held when the call was placed.
+    detail: {
+      device: device.label,
+      from: before ? formatAddress(before) : null,
+      to: formatAddress(after),
+      status: after.status,
+      // And the callback number, when the save changed it or who chose it.
+      ...((before?.callback_number ?? '') !== after.callback_number || (before?.callback_source ?? '') !== after.callback_source
+        ? {
+            callback: {
+              from: before?.callback_number || null,
+              to: after.callback_number || null,
+              chosen_by: after.callback_source === 'typed' ? 'a person' : 'the portal, when the phone is registered',
+            },
+          }
+        : {}),
+    },
+  });
+
+  return after;
+}
 
 /**
  * Removing a location leaves the device with no dispatchable address, so it
@@ -438,7 +531,14 @@ router.delete(
     }
     const before = locationFor(device.id);
     if (!before) throw new HttpError(404, 'No location registered for that device');
-    db.prepare('DELETE FROM e911_locations WHERE device_id = ?').run(device.id);
+    // The row is the only record of what the carrier holds for this phone, so
+    // its ids are written down with the delete and the carrier is asked to
+    // remove them afterwards -- the same as deleting the device, and never in
+    // the way of it (services/e911-leftovers.js).
+    db.transaction(() => {
+      queueCarrierRemoval([device.id], { reason: 'its 911 address was removed on the Emergency page' });
+      db.prepare('DELETE FROM e911_locations WHERE device_id = ?').run(device.id);
+    })();
     audit(req, {
       action: 'e911.removed',
       entity: 'e911_location',
@@ -714,7 +814,10 @@ const SECOND_ENDPOINT_REFUSED =
  * done and what that costs. Deleting the old endpoint first to get round it
  * is the owner's decision, not this code's.
  */
-async function registerWithCarrier(req, device) {
+export async function registerWithCarrier(req, device) {
+  // A plain user gets this far only for a phone that moves with them -- see
+  // mayRegister -- and the audit says it was them rather than an administrator.
+  const byHolder = req.user?.role === 'customer_user';
   const loc = locationFor(device.id);
   if (!loc) throw new HttpError(400, 'Register an address for this device first');
   // Named, so there is something to fix. A previous rejection by the
@@ -923,6 +1026,9 @@ async function registerWithCarrier(req, device) {
       ...(replaced ? { replaced_endpoint: previous } : {}),
       ...(leftover ? { replaced_endpoint_not_removed: leftover } : {}),
       ...(stillPending ? { endpoint_status: 'pending' } : {}),
+      // Registered by the person it is assigned to rather than by an
+      // administrator: a mobile app or softphone, which moves with them.
+      ...(byHolder ? { registered_by: 'the person this device is assigned to' } : {}),
     },
   });
 
@@ -935,8 +1041,17 @@ router.post(
     const device = loadDevice(req, { write: true });
     // Registering commits something to a third party under the account's
     // name, so it is an administrator's action even though editing the
-    // address is not.
-    requireCustomerAdmin(req);
+    // address is not -- except for a mobile app or softphone, which the
+    // person it is assigned to may register themselves (mayRegister).
+    if (!mayRegister(req, device)) {
+      // A plain user's own device, by now: loadDevice has refused anybody
+      // else's. So it is one that stays where it was installed.
+      throw new HttpError(
+        403,
+        "Only an account administrator can register this device's address with the carrier: it stays where " +
+          'it is installed. You can save the address; ask an administrator to register it.',
+      );
+    }
     const after = await registerWithCarrier(req, device);
     res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
   }),

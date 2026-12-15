@@ -9,6 +9,8 @@ import {
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { endSession } from '../lib/sessions.js';
 import { addressLiteral } from '../lib/known-addresses.js';
+import { locationSchema, saveLocation } from './e911.js';
+import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
 
 export const router = Router();
 
@@ -499,3 +501,71 @@ router.post(
     });
   }),
 );
+
+/**
+ * This phone's own 911 address: what it is, and what a 911 call from it
+ * carries today.
+ *
+ * The same `emergency` block /config carries, with the address as fields so
+ * an app that offers a form can fill it in. Optional: an app that never asks
+ * loses nothing, and the address can always be set in the portal.
+ */
+router.get(
+  '/location',
+  wrap(async (req, res) => {
+    const device = installFor(req, req.query.install_id);
+    res.json({ data: emergencyFor(device) });
+  }),
+);
+
+/**
+ * Sets this phone's 911 address.
+ *
+ * Saved by the same code the portal's Emergency page uses (saveLocation in
+ * routes/e911.js), so the two cannot come to save an address differently;
+ * the device is this session's install, never one named in the request.
+ *
+ * Saving is not registering. The app is a phone that moves with the person
+ * holding it, so -- RAY BAUM'S Act -- that person may register it themselves,
+ * which a desk phone's holder may not; they do it with the portal's own
+ * button, POST /api/e911/:device_id/register, which this session may call
+ * for its own install. Not done here as well: one route registers a phone
+ * with the carrier, so a second path cannot come to do it differently.
+ */
+router.put(
+  '/location',
+  wrap(async (req, res) => {
+    const body = parse(
+      locationSchema.extend({
+        install_id: z.string().max(64).optional(),
+      }),
+      req.body,
+    );
+    const install = installFor(req, body.install_id);
+    const device = phoneFor(install.id);
+    saveLocation(req, device, body);
+    // `needs` says 'registration' until the carrier has been told: a saved
+    // address is still no address on a 911 call.
+    res.json({ data: emergencyFor(device) });
+  }),
+);
+
+/** deviceEmergency, with the address as the fields the portal's form has. */
+function emergencyFor(device) {
+  const loc = locationFor(device.id);
+  return {
+    ...deviceEmergency(device),
+    location: loc
+      ? {
+          street: loc.street,
+          unit: loc.unit,
+          city: loc.city,
+          state: loc.state,
+          postal_code: loc.postal_code,
+          country: loc.country,
+          caller_name: loc.caller_name,
+          callback_number: loc.callback_source === 'typed' ? loc.callback_number : '',
+        }
+      : null,
+  };
+}

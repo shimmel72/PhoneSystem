@@ -37,6 +37,7 @@ import { sealPending } from './services/media-custody.js';
 import { mailer } from './services/mailer.js';
 import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
 import { drainForgotten, sweepDeviceRedirects } from './services/device-redirect.js';
+import { sweepLeftovers } from './services/e911-leftovers.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
@@ -998,6 +999,24 @@ async function runRedirectSweep() {
 
 const redirectTimer = setInterval(leaderOnly('runRedirectSweep', runRedirectSweep), REDIRECT_SWEEP_MS);
 redirectTimer.unref?.();
+
+/**
+ * The 911 registrations of deleted devices that were written down and never
+ * asked about -- the process stopped between deleting a device and asking the
+ * carrier to remove them. Each is asked about once more; one the carrier
+ * refuses stays on its account's Emergency page for a person to press again.
+ * Same interval as the sweep above, and silent when there was nothing to do.
+ */
+async function runE911LeftoverSweep() {
+  try {
+    const { removed, left } = await sweepLeftovers();
+    if (removed || left) console.log(`[e911] removed ${removed} 911 registration(s) of deleted devices at the carrier, ${left} still there`);
+  } catch (err) {
+    console.error(`[e911] sweep of deleted devices' 911 registrations failed: ${err.message}`);
+  }
+}
+const e911LeftoverTimer = setInterval(leaderOnly('runE911LeftoverSweep', runE911LeftoverSweep), REDIRECT_SWEEP_MS);
+e911LeftoverTimer.unref?.();
 
 /**
  * Shutting down, in a bounded amount of time.

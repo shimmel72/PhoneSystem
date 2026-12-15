@@ -109,7 +109,10 @@ class TelnyxEmergency {
       });
     } catch (err) {
       const why = err?.cause?.code || err?.cause?.message || err?.message || 'no response';
-      throw new HttpError(424, `Could not reach Telnyx to register the emergency address (${why}). Check that this server can reach api.telnyx.com, then try again.`);
+      // Said for what was being done: a removal that could not reach Telnyx
+      // is not a registration that could not.
+      const doing = method === 'DELETE' ? 'remove the emergency registration' : 'register the emergency address';
+      throw new HttpError(424, `Could not reach Telnyx to ${doing} (${why}). Check that this server can reach api.telnyx.com, then try again.`);
     }
 
     const payload = await res.json().catch(() => ({}));
@@ -406,7 +409,23 @@ class SimulatedEmergency {
     };
   }
 
+  /**
+   * Removes nothing -- it never held anything -- and says it did, as Telnyx
+   * does. What the portal does when the carrier cannot be reached, or will
+   * not remove one, can be asked for with E911_SIMULATED_REMOVAL set to
+   * `unreachable` or `refused`, in the words the real driver uses. Nothing
+   * has to set it.
+   */
   async deprovision() {
+    const said = String(process.env.E911_SIMULATED_REMOVAL || '').toLowerCase();
+    if (said === 'unreachable') {
+      throw new HttpError(424, 'Could not reach Telnyx to remove the emergency registration (ECONNREFUSED). Check that this server can reach api.telnyx.com, then try again.');
+    }
+    if (said === 'refused') {
+      const err = new HttpError(422, 'Telnyx: The emergency endpoint could not be deleted');
+      err.telnyxStatus = 422;
+      throw err;
+    }
     return { ok: true };
   }
 

@@ -803,9 +803,9 @@ function AssignSpareModal({
  * What the portal records about a number: who owns it and what it is called.
  *
  * Not an emergency address. A 911 call carries the registered address of the
- * device that dialled, which belongs to the person who holds it -- set under
- * Emergency (E911). The address follows the person, not the number, and a
- * field here was one nothing ever read.
+ * device that dialled -- each device has its own, set wherever the device is
+ * shown (Devices, a person's Devices tab, Emergency (E911)). A number has no
+ * address, and a field here was one nothing ever read.
  *
  * Not where it rings. That belongs to the thing that answers -- see the note
  * further down.
@@ -891,8 +891,8 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
         </p>
 
         <p className="text-xs text-slate-500 dark:text-neutral-400">
-          Emergency addresses are kept per person, not per number: a 911 call carries the registered address
-          of the phone that dialled. Set them under Emergency (E911).
+          Emergency addresses are kept per device, not per number or per person: a 911 call carries the
+          registered address of the device that dialled. Set each one under Devices or Emergency (E911).
         </p>
       </div>
     </Modal>

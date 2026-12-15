@@ -46,7 +46,7 @@ if (FORCE) {
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
-    'port_orders', 'dids', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
+    'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
@@ -254,8 +254,8 @@ const HANDSETS = [
 const randomMac = () => Array.from({ length: 6 }, () => between(0, 255).toString(16).padStart(2, '0')).join('');
 const didStmt = insert(
   `INSERT INTO dids (reseller_id, tenant_id, e164, label, destination_type, destination_id,
-                     monthly_price_cents, cnam_enabled, e911_address, status)
-   VALUES (?,?,?,?,?,?,?,?,?,?)`,
+                     monthly_price_cents, cnam_enabled, status)
+   VALUES (?,?,?,?,?,?,?,?,?)`,
 );
 
 const FIRST = ['Dana', 'Marcus', 'Priya', 'Owen', 'Sofia', 'Ellis', 'Naomi', 'Grant', 'Reyna', 'Theo',
@@ -417,14 +417,14 @@ for (const t of TENANTS) {
   // extensions rather than a badge on a number nobody presents.
   const mainNumber = `+1216555${String(didCounter++).padStart(4, '0')}`;
   const mainDidId = didStmt.run(
-    reseller.id, tenantId, mainNumber, `${t.name} main line`, 'ivr', ivrId, 100, 1, t.city, 'active',
+    reseller.id, tenantId, mainNumber, `${t.name} main line`, 'ivr', ivrId, 100, 1, 'active',
   ).lastInsertRowid;
   db.prepare('UPDATE tenants SET default_outbound_cid = ? WHERE id = ?').run(mainNumber, tenantId);
   for (let i = 0; i < Math.min(3, Math.ceil(t.exts / 8)); i++) {
     const ext = extensions[i];
     didStmt.run(
       reseller.id, tenantId, `+1216555${String(didCounter++).padStart(4, '0')}`,
-      `Direct - ${ext.name}`, 'extension', ext.id, 100, 0, t.city, 'active',
+      `Direct - ${ext.name}`, 'extension', ext.id, 100, 0, 'active',
     );
   }
 
@@ -627,7 +627,7 @@ for (const t of TENANTS) {
 for (const r of resellers.slice(0, 2)) {
   for (let i = 0; i < 6; i++) {
     didStmt.run(r.id, null, `+1216555${String(didCounter++).padStart(4, '0')}`, 'Available inventory',
-      'unrouted', null, 100, 0, '', 'active');
+      'unrouted', null, 100, 0, 'active');
   }
 }
 
@@ -771,7 +771,7 @@ for (const p of PORTS) {
       // A completed port leaves real DIDs behind, sitting unrouted in the
       // customer's inventory until somebody points them somewhere.
       const didId = didStmt.run(
-        t.resellerId, t.id, e164, `Ported ${reference}`, 'unrouted', null, 100, 0, t.city, 'active',
+        t.resellerId, t.id, e164, `Ported ${reference}`, 'unrouted', null, 100, 0, 'active',
       ).lastInsertRowid;
       portNumStmt.run(orderId, e164, 'ported', didId);
     } else {
@@ -1159,7 +1159,7 @@ for (const t of tenants) {
   const e164 = `+1216555${String(didCounter++).padStart(4, '0')}`;
   const didId = Number(
     didStmt.run(
-      t.resellerId, t.id, e164, `${t.name} fax line`, 'unrouted', null, 100, 0, t.city, 'active',
+      t.resellerId, t.id, e164, `${t.name} fax line`, 'unrouted', null, 100, 0, 'active',
     ).lastInsertRowid,
   );
   const did = { id: didId, e164 };

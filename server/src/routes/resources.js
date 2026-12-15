@@ -21,6 +21,7 @@ import { throttle } from '../middleware/throttle.js';
 import { assertTenantServed } from '../lib/service.js';
 import { releaseNumbers } from '../lib/numbering.js';
 import { forgetDeviceRedirect, syncDeviceRedirect, vendorOfDevice } from '../services/device-redirect.js';
+import { queueCarrierRemoval } from '../services/e911-leftovers.js';
 
 export const router = Router();
 
@@ -291,6 +292,12 @@ router.delete(
           mac: gone.mac_address,
         });
       }
+      // And their 911 registrations at the carrier, which the delete would
+      // take the only record of (services/e911-leftovers.js).
+      queueCarrierRemoval(
+        db.prepare('SELECT id FROM devices WHERE extension_id = ?').all(line.extension_id).map((d) => d.id),
+        { reason: 'its fax line was deleted' },
+      );
       db.prepare('DELETE FROM devices WHERE extension_id = ?').run(line.extension_id);
       // This deletes an extension without going through the extensions route,
       // so it has to do what that route does: hand back the numbers pointing

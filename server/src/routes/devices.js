@@ -24,6 +24,7 @@ import {
 import { withRedirectLock } from '../lib/redirect-lock.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
+import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
 
@@ -621,24 +622,71 @@ router.delete(
     // that was waiting on the unregister could run in the moment between it
     // finishing and the row going, and register a phone that was a line away
     // from not existing, with nothing left to say the vendor should drop it.
+    let noted = [];
     await withRedirectLock(device.mac_address, async () => {
       await forgetDeviceRedirect({
         tenantId: device.tenant_id,
         vendor: vendorOfDevice(device),
         mac: device.mac_address,
       });
-      db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
+      // Its 911 registration at the carrier is written down with the delete,
+      // in one transaction: the delete takes the device's location with it,
+      // and that was the only record of what the carrier holds and bills for.
+      noted = db.transaction(() => {
+        const ids = noteLeftAtCarrier([device.id], { reason: 'deleted on the Devices page' });
+        db.prepare('DELETE FROM devices WHERE id = ?').run(device.id);
+        return ids;
+      })();
     });
+    // Then the carrier is asked to remove it -- after the delete, so the
+    // carrier can never stop a device being deleted. What it would not remove
+    // stays on the Emergency page with a button to try again.
+    const carrier = noted.length ? await removeAtCarrier(req, noted) : null;
     audit(req, {
       action: 'device.deleted',
       entity: 'device',
       entityId: device.id,
       tenantId: device.tenant_id,
-      detail: { label: device.label },
+      detail: { label: device.label, ...(carrier ? { e911_at_carrier: carrier.state } : {}) },
     });
-    res.json({ ok: true });
+    res.json({ ok: true, ...(carrier ? { e911_carrier: carrier } : {}) });
   }),
 );
+
+/** How long deleting a device waits for the carrier before answering without it. */
+const CARRIER_WAIT_MS = 20_000;
+
+/**
+ * Asks the carrier to remove a deleted device's 911 registration, waiting a
+ * bounded time. A carrier slower than that is left to finish on its own; the
+ * row says how it went.
+ */
+async function removeAtCarrier(req, ids) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), CARRIER_WAIT_MS);
+  });
+  const asked = releaseLeftovers(ids, { req }).catch((err) => ({ removed: [], left: [{ error: err.message }] }));
+  const outcome = await Promise.race([asked, late]);
+  clearTimeout(timer);
+  if (!outcome) {
+    return {
+      state: 'waiting',
+      message:
+        "The device was deleted. The carrier has not answered yet about its 911 registration; if it cannot be " +
+        'removed, it is listed on the Emergency page.',
+    };
+  }
+  if (!outcome.left.length) {
+    return { state: 'removed', message: "The device's 911 registration was removed at the carrier." };
+  }
+  return {
+    state: 'left',
+    message:
+      `The device was deleted, but its 911 registration is still at the carrier: ${outcome.left[0].error} ` +
+      'It is listed on the Emergency page, where it can be removed once the carrier answers.',
+  };
+}
 
 // ------------------------------------------------------------------ helpers --
 

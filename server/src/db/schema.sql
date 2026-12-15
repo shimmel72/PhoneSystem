@@ -1106,6 +1106,36 @@ CREATE TABLE IF NOT EXISTS e911_locations (
 );
 CREATE INDEX IF NOT EXISTS idx_e911_tenant ON e911_locations(tenant_id);
 
+-- 911 registrations of deleted devices that are still at the carrier.
+--
+-- Deleting a device takes its e911_locations row with it (ON DELETE CASCADE),
+-- and that row held the only record of the address and the endpoint the
+-- carrier keeps -- and bills for -- until somebody removes them. So before a
+-- device goes, its carrier ids are written here; the carrier is then asked to
+-- remove them, and the row is deleted once it has. One the carrier could not
+-- be reached about, or refused, stays here, on the account's Emergency page,
+-- with a button to try again (services/e911-leftovers.js).
+--
+-- tenant_id is not a foreign key on purpose: the account going does not take
+-- the carrier's copy with it either.
+CREATE TABLE IF NOT EXISTS e911_carrier_leftovers (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id            INTEGER,
+  device_id            INTEGER,              -- the device that was deleted
+  device_label         TEXT NOT NULL DEFAULT '',
+  address              TEXT NOT NULL DEFAULT '',
+  provider             TEXT NOT NULL DEFAULT '',
+  provider_endpoint_id TEXT NOT NULL DEFAULT '',
+  provider_address_id  TEXT NOT NULL DEFAULT '',
+  reason               TEXT NOT NULL DEFAULT '',   -- what deleted the device, in words
+  status               TEXT NOT NULL DEFAULT 'pending', -- pending (not yet asked) | failed
+  error                TEXT NOT NULL DEFAULT '',   -- the carrier's words, or why it could not be asked
+  attempts             INTEGER NOT NULL DEFAULT 0,
+  tried_at             TEXT,
+  created_at           TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_e911_leftovers_tenant ON e911_carrier_leftovers(tenant_id);
+
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
 CREATE TABLE IF NOT EXISTS dids (
@@ -1151,6 +1181,10 @@ CREATE TABLE IF NOT EXISTS dids (
   cnam_submitted_at   TEXT,
   cnam_registered_at  TEXT,
 
+  -- No longer read or written. A 911 address belongs to the device that
+  -- dialled (e911_locations), never to a number, and nothing ever sent this
+  -- one anywhere. Kept so an older database and anything reading `dids.*`
+  -- go on working; new rows leave it empty.
   e911_address        TEXT    NOT NULL DEFAULT '',
   status              TEXT    NOT NULL DEFAULT 'active',
   created_at          TEXT    NOT NULL DEFAULT (datetime('now'))

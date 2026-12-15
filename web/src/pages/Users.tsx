@@ -91,8 +91,9 @@ export function Users() {
     queryFn: () => api<PortalUser[]>(`/users${qs(params)}`),
     enabled: ready,
   });
-  // Locations hang off devices, so a person's status is the state of all the
-  // devices they hold -- one unregistered handset is still a gap.
+  // 911 addresses belong to devices, so what this page shows for a person is
+  // the state of all the devices they hold -- one unregistered handset is
+  // still a gap -- and never an address of their own, which they do not have.
   const { data: e911 = [] } = useQuery({
     queryKey: ['e911', params],
     queryFn: () => api<{ user_id: number | null; dispatchable: boolean; status: string | null }[]>(
@@ -249,10 +250,12 @@ export function Users() {
       : []),
     {
       key: 'e911',
-      header: 'E911',
-      // Surfaced next to the person because that is who has to be located,
-      // and because "nobody registered an address" is invisible until an
-      // emergency call is placed.
+      header: '911 (devices)',
+      // A roll-up of the devices this person holds, never an address of their
+      // own: a 911 address belongs to a device, and a person's desk phone and
+      // the app on their phone are rarely in the same place. Shown beside the
+      // person because "nobody set an address" is invisible until somebody
+      // dials 911 -- and linked to their devices, where each one is set.
       render: (u) => {
         if (!u.tenant_id) return <span className="text-xs text-slate-400 dark:text-neutral-500">n/a</span>;
         const theirs = e911.filter((l) => l.user_id === u.id);
@@ -260,22 +263,27 @@ export function Users() {
           return <span className="text-xs text-slate-400 dark:text-neutral-500">no devices</span>;
         }
         const covered = theirs.filter((l) => l.dispatchable).length;
-        if (covered < theirs.length) {
-          return (
-            <Link to="/emergency" title={`${theirs.length - covered} device(s) would send no address`}>
-              <Badge tone="critical">
-                <StatusDot tone="critical" />
-                {covered}/{theirs.length} located
-              </Badge>
-            </Link>
-          );
-        }
-        const allVerified = theirs.every((l) => l.status === 'verified');
+        const all = covered === theirs.length;
+        const allVerified = all && theirs.every((l) => l.status === 'verified');
+        const tone = !all ? 'critical' : allVerified ? 'good' : 'warning';
+        const words =
+          theirs.length === 1
+            ? covered ? '1 device located' : 'device not located'
+            : `${covered} of ${theirs.length} devices located`;
         return (
-          <Link to="/emergency" title="Every device this person holds has a dispatchable address">
-            <Badge tone={allVerified ? 'good' : 'warning'}>
-              <StatusDot tone={allVerified ? 'good' : 'warning'} />
-              {allVerified ? 'registered' : 'unverified'}
+          <Link
+            to={`/devices?user=${u.id}`}
+            title={
+              all
+                ? allVerified
+                  ? 'Every device this person holds has a registered 911 address. Each is set on its own device.'
+                  : 'Every device this person holds has a registered 911 address; the carrier has not confirmed every one yet.'
+                : `${theirs.length - covered} of their devices would send no address on a 911 call. Each device has its own address — open their devices to set it.`
+            }
+          >
+            <Badge tone={tone}>
+              <StatusDot tone={tone} />
+              {words}
             </Badge>
           </Link>
         );

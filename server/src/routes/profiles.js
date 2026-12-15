@@ -117,9 +117,6 @@ router.get(
           )
           .all(ext.id)
       : [];
-    const location = ext?.e911_location_id
-      ? db.prepare('SELECT * FROM e911_locations WHERE id = ?').get(ext.e911_location_id)
-      : null;
     const plan = user.plan_id
       ? db.prepare('SELECT id, name, monthly_price_cents, max_extensions FROM plans WHERE id = ?').get(user.plan_id)
       : null;
@@ -157,7 +154,10 @@ router.get(
         devices: devices.map((d) => ({ ...d, counts_against_plan: d.kind !== 'mobile' })),
         devices_counted: devices.filter((d) => d.kind !== 'mobile').length,
         numbers,
-        location,
+        // No `location`. A person has no 911 address: each of their devices
+        // has its own, under Emergency (E911) and on their Devices tab. This
+        // used to read whatever location id their line held -- on any
+        // account -- and hand back that row whole.
         // What the account records by default, so the person's own setting can
         // say "follow the account" and mean something on screen.
         account_recording: recording?.mode ?? 'off',

@@ -3359,8 +3359,12 @@ describe('E911 carrier provisioning', () => {
     await api(`/e911/${device.id}`, { token: tokens.acmeUser, method: 'PUT', body: GOOD });
   });
 
-  test('a plain user cannot register with the carrier', async () => {
-    const device = (await myDevices())[0];
+  test('a plain user cannot register a phone that stays where it is installed', async () => {
+    // A desk phone, an ATA: registering commits the account to the carrier,
+    // so it stays an administrator's. Only a phone that moves with its holder
+    // -- a mobile app, a softphone -- is theirs to register (RAY BAUM'S Act).
+    const device = (await myDevices()).find((d) => !['mobile', 'softphone'].includes(d.kind));
+    assert.ok(device, 'the seed gives this user a fixed phone');
     const res = await api(`/e911/${device.id}/register`, { token: tokens.acmeUser, method: 'POST' });
     assert.equal(res.status, 403);
   });

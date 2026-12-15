@@ -4,72 +4,17 @@ import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { patch, post, put, useAction } from '../lib/hooks';
+import { patch, post, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, Select, StatusDot,
 } from '../components/ui';
+import { DEVICE_KINDS, LocationModal, type E911Row } from '../components/e911';
 
-type Location = {
-  device_id: number;
-  label: string;
-  kind: string;
-  user_id: number | null;
-  user_name: string | null;
-  email: string | null;
-  extension_number: string | null;
-  is_mine: boolean;
-  location_id: number | null;
-  caller_name: string | null;
-  street: string | null;
-  unit: string | null;
-  city: string | null;
-  state: string | null;
-  postal_code: string | null;
-  country: string | null;
-  status: string | null;
-  updated_at: string | null;
-  callback_number: string | null;
-  /**
-   * The callback number when nobody types one: a number that rings this
-   * phone's own line where the account has one, and otherwise the best it
-   * has. Chosen by the server (emergencyCallback), with where it rings and
-   * what is wrong with that, if anything.
-   */
-  direct_number?: string | null;
-  direct_rings?: string | null;
-  direct_warning?: string | null;
-  /** 'typed' when a person typed callback_number for this phone; anything else is the portal's choice. */
-  callback_source?: string | null;
-  /** What the carrier was given when the phone was registered, and still holds. */
-  registered_callback?: string | null;
-  /** The number a 911 call from this phone calls back to today, and what ringing it reaches. */
-  calls_back?: string | null;
-  calls_back_rings?: string | null;
-  calls_back_answers?: boolean | null;
-  /** 'answered', 'message' (only a voicemail box), 'nobody', or 'unknown' for a number that is not the account's. */
-  calls_back_reach?: string | null;
-  calls_back_source?: string | null;
-  callback_warning?: string | null;
-  /** What is wrong between what the carrier holds and what would be sent now, in words. */
-  callback_gap?: string | null;
-  /**
-   * The carrier holds a number that is not the account's, on a registration
-   * from before the portal recorded who chose it: a person may have typed it
-   * on purpose, and it should not be replaced without somebody looking.
-   */
-  may_be_typed?: boolean | null;
-  /** The name a 911 call from this phone carries, and a note when it is worth a second look. */
-  sent_name?: string | null;
-  name_note?: string | null;
-  provider: string | null;
-  provider_endpoint_id: string | null;
-  provider_error: string | null;
-  dispatchable: boolean;
-  formatted: string;
-};
+/** One device and its 911 address, as GET /e911 gives it. */
+type Location = E911Row;
 
 type Coverage = {
   tenant_id: number;
@@ -161,13 +106,7 @@ const NOTICE: Record<string, { label: string; tone: 'good' | 'warning' | 'critic
   failed: { label: 'not delivered', tone: 'critical' },
 };
 
-const KINDS: Record<string, string> = {
-  desk_phone: 'Desk phone',
-  softphone: 'Softphone',
-  mobile: 'Mobile app',
-  ata: 'ATA / analogue',
-  conference: 'Conference phone',
-};
+const KINDS = DEVICE_KINDS;
 
 const STATUS_TONE: Record<string, 'good' | 'warning' | 'critical'> = {
   verified: 'good',
@@ -718,6 +657,10 @@ export function Emergency() {
 
           <TestsCard params={params} ready={ready} canRecord={canRegister} />
 
+          {/* An administrator's to act on, and refused to anybody else, so a
+              plain user's page never asks for it. */}
+          <LeftAtCarrier params={params} ready={ready && canRegister} />
+
           {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
@@ -839,277 +782,96 @@ export function Emergency() {
   );
 }
 
-function LocationModal({ target, onClose }: { target: Location; onClose: () => void }) {
-  const { isSuper, isCustomer, canEdit } = useAuth();
-  // Registering commits something to the carrier under the account's name, so
-  // it is an administrator's action even though editing the address is not.
-  const canRegister = canEdit;
-  const [form, setForm] = useState<any>({
-    street: target.street ?? '',
-    unit: target.unit ?? '',
-    city: target.city ?? '',
-    state: target.state ?? '',
-    postal_code: target.postal_code ?? '',
-    country: target.country ?? 'US',
-    caller_name: target.caller_name ?? '',
-    // Only a number a person typed for this phone is put in the field. The
-    // one the portal chooses is shown beside it and never posted back: filled
-    // in here, as it used to be, it came back looking typed, and was then
-    // sent to the carrier at every registration whatever it had come to ring.
-    callback_number: target.callback_source === 'typed' ? (target.callback_number ?? '') : '',
-    status: target.status ?? 'unverified',
-  });
-  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
-  // What is sent: the form, saying whether the number in it was typed. An
-  // empty field says nothing was, and the portal chooses when it registers.
-  const payload = () => ({
-    ...form,
-    callback_number: form.callback_number.trim(),
-    callback_typed: Boolean(form.callback_number.trim()),
-  });
-  // What the carrier holds for a registered phone: the number it was given
-  // then, which is the one on file for a phone registered before that was kept.
-  const carrierHolds = target.provider_endpoint_id ? target.registered_callback || target.callback_number || '' : '';
-  const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
-  const [held, setHeld] = useState<any>(null);
+/** A deleted device's 911 registration that the carrier still holds. */
+type Leftover = {
+  id: number;
+  device_id: number | null;
+  device_label: string;
+  address: string;
+  provider: string;
+  provider_endpoint_id: string;
+  provider_address_id: string;
+  reason: string;
+  status: string;
+  error: string;
+  attempts: number;
+  tried_at: string | null;
+  created_at: string;
+};
 
-  // The last of these is the red banner staff see on every page while 911
-  // addresses registered under a simulated carrier have still to be sent
-  // (SimulatedBanner). It names the accounts left to do, and each address
-  // registered here takes one off -- so it is asked for again, rather than
-  // left showing the list as it stood when the page was opened. The key is a
-  // prefix of the banner's own, and for anybody but staff that query is never
-  // enabled, so this does nothing for them.
-  const invalidate = [['e911'], ['e911-coverage'], ['platform-providers']];
-
-  const save = useAction({
-    request: (body: any) => put(`/e911/${target.device_id}`, body),
-    invalidate,
-    success: 'Emergency location saved',
-    onDone: onClose,
+/**
+ * 911 registrations the carrier still holds for devices that have been
+ * deleted.
+ *
+ * Deleting a device asks the carrier to remove its address and endpoint,
+ * which it keeps -- and bills for -- until somebody does. When the carrier
+ * could not be reached or would not, the device was deleted all the same and
+ * its ids are listed here, with the carrier's words, so they are removed on
+ * purpose rather than paid for unseen. Nothing shows when there are none.
+ */
+function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: boolean }) {
+  const { data: rows = [] } = useQuery({
+    queryKey: ['e911-leftovers', params],
+    queryFn: () => api<Leftover[]>(`/e911/leftovers${qs(params)}`),
+    enabled: ready,
   });
-
-  // Checking with the carrier before saving is what turns "the ZIP is wrong"
-  // into something the person filling this in can act on.
-  const check = useAction({
-    request: (body: any) => post(`/e911/${target.device_id}/validate`, body),
-    success: undefined,
-    onDone: (result: any) => setChecked(result),
+  const remove = useAction({
+    request: (id: number) => post(`/e911/leftovers/${id}/remove`),
+    invalidate: [['e911-leftovers']],
+    success: 'Removed at the carrier',
   });
-
-  // What the carrier holds right now, read back by the ids the portal
-  // stored. The portal's row says what it was told; this says whether it is
-  // still true -- dynamic emergency addresses are not shown where the
-  // carrier's own portal lists E911 on numbers.
-  const carrier = useAction({
-    request: () => api<any>(`/e911/${target.device_id}/carrier`),
-    success: undefined,
-    onDone: (result: any) => setHeld(result),
-  });
-
-  // The step that makes the address real. Saving records it here; this sends
-  // it to the carrier and stores the ids a 911 call needs.
-  const register = useAction({
-    request: (body: any) => put(`/e911/${target.device_id}`, body).then(() => post(`/e911/${target.device_id}/register`)),
-    invalidate,
-    success: 'Registered with the carrier',
-    onDone: onClose,
-  });
-
+  if (!rows.length) return null;
   return (
-    <Modal
-      open
-      onClose={onClose}
-      wide
-      title={`Emergency location — ${target.label}`}
-      description={`Where responders are sent if 911 is dialled from this ${(KINDS[target.kind] ?? 'device').toLowerCase()}`}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button disabled={check.isPending} onClick={() => check.mutate(payload())}>
-            {check.isPending ? 'Checking…' : 'Check address'}
-          </Button>
-          {Boolean(target.provider_endpoint_id) && (
-            <Button disabled={carrier.isPending} onClick={() => carrier.mutate(undefined)}>
-              {carrier.isPending ? 'Asking the carrier…' : 'Check with carrier'}
-            </Button>
-          )}
-          <Button disabled={save.isPending} onClick={() => save.mutate(payload())}>
-            {save.isPending ? 'Saving…' : 'Save only'}
-          </Button>
-          {canRegister && (
-            <Button variant="primary" disabled={register.isPending} onClick={() => register.mutate(payload())}>
-              {register.isPending ? 'Registering…' : 'Save & register with carrier'}
-            </Button>
-          )}
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <ErrorNote error={save.error || check.error || register.error || carrier.error} />
-
-        {held && (
-          <div
-            className={
-              held.ok
-                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs leading-relaxed text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                : 'rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs leading-relaxed text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300'
-            }
-          >
-            <div className="font-medium">{held.verdict}</div>
-            <div className="tnum mt-1 opacity-80">
-              Address: {held.address.found ? `${held.address.status || 'found'}${held.address.formatted ? `, ${held.address.formatted}` : ''}` : 'not found'}
-              {' · '}
-              Endpoint: {held.endpoint.found ? `${held.endpoint.status || 'found'}${held.endpoint.callback_number ? `, calls back ${held.endpoint.callback_number}` : ''}${held.endpoint.caller_name ? `, as ${held.endpoint.caller_name}` : ''}` : 'not found'}
-            </div>
-            {held.expected && (
-              <div className="tnum mt-1 opacity-80">
-                Sent if registered now: {held.expected.callback_number || 'no number'}, as {held.expected.caller_name}
-              </div>
-            )}
-          </div>
-        )}
-
-        {checked && (
-          <div
-            className={
-              checked.valid
-                ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
-                : 'rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300'
-            }
-          >
-            {checked.valid ? (
-              <p>The carrier recognises this address.</p>
-            ) : (
-              <>
-                <p className="font-medium">The carrier would not accept this address</p>
-                <ul className="mt-1 list-disc pl-4 text-xs">
-                  {checked.errors.map((e) => (
-                    <li key={e}>{e}</li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </div>
-        )}
-
-        {target.location_id && !target.provider_endpoint_id && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-            <p className="font-medium">This address is not with the carrier yet</p>
-            <p className="mt-0.5 text-xs">
-              It is recorded here, but a 911 call from this device would carry no location until it is
-              registered.
-            </p>
-          </div>
-        )}
-
-        {target.callback_gap && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
-            <p className="font-medium">What the carrier holds for this phone is not what would be sent now</p>
-            <p className="mt-0.5 text-xs">{target.callback_gap}</p>
-            {target.may_be_typed && carrierHolds && form.callback_number.trim() !== carrierHolds && (
-              <div className="mt-2">
-                <Button size="sm" onClick={() => set({ callback_number: carrierHolds })}>
-                  Keep {carrierHolds}
-                </Button>
-                <span className="ml-2 text-xs">puts it in the callback number below as typed. Then save.</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Street address" className="sm:col-span-2" error={fieldError(save.error, 'street')}>
-            <Input value={form.street} onChange={(e) => set({ street: e.target.value })} placeholder="1400 Carnegie Ave" />
-          </Field>
-          <Field
-            label="Floor, suite or room"
-            className="sm:col-span-2"
-            hint="How responders find them inside the building — required by RAY BAUM'S Act where it applies"
-          >
-            <Input value={form.unit} onChange={(e) => set({ unit: e.target.value })} placeholder="Suite 200" />
-          </Field>
-          <Field label="City" error={fieldError(save.error, 'city')}>
-            <Input value={form.city} onChange={(e) => set({ city: e.target.value })} />
-          </Field>
-          <Field label="State" error={fieldError(save.error, 'state')}>
-            <Input value={form.state} onChange={(e) => set({ state: e.target.value })} placeholder="OH" />
-          </Field>
-          <Field label="ZIP / postal code" error={fieldError(save.error, 'postal_code')}>
-            <Input value={form.postal_code} onChange={(e) => set({ postal_code: e.target.value })} />
-          </Field>
-          <Field label="Country">
-            <Input value={form.country} onChange={(e) => set({ country: e.target.value.toUpperCase() })} maxLength={2} />
-          </Field>
-          <Field
-            label="Callback number"
-            className="sm:col-span-2"
-            hint={
-              form.callback_number.trim()
-                ? `Typed for this phone: it is sent as it is, and kept every time the phone is registered. Type it with its country code, like +15125550199; ten digits are read as a US or Canadian number. Clear it to let the portal choose${target.direct_number ? ` (${target.direct_number}, which ${target.direct_rings})` : ''}.`
-                : target.direct_number
-                  ? `What a dispatcher rings if the call drops. Leave blank and the portal sends ${target.direct_number}, which ${target.direct_rings}. Type a number only to send a different one — it must reach this person, not an internal extension.`
-                  : 'What a dispatcher rings if the call drops. This account has no number the portal can send: type one that reaches this person, or give the account a number.'
-            }
-            error={fieldError(save.error, 'callback_number')}
-          >
-            <Input
-              value={form.callback_number}
-              onChange={(e) => set({ callback_number: e.target.value })}
-              placeholder={target.direct_number || '+12165550123'}
-            />
-          </Field>
-          {(carrierHolds || (!form.callback_number.trim() && target.direct_warning)) && (
-            <div className="space-y-1 text-xs sm:col-span-2">
-              {carrierHolds && (
-                <p className="tnum text-slate-600 dark:text-neutral-300">
-                  The carrier holds {carrierHolds} for this phone
-                  {target.calls_back_rings ? `, which ${target.calls_back_rings}` : ''}. It keeps that number until the
-                  phone is registered again.
+    <Card className="mb-6 border-amber-300 dark:border-amber-800">
+      <CardHeader
+        title="Left at the carrier"
+        subtitle="911 registrations of devices that were deleted here, which the carrier still holds and bills for until they are removed"
+      />
+      <div className="px-5 py-4">
+        <ErrorNote error={remove.error} />
+        <ul className="space-y-3 text-sm">
+          {rows.map((r) => (
+            <li key={r.id} className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-slate-800 dark:text-neutral-200">
+                  {r.device_label || `Device ${r.device_id ?? ''}`}
+                  <span className="ml-2 text-xs font-normal text-slate-500 dark:text-neutral-400">
+                    {r.reason} · {relative(r.created_at)}
+                  </span>
                 </p>
-              )}
-              {!form.callback_number.trim() && target.direct_warning && (
-                <p className="font-medium text-amber-800 dark:text-amber-300">{target.direct_warning}</p>
-              )}
-            </div>
-          )}
-          <Field
-            label="Name sent to the dispatcher"
-            className="sm:col-span-2"
-            hint={
-              form.caller_name.trim()
-                ? 'Typed for this phone: it is sent as it is, whoever the phone is given to later. Clear it to send the company name and the name of the person the phone belongs to.'
-                : `Leave blank to send the company name and the name of the person the phone belongs to${target.sent_name ? ` — ${target.sent_name}` : ''}`
-            }
-          >
-            <Input value={form.caller_name} onChange={(e) => set({ caller_name: e.target.value })} />
-          </Field>
-          {target.name_note && (
-            <p className="text-xs font-medium text-amber-800 dark:text-amber-300 sm:col-span-2">{target.name_note}</p>
-          )}
-          {!isCustomer && (
-            <Field
-              label="Validation status"
-              hint="Set by the operator once the carrier has accepted the address"
-            >
-              <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
-                <option value="unverified">Unverified</option>
-                <option value="pending">Carrier validating</option>
-                <option value="verified">Verified</option>
-                <option value="rejected">Rejected by carrier</option>
-              </Select>
-            </Field>
-          )}
-        </div>
-
-        <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
-          Changing the address marks it unverified until the carrier validates it again. The previous
-          address is kept in the activity log — after an incident, what the system held at the time of the
-          call is the question that gets asked.
-          {isSuper && ' Registering the address with the upstream carrier is a separate step; this records it.'}
+                {r.address && <p className="text-xs text-slate-600 dark:text-neutral-300">{r.address}</p>}
+                <p className="tnum break-all text-xs text-slate-500 dark:text-neutral-400">
+                  {[
+                    r.provider_endpoint_id && `endpoint ${r.provider_endpoint_id}`,
+                    r.provider_address_id && `address ${r.provider_address_id}`,
+                    r.provider && `at ${r.provider}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                {r.error ? (
+                  <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{r.error}</p>
+                ) : (
+                  <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">The carrier has not been asked yet.</p>
+                )}
+              </div>
+              <Button
+                size="sm"
+                disabled={remove.isPending}
+                onClick={() => remove.mutate(r.id)}
+              >
+                {remove.isPending && remove.variables === r.id ? 'Asking the carrier…' : 'Remove at carrier'}
+              </Button>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
+          Nothing here is used by a phone: each device was deleted, and an endpoint or address another device
+          still uses is never removed. If the carrier keeps refusing, remove the endpoint and then the address in
+          its own portal, and press the button once more to clear the line.
         </p>
       </div>
-    </Modal>
+    </Card>
   );
 }
 

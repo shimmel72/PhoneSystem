@@ -27,7 +27,6 @@ const LABELS: Record<string, string> = {
   dnd: 'Do not disturb',
   ivr_id: 'IVR',
   vm_to_email: 'Voicemail to email',
-  e911_address: 'Emergency address',
   wholesale_discount_pct: 'Wholesale discount',
   discount_pct: 'Discount',
   tax_pct: 'Tax rate',

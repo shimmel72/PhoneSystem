@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { releaseNumbers } from './numbering.js';
 import { syncDeviceLines } from './device-lines.js';
 import { queueForget, vendorOfDevice } from '../services/device-redirect.js';
+import { queueCarrierRemoval } from '../services/e911-leftovers.js';
 
 /**
  * Notes that a handset about to be deleted should stop being redirected here.
@@ -88,6 +89,10 @@ export function deleteLine(ext) {
   });
   for (const id of stranded) {
     forgetOnDelete(id);
+    // And its 911 registration at the carrier, which the cascade would take
+    // the only record of. Written down here, removed once this has finished
+    // (services/e911-leftovers.js).
+    queueCarrierRemoval([id], { reason: `its line, extension ${ext.number}, was deleted` });
     db.prepare('DELETE FROM devices WHERE id = ?').run(id);
   }
 
@@ -186,6 +191,16 @@ export function deleteLinesHeldBy(userId, tenantId = null) {
   const { lines, devices: phones } = heldBy(id, scope);
   if (phones.length) {
     for (const phone of phones) forgetOnDelete(phone.id);
+    // The 911 registrations of exactly the devices the statement below
+    // deletes -- the ones on their lines that are not theirs go, if they go,
+    // with the line, and are written down there.
+    queueCarrierRemoval(
+      (scope == null
+        ? db.prepare('SELECT id FROM devices WHERE user_id = ?').all(id)
+        : db.prepare('SELECT id FROM devices WHERE user_id = ? AND tenant_id = ?').all(id, scope)
+      ).map((d) => d.id),
+      { reason: 'the person it was assigned to lost their phone service, or was deleted' },
+    );
     if (scope == null) db.prepare(`DELETE FROM devices WHERE user_id = ?`).run(id);
     else db.prepare(`DELETE FROM devices WHERE user_id = ? AND tenant_id = ?`).run(id, scope);
   }

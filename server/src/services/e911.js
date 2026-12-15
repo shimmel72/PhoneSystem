@@ -137,6 +137,30 @@ export function nameNote(location, device) {
     : "Nobody is assigned to this phone or its line, so the phone's label is sent as the person's name. Assign the phone to its user under Devices.";
 }
 
+/**
+ * One device's 911 address in brief, for something that cannot show the
+ * Emergency page -- the mobile app reads it with its configuration.
+ *
+ *   address       the address as it would be read to a dispatcher, or ''
+ *   dispatchable  whether a 911 call from the device carries it
+ *   status        the address's own state (unverified, pending, verified,
+ *                 rejected), or null when there is none
+ *   needs         what is missing before it is carried: 'address' (none,
+ *                 or one with a part missing), 'registration' (complete, not
+ *                 live with the carrier), or null
+ */
+export function deviceEmergency(device) {
+  const location = locationFor(device.id);
+  const dispatchable = isDispatchable(location);
+  return {
+    device_id: device.id,
+    address: formatAddress(location),
+    dispatchable,
+    status: location?.status ?? null,
+    needs: dispatchable ? null : isComplete(location) ? 'registration' : 'address',
+  };
+}
+
 /** One phone with the two names emergencyName() reads, or undefined. */
 export function phoneFor(deviceId) {
   return db

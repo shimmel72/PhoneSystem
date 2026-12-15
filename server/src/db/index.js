@@ -394,9 +394,8 @@ export const ADDED_COLUMNS = [
   // The person's own timezone. voicemail_boxes has one for stamping messages;
   // this is for them, and defaults to the account's when blank.
   ['extensions', 'timezone', "TEXT NOT NULL DEFAULT ''"],
-  // Where this person is, for emergency dispatch. The address lives in
-  // e911_locations; this is which one is theirs.
-  ['extensions', 'e911_location_id', 'INTEGER REFERENCES e911_locations(id) ON DELETE SET NULL'],
+  // A line once had a 911 location of its own here. It is gone: a 911 address
+  // belongs to a device and to nothing else -- see REMOVED_COLUMNS.
   // Recording retention and who is told, per person. The account-wide policy
   // says whether to record; these say what happens to it afterwards.
   ['extensions', 'recording_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
@@ -1725,7 +1724,79 @@ const REMOVED_COLUMNS = [
   ['extensions', 'transport'],
   ['extensions', 'codecs'],
   ['extensions', 'max_contacts'],
+  // A line's own 911 location. A 911 address belongs to a device -- the
+  // thing that is somewhere -- and the switch only ever read the device's;
+  // this one was shown on the profile and sent nowhere. It also let an
+  // administrator point their line at another account's location and read
+  // that account's 911 row back. Written to the audit log before it goes,
+  // further down migrate(), so nothing it held is lost unseen.
+  ['extensions', 'e911_location_id'],
 ];
+
+/**
+ * Writes each line's old 911 location pointer to the audit log, ahead of the
+ * column being dropped.
+ *
+ * Only written down. Nothing is copied onto a device and no e911_locations
+ * row is changed: a location copied onto a device unregistered would send
+ * exactly what no location sends (LOCATION UNKNOWN), while making the device
+ * look done, and the pointer may name another account's location. The rows
+ * the switch reads stay as they are.
+ *
+ * A pointer at this account's own location is filed under the account, with
+ * the address. One at another account's -- or at nothing -- is filed for the
+ * platform's staff only, and without the address: that address is not the
+ * first account's to read in its own activity log.
+ */
+function recordLineLocations() {
+  if (!hasColumn('extensions', 'e911_location_id')) return 0;
+  const pointers = db
+    .prepare(
+      `SELECT e.id AS line_id, e.number, e.display_name, e.tenant_id, e.e911_location_id,
+              l.id AS location_id, l.tenant_id AS location_tenant_id, l.device_id,
+              l.street, l.unit, l.city, l.state, l.postal_code, l.country, l.status,
+              d.label AS device_label
+         FROM extensions e
+         LEFT JOIN e911_locations l ON l.id = e.e911_location_id
+         LEFT JOIN devices d        ON d.id = l.device_id
+        WHERE e.e911_location_id IS NOT NULL
+        ORDER BY e.id`,
+    )
+    .all();
+  const write = db.prepare(
+    `INSERT INTO audit_log (actor_id, actor_email, actor_role, reseller_id, tenant_id, action, entity, entity_id, detail)
+     VALUES (NULL, 'system', '', NULL, ?, 'e911.line_location_removed', 'extension', ?, ?)`,
+  );
+  for (const p of pointers) {
+    const sameAccount = p.location_id != null && p.location_tenant_id === p.tenant_id;
+    const address = [p.street, p.unit, p.city, p.state, p.postal_code, p.country && p.country !== 'US' ? p.country : '']
+      .map((part) => String(part ?? '').trim())
+      .filter(Boolean)
+      .join(', ');
+    write.run(
+      sameAccount ? p.tenant_id : null,
+      String(p.line_id),
+      JSON.stringify({
+        why: '911 addresses belong to devices only. A line no longer has one; this is what it pointed at.',
+        line: { id: p.line_id, number: p.number, name: p.display_name, account: p.tenant_id },
+        location_id: p.e911_location_id,
+        ...(p.location_id == null
+          ? { location: 'no longer exists' }
+          : sameAccount
+            ? { location: { address, status: p.status, device_id: p.device_id, device: p.device_label ?? null, account: p.location_tenant_id } }
+            : { location: { device_id: p.device_id, account: p.location_tenant_id, note: "another account's location" } }),
+        changed: 'nothing: no device and no 911 location was changed',
+      }),
+    );
+  }
+  if (pointers.length) {
+    console.log(
+      `[db] ${pointers.length} line(s) pointed at a 911 location of their own; written to the audit log ` +
+        'before the column goes. 911 addresses belong to devices, which are unchanged.',
+    );
+  }
+  return pointers.length;
+}
 
 /** Apply schema.sql, then any post-hoc column changes. Idempotent. */
 export function migrate() {
@@ -1851,8 +1922,34 @@ export function migrate() {
     console.log(`[db] moved emergency locations onto ${changes} device(s)`);
   }
 
+  // A line's own 911 location goes, after what each line pointed at is
+  // written down. One transaction, so a start that fails part way neither
+  // drops the column unrecorded nor records it twice on the next start.
+  //
+  // A drop that fails leaves the column where it is and the portal starting:
+  // nothing reads or writes it any more and it may be empty, so keeping it is
+  // harmless, where a portal that will not start takes every phone's
+  // configuration with it. The next start tries again.
+  let lineLocationKept = false;
+  if (hasColumn('extensions', 'e911_location_id')) {
+    try {
+      db.transaction(() => {
+        recordLineLocations();
+        db.exec('ALTER TABLE extensions DROP COLUMN e911_location_id');
+      })();
+      console.log('[db] dropped extensions.e911_location_id');
+    } catch (err) {
+      lineLocationKept = true;
+      console.error(
+        `[db] could not remove extensions.e911_location_id (${err.message}); left in place, unused. ` +
+          'It is tried again at the next start.',
+      );
+    }
+  }
+
   for (const [table, column] of REMOVED_COLUMNS) {
     if (!hasColumn(table, column)) continue;
+    if (lineLocationKept && table === 'extensions' && column === 'e911_location_id') continue;
     db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     console.log(`[db] dropped ${table}.${column}`);
   }
