@@ -1965,7 +1965,9 @@ left off, is billed exactly as before.
   off the account's next invoice, never taking it below zero; what is left
   carries to the one after. Or, on an invoice already issued, **Apply credit**
   pays it from the credit the way a payment would (it is recorded as a payment
-  with method `credit`). Both are in the audit log, and the credit shows on the
+  with method `credit`; it is not money received, so revenue-share earnings
+  and the tax report's payments leave it out, and voiding the invoice gives
+  it back). Both are in the audit log, and the credit shows on the
   invoice and on the customer's Billing page. API: `POST /api/billing/credits`
   `{tenant_id, amount_cents, reason}`, `POST
   /api/billing/invoices/:id/apply-credit`.
@@ -1974,8 +1976,10 @@ left off, is billed exactly as before.
   plan, or taken off one, part way through a billed month adds a line to the
   next invoice for the days left in the month already billed: a charge for an
   addition, a credit for a removal, with the dates and the number of days on
-  the line. Changes made while it is off are not charged later. A removal worth
-  more than the whole next bill leaves a $0.00 invoice and the rest as credit.
+  the line. Turning it on also counts the changes made since each account's
+  last invoice, which show on that account's next one; nothing from before
+  the last invoice is ever charged. A removal worth more than the whole next
+  bill leaves a $0.00 invoice, settled as it is issued, and the rest as credit.
 - **Usage** — **off by default, per plan.** On **Plans**, the platform edits
   one of its plans and ticks *Bill usage on top of the seat price*: calls at
   their rated cost plus a markup you choose, and AI receptionist and voicemail

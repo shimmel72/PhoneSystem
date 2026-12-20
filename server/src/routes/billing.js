@@ -37,7 +37,8 @@ import {
 } from '../services/reseller-payouts.js';
 import { brandForTenant } from '../services/branding.js';
 import {
-  addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, removeCharge, usageDetailFor,
+  addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, giveBackAppliedCredit, issueCredit, removeCharge,
+  usageDetailFor,
 } from '../services/account-billing.js';
 import { csvRow } from '../lib/csv.js';
 import { billingSettings, saveBillingSettings } from '../services/billing-settings.js';
@@ -1097,8 +1098,19 @@ router.post(
     const invoice = loadInvoice(req);
     assertMayBill(req, invoice.tenant_id);
     if (invoice.status === 'paid') throw new HttpError(409, 'A paid invoice cannot be voided');
-    db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
-    audit(req, { action: 'invoice.voided', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id });
+    // Account credit applied to it goes back to the account with the bill,
+    // and stops being counted as a payment received.
+    const creditReturned = db.transaction(() => {
+      db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
+      return giveBackAppliedCredit(invoice.id);
+    })();
+    audit(req, {
+      action: 'invoice.voided',
+      entity: 'invoice',
+      entityId: invoice.id,
+      tenantId: invoice.tenant_id,
+      ...(creditReturned ? { detail: { credit_returned_cents: creditReturned } } : {}),
+    });
     // Nothing is owed on a void invoice, so a restriction the collections
     // run made for it goes with it.
     liftIfPaid(invoice.tenant_id, { req });

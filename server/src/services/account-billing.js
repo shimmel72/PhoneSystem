@@ -189,6 +189,12 @@ export function issueCredit(tenantId, { amountCents, reason, fundedBy = 'platfor
  * when that covers it, exactly as a payment would leave it -- which is also
  * how a card charge, a reminder and the arrears report all see the credit
  * without being taught about it.
+ *
+ * What does have to know is anything that counts money received: a credit
+ * payment carries its credit_id, and what a revenue-share reseller is paid
+ * on and the tax report's payments leave those out. A Co-Op reseller's
+ * margin takes out a credit the reseller funded (reconcileEarnings), as the
+ * same credit taken off as an invoice line would.
  */
 export function applyCreditToInvoice(invoiceId, { amountCents } = {}) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(invoiceId));
@@ -221,6 +227,31 @@ export function applyCreditToInvoice(invoiceId, { amountCents } = {}) {
     }
   })();
   return { invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id), applied_cents: want, applied };
+}
+
+/**
+ * Takes back the credit applied to an invoice that is being voided.
+ *
+ * Voiding takes the bill back, so the credit used on it is the account's
+ * again (creditsFor already stops counting it). The payments that applied it
+ * have to stop counting too: left as succeeded, they went on being read as
+ * money received -- in what a reseller is paid on, and in the tax report --
+ * and the same credit, applied again to the invoice that replaced the void
+ * one, was then counted twice. Money that actually arrived stays as it is;
+ * only credit is taken back. Returns how much.
+ */
+export function giveBackAppliedCredit(invoiceId) {
+  const row = db
+    .prepare(
+      `SELECT coalesce(sum(amount_cents), 0) AS n FROM payments
+        WHERE invoice_id = ? AND credit_id IS NOT NULL AND status = 'succeeded'`,
+    )
+    .get(Number(invoiceId));
+  db.prepare(
+    `UPDATE payments SET status = 'reversed'
+      WHERE invoice_id = ? AND credit_id IS NOT NULL AND status = 'succeeded'`,
+  ).run(Number(invoiceId));
+  return row.n;
 }
 
 // -------------------------------------------------------------- proration ---

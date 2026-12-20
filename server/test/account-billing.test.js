@@ -438,3 +438,171 @@ describe('a Co-Op reseller\u2019s margin on the new lines', () => {
     assert.equal(earned, 2400 + 6000);
   });
 });
+
+describe('credit that settles a bill, and credit applied as a payment', () => {
+  /** The Co-Op reseller and its plan from the test above, made here if this runs alone. */
+  const coop = () => {
+    const coopPlan = db.prepare("SELECT id FROM reseller_plans WHERE model = 'coop'").get().id;
+    db.prepare("INSERT OR IGNORE INTO resellers (id,name,slug,reseller_plan_id,coop_since) VALUES (7,'Coop','coop',?,'2020-01-01')").run(coopPlan);
+    db.prepare("INSERT OR IGNORE INTO plans (id,reseller_id,name,monthly_price_cents,wholesale_price_cents,source_plan_id,max_extensions) VALUES (3,7,'Metered',3000,1800,2,3)").run();
+    return account({ seats: 2, reseller: 7, plan: 3 });
+  };
+  const earnedOn = (invoiceId) => {
+    pay.reconcileEarnings({ resellerId: 7 });
+    return db.prepare('SELECT coalesce(sum(amount_cents), 0) AS n FROM reseller_earnings WHERE invoice_id = ?').get(invoiceId).n;
+  };
+  const creditPayments = (tenantId) =>
+    db.prepare("SELECT amount_cents, status FROM payments WHERE tenant_id = ? AND credit_id IS NOT NULL ORDER BY id").all(tenantId);
+
+  test('a platform credit that takes a Co-Op bill to $0.00 leaves the reseller its whole margin', () => {
+    // A cent short of the bill earns the full margin; so must the whole bill,
+    // and more than it -- the platform's credit is the platform's money.
+    for (const amountCents of [5999, 6000, 9000]) {
+      const t = coop();
+      ab.issueCredit(t, { amountCents, reason: 'Outage', fundedBy: 'platform' });
+      const inv = bill(t, '2027-01-15');
+      if (amountCents < 6000) b.payInvoice(inv.id, { method: 'check', reference: 'c' });
+      else {
+        assert.equal(inv.total_cents, 0);
+        assert.equal(inv.status, 'paid');
+      }
+      assert.equal(earnedOn(inv.id), 2400, `credit of ${amountCents}`);
+    }
+  });
+
+  test('a $0.00 bill that was never settled earns nothing, and one with nothing off it is as it was', () => {
+    const t = coop();
+    ab.issueCredit(t, { amountCents: 6000, reason: 'Outage', fundedBy: 'platform' });
+    // A draft is not counted at all; issued, it is settled and earns.
+    const draft = bill(t, '2027-01-15', { status: 'draft' });
+    assert.equal(earnedOn(draft.id), 0);
+    b.issueInvoice(draft.id);
+    assert.equal(earnedOn(draft.id), 2400);
+    // A credit the reseller gave, taking the bill to nothing, is theirs to fund.
+    const theirs = coop();
+    ab.issueCredit(theirs, { amountCents: 6000, reason: 'First month on us', fundedBy: 'reseller' });
+    const free = bill(theirs, '2027-01-15');
+    assert.equal(free.status, 'paid');
+    assert.equal(earnedOn(free.id), 0);
+  });
+
+  test('a Co-Op reseller\u2019s credit applied as a payment comes out of their margin, as it does as a line', () => {
+    const asLine = coop();
+    ab.issueCredit(asLine, { amountCents: 2000, reason: 'Our apology', fundedBy: 'reseller' });
+    const lined = bill(asLine, '2027-01-15');
+    b.payInvoice(lined.id, { method: 'check', reference: 'l' });
+
+    const asPayment = coop();
+    const applied = bill(asPayment, '2027-01-15');
+    ab.issueCredit(asPayment, { amountCents: 2000, reason: 'Our apology', fundedBy: 'reseller' });
+    ab.applyCreditToInvoice(applied.id);
+    b.payInvoice(applied.id, { method: 'check', reference: 'p' });
+
+    assert.equal(earnedOn(lined.id), 2400 - 2000);
+    assert.equal(earnedOn(applied.id), 2400 - 2000);
+
+    // The platform's own credit applied the same way is the platform's.
+    const platform = coop();
+    const inv = bill(platform, '2027-01-15');
+    ab.issueCredit(platform, { amountCents: 2000, reason: 'Outage', fundedBy: 'platform' });
+    ab.applyCreditToInvoice(inv.id);
+    b.payInvoice(inv.id, { method: 'check', reference: 'q' });
+    assert.equal(earnedOn(inv.id), 2400);
+  });
+
+  test('voiding an invoice gives its applied credit back once: it is not counted again when used elsewhere', () => {
+    const t = coop();
+    const jan = bill(t, '2027-01-15');
+    const feb = bill(t, '2027-02-15');
+    ab.issueCredit(t, { amountCents: 1000, reason: 'Outage', fundedBy: 'platform' });
+    ab.applyCreditToInvoice(jan.id);
+    assert.ok(earnedOn(jan.id) > 0, 'part paid by credit, part earned');
+
+    db.prepare("UPDATE invoices SET status = 'void' WHERE id = ?").run(jan.id);
+    assert.equal(ab.giveBackAppliedCredit(jan.id), 1000);
+    assert.deepEqual(creditPayments(t), [{ amount_cents: 1000, status: 'reversed' }]);
+    assert.equal(ab.creditBalance(t), 1000);
+    // Nothing collected on a void bill: what it earned is reversed.
+    assert.equal(earnedOn(jan.id), 0);
+    assert.equal(b.outstandingOnInvoice(jan.id), 6420);
+
+    ab.applyCreditToInvoice(feb.id);
+    assert.deepEqual(creditPayments(t), [{ amount_cents: 1000, status: 'reversed' }, { amount_cents: 1000, status: 'succeeded' }]);
+    assert.equal(ab.creditBalance(t), 0);
+    assert.equal(b.outstandingOnInvoice(feb.id), 5420);
+    // Given back twice is given back once.
+    assert.equal(ab.giveBackAppliedCredit(jan.id), 0);
+  });
+
+  test('credit applied is not money collected for a revenue share, nor a payment received in the tax report', async () => {
+    const revshare = db.prepare("SELECT id FROM reseller_plans WHERE model = 'revshare'").get().id;
+    db.prepare("INSERT OR IGNORE INTO resellers (id,name,slug,reseller_plan_id) VALUES (8,'Share','share',?)").run(revshare);
+    const t = account({ seats: 1, reseller: 8 });
+    const inv = bill(t, '2027-01-15');
+    ab.issueCredit(t, { amountCents: 1000, reason: 'Outage' });
+    ab.applyCreditToInvoice(inv.id);
+    b.payInvoice(inv.id, { amountCents: 500, method: 'transfer', reference: 'T-1' });
+
+    const earnings = b.resellerEarnings(8);
+    assert.equal(earnings.collected_cents, 500);
+
+    const { taxReport } = await import('../src/services/tax-report.js');
+    const report = taxReport(new Date().getUTCFullYear());
+    const mine = report.payments.filter((p) => p.tenant_id === t);
+    assert.deepEqual(mine.map((p) => [p.method, p.amount_cents]), [['transfer', 500]]);
+    const row = report.invoices.find((i) => i.id === inv.id);
+    // The invoice still reads as paid that far, and owes the rest.
+    assert.equal(row.paid_cents, 1500);
+    assert.equal(row.outstanding_cents, inv.total_cents - 1500);
+    assert.equal(row.reseller_payout_cents, Math.round((500 * 3) / 100));
+  });
+});
+
+describe('a draft that credit brings to $0.00', () => {
+  test('is settled when it is issued, never left open to turn overdue for nothing', () => {
+    const t = account({ seats: 1 });
+    ab.issueCredit(t, { amountCents: 5000, reason: 'Outage' });
+    const draft = bill(t, '2027-02-15', { status: 'draft' });
+    assert.equal(draft.total_cents, 0);
+    assert.equal(draft.status, 'draft');
+    const issued = b.issueInvoice(draft.id);
+    assert.equal(issued.status, 'paid');
+    assert.ok(issued.paid_at);
+    b.markOverdueInvoices('2027-06-01');
+    assert.equal(invoiceRow(draft.id).status, 'paid');
+    // And it can still be taken back like any run made by mistake.
+    b.deleteInvoice(draft.id);
+    assert.equal(ab.creditBalance(t), 5000);
+  });
+
+  test('a draft with something to pay is issued open, as before', () => {
+    const t = account({ seats: 1 });
+    ab.issueCredit(t, { amountCents: 1000, reason: 'Outage' });
+    const draft = bill(t, '2027-02-15', { status: 'draft' });
+    assert.ok(draft.total_cents > 0);
+    assert.equal(b.issueInvoice(draft.id).status, 'open');
+  });
+});
+
+describe('turning proration on', () => {
+  test('counts the changes since each account\u2019s last invoice, and nothing from before it', () => {
+    const t = account({ seats: 1 });
+    addUser(t);
+    backdateLastSeatChange(t, '2027-01-10 12:00:00'); // before the first invoice: counted by it
+    bill(t, '2027-01-15');
+    addUser(t);
+    backdateLastSeatChange(t, '2027-01-20 12:00:00'); // after it, while proration is off
+    process.env.BILLING_PRORATION = 'true';
+    const inv = bill(t, '2027-02-15');
+    const prorated = items(inv.id).filter((i) => i.kind === 'prorated');
+    assert.deepEqual(prorated.map((i) => i.description), ['Business - 1 user added Jan 20, 2027: Jan 20, 2027 – Feb 15, 2027, 26 of 31 days']);
+  });
+
+  test('the documentation says so, and does not promise changes made while it was off are never charged', () => {
+    for (const file of ['../README.md', '../docs/pricing.md', '.env.example']) {
+      const text = fs.readFileSync(path.join(import.meta.dirname, '..', file), 'utf8');
+      assert.doesNotMatch(text, /Changes made while it is off\s+(are|is)\s+(never|not)\s+charged later/, file);
+      assert.match(text, /since\s+each\s+account's\s+last\s+invoice/, file);
+    }
+  });
+});

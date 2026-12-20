@@ -108,6 +108,8 @@ function invoicesIn(year) {
       `SELECT i.*, t.name AS tenant_name, t.billing_state, r.id AS reseller_id, r.name AS reseller_name,
               coalesce((SELECT sum(p.amount_cents) FROM payments p
                          WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0) AS paid_cents,
+              coalesce((SELECT sum(p.amount_cents) FROM payments p
+                         WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND p.credit_id IS NULL), 0) AS received_cents,
               (SELECT coalesce(sum(ii.wholesale_cents), 0) FROM invoice_items ii
                 WHERE ii.invoice_id = i.id) AS wholesale_cents,
               (SELECT coalesce(sum(ii.quantity), 0) FROM invoice_items ii
@@ -156,6 +158,9 @@ function invoicesIn(year) {
       tax_cents: i.tax_cents,
       total_cents: i.total_cents,
       paid_cents: i.paid_cents,
+      // Of what was paid, the money that arrived: less account credit
+      // applied as a payment, which settles the bill but was never received.
+      received_cents: i.received_cents,
       outstanding_cents: i.status === 'void' ? 0 : Math.max(0, i.total_cents - i.paid_cents),
       wholesale_cents: kept ? cents(i.wholesale_cents) : null,
       estimated: !kept,
@@ -164,7 +169,11 @@ function invoicesIn(year) {
   });
 }
 
-/** Every payment received in the year. */
+/**
+ * Every payment received in the year. Account credit applied to an invoice
+ * is recorded as a payment against it, but no money came in, so it is not
+ * listed or counted here; the invoice still shows it as paid.
+ */
 function paymentsIn(year) {
   return db
     .prepare(
@@ -175,7 +184,7 @@ function paymentsIn(year) {
          JOIN tenants t ON t.id = p.tenant_id
          JOIN resellers r ON r.id = t.reseller_id
          LEFT JOIN invoices i ON i.id = p.invoice_id
-        WHERE substr(p.created_at, 1, 4) = ?
+        WHERE substr(p.created_at, 1, 4) = ? AND p.credit_id IS NULL
         ORDER BY p.created_at, p.id`,
     )
     .all(String(year))
@@ -208,7 +217,7 @@ function payoutOn(agreement, invoice) {
     retailCents: invoice.subtotal_cents,
     wholesaleCents: invoice.wholesale_cents ?? 0,
     seats: invoice.seats,
-    collectedCents: invoice.paid_cents,
+    collectedCents: invoice.received_cents ?? invoice.paid_cents,
   });
 }
 

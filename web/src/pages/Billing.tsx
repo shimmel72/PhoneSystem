@@ -777,6 +777,7 @@ export function InvoiceDetail({
                     <span className="min-w-0 truncate">
                       {date(p.created_at)} · {p.method === 'refund' ? 'refund to card' : p.method === 'credit' ? 'account credit' : p.method}
                       {p.reference && p.method !== 'refund' && !/^pi_/.test(p.reference) ? ` · ${p.reference}` : ''}
+                      {p.status === 'reversed' ? ' · given back to the account' : ''}
                     </span>
                     <span className="flex items-center gap-3">
                       {/* The platform's alone: the money comes out of its

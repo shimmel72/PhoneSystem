@@ -793,12 +793,16 @@ export function resellerEarnings(resellerId) {
     )
     .get(resellerId);
 
+  // Money that arrived. Account credit applied to an invoice is recorded as
+  // a payment so the invoice reads as settled, but nobody paid anything: a
+  // revenue share of it would be a share of money the platform never got.
   const collected = db
     .prepare(
       `SELECT coalesce(sum(pay.amount_cents), 0) AS cents
          FROM payments pay
          JOIN tenants t ON t.id = pay.tenant_id
         WHERE t.reseller_id = ? AND pay.status = 'succeeded'
+          AND pay.credit_id IS NULL
           AND date(pay.created_at) >= date(?)`,
     )
     .get(resellerId, monthStart()).cents;
@@ -1030,7 +1034,28 @@ export function issueInvoice(invoiceId) {
   // Issued by a person, whatever made the draft: it is their look at it
   // that makes it a bill, so it waits the day a hand-made invoice waits.
   db.prepare(`UPDATE invoices SET status = 'open', issued_at = date('now'), origin = 'manual' WHERE id = ?`).run(invoiceId);
+  // A draft that credit or proration brought to $0.00 is settled as it is
+  // issued, as generateInvoice settles one made open. Issued as an open bill
+  // it would turn overdue for $0.00, which nothing can pay -- a payment has
+  // to be more than nothing -- and which collections would chase.
+  if (invoice.total_cents === 0 && settledByCredit(invoiceId)) {
+    db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?`).run(invoiceId);
+  }
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+}
+
+/**
+ * Whether an invoice's lines include account credit or proration: the only
+ * way a bill can come to $0.00 because something came off it, rather than
+ * because there was nothing on it. A $0.00 invoice of the second kind is
+ * left exactly as it always was.
+ */
+function settledByCredit(invoiceId) {
+  return Boolean(
+    db
+      .prepare(`SELECT 1 FROM invoice_items WHERE invoice_id = ? AND (credit_id IS NOT NULL OR kind = 'prorated') LIMIT 1`)
+      .get(invoiceId),
+  );
 }
 
 /**

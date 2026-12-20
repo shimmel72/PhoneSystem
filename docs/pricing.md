@@ -404,14 +404,20 @@ Converting a quote carries the quote's one-time lines over as waiting charges.
 **Credit.** *Give credit* in the same place: an amount and a reason. It comes
 off the next invoice, never below $0.00, and what is left carries to the one
 after; or *Apply credit* on an invoice already issued pays it from the credit.
-Voiding an invoice gives back the credit it used. Every charge and credit is in
+Voiding an invoice gives back the credit it used. Credit applied is not money
+received: a revenue-share reseller is not paid a share of it and the tax
+report's payments leave it out. Under Co-Op, a credit the reseller gave comes
+out of their margin however it is used, and one the platform gave leaves the
+margin whole, even when it takes the bill to $0.00. Every charge and credit is in
 the activity log, and both show on the customer's Billing page.
 
 **Part months (proration), off by default.** With `BILLING_PRORATION=true`, a
 person put on a plan or taken off one part way through a billed month adds a
 line to the next invoice for the rest of that month, by the day: "Business - 1
 user added Mar 10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal
-is the same, as a credit. Changes made while it is off are not charged later.
+is the same, as a credit. Turning it on also counts the changes made since
+each account's last invoice: they show on that account's next one. Nothing
+from before the last invoice is ever charged.
 
 **Usage, off by default.** On *Plans*, edit one of the platform's plans and
 tick *Bill usage on top of the seat price*. Calls are billed at their rated

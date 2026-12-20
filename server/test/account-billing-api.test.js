@@ -271,4 +271,20 @@ describe('charges, credits and usage over the API', () => {
     await api('/billing/plans/1', { token: tokens.super, method: 'PATCH', body: { usage_billed: false } });
     assert.equal(peek('SELECT usage_billed FROM plans WHERE id = 1')[0].usage_billed, 0);
   });
+
+  test('voiding an invoice gives back the credit applied to it, and keeps the money that was paid', async () => {
+    const before = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data.balance_cents;
+    const voided = await api(`/billing/invoices/${firstInvoice}/void`, { token: tokens.r1, method: 'POST' });
+    assert.equal(voided.status, 200, JSON.stringify(voided.body));
+    assert.equal(voided.body.data.status, 'void');
+    const rows = peek('SELECT method, amount_cents, status FROM payments WHERE invoice_id = ? ORDER BY id', firstInvoice);
+    assert.deepEqual(
+      rows.map((p) => [p.method, p.amount_cents, p.status]),
+      [['credit', 1000, 'reversed'], ['credit', 250, 'reversed'], ['check', 100, 'succeeded'], ['card', 100, 'succeeded']],
+    );
+    const after = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data.balance_cents;
+    assert.equal(after, before + 1250);
+    const audit = peek("SELECT detail FROM audit_log WHERE action = 'invoice.voided' ORDER BY id DESC")[0];
+    assert.match(audit.detail, /"credit_returned_cents":1250/);
+  });
 });
