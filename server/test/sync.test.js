@@ -422,14 +422,14 @@ describe('pushing configuration to Asterisk', () => {
     });
     assert.match(out, /reloaded\s+dialplan reload/);
     assert.match(out, /reloaded\s+module reload res_pjsip\.so/);
-    assert.match(out, /5 reload\(s\)/);
+    assert.match(out, /6 reload\(s\)/);
 
     const left = fs.readdirSync(spool).sort();
     assert.deepEqual(left, ['abcdef0123456789ab.res', 'notes.txt'], 'request consumed, stale result swept, stranger left alone');
     const answer = JSON.parse(fs.readFileSync(path.join(spool, 'abcdef0123456789ab.res'), 'utf8'));
     assert.equal(answer.ok, true);
     assert.equal(answer.wrote, 0);
-    assert.equal(answer.reloads.length, 5);
+    assert.equal(answer.reloads.length, 6);
     assert.ok(answer.reloads.every((r) => r.ok && /^dialplan reload|^module reload/.test(r.command)));
     assert.match(answer.at, /^\d{4}-\d{2}-\d{2}T/);
   });
@@ -475,7 +475,7 @@ describe('pushing configuration to Asterisk', () => {
     fs.unlinkSync(path.join(spool, '0123456789abcdef01.res'));
     fs.writeFileSync(path.join(spool, '0123456789abcdef02.req'), 'whatever\n');
     const forced = run();
-    assert.match(forced, /5 reload\(s\)/);
+    assert.match(forced, /6 reload\(s\)/);
   });
 
   test('the sync names itself, so a refused spool write blames the right unit', () => {
@@ -721,6 +721,13 @@ describe('repairing the AMI read class', () => {
     assert.match(after, /^enabled  = yes$/m);
   });
 
+  test('grants "agent" too, which carries the queue events the reports are made of', () => {
+    fs.writeFileSync(conf(), shipped('system,call,cdr,reporting,user'));
+    assert.match(sync(), /wrote\s+\S+manager\.conf/);
+    assert.match(fs.readFileSync(conf(), 'utf8'), /^read   = system,call,cdr,reporting,user,agent$/m);
+    fs.writeFileSync(conf(), shipped('system,call,cdr,reporting,agent,user'));
+  });
+
   test('a second run leaves the repaired file alone', () => {
     assert.doesNotMatch(sync(), /manager\.conf/);
     assert.match(fs.readFileSync(conf(), 'utf8'), /^read   = \S*,user$/m);
@@ -735,14 +742,14 @@ describe('repairing the AMI read class', () => {
   test('a comment on the read line survives being repaired', () => {
     fs.writeFileSync(conf(), '[portal]\nsecret = s\nread = system,call  ; what we hear\n');
     sync();
-    assert.match(fs.readFileSync(conf(), 'utf8'), /^read = system,call,user  ; what we hear$/m);
+    assert.match(fs.readFileSync(conf(), 'utf8'), /^read = system,call,user,agent  ; what we hear$/m);
   });
 
   test('no other manager account is touched', () => {
     fs.writeFileSync(conf(), `${shipped('system,call')}\n[monitoring]\nsecret = other\nread   = system\n`);
     sync();
     const after = fs.readFileSync(conf(), 'utf8');
-    assert.match(after, /^read   = system,call,user$/m);
+    assert.match(after, /^read   = system,call,user,agent$/m);
     assert.match(after, /\[monitoring\]\nsecret = other\nread   = system\n/);
   });
 
@@ -750,7 +757,7 @@ describe('repairing the AMI read class', () => {
     fs.writeFileSync(conf(), '[portal]\nread = system\n\n[pbx]\nsecret = s\nread = system,call\n');
     syncBoth({ AMI_USER: 'pbx' });
     const after = fs.readFileSync(conf(), 'utf8');
-    assert.match(after, /\[pbx\]\nsecret = s\nread = system,call,user\n/);
+    assert.match(after, /\[pbx\]\nsecret = s\nread = system,call,user,agent\n/);
     assert.match(after, /\[portal\]\nread = system\n/);
   });
 

@@ -19,6 +19,7 @@ import { Staff } from './pages/Staff';
 import { Customers } from './pages/Customers';
 import { Numbers } from './pages/Numbers';
 import { Routing } from './pages/Routing';
+import { QueueWallboard } from './pages/QueueWallboard';
 import { CallBlocking } from './pages/CallBlocking';
 import { Quality } from './pages/Quality';
 import { Resources } from './pages/Resources';
@@ -114,6 +115,8 @@ export function App() {
         {/* Call queues are a tab of Call routing now. Kept as a redirect so
             bookmarks and old links land on the tab rather than a blank page. */}
         <Route path="queues" element={<Navigate to="/routing?tab=queues" replace />} />
+        {/* One queue, live, for a screen on the wall. */}
+        <Route path="queues/:id/wallboard" element={<QueueWallboard />} />
         <Route path="resources" element={<Resources />} />
         <Route path="live" element={<LiveCalls />} />
         <Route path="calls" element={<CallHistory />} />

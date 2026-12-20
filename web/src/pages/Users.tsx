@@ -27,6 +27,7 @@ type PortalUser = {
   name: string;
   role: Role;
   can_price?: number;
+  can_monitor?: number;
   account_kind?: 'portal' | 'phone';
   status: string;
   tenant_id: number | null;
@@ -201,6 +202,7 @@ export function Users() {
           {/* Said on the row rather than only inside the edit dialog: who can
               see margin is worth being able to scan down a list. */}
           {u.role === 'reseller_tech' && u.can_price ? <Badge tone="warning">pricing</Badge> : null}
+          {u.role === 'customer_user' && u.can_monitor ? <Badge tone="info">supervisor</Badge> : null}
         </div>
       ),
     },
@@ -717,6 +719,9 @@ function UserModal({
             email: body.email,
             can_price: body.can_price ?? 0,
             status: body.status,
+            // Only sent by the account's own administrator, who is the only
+            // one the server lets change it.
+            ...(user!.role === 'customer_admin' ? { can_monitor: body.can_monitor ? 1 : 0 } : {}),
           })
         : await post('/users', {
             ...body,
@@ -822,6 +827,19 @@ function UserModal({
               same work on the same customers; what they do not get is quotes,
               margin, and what a plan costs -- unless their administrator says
               otherwise, because in a small shop it is the same person. */}
+          {target && form.role === 'customer_user' && user!.role === 'customer_admin' && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 sm:col-span-2 dark:border-neutral-800 dark:bg-neutral-900">
+              <Toggle
+                checked={!!form.can_monitor}
+                onChange={(v) => set({ can_monitor: v ? 1 : 0 })}
+                label="Supervisor: may listen to, whisper to and barge into calls"
+              />
+              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                Only works while call monitoring is switched on for the account (on any queue's wallboard). Account
+                administrators can always monitor. Every time somebody does, it is written in the activity log.
+              </p>
+            </div>
+          )}
           {form.role === 'reseller_tech' && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 sm:col-span-2 dark:border-neutral-800 dark:bg-neutral-900">
               <Toggle
