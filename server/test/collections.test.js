@@ -294,6 +294,118 @@ describe('reminders', () => {
   });
 });
 
+describe('reminders when runs overlap or mail fails', () => {
+  let smtp;
+  before(async () => {
+    smtp = await rejectingSmtp('dead@');
+  });
+  after(() => smtp.close());
+
+  const viaSmtp = async (fn) => {
+    Object.assign(process.env, { MAIL_DRIVER: 'smtp', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.port), SMTP_SECURE: 'false' });
+    try {
+      return await fn();
+    } finally {
+      process.env.MAIL_DRIVER = 'file';
+      delete process.env.SMTP_HOST;
+      delete process.env.SMTP_PORT;
+      delete process.env.SMTP_SECURE;
+    }
+  };
+
+  test('two runs at once send each reminder once: counted in the outbox, not in the table', async () => {
+    settings.saveBillingSettings({ reminders: true, auto_restrict: true, restrict_notice_days: 3 }, { today: '2027-01-01' });
+    try {
+      const accounts = [owing(), owing(), owing()];
+      // A second copy of the module is a second process as far as the
+      // in-process guard is concerned: only the claimed row stands between
+      // the two of them and the same email twice.
+      const other = await import('../src/services/collections.js?second-process');
+      await Promise.all([coll.runDunning({ now: at('2027-02-09') }), other.runDunning({ now: at('2027-02-09') })]);
+      for (const { tenantId, invoice } of accounts) {
+        const mail = mailTo(`billing@a${tenantId}.x`);
+        assert.equal(mail.filter((m) => /^Reminder:/.test(m.subject)).length, 1, `reminders to account ${tenantId}`);
+        assert.equal(mail.filter((m) => /Final notice/.test(m.subject)).length, 1, `notices to account ${tenantId}`);
+        const [reminder] = notices(invoice.id, 'reminder');
+        assert.equal(reminder.sent, 1);
+        assert.equal(reminder.sent_to, `billing@a${tenantId}.x`);
+        assert.equal(reminder.detail, '');
+        const [notice] = notices(invoice.id, 'restrict_notice');
+        assert.equal(notice.sent, 1);
+        assert.match(notice.detail, /^restrict on 2027-02-16$/);
+      }
+    } finally {
+      shipped();
+    }
+  });
+
+  test('a run that starts while one is going returns at once and sends nothing', async () => {
+    settings.saveBillingSettings({ reminders: true }, { today: '2027-01-01' });
+    try {
+      const { tenantId } = owing();
+      const [first, second] = await Promise.all([coll.runDunning({ now: at('2027-02-09') }), coll.runDunning({ now: at('2027-02-09') })]);
+      assert.equal(second.busy, true);
+      assert.equal(second.reminded.length, 0);
+      assert.ok(first.reminded.length >= 1);
+      assert.equal(mailTo(`billing@a${tenantId}.x`).length, 1);
+      // And the guard is let go: the next run is a real one.
+      const third = await coll.runDunning({ now: at('2027-02-09') });
+      assert.equal(third.busy, undefined);
+    } finally {
+      shipped();
+    }
+  });
+
+  test('a mail server refusing every message uses up nothing: the reminder and the notice go once it is fixed', async () => {
+    settings.saveBillingSettings({ reminders: true, auto_restrict: true, restrict_notice_days: 3, restrict_grace_days: 7 }, { today: '2027-01-01' });
+    try {
+      const { tenantId, invoice } = owing();
+      // 554 for the whole message: the server's fault (an unverified sending
+      // domain, say), permanent by its code but nothing to do with the address.
+      smtp.refuseAll = true;
+      let out;
+      try {
+        out = await viaSmtp(() => coll.runDunning({ now: at('2027-02-09') }));
+      } finally {
+        smtp.refuseAll = false;
+      }
+      assert.ok(out.held.some((h) => h.invoice_id === invoice.id && h.kind === 'reminder' && /554/.test(h.reason)), JSON.stringify(out.held));
+      assert.equal(notices(invoice.id, 'reminder').length, 0);
+      assert.equal(notices(invoice.id, 'restrict_notice').length, 0);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM mail_bounces WHERE tenant_id = ?').get(tenantId).n, 0);
+      // Fixed by the next day: the 3-day reminder and the notice still go.
+      await coll.runDunning({ now: at('2027-02-10') });
+      assert.deepEqual(notices(invoice.id, 'reminder').map((n) => [n.step, n.sent]), [[3, 1]]);
+      const [notice] = notices(invoice.id, 'restrict_notice');
+      assert.equal(notice.sent, 1);
+      // So the restriction still follows, counted from the day it went.
+      await coll.runDunning({ now: at('2027-02-17') });
+      assert.equal(tenantRow(tenantId).calling_restricted, 1);
+      coll.liftRestriction(tenantId);
+    } finally {
+      shipped();
+    }
+  });
+
+  test('an address the mail server refuses by name is final: noted once, not tried every hour', async () => {
+    settings.saveBillingSettings({ reminders: true }, { today: '2027-01-01' });
+    try {
+      const { tenantId, invoice } = owing();
+      db.prepare("UPDATE tenants SET billing_email = 'dead@gone.example' WHERE id = ?").run(tenantId);
+      await viaSmtp(async () => {
+        await coll.runDunning({ now: at('2027-02-09') });
+        await coll.runDunning({ now: at('2027-02-09') });
+      });
+      const rows = notices(invoice.id, 'reminder');
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].sent, 0);
+      assert.match(rows[0].detail, /550/);
+    } finally {
+      shipped();
+    }
+  });
+});
+
 describe('the late fee', () => {
   test('is added once per invoice, as a pending untaxed charge on the next bill', async () => {
     settings.saveBillingSettings({ late_fee: true, late_fee_cents: 1500, late_fee_days: 15 }, { today: '2027-01-01' });
@@ -377,6 +489,93 @@ describe('restricted calling', () => {
     // Unrestricted again, it is byte for byte the plan it was.
     db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = ?').run(tenantId);
     assert.equal(scrub(ast.renderDialplan(tenantId)), before);
+  });
+
+  /** One account's [outbound-tenant-N] section of the switch-wide outbound file. */
+  const outboundOf = (tenantId) => {
+    const lines = ast.renderOutbound().split('\n');
+    const i = lines.findIndex((l) => l.startsWith(`[outbound-tenant-${tenantId}]`));
+    assert.ok(i >= 0, `outbound-tenant-${tenantId} is in the file`);
+    let j = i + 1;
+    while (j < lines.length && !lines[j].startsWith('[')) j++;
+    return lines.slice(i, j).join('\n');
+  };
+  /** Each entry's first line and the Dial lines under it. */
+  const dialsByExten = (section) => {
+    const out = {};
+    let current = null;
+    for (const line of section.split('\n')) {
+      const head = /^exten => ([^,]+),1,/.exec(line);
+      if (head) current = head[1];
+      if (current && /Dial\(/.test(line)) (out[current] ??= []).push(line);
+    }
+    return out;
+  };
+
+  test('nor can it reach one by a forward, an extension pointed outside or a menu: only the emergency and service numbers dial', () => {
+    const { tenantId } = owing();
+    const trunk = db
+      .prepare(
+        `INSERT INTO trunks (owner_type,owner_id,name,provider,host,port,username,password,transport,max_channels,registration,status)
+         VALUES ('tenant',?,'Own','telnyx','sip.telnyx.com',5060,'u','p','transport-udp',20,1,'registered')`,
+      )
+      .run(tenantId).lastInsertRowid;
+    const user = db.prepare('SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1').get(tenantId).id;
+    db.prepare(`INSERT INTO extensions (tenant_id,user_id,number,display_name,call_forward) VALUES (?,?,'1001','Fwd','2125550199')`).run(tenantId, user);
+    db.prepare(
+      `INSERT INTO extensions (tenant_id,number,display_name,assigned_type,assigned_value) VALUES (?,'1002','Mobile','external','+12125550123')`,
+    ).run(tenantId);
+    const forward = `Dial(PJSIP/+12125550199@trunk-${trunk},30,r)`;
+
+    const planBefore = scrub(ast.renderDialplan(tenantId));
+    const outBefore = outboundOf(tenantId);
+    const everyOther = (text) => text.replace(outboundOf(tenantId), '').split('\n').filter((l) => !/^; \d{4}-/.test(l)).join('\n');
+    const restOfFile = everyOther(ast.renderOutbound());
+    assert.ok(planBefore.includes(forward), 'the forward dials out before');
+    assert.match(exten(planBefore, '1002'), /Goto\(outbound,\+12125550123,1\)/);
+
+    db.prepare("UPDATE tenants SET calling_restricted = 1, restricted_by = 'x' WHERE id = ?").run(tenantId);
+    const plan = scrub(ast.renderDialplan(tenantId));
+    const out = outboundOf(tenantId);
+
+    // The forward is not followed: the line rings, then its voicemail.
+    assert.ok(!plan.includes(forward), 'the forward still dials the trunk');
+    assert.ok(!plan.includes('@trunk-' + trunk + ',30,r'));
+    const ext1001 = exten(plan, '1001');
+    assert.match(ext1001, /forwards to 2125550199, not followed: calling is restricted/);
+    assert.equal(ext1001.replace(/\n same => n,NoOp\(1001 forwards[^\n]*/, ''), exten(planBefore, '1001').replace(`\n same => n,${forward}`, ''));
+
+    // Everything that reaches the account's outbound context by Goto -- the
+    // extension pointed outside, a menu's outside number -- meets a refusal.
+    for (const pattern of ['_X.', '_+X.']) {
+      const refused = exten(out, pattern);
+      assert.match(refused, /calling is restricted/);
+      assert.doesNotMatch(refused, /Dial\(/);
+      assert.match(refused, /Playback\(cannot-complete-temp-error,noanswer\)/);
+      assert.match(refused, /Hangup\(21\)/);
+    }
+    // The only things in it that still dial are 911, 933, 988 and 711, each
+    // exactly as the pattern it used to fall into, and the free service lines.
+    const dials = dialsByExten(out);
+    assert.deepEqual(Object.keys(dials).sort(), ['211', '311', '511', '711', '811', '911', '933', '988']);
+    for (const n of ['911', '933', '988', '711']) {
+      assert.equal(exten(out, n), exten(outBefore, '_X.').replaceAll('exten => _X.,', `exten => ${n},`), n);
+    }
+    for (const n of ['211', '311', '511', '811']) assert.equal(exten(out, n), exten(outBefore, n));
+    // And in the account's own context, nothing dials the trunk but the
+    // emergency and service numbers' own entries.
+    for (const [ex, lines] of Object.entries(dialsByExten(plan))) {
+      for (const line of lines.filter((l) => l.includes(`@trunk-${trunk}`))) {
+        assert.ok(['911', '933', '988', '711'].includes(ex), `${ex} dials the trunk: ${line}`);
+      }
+    }
+    // No other account's outbound lines moved.
+    assert.equal(everyOther(ast.renderOutbound()), restOfFile);
+
+    // Lifted: both files are exactly what they were.
+    db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = ?').run(tenantId);
+    assert.equal(scrub(ast.renderDialplan(tenantId)), planBefore);
+    assert.equal(outboundOf(tenantId), outBefore);
   });
 
   test('the operator’s own recording is used when there is one', () => {

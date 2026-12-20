@@ -25,9 +25,14 @@ import { configurationTouched } from './auto-apply.js';
  * person, as it was before.
  *
  * Nothing is done twice. What was done is a row in billing_notices, unique by
- * invoice, kind and step, written as it is done -- so a run that is stopped
- * half way, or two runs at once, cannot send a reminder twice or add a
- * second late fee.
+ * invoice, kind and step, and the row is claimed *before* the thing is done:
+ * a message is sent only by the run whose insert made the row, so two runs
+ * at once cannot both send it, and neither can add a second late fee. A
+ * send that did not go for a reason that may pass (the mail server is down,
+ * or refuses all mail until its own settings are fixed) gives the row back
+ * for the next run. A run stopped between the mail server taking a message
+ * and the row being finished leaves the claim in place, so that message is
+ * not sent again: a reminder missed is better than the same one twice.
  *
  * Nobody is chased for nothing. An invoice is left alone once it is paid,
  * once the account's credit would cover what is left on it, and once the
@@ -68,8 +73,59 @@ function note(invoice, kind, { step = 0, sent = false, to = '', detail = '', cha
   return info.changes > 0;
 }
 
-/** Whether a send's outcome is final: it went, or it never can. Not for a mail server that is down. */
-const settled = (r) => r.sent || r.reason === 'no billing address' || r.permanent;
+/**
+ * Whether a send's outcome is final: it went, there is nobody to send it
+ * to, or the mail server refused that address by name (a bounce, which
+ * would be refused again). Not a mail server that is down, and not one that
+ * refuses every message for a fault of its own -- a sending domain not
+ * verified, a wrong password, an SES sandbox. Those answer 5xx too, but they
+ * are fixed on this side, and counting them as final would use up that
+ * reminder, or the final notice, for every overdue invoice on the platform
+ * in a single hourly run.
+ */
+const settled = (r) => r.sent || r.reason === 'no billing address' || Boolean(r.bounced);
+
+/**
+ * What a claimed row says until the send it was claimed for comes back. It
+ * is replaced within seconds; it stays only when the server stopped in
+ * between, and then the message is not sent again in case it went.
+ */
+const SENDING = 'sending, or the server stopped while it was being sent';
+
+/**
+ * Sends one reminder or notice at most once, by claiming its row first.
+ *
+ * Nothing is awaited between the check the caller made and the claim, and
+ * the database answers synchronously, so of two runs that both reach here
+ * only one makes the row; the other gets null and sends nothing. The row is
+ * then finished with the outcome, or given back if the send may work later.
+ * Returns the send's result, or null when another run has it.
+ */
+async function sendOnce(invoice, kind, { step = 0, now, held, detail = () => '' }, sendIt) {
+  if (!note(invoice, kind, { step, detail: SENDING, now })) return null;
+  const mine = [invoice.id, kind, step, SENDING];
+  let result;
+  try {
+    result = await sendIt();
+  } catch (err) {
+    db.prepare('DELETE FROM billing_notices WHERE invoice_id = ? AND kind = ? AND step = ? AND detail = ?').run(...mine);
+    throw err;
+  }
+  if (settled(result)) {
+    db.prepare(
+      'UPDATE billing_notices SET sent = ?, sent_to = ?, detail = ? WHERE invoice_id = ? AND kind = ? AND step = ? AND detail = ?',
+    ).run(result.sent ? 1 : 0, result.to ?? '', String(result.sent ? detail() : result.reason).slice(0, 300), ...mine);
+  } else {
+    db.prepare('DELETE FROM billing_notices WHERE invoice_id = ? AND kind = ? AND step = ? AND detail = ?').run(...mine);
+    held.push({ invoice_id: invoice.id, number: invoice.number, kind, reason: result.reason });
+  }
+  return result;
+}
+
+// One run at a time in this process. The hourly sweep does not wait for the
+// last one, and a mail server slow to answer can make a run outlast the
+// hour; the next simply skips, and the claims above cover a second process.
+let running = false;
 
 const addDays = (iso, n) => {
   const [y, m, d] = iso.split('-').map(Number);
@@ -226,7 +282,28 @@ export function liftIfPaid(tenantId, { now = new Date(), req = null } = {}) {
  * it is about to be restricted.
  */
 export async function runDunning({ now = new Date() } = {}) {
-  const out = { reminded: [], fees: [], notices: [], restricted: [], lifted: [], errors: [] };
+  if (running) {
+    console.log('[billing] collections run skipped: the previous one is still going');
+    return { reminded: [], fees: [], notices: [], restricted: [], lifted: [], errors: [], held: [], busy: true };
+  }
+  running = true;
+  try {
+    const out = await dunning(now);
+    // Said once a run, not once an invoice: the cause is nearly always one
+    // mail setting, and the same line for every overdue bill buries it.
+    if (out.held.length) {
+      console.log(
+        `[billing] ${out.held.length} reminder(s) or notice(s) not sent, to be tried again next run: ${out.held[0].reason}`,
+      );
+    }
+    return out;
+  } finally {
+    running = false;
+  }
+}
+
+async function dunning(now) {
+  const out = { reminded: [], fees: [], notices: [], restricted: [], lifted: [], errors: [], held: [] };
 
   for (const t of db.prepare('SELECT id, name FROM tenants WHERE calling_restricted = 1').all()) {
     try {
@@ -309,11 +386,10 @@ export async function runDunning({ now = new Date() } = {}) {
                 on: addDays(invoice.due_date, s.late_fee_days),
               }
             : null;
-          const result = await sendReminder(invoice, tenant, { daysLate, balanceCents: owed, lateFee: lateFee?.amount_cents > 0 ? lateFee : null });
-          if (settled(result)) {
-            note(invoice, 'reminder', { step, sent: result.sent, to: result.to ?? '', detail: result.sent ? '' : result.reason, now });
-            if (result.sent) out.reminded.push({ invoice_id: invoice.id, number: invoice.number, step });
-          }
+          const result = await sendOnce(invoice, 'reminder', { step, now, held: out.held }, () =>
+            sendReminder(invoice, tenant, { daysLate, balanceCents: owed, lateFee: lateFee?.amount_cents > 0 ? lateFee : null }),
+          );
+          if (result?.sent) out.reminded.push({ invoice_id: invoice.id, number: invoice.number, step });
         }
       }
 
@@ -323,11 +399,13 @@ export async function runDunning({ now = new Date() } = {}) {
           // The notice. Restriction is counted from the day it went, never
           // from a notice that could not be delivered.
           const restrictOn = addDays(today, s.restrict_grace_days);
-          const result = await sendReminder(invoice, tenant, { daysLate, balanceCents: owed, restrictOn });
-          if (settled(result)) {
-            note(invoice, 'restrict_notice', { sent: result.sent, to: result.to ?? '', detail: result.sent ? `restrict on ${restrictOn}` : result.reason, now });
-            if (result.sent) out.notices.push({ invoice_id: invoice.id, number: invoice.number, restrict_on: restrictOn });
-          }
+          const result = await sendOnce(
+            invoice,
+            'restrict_notice',
+            { now, held: out.held, detail: () => `restrict on ${restrictOn}` },
+            () => sendReminder(invoice, tenant, { daysLate, balanceCents: owed, restrictOn }),
+          );
+          if (result?.sent) out.notices.push({ invoice_id: invoice.id, number: invoice.number, restrict_on: restrictOn });
         } else if (
           notice?.sent &&
           daysBetween(dayOf(notice.created_at, tenant.timezone), today) >= s.restrict_grace_days &&

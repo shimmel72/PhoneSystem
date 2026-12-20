@@ -2296,9 +2296,19 @@ To use your own, put `custom/calling-restricted.wav` (or `.gsm`, `.ulaw`,
 `.sln`) in Asterisk's sounds directory, readable by the asterisk user, and
 push the configuration again (`sudo node scripts/sync-asterisk.mjs`): the
 portal looks for it when it writes the dialplan. Restricting an account
-changes only its own `extensions.d/tenant-<id>.conf`; 911, 933, 988 and 711
-lines in it are never touched, and an account that is not restricted gets a
-file identical to before.
+changes only its own `extensions.d/tenant-<id>.conf` and its own
+`[outbound-tenant-<id>]` section of `extensions.d/outbound.conf` (so a call
+forward, or an extension or menu pointed at an outside number, is refused
+too); 911, 933, 988 and 711 lines are never touched, and an account that is
+not restricted gets files identical to before.
+
+**When mail cannot be sent.** A reminder or final notice that the mail server
+did not take — it was down, or it refused the message for a fault of its own
+such as an unverified sending domain or a wrong password — is not recorded
+and is tried again on the next hourly run; the log says once a run how many
+are waiting and why. Only a message that went, or one refused because the
+address itself does not exist (a bounce), counts as done. Each is sent at
+most once even if two runs overlap.
 
 **Bounces you must watch yourself.** The portal records a refusal the mail
 server gives while a message is being handed over (a 5xx to the recipient),

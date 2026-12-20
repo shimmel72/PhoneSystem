@@ -43,8 +43,11 @@ steps on the server. In short:
 - **A late fee**, fixed or a percentage, once per invoice, as a one-time
   charge on the next invoice.
 - **Restricting calls**: a final notice, then outgoing calls refused except
-  911, 933, 988 and 711 (and 211, 311, 511, 811); calls in and voicemail keep
-  working. Lifted when the account pays — recording the payment here lifts it
+  911, 933, 988 and 711 (and 211, 311, 511, 811), including through call
+  forwarding or an extension or menu pointed at an outside number; calls in
+  and voicemail keep working. A reminder or notice the mail server did not
+  take, for any reason but a bad address, is tried again next hour rather
+  than counted as sent. Lifted when the account pays — recording the payment here lifts it
   straight away.
 
 Recording a payment, voiding an invoice or applying credit checks the

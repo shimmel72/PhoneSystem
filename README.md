@@ -2078,10 +2078,14 @@ did. On a restricted account:
   `custom/calling-restricted` in the sounds directory — and hung up;
 - **911, 933, 988 and 711 connect exactly as before**, as do 211, 311, 511
   and 811, and calls between the account's own extensions;
-- calls in and voicemail keep working, and so does forwarding: a call that
-  comes in and is forwarded or transferred to an outside number still goes
-  out (it is the caller's call, and cutting it off would strand them).
-  Signing in to the portal and the mobile app is unaffected;
+- calls in and voicemail keep working. What does **not** go out is any
+  other road to an outside number: a line's call forwarding is not followed
+  (the call rings the line and then its voicemail instead), and an
+  extension, menu option, ring group or fallback pointed at an outside
+  number plays the same recording — otherwise anybody could dial out by
+  ringing their own forwarded extension. 911, 933, 988 and 711 are never
+  refused, whichever way a call reaches them. Signing in to the portal and
+  the mobile app is unaffected;
 - the Billing page says that calls out are restricted, that emergency numbers
   still work, and that paying lifts it.
 

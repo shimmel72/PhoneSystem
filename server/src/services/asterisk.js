@@ -8336,7 +8336,7 @@ function renderOutboundForTenant(tenant) {
   // The group is set *before* the count is read and after nothing else, so
   // two calls arriving together cannot both see the pre-increment figure.
   const cap = outboundCeiling(tenant);
-  for (const pattern of DIALLED_PATTERNS) {
+  const dialled = (pattern) => {
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
@@ -8362,6 +8362,34 @@ function renderOutboundForTenant(tenant) {
       ' same => n,NoOp(Outbound ended: ${DIALSTATUS})',
       ' same => n,Hangup()',
     );
+  };
+
+  // Calling restricted for non-payment (services/collections.js). The tenant
+  // context already refuses the numbers a handset dials, but that is not the
+  // only way into this context: an extension pointed at an outside number,
+  // and a menu, group or fallback sent to one, arrive here by Goto without
+  // passing those patterns. Refusing here as well closes every such road at
+  // once, including any added later. 911, 933, 988 and 711 are given entries
+  // of their own that do exactly what the pattern did before, because
+  // Asterisk prefers an exact number to a pattern: whatever route brings one
+  // of them here, restriction does not touch it. The free community lines
+  // below are untouched as they are in the tenant context. An account that
+  // is not restricted gets exactly the lines it always had.
+  if (tenant.calling_restricted) {
+    for (const pattern of DIALLED_PATTERNS) {
+      L.push(
+        `exten => ${pattern},1,NoOp(Outbound \${EXTEN} for ${sanitize(tenant.name)} refused: calling is restricted on this account)`,
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted; outbound \${EXTEN} refused)`,
+        // As in the tenant context: early media, a recording, and 21 "call
+        // rejected", so nothing is connected, billed or invited to redial.
+        ' same => n,Progress()',
+        ` same => n,Playback(${restrictedPrompt()},noanswer)`,
+        ' same => n,Hangup(21)',
+      );
+    }
+    for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
+  } else {
+    for (const pattern of DIALLED_PATTERNS) dialled(pattern);
   }
 
   // 211, 311, 511 and 811, which the tenant context sends here like any other
@@ -8792,7 +8820,16 @@ function renderDialplanUnguarded(tenantId) {
     // line is where the call goes when the forward does not answer, and a
     // Goto would never come back to it. Dialled straight at the account's
     // trunk, since [outbound] is a context and not an endpoint.
-    if (e.call_forward) {
+    //
+    // Not on an account whose calling is restricted for non-payment: a
+    // forward is an outside call the account pays for, and any user can set
+    // one from the app, so leaving it would be a way to dial out past the
+    // restriction (ring your own extension, have it forward). The call rings
+    // the extension instead, and goes to its voicemail as any unanswered call
+    // does, so the person who rang in still reaches somebody.
+    if (e.call_forward && tenant.calling_restricted) {
+      L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
+    } else if (e.call_forward) {
       const trunk = outboundTrunkFor(tenant.id);
       L.push(
         trunk
