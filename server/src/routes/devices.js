@@ -57,6 +57,11 @@ router.get(
     res.json({
       data: CODECS.map(({ name, label, hint, wideband }) => ({ name, label, hint, wideband })),
       default: deviceCodecs(),
+      // What a new device is issued when the form does not say: TLS once the
+      // switch has a TLS transport, UDP until then. The add-device form
+      // starts on this, so a phone added from the portal is encrypted by
+      // default exactly when one added any other way is.
+      default_transport: defaultTransport(),
     });
   }),
 );

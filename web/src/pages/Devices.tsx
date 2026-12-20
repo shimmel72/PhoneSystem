@@ -843,7 +843,11 @@ function DeviceModal({
       phone_model_id: '',
       mac_address: '',
       serial_number: '',
-      transport: 'transport-udp',
+      // Filled in from the server's default below: TLS when the switch can
+      // serve it. Empty until then, which sends nothing and lets the server
+      // decide -- never a hard-coded UDP that would override an encrypted
+      // default.
+      transport: '',
       // Opus first, matching the server's DEFAULT_DEVICE_CODECS. A picker that
       // opened on a different order from the one the server would write is a
       // picker that changes the device by being looked at.
@@ -853,6 +857,19 @@ function DeviceModal({
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+
+  // The transport a new device is issued unless somebody picks another.
+  const catalogue = useQuery({
+    queryKey: ['codec-catalogue'],
+    queryFn: () =>
+      api<{ data: unknown[]; default: string; default_transport?: string }>('/devices/codecs', { envelope: true }),
+  });
+  const defaultTransport = catalogue.data?.default_transport;
+  useEffect(() => {
+    if (!device && defaultTransport) {
+      setForm((f: any) => (f.transport ? f : { ...f, transport: defaultTransport }));
+    }
+  }, [device, defaultTransport]);
 
   // The people offered here are the account's *endpoint users* -- the ones
   // with phone service -- rather than everybody with a login. The server
@@ -953,6 +970,8 @@ function DeviceModal({
         ...body,
         user_id: body.user_id === '' ? null : Number(body.user_id),
         phone_model_id: body.phone_model_id === '' ? null : Number(body.phone_model_id),
+        // Not chosen yet (the default had not arrived): leave it to the server.
+        transport: body.transport || undefined,
         // The name is the make. There is no longer a box for it: a phone does
         // not need a name invented for it at the moment somebody is holding
         // the box, and the row already carries who holds it and what line it
@@ -1271,6 +1290,7 @@ function DeviceModal({
                 }
               >
                 <Select value={form.transport} onChange={(e) => set({ transport: e.target.value })}>
+                  {!form.transport && <option value="">Default for this switch</option>}
                   <option value="transport-udp">UDP</option>
                   <option value="transport-udp-alt">UDP, alternate port (router SIP ALG)</option>
                   <option value="transport-tcp">TCP</option>
