@@ -149,6 +149,40 @@ describe('exemptions on the invoice', () => {
     assert.ok(!ex.exemptionRow(id), 'nothing saved');
   });
 
+  test('a save changes only what it was sent; a field left out keeps what is stored', () => {
+    const id = account();
+    exempt(id, { exempt_sales: true, expires_on: '2028-06-30', note: 'blanket' });
+    const plain = invoice(account());
+    // A note on its own is not a request to end the exemption.
+    ex.saveExemption(id, { note: 'renewal asked for' }, { by: 'test' });
+    let row = ex.exemptionRow(id);
+    assert.equal(row.exempt_sales, 1);
+    assert.equal(row.certificate_number, 'EX-123');
+    assert.equal(row.issuing_state, 'OH');
+    assert.equal(row.expires_on, '2028-06-30');
+    assert.equal(row.note, 'renewal asked for');
+    assert.ok(invoice(id).tax_cents < plain.tax_cents, 'still exempt on the next invoice');
+    // Adding a kind leaves the others as they were.
+    ex.saveExemption(id, { exempt_usf: true });
+    row = ex.exemptionRow(id);
+    assert.deepEqual([row.exempt_sales, row.exempt_e911, row.exempt_usf], [1, 0, 1]);
+    // An expiry date sent as null or empty is cleared; sent as nothing, it stays.
+    ex.saveExemption(id, { expires_on: null });
+    assert.equal(ex.exemptionRow(id).expires_on, null);
+    ex.saveExemption(id, { expires_on: '2029-01-31' });
+    ex.saveExemption(id, { expires_on: '' });
+    assert.equal(ex.exemptionRow(id).expires_on, null);
+    // Ending it is still a matter of saying so, and the certificate is kept.
+    ex.saveExemption(id, { exempt_sales: false, exempt_usf: false });
+    row = ex.exemptionRow(id);
+    assert.deepEqual([row.exempt_sales, row.exempt_e911, row.exempt_usf], [0, 0, 0]);
+    assert.equal(row.certificate_number, 'EX-123');
+    // Clearing the certificate number of a live exemption is still refused.
+    exempt(id, { exempt_sales: true });
+    assert.throws(() => ex.saveExemption(id, { certificate_number: '' }), (e) => e.status === 422 && /certificate number/.test(e.message));
+    assert.equal(ex.exemptionRow(id).certificate_number, 'EX-123');
+  });
+
   test('an expired certificate stops the exemption on invoices made after it ran out, and not before', () => {
     const id = account();
     exempt(id, { exempt_sales: true, expires_on: '2027-01-31' });
@@ -393,6 +427,21 @@ describe('exemptions over the API', () => {
   test('the account’s billing estimate shows the exemption', async () => {
     const usage = await api('/billing/usage', { token: tokens.acme });
     assert.equal(usage.status, 200);
+    assert.match(usage.body.data?.tax_exemption ?? usage.body.tax_exemption, /certificate OH-5501 \(OH\)/);
+  });
+
+  test('a PUT with only some fields changes only those, and leaves the exemption in force', async () => {
+    const res = await api('/tenants/1/tax-exemption', { token: tokens.super, method: 'PUT', body: { note: 'just a note' } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.exempt_sales, true);
+    assert.equal(res.body.data.certificate_number, 'OH-5501');
+    assert.equal(res.body.data.issuing_state, 'OH');
+    assert.equal(res.body.data.expires_on, '2099-12-31');
+    assert.equal(res.body.data.note, 'just a note');
+    assert.equal(res.body.data.applies, true);
+    const [row] = peek("SELECT detail FROM audit_log WHERE action = 'tenant.tax_exemption_saved' AND tenant_id = 1 ORDER BY id DESC LIMIT 1");
+    assert.deepEqual(JSON.parse(row.detail).exempt, ['sales']);
+    const usage = await api('/billing/usage', { token: tokens.acme });
     assert.match(usage.body.data?.tax_exemption ?? usage.body.tax_exemption, /certificate OH-5501 \(OH\)/);
   });
 });

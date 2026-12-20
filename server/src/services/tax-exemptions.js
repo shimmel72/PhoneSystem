@@ -237,8 +237,20 @@ export function describeExemption(tenant, now = new Date()) {
  * Exempting anything needs the certificate's number and the state that
  * issued it. Turning every kind off keeps the record (and its certificate)
  * for the account's history, and stops the exemption from the next invoice.
+ *
+ * Only the fields that were sent are changed. A caller that sends just a note
+ * (a reseller's script, say) must not be taken as asking to end the exemption,
+ * so a field left out keeps what is stored; ending one means sending the
+ * categories as false, and clearing the expiry date means sending it as null
+ * or empty.
  */
-export function saveExemption(tenantId, body, { by = '' } = {}) {
+export function saveExemption(tenantId, input, { by = '' } = {}) {
+  const stored = exemptionRow(tenantId) ?? {};
+  const sent = (key) => input?.[key] !== undefined;
+  const body = {};
+  for (const key of ['exempt_sales', 'exempt_e911', 'exempt_usf', 'certificate_number', 'issuing_state', 'expires_on', 'note']) {
+    body[key] = sent(key) ? input[key] : stored[key];
+  }
   const any = CATEGORIES.some((c) => body[c.column]);
   const number = String(body.certificate_number ?? '').trim();
   const state = String(body.issuing_state ?? '').trim().toUpperCase();
