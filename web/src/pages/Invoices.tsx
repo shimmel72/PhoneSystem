@@ -10,6 +10,7 @@ import {
 } from '../components/ui';
 import { InvoiceDetail, type CardPayments } from './Billing';
 import { AccountCharges } from '../components/account-charges';
+import { AccountCollections, CollectionsSettings } from '../components/collections';
 
 type Invoice = {
   id: number;
@@ -214,6 +215,7 @@ export function Invoices() {
         </Card>
       )}
       <CardPaymentStatus />
+      {isSuper && <CollectionsSettings />}
       <BillingSchedule onOpen={setOpen} />
       <ChargesAndCredit manage={bills && canPrice} />
 
@@ -398,8 +400,8 @@ function ChargesAndCredit({ manage }: { manage: boolean }) {
     <>
       <Card className="mb-3">
         <CardHeader
-          title="Charges and credit"
-          subtitle="Put a one-time charge on an account's next invoice, or give it credit"
+          title="Charges, credit and calling"
+          subtitle="Put a one-time charge on an account's next invoice, give it credit, or restrict its outgoing calls for non-payment"
           action={
             <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)} className="w-56" aria-label="Account">
               <option value="">Choose an account…</option>
@@ -411,6 +413,7 @@ function ChargesAndCredit({ manage }: { manage: boolean }) {
         />
       </Card>
       {tenantId && <AccountCharges key={tenantId} tenantId={Number(tenantId)} manage={manage} />}
+      {tenantId && <AccountCollections key={`c${tenantId}`} tenantId={Number(tenantId)} manage={manage} />}
       {!tenantId && <div className="mb-6" />}
     </>
   );

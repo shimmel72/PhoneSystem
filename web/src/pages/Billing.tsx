@@ -41,6 +41,7 @@ export async function goToProcessor(path: string, body: Record<string, unknown>)
 }
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 import { AccountCharges } from '../components/account-charges';
+import { AccountCollections } from '../components/collections';
 
 /** What each kind of invoice line is, in words, beside its description. */
 const KIND_LABEL: Record<string, string> = {
@@ -141,6 +142,8 @@ export function Billing() {
   return (
     <>
       <PageHeader title="Billing" subtitle="Who is subscribed, what it costs, invoices and payment methods" />
+      {/* Says nothing unless calls out are restricted or the billing email bounces. */}
+      <AccountCollections />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Current estimate" value={money(usage.estimated_total_cents)} sub="Including tax, so far this period" />
@@ -455,6 +458,19 @@ export function InvoiceDetail({
     }
   };
 
+  // The invoice as a PDF, for whoever can see it: to keep, print or forward.
+  const [gettingPdf, setGettingPdf] = useState(false);
+  const downloadPdf = async () => {
+    setGettingPdf(true);
+    try {
+      await download(`/billing/invoices/${invoiceId}/pdf`, `${invoice?.number ?? 'invoice'}.pdf`);
+    } catch (err: any) {
+      toast(err?.message ?? 'The PDF could not be downloaded', 'critical');
+    } finally {
+      setGettingPdf(false);
+    }
+  };
+
   const voidIt = useAction({
     request: () => post(`/billing/invoices/${invoiceId}/void`),
     invalidate: [['invoices'], ['invoice', invoiceId]],
@@ -539,6 +555,11 @@ export function InvoiceDetail({
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
+          {invoice && (
+            <Button disabled={gettingPdf} onClick={downloadPdf}>
+              {gettingPdf ? 'Downloading…' : 'Download PDF'}
+            </Button>
+          )}
           {manage && deletable && (
             <Button
               variant="danger"

@@ -2660,6 +2660,61 @@ CREATE TABLE IF NOT EXISTS invoice_usage (
 CREATE INDEX IF NOT EXISTS idx_invoice_usage_invoice ON invoice_usage(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_invoice_usage_ref ON invoice_usage(kind, ref);
 
+-- ------------------------------------------------------------- collections
+--
+-- The platform's own billing switches that are set from the portal rather
+-- than the server's settings file: emailing invoices with a PDF, the words
+-- on how to pay, reminders, a late fee and restricting calling for
+-- non-payment (services/billing-settings.js). One row per setting, its value
+-- as JSON. An empty table is every default, and every default is off: a
+-- server updated to this sends nobody anything and restricts nobody.
+CREATE TABLE IF NOT EXISTS billing_settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by  TEXT NOT NULL DEFAULT ''
+);
+
+-- What collections did about one invoice, once each: a reminder sent N days
+-- after it fell due (`step` is N), the late fee put on the account, the
+-- notice that calling would be restricted, and the restriction itself.
+-- The UNIQUE is what makes each happen once however often the hourly run
+-- comes round. `sent` is whether a message went: a reminder that could not
+-- be delivered for good (no address, refused) is recorded too, so it is not
+-- tried every hour for ever, and a notice that did not go is never the start
+-- of a restriction.
+CREATE TABLE IF NOT EXISTS billing_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  invoice_id  INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL,                -- reminder | late_fee | restrict_notice | restricted
+  step        INTEGER NOT NULL DEFAULT 0,
+  sent        INTEGER NOT NULL DEFAULT 0,
+  sent_to     TEXT    NOT NULL DEFAULT '',
+  detail      TEXT    NOT NULL DEFAULT '',
+  charge_id   INTEGER,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (invoice_id, kind, step)
+);
+CREATE INDEX IF NOT EXISTS idx_billing_notices_tenant ON billing_notices(tenant_id);
+
+-- An address mail could not be delivered to, as the mail server said at the
+-- moment of sending (a 5xx refusal of that recipient). Bounces that arrive
+-- later, by mail or by a provider's notification, are not received here yet:
+-- docs/payments.md says what that would take. `cleared_at` is set when a
+-- later message to the same address is accepted.
+CREATE TABLE IF NOT EXISTS mail_bounces (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  address     TEXT    NOT NULL,                -- lower case
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL DEFAULT 'bounce',   -- bounce | complaint
+  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent
+  detail      TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  cleared_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_bounces_address ON mail_bounces(address, cleared_at);
+
 -- ------------------------------------------------------------------ quotes
 --
 -- What a deal would cost before it exists. Sits alongside billing rather than

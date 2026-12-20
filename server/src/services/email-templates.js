@@ -1278,7 +1278,10 @@ const day = (iso) =>
  * `invoice` is the row with its `items`; `card` is { brand, last4 } or null.
  * `payUrl` is the invoice in the portal, where it is paid from.
  */
-export function invoiceEmail(invoice, { tenant, brand = PLATFORM_BRAND, payUrl = '', paid = false, card = null, canPay = true } = {}) {
+export function invoiceEmail(
+  invoice,
+  { tenant, brand = PLATFORM_BRAND, payUrl = '', paid = false, card = null, canPay = true, remittance = '', attachment = null } = {},
+) {
   const total = dollars(invoice.total_cents);
   const cardName = card ? `${String(card.brand || 'card').toUpperCase()} ending ${card.last4}` : '';
   const headline = paid
@@ -1304,6 +1307,11 @@ export function invoiceEmail(invoice, { tenant, brand = PLATFORM_BRAND, payUrl =
   const how = canPay ? 'You can pay it by card from the invoice in the portal.' : 'The invoice is in the portal.';
   if (paid) lines.push('Nothing further is needed. The invoice is in the portal if you want a copy.');
   else lines.push(how);
+  // How to pay, in the platform's words, and the PDF -- only where the
+  // collection settings ask for them (services/billing-settings.js), so an
+  // invoice email sent without them reads exactly as it always did.
+  if (remittance && !paid) lines.push('', 'How to pay:', remittance);
+  if (attachment) lines.push('', `The invoice is attached as ${attachment.filename}.`);
   if (payUrl) lines.push('', payUrl);
 
   const body = [
@@ -1326,11 +1334,14 @@ export function invoiceEmail(invoice, { tenant, brand = PLATFORM_BRAND, payUrl =
     paid
       ? p('Nothing further is needed.', { size: 14 })
       : p(how, { size: 14 }),
+    remittance && !paid ? callout('neutral', escapeMultiline(remittance), { title: 'How to pay' }) : '',
+    attachment ? p(`The invoice is attached as ${escapeHtml(attachment.filename)}.`, { muted: true, size: 13 }) : '',
     payUrl ? button(payUrl, paid || !canPay ? 'View the invoice' : 'View and pay') : '',
   ].join('');
 
   const subject = paid ? `Paid: invoice ${invoice.number} — ${total}` : `Invoice ${invoice.number} — ${total} due ${day(invoice.due_date)}`;
   return {
+    ...(attachment ? { attachments: [attachment] } : {}),
     subject,
     text: nl(lines),
     html: renderEmail({
@@ -1392,6 +1403,144 @@ export function paymentFailedEmail(invoice, { tenant, brand = PLATFORM_BRAND, pa
       eyebrow: 'Billing',
       title: 'Your payment did not go through',
       context: invoice.number,
+      body,
+      tone: 'critical',
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
+/**
+ * An invoice is past due and still not paid: one of the reminders the
+ * collection settings schedule, each sent once.
+ *
+ * `daysLate` is how far past the due date it is; `balanceCents` what is
+ * still owed on it. Two things it may also say, each only when it is so:
+ * that a late fee will be added on a given day (`lateFee`: { amount, on }),
+ * and -- the notice -- that the account's outgoing calls will be restricted
+ * on a given day (`restrictOn`). The notice says plainly that 911 and the
+ * other emergency numbers, and calls coming in, are not affected, because a
+ * customer reading "your calling will be restricted" must not think they
+ * will be unable to reach help.
+ */
+export function invoiceReminderEmail(
+  invoice,
+  { tenant, brand = PLATFORM_BRAND, payUrl = '', daysLate = 0, balanceCents = 0, remittance = '', attachment = null, lateFee = null, restrictOn = '' } = {},
+) {
+  const owed = dollars(balanceCents);
+  const late = `${daysLate} day${daysLate === 1 ? '' : 's'}`;
+  const headline = `Invoice ${invoice.number} was due ${day(invoice.due_date)} and ${owed} is still owed on it.`;
+  const restrictLine = restrictOn
+    ? `If it is not paid by ${day(restrictOn)}, outgoing calls from your phones will be restricted from that day until it is. ` +
+      'Calls to 911 and the other emergency and relay numbers (933, 988, 711) will still connect, and calls to your numbers, and voicemail, keep working.'
+    : '';
+  const feeLine = lateFee ? `A late fee of ${dollars(lateFee.amount_cents)} will be added to your next invoice if it is still unpaid on ${day(lateFee.on)}.` : '';
+  const lines = [
+    `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
+    '',
+    headline,
+    `It is ${late} past due.`,
+    '',
+    `Billed by: ${brand.name}`,
+    `Invoice: ${invoice.number}`,
+    `Total: ${dollars(invoice.total_cents)}`,
+    `Still owed: ${owed}`,
+    ...(restrictLine ? ['', restrictLine] : []),
+    ...(feeLine ? ['', feeLine] : []),
+    '',
+    'If you have paid it in the last few days, thank you, and please ignore this reminder.',
+    ...(remittance ? ['', 'How to pay:', remittance] : []),
+    ...(attachment ? ['', `The invoice is attached as ${attachment.filename}.`] : []),
+    ...(payUrl ? ['', payUrl] : []),
+  ];
+  const body = [
+    greeting(tenant?.name),
+    p(`${badge(restrictOn ? 'critical' : 'warning', restrictOn ? 'Final notice' : 'Past due')}&nbsp;&nbsp;${escapeHtml(headline)}`),
+    facts([
+      ['Invoice', invoice.number],
+      ['Billed by', brand.name],
+      ['Was due', day(invoice.due_date)],
+      ['Past due', late],
+      ['Still owed', owed],
+    ]),
+    restrictLine ? callout('critical', escapeHtml(restrictLine), { title: `Outgoing calls will be restricted on ${day(restrictOn)}` }) : '',
+    feeLine ? callout('warning', escapeHtml(feeLine)) : '',
+    p('If you have paid it in the last few days, thank you, and please ignore this reminder.', { size: 14 }),
+    remittance ? callout('neutral', escapeMultiline(remittance), { title: 'How to pay' }) : '',
+    attachment ? p(`The invoice is attached as ${escapeHtml(attachment.filename)}.`, { muted: true, size: 13 }) : '',
+    payUrl ? button(payUrl, 'View the invoice') : '',
+  ].join('');
+  const subject = restrictOn
+    ? `Final notice: invoice ${invoice.number} — ${owed} past due`
+    : `Reminder: invoice ${invoice.number} — ${owed} past due`;
+  return {
+    ...(attachment ? { attachments: [attachment] } : {}),
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: restrictOn ? 'Final notice' : 'Payment reminder',
+      title: `${owed} past due`,
+      context: invoice.number,
+      body,
+      tone: restrictOn ? 'critical' : 'warning',
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
+/**
+ * Outgoing calls on the account have been restricted for non-payment.
+ *
+ * Leads with what still works, because the person reading it may be the one
+ * who has to reach help today: 911 and the other emergency and relay numbers
+ * connect, calls in ring as before, voicemail answers. Then what is owed and
+ * that paying it lifts the restriction by itself.
+ */
+export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balanceCents = 0, invoices = [], payUrl = '', remittance = '' } = {}) {
+  const owed = dollars(balanceCents);
+  const stillWorks =
+    'Calls to 911 and the other emergency and relay numbers (933, 988, 711) still connect. Calls to your numbers ring as before, and voicemail still answers.';
+  const lift = 'Paying what is overdue lifts the restriction by itself, usually within the hour; there is nothing else to do.';
+  const lines = [
+    `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
+    '',
+    `Outgoing calls from your phones have been restricted because ${owed} is overdue.`,
+    '',
+    stillWorks,
+    '',
+    lift,
+    ...(invoices.length ? ['', 'Overdue:', ...invoices.map((i) => `  ${i.number}, due ${day(i.due_date)}: ${dollars(i.balance_cents)}`)] : []),
+    ...(remittance ? ['', 'How to pay:', remittance] : []),
+    ...(payUrl ? ['', payUrl] : []),
+  ];
+  const body = [
+    greeting(tenant?.name),
+    p(`${badge('critical', 'Restricted')}&nbsp;&nbsp;Outgoing calls from your phones have been restricted because <strong>${owed}</strong> is overdue.`),
+    callout('good', escapeHtml(stillWorks), { title: 'Still working' }),
+    p(escapeHtml(lift), { size: 14 }),
+    invoices.length
+      ? dataTable(
+          [{ label: 'Invoice', align: 'left' }, { label: 'Was due', align: 'left' }, { label: 'Owed', align: 'right' }],
+          invoices.map((i) => [escapeHtml(i.number), day(i.due_date), dollars(i.balance_cents)]),
+        )
+      : '',
+    remittance ? callout('neutral', escapeMultiline(remittance), { title: 'How to pay' }) : '',
+    payUrl ? button(payUrl, 'View your invoices') : '',
+  ].join('');
+  const subject = `Outgoing calls restricted — ${owed} overdue`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: 'Emergency calls and incoming calls still work.',
+      eyebrow: 'Billing',
+      title: 'Outgoing calls are restricted',
+      context: tenant?.name ?? '',
       body,
       tone: 'critical',
       footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,

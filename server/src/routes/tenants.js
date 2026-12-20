@@ -45,11 +45,15 @@ export const router = Router();
  *
  * Why an account was cancelled, and who recorded it, are the provider's
  * notes, written for whoever closes the file -- not something to show the
- * customer the note is about. Everything else on the row reads as before.
+ * customer the note is about. So are why its calling was restricted and who
+ * restricted it; that it is restricted, and since when, they see. Everything
+ * else on the row reads as before.
  */
 function asSeenBy(req, row) {
   if (!row || !req.scope.isCustomer) return row;
-  const { cancel_reason: _reason, cancelled_by: _by, ...rest } = row;
+  const {
+    cancel_reason: _reason, cancelled_by: _by, restricted_reason: _why, restricted_by: _who, ...rest
+  } = row;
   return rest;
 }
 
@@ -90,7 +94,17 @@ router.get(
                 + (SELECT coalesce(sum(d.monthly_price_cents),0) FROM dids d
                     WHERE d.tenant_id = t.id AND d.status='active')          AS mrr_cents,
                 (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
-                   WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents
+                   WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents,
+                -- What the mail server said when it refused the account's
+                -- billing address, while that is still the address and
+                -- nothing sent to it since has been accepted; NULL otherwise.
+                (SELECT b.detail FROM mail_bounces b
+                  WHERE b.cleared_at IS NULL
+                    AND b.address = lower(coalesce(nullif(t.billing_email, ''),
+                          (SELECT u3.email FROM users u3
+                            WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
+                            ORDER BY u3.id LIMIT 1)))
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce
            FROM tenants t
            JOIN resellers r ON r.id = t.reseller_id
            LEFT JOIN plans p ON p.id = t.plan_id

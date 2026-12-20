@@ -40,10 +40,16 @@ export class MailError extends Error {
    * refused, a greylisting 4xx, a timeout) is worth another attempt, because
    * the usual cause is a mail server that is briefly unavailable.
    */
-  constructor(message, { permanent = false } = {}) {
+  constructor(message, { permanent = false, rejected = [] } = {}) {
     super(message);
     this.name = 'MailError';
     this.permanent = permanent;
+    // The recipients the server refused by name, when it said so (SMTP's
+    // RCPT TO answer). A refusal of the address itself is a bounce known at
+    // the moment of sending; a refusal of the whole message -- credentials,
+    // a sending domain not verified -- is about this server, not about the
+    // person, and leaves this empty.
+    this.rejected = [].concat(rejected ?? []).map((a) => String(a).trim().toLowerCase()).filter(Boolean);
   }
 }
 
@@ -249,7 +255,7 @@ function smtpDriver() {
         const info = await transport.sendMail({ from: envelopeFrom(), ...message });
         return { detail: info.messageId ? `accepted as ${info.messageId}` : 'accepted' };
       } catch (err) {
-        throw new MailError(err.message, { permanent: classify(err) });
+        throw new MailError(err.message, { permanent: classify(err), rejected: classify(err) ? err.rejected : [] });
       }
     },
   };

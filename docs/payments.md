@@ -20,7 +20,37 @@ comes on when a processor is connected to it:
 With no processor, none of that is offered: the Billing page shows no *Pay
 now*, *Add card* or autopay switch, and the Invoices page says card payments
 are off. Emailing invoices does not depend on a processor — see
-`INVOICE_EMAILS` below.
+`INVOICE_EMAILS` below, or the *Email each new invoice with a PDF* switch
+under *Collections*.
+
+## Collections without a processor
+
+Reminders, late fees and restricting calls do not need a card processor:
+they chase invoices that are paid by cheque or transfer and recorded by hand.
+Everything is off until the platform turns it on under **Invoices →
+Collections → Settings**; the README's *Invoice emails, reminders, late fees
+and restricted calling* has each setting, and docs/deploy-centos10.md §9.8 the
+steps on the server. In short:
+
+- **Email each new invoice with a PDF** — the invoice email gains the PDF and
+  the *How to pay* text. `INVOICE_EMAILS` in `server/.env`, when set,
+  overrides it. A connected processor emails invoices as before, and they
+  carry the PDF once this switch is on.
+- **How to pay** — free text printed on invoices the platform bills. Not a
+  secret: it is shown to every customer.
+- **Reminders** at 3, 10 and 20 days past due (configurable), each once;
+  they stop on payment, when credit covers the balance, or on cancellation.
+- **A late fee**, fixed or a percentage, once per invoice, as a one-time
+  charge on the next invoice.
+- **Restricting calls**: a final notice, then outgoing calls refused except
+  911, 933, 988 and 711 (and 211, 311, 511, 811); calls in and voicemail keep
+  working. Lifted when the account pays — recording the payment here lifts it
+  straight away.
+
+Recording a payment, voiding an invoice or applying credit checks the
+account at once and lifts a restriction that is no longer owed. Card charges,
+autopay, refunds and processor webhooks are unchanged; a restriction is
+lifted for those by the next hourly run.
 
 ---
 
@@ -119,7 +149,7 @@ to the portal or the processor's notice — so nothing is counted twice.
 | `PUBLIC_BASE_URL` | — | The portal's own address; where a processor sends customers back to |
 | `PAYMENT_PROVIDER` | — | Names the processor to use, once there is one. `none` turns cards off with its credentials left in place |
 | `AUTOPAY_RETRY_DAYS` | `3,5,7` | Days after each refusal before trying again |
-| `INVOICE_EMAILS` | off with no processor | `true` emails each account its invoice anyway; `false` never does |
+| `INVOICE_EMAILS` | off with no processor | `true` emails each account its invoice anyway; `false` never does. Unset, the *Email each new invoice with a PDF* switch under Collections decides |
 
 ## What was and was not tested
 

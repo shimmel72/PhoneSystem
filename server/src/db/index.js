@@ -900,6 +900,17 @@ export const ADDED_COLUMNS = [
   ['plans', 'call_markup_pct', 'REAL NOT NULL DEFAULT 0'],
   ['plans', 'ai_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],
   ['plans', 'transcription_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  // Calling restricted for non-payment: outside calls refused, emergency and
+  // relay calls and everything inbound untouched (services/collections.js).
+  // A flag beside the status rather than a new status, so 'suspended' and
+  // everything that reads the status mean what they meant. 0 on every
+  // account, and an account at 0 is rendered for the switch exactly as it
+  // was. Who set it ('auto' for the collections run, else the login's
+  // address), when, and why.
+  ['tenants', 'calling_restricted', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'restricted_at', 'TEXT'],
+  ['tenants', 'restricted_by', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'restricted_reason', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

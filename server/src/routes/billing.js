@@ -40,6 +40,12 @@ import {
   addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, removeCharge, usageDetailFor,
 } from '../services/account-billing.js';
 import { csvRow } from '../lib/csv.js';
+import { billingSettings, saveBillingSettings } from '../services/billing-settings.js';
+import { invoicePdf } from '../services/invoice-pdf.js';
+import { collectionsFor, liftIfPaid, liftRestriction, restrictAccount } from '../services/collections.js';
+import { billingBounce } from '../services/mail-bounces.js';
+import { mailer } from '../services/mailer.js';
+import { invoiceEmailsFrom } from '../services/payments.js';
 
 export const router = Router();
 
@@ -1077,6 +1083,9 @@ router.post(
         ...(body.reference ? { reference: body.reference } : {}),
       },
     });
+    // Calling restricted for non-payment comes back the moment it is paid,
+    // rather than at the next hourly run.
+    liftIfPaid(invoice.tenant_id, { req });
     res.json({ data: updated });
   }),
 );
@@ -1090,6 +1099,9 @@ router.post(
     if (invoice.status === 'paid') throw new HttpError(409, 'A paid invoice cannot be voided');
     db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
     audit(req, { action: 'invoice.voided', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id });
+    // Nothing is owed on a void invoice, so a restriction the collections
+    // run made for it goes with it.
+    liftIfPaid(invoice.tenant_id, { req });
     res.json({ data: db.prepare('SELECT * FROM invoices WHERE id=?').get(invoice.id) });
   }),
 );
@@ -1284,6 +1296,7 @@ router.post(
       tenantId: invoice.tenant_id,
       detail: { number: invoice.number, amount_cents: done.applied_cents, credits: done.applied },
     });
+    liftIfPaid(invoice.tenant_id, { req });
     res.json({ data: done.invoice });
   }),
 );
@@ -1315,9 +1328,170 @@ router.get(
   }),
 );
 
+/**
+ * The invoice as a PDF. Whoever can read the invoice can download it, the
+ * account's own people included -- it is their bill.
+ */
+router.get(
+  '/invoices/:id/pdf',
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    const pdf = invoicePdf(invoice.id);
+    res
+      .type('application/pdf')
+      .set('content-disposition', `attachment; filename="${pdf.filename}"`)
+      .send(pdf.content);
+  }),
+);
+
 function loadInvoice(req) {
   return loadInvoiceById(req, Number(req.params.id));
 }
+
+// ------------------------------------------------------------ collections ---
+
+/**
+ * The collection settings: invoice emails with a PDF, how to pay, reminders,
+ * a late fee and restricting calling for non-payment. The platform's own, so
+ * the platform's alone to read and change. All of them start off.
+ */
+router.get(
+  '/collections/settings',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    res.json({ data: { ...billingSettings(), ...collectionsContext() } });
+  }),
+);
+
+/** What else decides whether the settings can do anything, said beside them. */
+function collectionsContext() {
+  const m = mailer();
+  const env = String(process.env.INVOICE_EMAILS ?? '').trim().toLowerCase();
+  return {
+    mail: { configured: m.configured, driver: m.name, describe: m.describe },
+    // INVOICE_EMAILS in the server's settings file overrides the switch here,
+    // either way: true emails every invoice, false emails none.
+    invoice_emails_env: /^(true|on|yes|1)$/.test(env) ? 'on' : /^(false|off|no|0)$/.test(env) ? 'off' : '',
+    invoice_emails_effective: invoiceEmailsFrom() !== null,
+  };
+}
+
+const settingsSchema = z
+  .object({
+    invoice_emails: z.boolean(),
+    remittance: z.string().trim().max(2000, 'Keep the payment instructions under 2,000 characters'),
+    reminders: z.boolean(),
+    reminder_days: z
+      .array(z.coerce.number().int('Whole days').min(1, 'At least 1 day').max(365, 'At most 365 days'))
+      .min(1, 'Give at least one day')
+      .max(6, 'At most six reminders'),
+    late_fee: z.boolean(),
+    late_fee_kind: z.enum(['fixed', 'percent']),
+    late_fee_cents: z.coerce.number().int('Whole cents').min(0).max(1_000_000, 'At most $10,000'),
+    late_fee_pct: z.coerce.number().min(0).max(25, 'At most 25%'),
+    late_fee_days: z.coerce.number().int().min(1).max(365),
+    auto_restrict: z.boolean(),
+    restrict_notice_days: z.coerce.number().int().min(1).max(365),
+    restrict_grace_days: z.coerce.number().int().min(1).max(90),
+  })
+  .partial();
+
+router.put(
+  '/collections/settings',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const body = parse(settingsSchema, req.body ?? {});
+    const next = { ...billingSettings(), ...body };
+    // A fee switched on at nothing would look on and do nothing.
+    if (next.late_fee && (next.late_fee_kind === 'fixed' ? next.late_fee_cents <= 0 : next.late_fee_pct <= 0)) {
+      throw new HttpError(
+        422,
+        next.late_fee_kind === 'fixed' ? 'Enter the late fee, or turn it off' : 'Enter the late fee percentage, or turn it off',
+        next.late_fee_kind === 'fixed' ? { late_fee_cents: 'More than $0.00' } : { late_fee_pct: 'More than 0%' },
+      );
+    }
+    const { changed, settings } = saveBillingSettings(body, { by: String(req.user.email ?? '') });
+    audit(req, { action: 'billing.collections_settings_changed', entity: 'billing_settings', detail: { changed } });
+    res.json({ data: { ...settings, ...collectionsContext() } });
+  }),
+);
+
+/**
+ * One account's collections: whether its calling is restricted, whether its
+ * billing mail is bouncing, and the reminders and notices it has had. The
+ * account's own people see that they are restricted and when; why, and who
+ * did it, are the provider's notes.
+ */
+router.get(
+  '/collections/account',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const row = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    const out = { ...collectionsFor(row), bounce: billingBounce(row) };
+    if (req.scope.isCustomer) {
+      delete out.restricted_by;
+      delete out.restricted_reason;
+    }
+    res.json({ data: out });
+  }),
+);
+
+/**
+ * Restricts an account's outgoing calls, or lifts the restriction. Whoever
+ * bills the account, with pricing access -- the people who record its
+ * payments. Emergency calls, calls in and voicemail are never affected; the
+ * switch has the change within a minute.
+ */
+router.put(
+  '/collections/account/:tenantId/restriction',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.tenantId);
+    assertMayBill(req, tenant.id);
+    const body = parse(
+      z.object({
+        restricted: z.boolean(),
+        reason: z.string().trim().max(200, 'Keep the reason under 200 characters').optional(),
+        notify: z.boolean().optional(),
+      }),
+      req.body ?? {},
+    );
+    if (body.restricted) {
+      const reason = body.reason || 'Restricted by staff for non-payment';
+      const done = await restrictAccount(tenant.id, { by: String(req.user.email ?? 'staff'), reason, notify: Boolean(body.notify) });
+      if (done.changed) {
+        audit(req, {
+          action: 'tenant.calling_restricted',
+          entity: 'tenant',
+          entityId: tenant.id,
+          tenantId: tenant.id,
+          detail: { name: tenant.name, reason, told: done.notified ? done.notified.sent : false },
+        });
+      } else {
+        req.audited = true; // Already restricted: nothing changed.
+      }
+      return res.json({
+        data: {
+          ...collectionsFor(done.tenant),
+          notified: done.notified ? { sent: done.notified.sent, reason: done.notified.reason ?? '' } : null,
+        },
+      });
+    }
+    const done = liftRestriction(tenant.id);
+    if (done.changed) {
+      audit(req, {
+        action: 'tenant.calling_unrestricted',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: { name: tenant.name, why: 'lifted by hand', restricted_by: done.was.restricted_by, restricted_at: done.was.restricted_at },
+      });
+    } else {
+      req.audited = true;
+    }
+    res.json({ data: collectionsFor(done.tenant) });
+  }),
+);
 
 function loadInvoiceById(req, id) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);

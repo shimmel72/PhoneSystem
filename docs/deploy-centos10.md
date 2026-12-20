@@ -2260,6 +2260,59 @@ any you find there.
 
 ---
 
+## 9.8 Invoice emails, reminders and restricting calls for non-payment
+
+**Nothing needs doing on update, and nothing changes until you turn it on.**
+The new tables and columns are added on the next start. Every switch is off,
+so the next billing run makes and sends exactly what it did before, and no
+account's switch configuration changes.
+
+To start collecting:
+
+1. **Mail first.** Settings → *Email delivery* → send yourself a test. With
+   no mail configured nothing below is sent, and no account is ever
+   restricted, because a restriction follows a notice that was delivered.
+2. **Invoices → Collections → Settings.** Write *How to pay* (bank details or
+   where to send a cheque — it is printed on invoices and is not a secret
+   store), then turn on what you want: emailing invoices with a PDF,
+   reminders (3, 10 and 20 days past due unless you change them), a late fee,
+   and restricting calls (final notice 30 days past due, restriction 7 days
+   after it). Each applies to invoices issued from the day you turn it on.
+   If `INVOICE_EMAILS` is set in `server/.env`, it decides whether invoices
+   are emailed and the switch says so; remove the line to let the switch
+   decide.
+3. **Look at the messages** under *Email templates*: *Invoice issued, with
+   PDF*, *Payment reminder*, *Final notice before calling is restricted* and
+   *Outgoing calls restricted*.
+
+All of it runs from the hourly billing sweep (even with `BILLING_AUTO=false`,
+like the invoice emails it follows); the service log has a `[billing]` line
+for each reminder, fee, notice, restriction and lift.
+
+**The recording a restricted caller hears.** By default Asterisk's stock
+`cannot-complete-temp-error` from the core sounds package (`asterisk-sounds-core-en`
+or the bundled `sounds/en`; check `ls $ASTERISK_SOUNDS_DIR/en/cannot-complete-temp-error.*`).
+To use your own, put `custom/calling-restricted.wav` (or `.gsm`, `.ulaw`,
+`.sln`) in Asterisk's sounds directory, readable by the asterisk user, and
+push the configuration again (`sudo node scripts/sync-asterisk.mjs`): the
+portal looks for it when it writes the dialplan. Restricting an account
+changes only its own `extensions.d/tenant-<id>.conf`; 911, 933, 988 and 711
+lines in it are never touched, and an account that is not restricted gets a
+file identical to before.
+
+**Bounces you must watch yourself.** The portal records a refusal the mail
+server gives while a message is being handed over (a 5xx to the recipient),
+which is what an SMTP relay gives for an address that does not exist. It does
+**not** receive bounces that arrive afterwards: a bounce email to `MAIL_FROM`,
+or Amazon SES and Telnyx bounce notifications. With SES or Telnyx as the mail
+driver, most bad addresses show up only that way. Either read the `MAIL_FROM`
+mailbox, or forward SES bounce notifications (SES → *Configuration sets* /
+the identity's *Feedback notifications*) to a mailbox somebody reads, and
+correct the account's billing email when one arrives — the *bouncing* badge
+clears itself the next time a message to the corrected address is accepted.
+
+---
+
 ## 10. Upgrades
 
 ```bash

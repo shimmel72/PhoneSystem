@@ -23,6 +23,7 @@ import { asterisk, driverKind, switchLink } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
+import { runDunning } from './services/collections.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
@@ -927,7 +928,21 @@ function runBillingSweep() {
       if (emailed.length) console.log(`[billing] emailed ${emailed.length} invoice(s)`);
       for (const e of errors) console.error(`[payments] ${e.number}: ${e.error}`);
     })
-    .catch((err) => console.error(`[payments] collection run failed: ${err.message}`));
+    .catch((err) => console.error(`[payments] collection run failed: ${err.message}`))
+    // Then chase what is still owed: reminders, a late fee, restricting
+    // calling -- each only if the owner has turned it on -- and lifting a
+    // restriction from an account that has paid, which always runs. After
+    // collecting, so a card charged this hour is not reminded this hour.
+    .then(() => runDunning())
+    .then(({ reminded, fees, notices, restricted, lifted, errors }) => {
+      if (reminded.length) console.log(`[billing] sent ${reminded.length} payment reminder(s)`);
+      for (const f of fees) console.log(`[billing] late fee of $${(f.amount_cents / 100).toFixed(2)} added for ${f.number}`);
+      for (const n of notices) console.log(`[billing] restriction notice sent for ${n.number}: calling restricted on ${n.restrict_on} unless paid`);
+      for (const r of restricted) console.log(`[billing] outgoing calls restricted on ${r.name} (${r.invoice} unpaid); emergency calls unaffected`);
+      for (const l of lifted) console.log(`[billing] calling restriction lifted on ${l.name}: paid`);
+      for (const e of errors) console.error(`[billing] collections: ${e.number ?? `account ${e.tenant_id}`}: ${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] collections run failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"

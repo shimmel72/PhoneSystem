@@ -2033,6 +2033,77 @@ sub-cent pricing survives arithmetic and is rounded exactly once. Rating does
 longest-prefix matching and applies carrier-style billing increments. Invoice
 generation is idempotent per `(tenant, period)`.
 
+#### Invoice emails, reminders, late fees and restricted calling
+
+**All of it is off until the platform turns it on.** A server updated to
+this code sends nobody anything new, adds no fee and restricts nobody. The
+switches are on **Invoices → Collections → Settings** (the platform's
+administrators only), and each one acts only on invoices issued from the day
+it was turned on — turning reminders on does not chase last year's bills, and
+turning one off and on again starts the clock again from that day. Invoices
+made before this update have no record of how they were made and are never
+chased automatically.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Email each new invoice with a PDF | off | Each new invoice is emailed to the account's billing email (or its first administrator) with the invoice attached as a PDF. `INVOICE_EMAILS=true/false` in `server/.env`, when set, overrides this switch either way |
+| How to pay | empty | Free text — bank details, a cheque address — printed on the PDF, the invoice email and reminders. Shown only on accounts the platform bills: a wholesale (markup or discount) reseller's customers pay the reseller, so theirs say to contact that reseller instead. Never put a password here |
+| Remind accounts of past-due invoices | off, at 3, 10 and 20 days | One email per listed day past the due date, each sent once and recorded. A server that was down past a day sends the latest one due, not every one it missed |
+| Add a late fee | off | A fixed amount or a percentage of what is still owed, added once per invoice that many days past due, as an untaxed one-time charge on the account's next invoice. It can be removed from *Charges and credit* before then, and is not put back |
+| Restrict outgoing calls | off, notice at 30 days, restrict 7 days later | A final-notice email, then — only if that notice was delivered — the account's outgoing calls are restricted that many days later. Lifted on its own once the account has paid |
+
+Reminders and notices stop as soon as the invoice is paid, when the account's
+credit would cover what is left, and when the account is cancelled. They use
+the email templates (*Email templates* shows each one), carry the invoice as a
+PDF, and go out from the hourly billing sweep. With no mail configured nothing
+is sent, nothing is recorded as sent, and no account is restricted — a
+restriction always follows a notice that reached somebody.
+
+**Anyone who can see an invoice can download it as a PDF** — the *Download
+PDF* button on the invoice, for the account's own people as well as staff
+(`GET /api/billing/invoices/:id/pdf`). The PDF is drawn by the portal itself:
+no browser, no extra package. Its totals are the invoice's own.
+
+**What a restricted account experiences.** Restricted calling is a flag on
+the account, separate from *suspended*, which keeps meaning exactly what it
+did. On a restricted account:
+
+- a call to an outside number (10 or 11 digits, international, or `+…`) is
+  answered by a short recording — Asterisk's stock *"your call cannot be
+  completed because of a temporary error"*, or your own if you put one at
+  `custom/calling-restricted` in the sounds directory — and hung up;
+- **911, 933, 988 and 711 connect exactly as before**, as do 211, 311, 511
+  and 811, and calls between the account's own extensions;
+- calls in and voicemail keep working, and so does forwarding: a call that
+  comes in and is forwarded or transferred to an outside number still goes
+  out (it is the caller's call, and cutting it off would strand them).
+  Signing in to the portal and the mobile app is unaffected;
+- the Billing page says that calls out are restricted, that emergency numbers
+  still work, and that paying lifts it.
+
+Staff with billing access (the platform, or the reseller that bills the
+account, with the pricing permission — not a Co-Op reseller) can restrict or
+lift an account by hand under *Invoices → Charges, credit and calling*,
+optionally emailing the account. A restriction made by hand is lifted when a
+payment is recorded that leaves nothing past due; one made by the collections
+run is lifted as soon as nothing is past due, however that happened. The
+switch has the change within a minute. Each restriction and lift is in the
+audit log. An account that is not restricted gets exactly the configuration
+it had before this feature existed.
+
+**Bounces.** When the mail server refuses an address while the message is
+being sent (a 5xx answer to the recipient — "no such user"), the refusal is
+recorded on that address and the account shows *billing email is bouncing*,
+on the Accounts list and with its billing. The next message the address
+accepts clears it. A bounce that arrives later as an email, or through Amazon
+SES or Telnyx notifications, is **not** received by the portal: watch the
+`MAIL_FROM` mailbox for those (docs/deploy-centos10.md §9.8).
+
+API: `GET|PUT /api/billing/collections/settings` (platform only),
+`GET /api/billing/collections/account?tenantId=`,
+`PUT /api/billing/collections/account/:tenantId/restriction`
+`{restricted, reason?, notify?}`.
+
 #### One wholesale deck, plus tax by state
 
 There is exactly one rate deck. Every account on the platform is costed from

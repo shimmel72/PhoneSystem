@@ -42,7 +42,8 @@ if (existing && !FORCE) {
 
 if (FORCE) {
   const tables = [
-    'audit_log', 'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
+    'audit_log', 'billing_notices', 'mail_bounces', 'billing_settings',
+    'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
     'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
