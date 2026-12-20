@@ -50,17 +50,20 @@ Taken from the role checks in the code (`server/src/middleware/scope.js`,
 | `super_admin` (platform staff) | Every account on the platform. Can step inside one reseller's book to see only that |
 | `reseller_admin`, `reseller_tech` (a reseller's staff) | Every account whose reseller is theirs: calls, numbers, recordings, voicemail, invoices. A technician without the pricing grant does not see wholesale cost or margin |
 | `customer_admin` (an account's administrator) | Their own account only: all of its calls, numbers, recordings, voicemail, invoices and its audit log |
-| `customer_user` (a person holding a phone) | Cannot sign in to the portal at all. Through the mobile and desktop apps: their own voicemail and their own recordings only. See the open item below about call history and invoices |
+| `customer_user` (a person holding a phone) | Cannot sign in to the portal at all. Through the mobile and desktop apps: their own voicemail, their own recordings, and the calls on their own lines only. No invoices, payments or account charges |
 
-**Open item for the owner.** The call-history and invoice endpoints
-(`GET /api/cdrs`, `GET /api/billing/invoices`) are scoped to the *account*, not
-to the person. A `customer_user` signed in to the mobile app can therefore read
-the whole company's call log and invoices through the API, even though no
-screen offers it. The app's recents list asks for one line's calls, which is
-correct, but nothing stops a token from asking for more. Narrowing this is a
-code change that has to be checked against the mobile app first; it is
-recorded here rather than made quietly because changing what the app receives
-could break it.
+**A plain user's call history is their own lines.** `GET /api/cdrs` (and its
+totals, chart, busiest-lines and export endpoints, and the call figures on
+`GET /api/dashboard`) gives a `customer_user` only the calls filed against the
+extensions they hold and the line each device they carry rings as. Asking for a
+colleague's line answers with an empty list rather than an error, so the app's
+recents screen keeps working exactly as it did: the same answer, fewer rows.
+`GET /api/billing/invoices`, `/payments` and `/payment-methods` answer a plain
+user with an empty list, a named invoice is "not found", and the account's
+usage and charges are refused. Account administrators, resellers and platform
+staff see what they always did. The rule is in
+`server/src/lib/own-lines.js` and is tested in
+`server/test/plain-user-scope.test.js`.
 
 ## 3. The controls that exist
 

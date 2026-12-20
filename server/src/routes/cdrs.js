@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
+import { ownCallsFilter } from '../lib/own-lines.js';
 
 export const router = Router();
 
@@ -96,8 +97,12 @@ router.get(
 /** Shared WHERE builder: tenancy scope + optional filters. */
 function cdrFilter(req) {
   const { sql, params } = req.scope.tenantFilter('c.tenant_id');
-  const where = [sql];
-  const values = [...params];
+  // A plain user's own lines, on top of the account: see lib/own-lines.js.
+  // Every endpoint here goes through this function, so the list, the chart,
+  // the totals and the export all narrow together.
+  const own = ownCallsFilter(req, 'c');
+  const where = [sql, own.sql];
+  const values = [...params, ...own.params];
 
   if (req.query.tenantId) {
     req.scope.assertTenant(req.query.tenantId);
