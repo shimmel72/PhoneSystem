@@ -2215,8 +2215,12 @@ npm run doctor       # toolchain: node, npm, python, native ABI
 
 ```bash
 export TELNYX_API_KEY=KEY...
-npm run telnyx:smoke                      # read-only: auth, address validation, portability
+npm run telnyx:smoke                      # read-only: auth, address validation, portability,
+                                          # number search, fax, messaging profiles
+npm run telnyx:smoke -- --number +12165550123   # adds that number's caller-name listing
 npm run telnyx:smoke -- --provision --porting --number +12165550123
+npm run telnyx:smoke -- --number +12165550123 --sms-to +12165550199   # sends one text
+npm run telnyx:smoke -- --buy-number +15125550123                     # BUYS that number
 ```
 
 This is what closes the gap between "written against the docs" and "known to
@@ -2228,7 +2232,9 @@ It is cautious about what it creates: read-only by default, `--provision`
 creates a dynamic emergency address and endpoint then deletes both, and
 `--porting` creates a *draft* order then deletes it. **It never confirms a
 porting order** -- confirming files a request with a losing carrier for
-somebody's live numbers, which is not a thing a smoke test gets to do.
+somebody's live numbers, which is not a thing a smoke test gets to do. It
+never buys a number or sends a text unless that exact number is named after
+`--buy-number` or `--sms-to`.
 
 304 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
@@ -2549,19 +2555,64 @@ tokens through the `Referer` header), `Cross-Origin-Opener-Policy` and a
 over HTTPS, so a dev server cannot pin a browser to a scheme it does not serve.
 `X-Powered-By` is off.
 
-Still to do before real customers:
+### Go-live checklist
 
-- Set a real `JWT_SECRET` and `DEMO_MODE=false` — preflight refuses to start
-  without them, but check it rather than discovering it on deploy.
-- **Verify the tax table.** It ships as 51 unverified estimates and the screen
-  says so; nothing there is tax advice.
-- Move SIP secrets out of plaintext — they are stored as-is so the portal can
-  show them for device provisioning; use a KMS or per-tenant encryption.
-- Swap SQLite for Postgres if you expect more than a few hundred tenants. The
-  queries are plain SQL; the schema ports directly.
-- Replace the demo card form with your processor's hosted fields — card numbers
-  should never reach this server.
-- Put TLS in front of it, and rate-limit `/auth/login`.
+Work down this list on the server before the first real customer, and again
+after any big change. Each line says what to type or where to look. Most of
+it is checked for you by `sudo node scripts/asterisk-doctor.mjs`, which says
+what is still wrong in plain words; run it first and last.
+
+1. **Settings that refuse to start when wrong.** In `server/.env`: a real
+   `JWT_SECRET` (48 characters or more), `NODE_ENV=production`,
+   `DEMO_MODE=false`, `CORS_ORIGIN` set to the portal's own address. Preflight
+   refuses to start without them, so check them before an update finds out.
+2. **Nothing left simulated.** Every carrier feature defaults to a stand-in.
+   Set `E911_PROVIDER=telnyx`, `NUMBER_PROVIDER=telnyx`,
+   `PORTING_PROVIDER=telnyx`, `CNAM_PROVIDER=telnyx`, `FAX_PROVIDER=telnyx`
+   (with `TELNYX_FAX_CONNECTION_ID`), `TRUNK_PROVIDER=telnyx`, and either
+   `SMS_PROVIDER=telnyx` or `SMS_PROVIDER=off`, with `TELNYX_API_KEY`. Set
+   `TRANSCRIPTION_PROVIDER` to a real service or to `off`. The red banner at
+   the top of every page for platform staff names each one still simulated and
+   what that means for customers; the doctor lists the same. See
+   [Carrier providers: nothing left simulated](docs/deploy-centos10.md#carrier-providers-nothing-left-simulated).
+3. **Prove the carrier answers the way the code expects.**
+   `npm run telnyx:smoke -- --number +1XXXXXXXXXX` with one of your own
+   numbers. It is read-only: it searches numbers (never buys one unless you
+   add `--buy-number +1...`), reads that number's caller-name listing, the
+   fax application and the messaging profiles, and checks 911 address
+   validation. See [Verifying the Telnyx integration](#verifying-the-telnyx-integration).
+4. **911 on every phone.** Each device carries its own 911 address; there is
+   no other kind. Register each one with the carrier (Emergency (E911), each
+   phone, "Save & register with carrier") and place a 933 test call from it.
+   See [911 addresses are per device](docs/deploy-centos10.md#97-911-addresses-are-per-device).
+5. **Mail works.** Settings → Email delivery → send a test. Request SES
+   production access before customers need to receive anything.
+6. **TLS for the portal and the phones.** nginx with a certificate that renews
+   itself, and handsets on SIP over TLS with SRTP:
+   [§5](docs/deploy-centos10.md#5-nginx-tls-selinux-and-the-firewall) and
+   [§7.9](docs/deploy-centos10.md#79-before-live-traffic-sip-exposure).
+7. **Backups leave the building.** Set `BACKUP_OFFSITE_RSYNC` or
+   `BACKUP_OFFSITE_RCLONE`, and `BACKUP_MEDIA_DIR`, keep a copy of
+   `data/secret.key` somewhere other than the server, and run
+   `sudo node scripts/restore.mjs verify --latest` once.
+   See [docs/backup-restore.md](docs/backup-restore.md).
+8. **Someone is told when it breaks.** Set `ALERT_EMAIL`, then
+   `sudo node scripts/watchdog.mjs --test-alert`, and point an outside uptime
+   check at `WATCHDOG_PING_URL`.
+9. **Legal documents.** The drafts in `docs/legal` say "Draft — not reviewed by
+   a lawyer" and carry [bracketed placeholders]. Fill them in and have them
+   reviewed; the portal will not publish one that still has a placeholder.
+10. **Tax table.** It ships as unverified estimates and the screen says so.
+    Check the rates for every state you sell into.
+11. **Card payments** are not connected: there is no card processor yet, and
+    invoices are paid by the means the billing screens describe.
+
+What is already in place and needs nothing from you: SIP, voicemail and
+trunk passwords are encrypted in the database with a key kept outside it;
+sign-in and other public routes are rate limited; security headers are sent;
+updates take a database copy first and can be rolled back. SQLite is fine for
+a few hundred accounts; [docs/postgres-migration.md](docs/postgres-migration.md)
+is the path beyond that.
 
 ## Layout
 
