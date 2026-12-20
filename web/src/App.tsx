@@ -38,6 +38,7 @@ import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
+import { Trust } from './pages/Trust';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
@@ -164,6 +165,7 @@ export function App() {
             reseller reading the other reseller agreement learns the
             operator's terms of trade. */}
         {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
+        {user.role === 'super_admin' && <Route path="trust" element={<Trust />} />}
         {/* Every email the portal sends, rendered with sample data. */}
         {user.role === 'super_admin' && <Route path="email-templates" element={<EmailTemplates />} />}
 

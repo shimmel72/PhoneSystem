@@ -12,6 +12,7 @@ import {
   AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
 } from '../components/account-closure';
 import { zoneLabel, zonesFor } from '../lib/timezones';
+import { KycSection } from '../components/kyc';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, useToast,
@@ -936,6 +937,10 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             ))}
           </Select>
         </Field>
+
+        {/* Saved on its own button: it is a record about the account, not a
+            setting of it, and platform staff verify it separately. */}
+        {tenant && <KycSection tenantId={tenant.id} />}
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

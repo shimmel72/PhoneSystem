@@ -73,6 +73,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // The customer, reseller and master agreements, read from the
       // server's own checkout. The operator's alone.
       { to: '/agreements', label: 'Agreements', icon: 'list', roles: ['super_admin'] },
+      // Finding who placed a call when a carrier asks, and the numbers no
+      // call may present. Reads every account's calls, so the operator's alone.
+      { to: '/trust', label: 'Traceback & trust', icon: 'shield', roles: ['super_admin'] },
       // Every email the portal sends, rendered with sample data, so the
       // look of them can be checked before a customer sees one.
       { to: '/email-templates', label: 'Email templates', icon: 'mail', roles: ['super_admin'] },

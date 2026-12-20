@@ -1,0 +1,103 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { startServer } from './server.js';
+
+/**
+ * A portal on the demo seed, for suites that want the ordinary accounts and
+ * logins (admin@acme.demo.com, user@acme.demo.com, super@platform.demo.com,
+ * password demo1234) rather than a hand-built database.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..', '..');
+
+export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dbPath = path.join(dir, 'test.db');
+  const baseEnv = { ...process.env };
+  delete baseEnv.NODE_PATH;
+  execFileSync(process.execPath, ['src/db/seed.js', '--force'], {
+    cwd: ROOT,
+    env: { ...baseEnv, DB_PATH: dbPath },
+    stdio: 'ignore',
+  });
+  const server = await startServer({
+    cwd: ROOT,
+    env: {
+      ...baseEnv,
+      DB_PATH: dbPath,
+      JWT_SECRET: 'demo-portal-test-secret-0123456789abcdefghijkl',
+      MFA_REQUIRED: 'false',
+      ASTERISK_DRIVER: 'mock',
+      AUTH_RATE_LIMIT: '1000',
+      API_RATE_LIMIT: '100000',
+      AUDIT_LOG_FILE: path.join(dir, 'audit.log'),
+      APPLY_SPOOL: '/dev/null/apply',
+      NUMBER_SWEEP_MINUTES: '0',
+      ...env,
+    },
+  });
+
+  async function call(pathname, { token, method = 'GET', body, headers = {}, raw = false } = {}) {
+    const res = await fetch(server.base + pathname, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: res.status, body: json, text, headers: res.headers };
+  }
+
+  const tokens = {};
+  async function login(email) {
+    if (tokens[email]) return tokens[email];
+    const res = await call('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } });
+    if (res.status !== 200) throw new Error(`login failed for ${email}: ${res.text}`);
+    tokens[email] = res.body.token;
+    return res.body.token;
+  }
+
+  /** Runs a snippet against the database with the server's own modules. */
+  function inDb(source) {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db } = await import('./src/db/index.js');
+         const result = await (async () => { ${source} })();
+         process.stdout.write('@@' + JSON.stringify(result ?? null));`,
+      ],
+      { cwd: ROOT, env: { ...baseEnv, DB_PATH: dbPath }, encoding: 'utf8', stdio: 'pipe' },
+    );
+    return JSON.parse(out.slice(out.lastIndexOf('@@') + 2));
+  }
+
+  return {
+    dir,
+    dbPath,
+    base: server.base,
+    origin: server.origin,
+    call,
+    login,
+    inDb,
+    output: server.output,
+    stop: () => {
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+export const SUPER = 'super@platform.demo.com';
+export const ADMIN = 'admin@acme.demo.com';
+export const USER = 'user@acme.demo.com';

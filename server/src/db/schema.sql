@@ -2801,6 +2801,54 @@ CREATE TABLE IF NOT EXISTS e911_tests (
 );
 CREATE INDEX IF NOT EXISTS idx_e911_tests ON e911_tests(tenant_id, device_id, id);
 
+-- ------------------------------------------------------ platform settings
+-- Switches the platform operator turns on from the portal rather than in
+-- server/.env, one row per setting. A missing row is the default, and every
+-- default is "off", so a database that has never seen this table behaves
+-- exactly as before.
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by  TEXT NOT NULL DEFAULT ''
+);
+
+-- ----------------------------------------------------- do not originate
+-- Numbers no call leaving this platform may present as its caller ID:
+-- numbers that only ever receive calls (a bank's or a tax agency's inbound
+-- lines), numbers that are not assigned to anybody, and numbers a traceback
+-- found being spoofed. Kept by platform staff; `source` says where an entry
+-- came from (typed by staff, or a list imported from an industry source).
+CREATE TABLE IF NOT EXISTS dno_numbers (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  e164        TEXT NOT NULL UNIQUE,
+  reason      TEXT NOT NULL DEFAULT '',
+  source      TEXT NOT NULL DEFAULT 'staff',
+  created_by  TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ------------------------------------------------- know your customer
+-- Who an account really is: the business, its identifier, the person
+-- answerable for it, and which member of staff checked it and when. One row
+-- per account, made the first time somebody records anything. The
+-- identifier (an EIN, usually) is stored encrypted, like the SIP passwords.
+CREATE TABLE IF NOT EXISTS tenant_kyc (
+  tenant_id       INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  business_name   TEXT NOT NULL DEFAULT '',
+  id_type         TEXT NOT NULL DEFAULT '',   -- ein | state_registration | sole_proprietor | other
+  id_value        TEXT NOT NULL DEFAULT '',   -- encrypted
+  id_last4        TEXT NOT NULL DEFAULT '',
+  contact_name    TEXT NOT NULL DEFAULT '',
+  contact_email   TEXT NOT NULL DEFAULT '',
+  contact_phone   TEXT NOT NULL DEFAULT '',
+  notes           TEXT NOT NULL DEFAULT '',
+  verified_by     TEXT NOT NULL DEFAULT '',
+  verified_at     TEXT,
+  updated_by      TEXT NOT NULL DEFAULT '',
+  updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- =====================================================================
 -- Asterisk realtime (res_config_odbc) compatibility views.
 --
