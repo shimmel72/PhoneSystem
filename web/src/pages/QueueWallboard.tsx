@@ -144,7 +144,7 @@ export function QueueWallboard() {
         <StatTile label="Average wait" value={d.today.answered ? duration(d.today.avg_wait) : '—'} />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid items-start gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader title="Callers waiting" subtitle="In the order they will be answered" />
           {d.waiting.length === 0 ? (
