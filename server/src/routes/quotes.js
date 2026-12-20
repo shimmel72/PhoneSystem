@@ -420,7 +420,13 @@ router.post(
       entity: 'quote',
       entityId: existing.id,
       tenantId: result.tenant_id,
-      detail: { reference: existing.reference, seats: result.seats },
+      detail: {
+        reference: existing.reference,
+        seats: result.seats,
+        // What it put on the account's first invoice besides the seats.
+        ...(result.one_time_charges ? { one_time_charges: result.one_time_charges } : {}),
+        ...(result.credits ? { credits: result.credits } : {}),
+      },
     });
     res.status(201).json({ data: detailFor(existing.id) });
   }),

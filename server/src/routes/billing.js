@@ -36,6 +36,10 @@ import {
   statementWithLines,
 } from '../services/reseller-payouts.js';
 import { brandForTenant } from '../services/branding.js';
+import {
+  addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, removeCharge, usageDetailFor,
+} from '../services/account-billing.js';
+import { csvRow } from '../lib/csv.js';
 
 export const router = Router();
 
@@ -60,6 +64,13 @@ export const router = Router();
  * platform's own retail price. That is what makes the whole shelf sellable the
  * day it is published, rather than invisible until somebody prices it.
  */
+// The usage terms that bill on a plan. A reseller's priced plan bills usage
+// on its platform plan's terms (they are the platform's to set), so that is
+// what its card shows.
+const USAGE_TERMS = ['usage_billed', 'call_markup_pct', 'ai_minute_cents', 'transcription_minute_cents']
+  .map((f) => `CASE WHEN p.reseller_id IS NOT NULL AND src.id IS NOT NULL THEN src.${f} ELSE p.${f} END AS ${f},`)
+  .join(' ');
+
 router.get(
   '/plans',
   wrap(async (req, res) => {
@@ -110,6 +121,7 @@ router.get(
       .prepare(
         `SELECT p.id, p.reseller_id, p.name, p.description, p.monthly_price_cents,
                 ${cost} p.max_extensions, p.status, p.created_at,
+                ${USAGE_TERMS}
                 r.name AS reseller_name,
                 p.source_plan_id, src.name AS source_plan_name, ${listed}
                 (${subscribers}) AS user_count
@@ -138,7 +150,20 @@ const planSchema = z.object({
   max_extensions: z.coerce.number().min(1),
   reseller_id: optionalId(),
   status: z.enum(['active', 'retired']).optional(),
+  // Whether an account on this plan is billed for its usage, and at what:
+  // calls at their rated cost plus a markup, AI receptionist and
+  // transcription minutes at a price a minute. Off and nothing unless the
+  // platform sets them -- a plan has always been all-inclusive.
+  // A plan read from this API carries it as 0 or 1, and the plan form sends
+  // back what it read.
+  usage_billed: z.union([z.boolean(), z.literal(0), z.literal(1)]).transform(Boolean).optional(),
+  call_markup_pct: z.coerce.number().min(0).max(1000).optional(),
+  ai_minute_cents: z.coerce.number().int().min(0).max(100_00).optional(),
+  transcription_minute_cents: z.coerce.number().int().min(0).max(100_00).optional(),
 });
+
+/** The plan fields only the platform sets: what usage costs is its price, not a reseller's. */
+const USAGE_FIELDS = ['usage_billed', 'call_markup_pct', 'ai_minute_cents', 'transcription_minute_cents'];
 
 /**
  * The platform plan a reseller's plan is built on.
@@ -297,6 +322,13 @@ router.post(
         body.max_extensions,
         body.status ?? 'active',
       );
+    const usage = USAGE_FIELDS.filter((k) => body[k] !== undefined);
+    if (usage.length) {
+      db.prepare(`UPDATE plans SET ${usage.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+        ...usage.map((k) => (typeof body[k] === 'boolean' ? (body[k] ? 1 : 0) : body[k])),
+        info.lastInsertRowid,
+      );
+    }
     audit(req, { action: 'plan.created', entity: 'plan', entityId: info.lastInsertRowid, detail: body });
     res.status(201).json({ data: db.prepare('SELECT * FROM plans WHERE id=?').get(info.lastInsertRowid) });
   }),
@@ -346,11 +378,34 @@ router.patch(
       );
     }
 
+    // What usage costs is the platform's to set, on its own plans; a
+    // reseller's priced version of one bills usage as the platform plan does.
+    // Sent back unchanged, as a form that read the plan would, is not a change.
+    // (The list shows a priced plan with its platform plan's terms, so those
+    // are what "unchanged" is measured against.)
+    const terms =
+      plan.reseller_id && plan.source_plan_id
+        ? db.prepare('SELECT * FROM plans WHERE id = ?').get(plan.source_plan_id) ?? plan
+        : plan;
+    if (!req.scope.isSuper && USAGE_FIELDS.some((k) => body[k] !== undefined && Number(body[k]) !== Number(terms[k]))) {
+      throw new HttpError(
+        403,
+        'Whether a plan bills usage, and at what price, is set by the platform on its own plans. Your version of a plan follows it.',
+        { usage_billed: 'Set by the platform' },
+      );
+    }
+
     const sets = [];
     const params = [];
     for (const [k, v] of Object.entries(body)) {
       if (v === undefined || k === 'reseller_id') continue;
       if (k === 'wholesale_price_cents' && !req.scope.isSuper) continue;
+      if (USAGE_FIELDS.includes(k) && !req.scope.isSuper) continue;
+      if (k === 'usage_billed') {
+        sets.push('usage_billed = ?');
+        params.push(v ? 1 : 0);
+        continue;
+      }
       if (k === 'source_plan_id') continue; // handled below, with its price
       sets.push(`${k} = ?`);
       params.push(v);
@@ -513,7 +568,12 @@ router.get(
     // Whose invoice it is: the platform's, or a wholesale reseller's own --
     // the same name its email carries.
     const billed_by = brandForTenant(invoice.tenant_id).brand.name;
-    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by } });
+    // How many calls and minute records its usage lines were made of (their
+    // CSV is /invoices/:id/usage.csv), and the account's credit still to be
+    // used, for the button that applies it.
+    const usage_records = db.prepare('SELECT count(*) AS n FROM invoice_usage WHERE invoice_id = ?').get(invoice.id).n;
+    const credit_cents = creditBalance(invoice.tenant_id);
+    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by, usage_records, credit_cents } });
   }),
 );
 
@@ -953,8 +1013,13 @@ router.post(
 
 const paymentSchema = z.object({
   amount_cents: z.coerce.number().min(1).optional(),
-  method: z.enum(['card', 'ach', 'check', 'credit']).optional(),
+  // How the money came: a card run through a terminal, a bank transfer, a
+  // cheque, cash. 'credit' is kept for what already sends it; account credit
+  // is applied with /invoices/:id/apply-credit, which says which credit.
+  method: z.enum(['card', 'ach', 'transfer', 'check', 'cash', 'other', 'credit']).optional(),
   payment_method_id: z.coerce.number().optional(),
+  // What finds the money at the bank: the cheque number, the transfer's id.
+  reference: z.string().trim().max(200, 'Keep the reference under 200 characters').optional(),
 });
 
 /**
@@ -984,8 +1049,11 @@ router.post(
     assertMayBill(req, invoice.tenant_id);
     const body = parse(paymentSchema, req.body ?? {});
 
-    let reference = '';
-    if (body.payment_method_id) {
+    // The reference the person typed. Without one, what this always stored:
+    // the card on file's name, or a made-up id -- so a caller that sends
+    // neither gets the same answer it always did.
+    let reference = body.reference ?? '';
+    if (!reference && body.payment_method_id) {
       const pm = db
         .prepare('SELECT * FROM payment_methods WHERE id = ? AND tenant_id = ?')
         .get(body.payment_method_id, invoice.tenant_id);
@@ -1003,7 +1071,11 @@ router.post(
       entity: 'invoice',
       entityId: invoice.id,
       tenantId: invoice.tenant_id,
-      detail: { amount_cents: body.amount_cents ?? invoice.total_cents },
+      detail: {
+        amount_cents: body.amount_cents ?? invoice.total_cents,
+        method: body.method ?? 'card',
+        ...(body.reference ? { reference: body.reference } : {}),
+      },
     });
     res.json({ data: updated });
   }),
@@ -1019,6 +1091,227 @@ router.post(
     db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
     audit(req, { action: 'invoice.voided', entity: 'invoice', entityId: invoice.id, tenantId: invoice.tenant_id });
     res.json({ data: db.prepare('SELECT * FROM invoices WHERE id=?').get(invoice.id) });
+  }),
+);
+
+// ---------------------------------------------- charges, credits, usage ---
+
+/**
+ * Who may put money on an account's bill or take it off: whoever bills it.
+ *
+ * The same people who record its payments and void its invoices -- the
+ * platform, and a reseller for its own customers -- and, like quoting, only
+ * a login with pricing access. Never the account itself: a customer able to
+ * credit their own account would be paying their bill with a button. Under
+ * Co-Op the platform bills, so a Co-Op reseller is refused here as they are
+ * for every other change to the books their pay is worked out from.
+ */
+const mayChangeBill = [requireRole('reseller_admin'), requireCapability('pricing')];
+
+/** An account that can be given a new charge or credit: one that will be billed again. */
+function billableAccount(req, tenantId) {
+  const tenant = req.scope.assertTenant(tenantId);
+  assertMayBill(req, tenant.id);
+  if (tenant.status === 'cancelled') {
+    throw new HttpError(409, `${tenant.name} is cancelled, so it will not be invoiced again. Reactivate it first.`);
+  }
+  return tenant;
+}
+
+/** An account's one-time charges: waiting for the next invoice, and billed. */
+router.get(
+  '/charges',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({ data: chargesFor(tenant.id).map((c) => chargeFor(req, c)) });
+  }),
+);
+
+/**
+ * A charge as this caller may see it. What a charge is worth to the platform
+ * is a reseller's cost, so it follows the pricing permission, as a plan's
+ * wholesale price does.
+ */
+function chargeFor(req, charge) {
+  if (!req.scope.isCustomer && can(req.user, 'pricing')) return charge;
+  const { wholesale_cents, ...rest } = charge;
+  return rest;
+}
+
+const chargeSchema = z.object({
+  tenant_id: z.coerce.number().int(),
+  description: z.string().trim().min(2, 'Say what the charge is for').max(200, 'Keep the description under 200 characters'),
+  unit_cents: z.coerce.number().int('Enter the amount in whole cents').min(1, 'Enter an amount').max(10_000_000),
+  quantity: z.coerce.number().int('Enter a whole number').min(1).max(10_000).optional(),
+  taxable: z.boolean().optional(),
+  // What the whole charge is worth to the platform, for a Co-Op reseller's
+  // margin. The platform's to say; see below.
+  wholesale_cents: z.coerce.number().int().min(0).optional(),
+});
+
+/**
+ * Adds a one-time charge to an account's next invoice.
+ *
+ * Whose money it is decides its wholesale value. A reseller charging their
+ * own customer -- an installation they did -- keeps all of it. The platform
+ * charging one keeps all of it too unless it says how much is the
+ * reseller's, by giving a smaller wholesale value; a charge the platform adds
+ * does not quietly hand a Co-Op reseller its whole amount.
+ */
+router.post(
+  '/charges',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const body = parse(chargeSchema, req.body);
+    const tenant = billableAccount(req, body.tenant_id);
+    const quantity = body.quantity ?? 1;
+    const total = quantity * body.unit_cents;
+    if (body.wholesale_cents !== undefined && !req.scope.isSuper) {
+      throw new HttpError(403, 'What a charge is worth to the platform is set by the platform. Your charges are yours in full.', {
+        wholesale_cents: 'Set by the platform',
+      });
+    }
+    if (body.wholesale_cents !== undefined && body.wholesale_cents > total) {
+      throw new HttpError(422, 'The platform’s share cannot be more than the charge', { wholesale_cents: 'At most the whole charge' });
+    }
+    const wholesale = req.scope.isSuper ? (body.wholesale_cents ?? total) : 0;
+    const charge = addCharge(tenant.id, {
+      description: body.description,
+      quantity,
+      unitCents: body.unit_cents,
+      taxable: body.taxable ?? true,
+      wholesaleCents: wholesale,
+      by: req.user.email,
+    });
+    audit(req, {
+      action: 'charge.added',
+      entity: 'billing_charge',
+      entityId: charge.id,
+      tenantId: tenant.id,
+      detail: { description: charge.description, quantity, unit_cents: charge.unit_cents, taxable: Boolean(charge.taxable), wholesale_cents: wholesale },
+    });
+    // In the same shape the list gives it.
+    res.status(201).json({ data: chargesFor(tenant.id).find((c) => c.id === charge.id) ?? charge });
+  }),
+);
+
+/** Removes a charge that is still waiting. One already on an invoice stays. */
+router.delete(
+  '/charges/:id',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const charge = db.prepare('SELECT * FROM billing_charges WHERE id = ?').get(Number(req.params.id));
+    if (!charge) throw new HttpError(404, 'Charge not found');
+    try {
+      req.scope.assertTenant(charge.tenant_id);
+    } catch {
+      throw new HttpError(404, 'Charge not found');
+    }
+    assertMayBill(req, charge.tenant_id);
+    removeCharge(charge.id);
+    audit(req, {
+      action: 'charge.removed',
+      entity: 'billing_charge',
+      entityId: charge.id,
+      tenantId: charge.tenant_id,
+      detail: { description: charge.description, quantity: charge.quantity, unit_cents: charge.unit_cents },
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/** An account's credits, each with what is left, and the total still to use. */
+router.get(
+  '/credits',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const credits = creditsFor(tenant.id);
+    // Who paid for a credit is between the platform and the reseller.
+    const shown = req.scope.isCustomer ? credits.map(({ funded_by, ...c }) => c) : credits;
+    res.json({ data: { credits: shown, balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0) } });
+  }),
+);
+
+/**
+ * Gives an account credit. It comes off the next invoice, or is applied to
+ * one already issued from that invoice. Who gave it is who pays for it: the
+ * platform's credit leaves a Co-Op reseller's margin alone, a reseller's
+ * comes out of theirs.
+ */
+router.post(
+  '/credits',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const body = parse(
+      z.object({
+        tenant_id: z.coerce.number().int(),
+        amount_cents: z.coerce.number().int('Enter the amount in whole cents').min(1, 'Enter an amount').max(10_000_000),
+        reason: z.string().trim().min(2, 'Say why the credit is given — the customer reads it on their invoice').max(200),
+      }),
+      req.body,
+    );
+    const tenant = billableAccount(req, body.tenant_id);
+    const credit = issueCredit(tenant.id, {
+      amountCents: body.amount_cents,
+      reason: body.reason,
+      fundedBy: req.scope.isSuper ? 'platform' : 'reseller',
+      by: req.user.email,
+    });
+    audit(req, {
+      action: 'credit.issued',
+      entity: 'account_credit',
+      entityId: credit.id,
+      tenantId: tenant.id,
+      detail: { amount_cents: credit.amount_cents, reason: credit.reason, funded_by: credit.funded_by },
+    });
+    res.status(201).json({ data: credit });
+  }),
+);
+
+/** Uses the account's credit to pay an invoice already issued, as far as it goes. */
+router.post(
+  '/invoices/:id/apply-credit',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
+    const { amount_cents } = parse(z.object({ amount_cents: z.coerce.number().int().min(1).optional() }), req.body ?? {});
+    const done = applyCreditToInvoice(invoice.id, { amountCents: amount_cents });
+    audit(req, {
+      action: 'credit.applied',
+      entity: 'invoice',
+      entityId: invoice.id,
+      tenantId: invoice.tenant_id,
+      detail: { number: invoice.number, amount_cents: done.applied_cents, credits: done.applied },
+    });
+    res.json({ data: done.invoice });
+  }),
+);
+
+/**
+ * The calls and minutes behind an invoice's usage lines, for a spreadsheet.
+ * Whoever can read the invoice can read this, the account included.
+ */
+router.get(
+  '/invoices/:id/usage.csv',
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    const kinds = { calls: 'Call', ai_receptionist: 'AI receptionist', transcription: 'Voicemail transcription' };
+    const lines = [csvRow(['Invoice', 'Type', 'When (UTC)', 'Number called', 'Seconds', 'Amount (USD)'])];
+    for (const u of usageDetailFor(invoice.id)) {
+      lines.push(csvRow([
+        invoice.number,
+        kinds[u.kind] ?? u.kind,
+        u.occurred_at,
+        u.kind === 'calls' ? u.detail : '',
+        u.seconds,
+        (u.amount_cents / 100).toFixed(4),
+      ]));
+    }
+    res
+      .type('text/csv; charset=utf-8')
+      .set('content-disposition', `attachment; filename="${invoice.number}-usage.csv"`)
+      .send(`${lines.join('\r\n')}\r\n`);
   }),
 );
 

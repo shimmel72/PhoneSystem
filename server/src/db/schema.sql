@@ -2554,6 +2554,112 @@ CREATE TABLE IF NOT EXISTS invoice_surcharges (
 );
 CREATE INDEX IF NOT EXISTS idx_invoice_surcharges ON invoice_surcharges(invoice_id);
 
+-- A one-time charge waiting for an account's next invoice: an installation,
+-- a handset, a quoted set-up fee. Added by whoever bills the account, or
+-- carried from a quote when it becomes the account. `invoice_id` is the
+-- invoice that billed it, and NULL while it waits; one billed on an invoice
+-- that was later voided waits again, because voiding takes that bill back.
+-- A charge is removed (deleted, and the removal audited) only while it waits.
+-- Whole cents, like every other price.
+CREATE TABLE IF NOT EXISTS billing_charges (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  description     TEXT    NOT NULL,
+  quantity        INTEGER NOT NULL DEFAULT 1,
+  unit_cents      INTEGER NOT NULL,
+  -- Whether the account's tax applies to it. A quoted one-time line is not
+  -- taxed on the quote, so one carried from a quote is not either.
+  taxable         INTEGER NOT NULL DEFAULT 1,
+  -- What the whole charge is worth to the platform -- the reseller's cost of
+  -- it -- for the Co-Op margin, the way invoice_items.wholesale_cents is.
+  wholesale_cents INTEGER NOT NULL DEFAULT 0,
+  -- The quote it came from, when it came from one. Not a foreign key: the
+  -- charge outlives a quote nobody needs any more.
+  quote_id        INTEGER,
+  created_by      TEXT    NOT NULL DEFAULT '',
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  invoice_id      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_billing_charges_tenant ON billing_charges(tenant_id, invoice_id);
+
+-- Money given back to an account. It comes off the account's next invoice,
+-- before tax and never below zero, with what is left carried to the one
+-- after; or it is applied to an invoice already issued, as a payment whose
+-- method is 'credit'. What is left of a credit is worked out from where it
+-- was used (invoice_items.credit_id, payments.credit_id), never stored, so
+-- deleting or voiding the invoice it went on gives it back by itself.
+CREATE TABLE IF NOT EXISTS account_credits (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  amount_cents  INTEGER NOT NULL,
+  reason        TEXT    NOT NULL,
+  -- Who gives the money up: 'platform' when the platform issued it, which
+  -- leaves a Co-Op reseller's margin where it was, or 'reseller' when the
+  -- reseller did, which comes out of theirs -- the rule the agreed discount
+  -- follows.
+  funded_by     TEXT    NOT NULL DEFAULT 'platform',
+  -- Set when an invoice made the credit: prorated credits that came to more
+  -- than the bill they were on. It counts only while that invoice does.
+  from_invoice_id INTEGER,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_account_credits_tenant ON account_credits(tenant_id);
+
+-- Every time a person starts or stops being a paid seat on an account, with
+-- the plan's price at that moment. Written by triggers on `users` (see
+-- migrate() in db/index.js), so no path that adds, moves, suspends or
+-- removes somebody can be missed. Read only for proration, which is off
+-- unless BILLING_PRORATION is set; `invoice_id` is the invoice whose snapshot
+-- had already counted the change, so each change is looked at once.
+-- tenant_id is not a foreign key: a row is written while an account's people
+-- are being deleted with it.
+CREATE TABLE IF NOT EXISTS seat_events (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id            INTEGER NOT NULL,
+  user_id              INTEGER,
+  plan_id              INTEGER,
+  plan_name            TEXT    NOT NULL DEFAULT '',
+  change               INTEGER NOT NULL,          -- +1 started, -1 stopped
+  unit_cents           INTEGER NOT NULL DEFAULT 0,
+  wholesale_unit_cents INTEGER NOT NULL DEFAULT 0,
+  occurred_at          TEXT    NOT NULL DEFAULT (datetime('now')),
+  invoice_id           INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_seat_events_tenant ON seat_events(tenant_id, invoice_id);
+
+-- Minutes that cost the platform something besides the carrier, recorded
+-- where they happen: an AI receptionist's conversation (from the call's
+-- record) and a voicemail turned into text. Billed only on an account whose
+-- plan bills usage; recorded for every account so the figure is there the
+-- day somebody turns that on. `ref` names what it was, once.
+CREATE TABLE IF NOT EXISTS usage_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL,
+  kind        TEXT    NOT NULL,                 -- ai_receptionist | transcription
+  seconds     INTEGER NOT NULL DEFAULT 0,
+  ref         TEXT    NOT NULL,                 -- 'cdr:123', 'voicemail:45'
+  occurred_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, ref)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_tenant ON usage_events(tenant_id, occurred_at);
+
+-- What an invoice's usage lines were made of, one row per call or minute
+-- record: the detail its CSV is downloaded from, and how a call is kept from
+-- being billed twice.
+CREATE TABLE IF NOT EXISTS invoice_usage (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id   INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  kind         TEXT    NOT NULL,                -- calls | ai_receptionist | transcription
+  ref          TEXT    NOT NULL,
+  occurred_at  TEXT    NOT NULL DEFAULT '',
+  detail       TEXT    NOT NULL DEFAULT '',
+  seconds      INTEGER NOT NULL DEFAULT 0,
+  amount_cents REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_usage_invoice ON invoice_usage(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_usage_ref ON invoice_usage(kind, ref);
+
 -- ------------------------------------------------------------------ quotes
 --
 -- What a deal would cost before it exists. Sits alongside billing rather than

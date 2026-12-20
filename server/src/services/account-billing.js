@@ -1,0 +1,566 @@
+import { db } from '../db/index.js';
+import { HttpError } from '../lib/http.js';
+import { addMonths, invoiceCovering, localDate, outstandingOnInvoice, payInvoice } from './billing.js';
+
+/**
+ * What an invoice carries besides the monthly service: one-time charges,
+ * proration, account credits and usage.
+ *
+ * generateInvoice builds the monthly lines -- seats, numbers, the archive --
+ * and asks this module for the rest. Every part of it is something a person
+ * has to switch on or add for an account: a charge somebody added, a credit
+ * somebody issued, BILLING_PRORATION set on the server, a plan that bills
+ * usage. An account nobody has done any of that to gets exactly the invoice
+ * it got before this existed, which is the promise the live server is held
+ * to.
+ *
+ * Money is whole cents throughout, as everywhere else. The only fractions are
+ * a call's rated cost, which is stored that way and is rounded once, on the
+ * line.
+ */
+
+// ------------------------------------------------------------------ dates ---
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 2026-03-10 -> Mar 10, 2026, for a line a customer reads. */
+export function longDate(iso) {
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
+
+const dayNumber = (iso) => {
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  return Date.UTC(y, m - 1, d) / 86_400_000;
+};
+
+/** Whole days from one date to another. */
+export const daysBetween = (from, to) => dayNumber(to) - dayNumber(from);
+
+const dayBefore = (iso) => new Date((dayNumber(iso) - 1) * 86_400_000).toISOString().slice(0, 10);
+
+/** The day a stored UTC timestamp fell on where the account is. */
+const localDay = (stamp, timezone) => {
+  const at = new Date(`${String(stamp).replace(' ', 'T')}${/Z|[+-]\d\d:?\d\d$/.test(stamp) ? '' : 'Z'}`);
+  return Number.isNaN(at.getTime()) ? String(stamp).slice(0, 10) : localDate(timezone, at);
+};
+
+const money = (cents) => `$${(cents / 100).toFixed(2)}`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * Rows not yet taken by an invoice that counts. One taken by an invoice that
+ * was voided is waiting again: voiding takes that bill back, and what was on
+ * it belongs on the one that replaces it. One taken by an invoice that was
+ * deleted was released when it was deleted (see deleteInvoice).
+ */
+const WAITING = `(invoice_id IS NULL OR invoice_id IN (SELECT id FROM invoices WHERE status = 'void'))`;
+
+// --------------------------------------------------------------- settings ---
+
+/**
+ * Whether a seat added or removed part way through a period is charged or
+ * credited for the days it was or was not there.
+ *
+ * Off unless the operator turns it on. Before this, a seat was billed as it
+ * stood when the invoice was made -- one added on the 20th started on the
+ * next bill, one removed on the 20th had been paid for in full -- and an
+ * update that started prorating would change what every account is billed
+ * without anybody having decided it should.
+ */
+export function prorationOn() {
+  return /^(true|on|yes|1)$/i.test(String(process.env.BILLING_PRORATION ?? '').trim());
+}
+
+// ------------------------------------------------------ one-time charges ---
+
+/** An account's charges waiting for its next invoice, oldest first. */
+export function pendingCharges(tenantId) {
+  return db.prepare(`SELECT * FROM billing_charges WHERE tenant_id = ? AND ${WAITING} ORDER BY id`).all(Number(tenantId));
+}
+
+/** Pending and billed, for the account's billing history. */
+export function chargesFor(tenantId, { limit = 100 } = {}) {
+  const rows = db
+    .prepare(
+      `SELECT c.*, i.number AS invoice_number, i.status AS invoice_status
+         FROM billing_charges c LEFT JOIN invoices i ON i.id = c.invoice_id
+        WHERE c.tenant_id = ?
+        ORDER BY c.id DESC LIMIT ?`,
+    )
+    .all(Number(tenantId), limit);
+  return rows.map((c) => ({
+    ...c,
+    taxable: Boolean(c.taxable),
+    amount_cents: c.quantity * c.unit_cents,
+    pending: c.invoice_id === null || c.invoice_status === 'void' || c.invoice_status === null,
+  }));
+}
+
+/**
+ * Adds a one-time charge to an account's next invoice.
+ *
+ * `wholesaleCents` is what the whole charge is worth to the platform, for the
+ * Co-Op margin: the caller decides it, because only the caller knows whose
+ * charge it is.
+ */
+export function addCharge(tenantId, { description, quantity = 1, unitCents, taxable = true, wholesaleCents = 0, quoteId = null, by = '' }) {
+  const info = db
+    .prepare(
+      `INSERT INTO billing_charges (tenant_id, description, quantity, unit_cents, taxable, wholesale_cents, quote_id, created_by)
+       VALUES (?,?,?,?,?,?,?,?)`,
+    )
+    .run(Number(tenantId), description, quantity, unitCents, taxable ? 1 : 0, wholesaleCents, quoteId, by);
+  return db.prepare('SELECT * FROM billing_charges WHERE id = ?').get(info.lastInsertRowid);
+}
+
+/**
+ * Removes a charge that has not been billed.
+ *
+ * Once it is on an invoice it is part of a bill somebody was sent, and taking
+ * it off is done to the invoice -- void it, and the charge waits for the next
+ * one again, where it can be removed.
+ */
+export function removeCharge(chargeId) {
+  const charge = db.prepare('SELECT * FROM billing_charges WHERE id = ?').get(Number(chargeId));
+  if (!charge) throw new HttpError(404, 'Charge not found');
+  const on = charge.invoice_id
+    ? db.prepare('SELECT number, status FROM invoices WHERE id = ?').get(charge.invoice_id)
+    : null;
+  if (on && on.status !== 'void') {
+    throw new HttpError(
+      409,
+      `This charge is already on invoice ${on.number}, so it cannot be removed. Void that invoice to take it back.`,
+    );
+  }
+  db.prepare('DELETE FROM billing_charges WHERE id = ?').run(charge.id);
+  return charge;
+}
+
+// ----------------------------------------------------------------- credits ---
+
+/**
+ * An account's credits, each with what is left of it.
+ *
+ * Worked out from where each was used -- a line on an invoice, or a payment
+ * against one -- rather than kept as a running figure, so it cannot drift:
+ * voiding or deleting the invoice a credit was used on gives it back without
+ * anything having to remember to. A credit made by an invoice (a proration
+ * that came to more than the bill) counts only while that invoice does.
+ */
+export function creditsFor(tenantId) {
+  return db
+    .prepare(
+      `SELECT c.*,
+              coalesce((SELECT -sum(x.amount_cents) FROM invoice_items x JOIN invoices i ON i.id = x.invoice_id
+                         WHERE x.credit_id = c.id AND i.status != 'void'), 0) AS used_on_invoices_cents,
+              coalesce((SELECT sum(p.amount_cents) FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+                         WHERE p.credit_id = c.id AND p.status = 'succeeded'
+                           AND coalesce(i.status, '') != 'void'), 0) AS applied_cents
+         FROM account_credits c
+        WHERE c.tenant_id = ?
+          AND (c.from_invoice_id IS NULL OR EXISTS (SELECT 1 FROM invoices i WHERE i.id = c.from_invoice_id AND i.status != 'void'))
+        ORDER BY c.id`,
+    )
+    .all(Number(tenantId))
+    .map((c) => {
+      const used = Math.round(c.used_on_invoices_cents) + Math.round(c.applied_cents);
+      return { ...c, used_cents: used, remaining_cents: Math.max(0, c.amount_cents - used) };
+    });
+}
+
+/** What an account has in credit, still to be used. */
+export const creditBalance = (tenantId) => creditsFor(tenantId).reduce((t, c) => t + c.remaining_cents, 0);
+
+export function issueCredit(tenantId, { amountCents, reason, fundedBy = 'platform', by = '', fromInvoiceId = null }) {
+  const info = db
+    .prepare(
+      `INSERT INTO account_credits (tenant_id, amount_cents, reason, funded_by, created_by, from_invoice_id)
+       VALUES (?,?,?,?,?,?)`,
+    )
+    .run(Number(tenantId), amountCents, reason, fundedBy, by, fromInvoiceId);
+  return creditsFor(tenantId).find((c) => c.id === Number(info.lastInsertRowid));
+}
+
+/**
+ * Uses an account's credit on an invoice already issued, the way a payment
+ * is recorded against it: a payment whose method is 'credit', one for each
+ * credit drawn on, oldest first, as far as what is owed. The invoice is paid
+ * when that covers it, exactly as a payment would leave it -- which is also
+ * how a card charge, a reminder and the arrears report all see the credit
+ * without being taught about it.
+ */
+export function applyCreditToInvoice(invoiceId, { amountCents } = {}) {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(invoiceId));
+  if (!invoice) throw new HttpError(404, 'Invoice not found');
+  if (invoice.status === 'draft') throw new HttpError(409, `${invoice.number} is a draft. Issue it first, or let the credit come off it as it is.`);
+  if (!['open', 'overdue'].includes(invoice.status)) {
+    throw new HttpError(409, `${invoice.number} is ${invoice.status}, so there is nothing owed on it to apply credit to.`);
+  }
+  const credits = creditsFor(invoice.tenant_id).filter((c) => c.remaining_cents > 0);
+  const available = credits.reduce((t, c) => t + c.remaining_cents, 0);
+  if (!available) throw new HttpError(409, 'This account has no credit to apply. Issue a credit first.');
+  const due = outstandingOnInvoice(invoice.id);
+  const want = Math.min(amountCents ?? due, due, available);
+  if (want <= 0) throw new HttpError(409, `Nothing is owed on ${invoice.number}.`);
+
+  const applied = [];
+  db.transaction(() => {
+    let left = want;
+    for (const c of credits) {
+      if (left <= 0) break;
+      const take = Math.min(c.remaining_cents, left);
+      payInvoice(invoice.id, {
+        amountCents: take,
+        method: 'credit',
+        reference: `Credit ${c.id}: ${c.reason}`.slice(0, 200),
+        creditId: c.id,
+      });
+      applied.push({ credit_id: c.id, amount_cents: take });
+      left -= take;
+    }
+  })();
+  return { invoice: db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id), applied_cents: want, applied };
+}
+
+// -------------------------------------------------------------- proration ---
+
+/**
+ * The prorated lines for an invoice: seats that started or stopped during the
+ * period before it, after that period's invoice had counted them.
+ *
+ * An invoice bills the seats as they stand when it is made, for the month
+ * ahead. So a seat that starts on the 20th was not on the bill for the month
+ * it started in, and one that stops on the 20th had been paid for to the end
+ * of it. With proration on, the next invoice evens that up: a charge for the
+ * days the new seat was there, a credit for the days the old one was not --
+ * by day, at the plan's price when the change happened, with the dates on
+ * the line.
+ *
+ * Only changes inside a period that has an invoice: a period nobody was
+ * billed for has nothing to even up. Changes since this invoice's own period
+ * began are already in its count.
+ *
+ * Returns the waiting changes it looked at, whether or not proration is on,
+ * so the invoice can mark them seen: each change is considered once.
+ */
+export function prorationFor(tenant, periodStart) {
+  const waiting = db.prepare(`SELECT * FROM seat_events WHERE tenant_id = ? AND ${WAITING} ORDER BY id`).all(tenant.id);
+  const eventIds = waiting.map((e) => e.id);
+  if (!waiting.length || !prorationOn()) return { lines: [], eventIds };
+
+  const before = invoiceCovering(tenant.id, dayBefore(periodStart));
+  if (!before) return { lines: [], eventIds };
+  const from = before.period_start;
+  const to = before.period_end;
+  const total = daysBetween(from, to);
+  if (total <= 0) return { lines: [], eventIds };
+
+  const groups = new Map();
+  for (const e of waiting) {
+    const day = localDay(e.occurred_at, tenant.timezone);
+    if (day < from || day >= to || day >= periodStart) continue;
+    if (!e.unit_cents && !e.wholesale_unit_cents) continue;
+    const key = `${e.plan_id}|${e.change}|${day}|${e.unit_cents}|${e.wholesale_unit_cents}`;
+    if (!groups.has(key)) groups.set(key, { ...e, day, count: 0 });
+    groups.get(key).count += 1;
+  }
+
+  const lines = [];
+  for (const g of [...groups.values()].sort((a, b) => a.day.localeCompare(b.day) || b.change - a.change)) {
+    const days = daysBetween(g.day, to);
+    const sign = g.change > 0 ? 1 : -1;
+    const unit = sign * Math.round((g.unit_cents * days) / total);
+    lines.push({
+      kind: 'prorated',
+      description:
+        `${g.plan_name || 'Plan'} - ${plural(g.count, 'user')} ${sign > 0 ? 'added' : 'removed'} ${longDate(g.day)}: ` +
+        `${longDate(g.day)} – ${longDate(to)}, ${days} of ${total} days`,
+      quantity: g.count,
+      unit_cents: unit,
+      wholesale_cents: sign * g.count * Math.round((g.wholesale_unit_cents * days) / total),
+    });
+  }
+  return { lines, eventIds };
+}
+
+// ------------------------------------------------------------------- usage ---
+
+/**
+ * The plan that decides an account's usage billing: the account's own plan,
+ * or -- for a reseller's priced version of a platform plan -- the platform
+ * plan it is built on. What usage costs is the platform's to set, the way
+ * what a plan includes is.
+ */
+export function usagePlanFor(tenant) {
+  if (!tenant?.plan_id) return null;
+  const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(tenant.plan_id);
+  if (!plan) return null;
+  if (plan.reseller_id && plan.source_plan_id) {
+    return db.prepare('SELECT * FROM plans WHERE id = ?').get(plan.source_plan_id) ?? plan;
+  }
+  return plan;
+}
+
+const USAGE_KINDS = {
+  ai_receptionist: { label: 'AI receptionist', price: 'ai_minute_cents' },
+  transcription: { label: 'Voicemail transcription', price: 'transcription_minute_cents' },
+};
+
+/** Whether this record was already billed on an invoice that counts. */
+const notBilled = (kind, refSql) => `NOT EXISTS (
+  SELECT 1 FROM invoice_usage u JOIN invoices i ON i.id = u.invoice_id
+   WHERE u.kind = '${kind}' AND u.ref = ${refSql} AND i.status != 'void')`;
+
+/**
+ * The usage lines for an invoice, and the records behind them.
+ *
+ * Nothing unless the account's plan bills usage, and no plan does until the
+ * platform says so: a plan has always been all-inclusive, and the calls on
+ * an account are reported as a cost, not charged.
+ *
+ * Usage is billed after the event: the invoice for a period carries the
+ * calls and minutes of the period before it -- from the start of the last
+ * invoice's period, or a month back for an account with none -- up to the
+ * day this one begins. A record already on an invoice is never billed again.
+ *
+ *   Calls: each call's rated cost (the wholesale deck), plus the plan's
+ *   markup, rounded once on the line.
+ *   AI receptionist and transcription minutes: rounded up to the minute
+ *   over the period, at the plan's price a minute.
+ *
+ * Usage is the platform's own: it is billed at the platform's prices, so
+ * each line's wholesale value is the whole of it and a Co-Op reseller earns
+ * nothing on it. The agreed discount does not apply to it either.
+ */
+export function usageFor(tenant, periodStart) {
+  const plan = usagePlanFor(tenant);
+  if (!plan?.usage_billed) return { lines: [], detail: [] };
+
+  const prior = db
+    .prepare(
+      `SELECT period_start FROM invoices WHERE tenant_id = ? AND status != 'void' AND period_start < ?
+        ORDER BY period_start DESC LIMIT 1`,
+    )
+    .get(tenant.id, periodStart);
+  const from = prior?.period_start ?? addMonths(periodStart, -1);
+  const to = periodStart;
+  const span = `${longDate(from)} – ${longDate(to)}`;
+  const lines = [];
+  const detail = [];
+
+  const markup = 1 + (Number(plan.call_markup_pct) || 0) / 100;
+  const calls = db
+    .prepare(
+      `SELECT c.id, c.calldate, c.dst, c.billsec, c.cost_cents FROM cdrs c
+        WHERE c.tenant_id = ? AND c.calldate >= ? AND c.calldate < ? AND c.cost_cents > 0
+          AND ${notBilled('calls', "'cdr:' || c.id")}
+        ORDER BY c.calldate, c.id`,
+    )
+    .all(tenant.id, from, to);
+  if (calls.length) {
+    const exact = calls.reduce((t, c) => t + c.cost_cents * markup, 0);
+    const cents = Math.round(exact);
+    if (cents > 0) {
+      const minutes = Math.ceil(calls.reduce((t, c) => t + c.billsec, 0) / 60);
+      lines.push({
+        kind: 'usage',
+        description: `Calls - ${plural(calls.length, 'call')}, ${plural(minutes, 'minute')}: ${span}`,
+        quantity: 1,
+        unit_cents: cents,
+        wholesale_cents: cents,
+      });
+      for (const c of calls) {
+        detail.push({ kind: 'calls', ref: `cdr:${c.id}`, occurred_at: c.calldate, detail: c.dst, seconds: c.billsec, amount_cents: c.cost_cents * markup });
+      }
+    }
+  }
+
+  for (const [kind, { label, price }] of Object.entries(USAGE_KINDS)) {
+    const perMinute = Number(plan[price]) || 0;
+    if (perMinute <= 0) continue;
+    const rows = db
+      .prepare(
+        `SELECT e.id, e.occurred_at, e.seconds, e.ref FROM usage_events e
+          WHERE e.tenant_id = ? AND e.kind = ? AND e.occurred_at >= ? AND e.occurred_at < ? AND e.seconds > 0
+            AND ${notBilled(kind, "'usage:' || e.id")}
+          ORDER BY e.occurred_at, e.id`,
+      )
+      .all(tenant.id, kind, from, to);
+    if (!rows.length) continue;
+    const minutes = Math.ceil(rows.reduce((t, r) => t + r.seconds, 0) / 60);
+    lines.push({
+      kind: 'usage',
+      description: `${label} - ${plural(minutes, 'minute')} at ${money(perMinute)} a minute: ${span}`,
+      quantity: minutes,
+      unit_cents: perMinute,
+      wholesale_cents: minutes * perMinute,
+    });
+    for (const r of rows) {
+      detail.push({ kind, ref: `usage:${r.id}`, occurred_at: r.occurred_at, detail: r.ref, seconds: r.seconds, amount_cents: (r.seconds / 60) * perMinute });
+    }
+  }
+  return { lines, detail };
+}
+
+/**
+ * Notes a minute that costs the platform something, where it happened.
+ * Never throws: a call or a transcript must not fail because its usage could
+ * not be written down, and the same record twice is kept once.
+ */
+export function recordUsage({ tenantId, kind, seconds, ref, at = null }) {
+  try {
+    if (!tenantId || !USAGE_KINDS[kind] || !(Number(seconds) > 0)) return false;
+    const stamp = at ?? new Date().toISOString().replace('T', ' ').slice(0, 19);
+    return (
+      db
+        .prepare('INSERT OR IGNORE INTO usage_events (tenant_id, kind, seconds, ref, occurred_at) VALUES (?,?,?,?,?)')
+        .run(Number(tenantId), kind, Math.round(Number(seconds)), String(ref), stamp).changes > 0
+    );
+  } catch (err) {
+    console.error(`[billing] could not record ${kind} usage: ${err.message}`);
+    return false;
+  }
+}
+
+// --------------------------------------------------------- the invoice ---
+
+/**
+ * Everything an invoice carries besides the monthly lines, worked out before
+ * it is written: the prorated seats (which the agreed discount applies to,
+ * as it does to the seats themselves), the one-time charges and the usage
+ * (which it does not, as on a quote), and the account credits that can come
+ * off it.
+ */
+export function invoiceExtras(tenant, periodStart) {
+  const proration = prorationFor(tenant, periodStart);
+  const charges = pendingCharges(tenant.id);
+  const usage = usageFor(tenant, periodStart);
+  return {
+    prorated: proration.lines,
+    seatEventIds: proration.eventIds,
+    charges: charges.map((c) => ({
+      kind: 'onetime',
+      description: c.description,
+      quantity: c.quantity,
+      unit_cents: c.unit_cents,
+      wholesale_cents: c.wholesale_cents,
+      taxable: Boolean(c.taxable),
+      charge_id: c.id,
+    })),
+    usage: usage.lines,
+    usageDetail: usage.detail,
+    credits: creditsFor(tenant.id).filter((c) => c.remaining_cents > 0),
+  };
+}
+
+/**
+ * The credit lines for an invoice: as much of the account's credit as the
+ * bill can take, oldest first, never taking it below zero. What does not fit
+ * stays on the account for the next one.
+ *
+ * A credit the platform gave is the platform's to fund, so its line carries
+ * the same amount off the invoice's wholesale value and a Co-Op reseller's
+ * margin is where it was; one a reseller gave comes out of their margin, the
+ * way their discount does.
+ */
+export function creditLines(credits, roomCents) {
+  const lines = [];
+  let room = Math.max(0, roomCents);
+  for (const c of credits) {
+    if (room <= 0) break;
+    const take = Math.min(c.remaining_cents, room);
+    if (take <= 0) continue;
+    room -= take;
+    lines.push({
+      kind: 'credit',
+      description: `Account credit: ${c.reason}`,
+      quantity: 1,
+      unit_cents: -take,
+      wholesale_cents: c.funded_by === 'platform' ? -take : 0,
+      credit_id: c.id,
+    });
+  }
+  return lines;
+}
+
+/**
+ * Writes down what the new invoice took: the charges it billed, the seat
+ * changes it has counted and the usage records behind its usage lines. Part
+ * of the invoice's own transaction, so an invoice that is not made takes
+ * nothing.
+ */
+export function markTaken(invoiceId, { charges = [], seatEventIds = [], usageDetail = [] }) {
+  const take = db.prepare(`UPDATE billing_charges SET invoice_id = ? WHERE id = ? AND ${WAITING}`);
+  for (const c of charges) {
+    // Somebody else's invoice took it first (two runs at once): this one is
+    // abandoned rather than billing the charge twice.
+    if (!take.run(invoiceId, c.charge_id).changes) {
+      throw new HttpError(409, 'A charge was billed by another run while this invoice was being made. Run billing again.');
+    }
+  }
+  const seen = db.prepare('UPDATE seat_events SET invoice_id = ? WHERE id = ?');
+  for (const id of seatEventIds) seen.run(invoiceId, id);
+  const usage = db.prepare(
+    `INSERT INTO invoice_usage (invoice_id, kind, ref, occurred_at, detail, seconds, amount_cents)
+     VALUES (?,?,?,?,?,?,?)`,
+  );
+  for (const u of usageDetail) usage.run(invoiceId, u.kind, u.ref, u.occurred_at ?? '', u.detail ?? '', u.seconds ?? 0, u.amount_cents ?? 0);
+}
+
+/** Lets go of what a deleted invoice took, so the next one bills it. */
+export function releaseTaken(invoiceId) {
+  db.prepare('UPDATE billing_charges SET invoice_id = NULL WHERE invoice_id = ?').run(invoiceId);
+  db.prepare('UPDATE seat_events SET invoice_id = NULL WHERE invoice_id = ?').run(invoiceId);
+  db.prepare('DELETE FROM invoice_usage WHERE invoice_id = ?').run(invoiceId);
+}
+
+/** The records behind an invoice's usage lines, for its CSV. */
+export function usageDetailFor(invoiceId) {
+  return db.prepare('SELECT * FROM invoice_usage WHERE invoice_id = ? ORDER BY occurred_at, id').all(invoiceId);
+}
+
+// ------------------------------------------------------------ from a quote ---
+
+/**
+ * What a quote sold once, carried onto the account it opened.
+ *
+ * A quote's one-time lines -- installation, handsets -- were agreed and then
+ * never invoiced: conversion built the account and its seats and dropped the
+ * rest. They become charges waiting for the account's first invoice, priced
+ * as quoted and untaxed as quoted (a quote taxes only what recurs). Its
+ * credit lines become an account credit, which is the seller's concession.
+ */
+export function carryQuoteOneTime(quote, items, tenantId, { by = '' } = {}) {
+  const carried = { charges: 0, credits: 0 };
+  for (const item of items) {
+    const quantity = Number(item.quantity) || 0;
+    const unit = Number(item.unit_cents) || 0;
+    if (quantity <= 0 || unit <= 0) continue;
+    // A whole number of things at a price, or -- for a fractional quantity a
+    // quote allows -- the line's amount as one.
+    const whole = Number.isInteger(quantity);
+    const lineCents = Math.round(quantity * unit);
+    if (item.kind === 'credit') {
+      issueCredit(tenantId, {
+        amountCents: lineCents,
+        reason: `Quote ${quote.reference}: ${item.description}`,
+        fundedBy: 'reseller',
+        by,
+      });
+      carried.credits += 1;
+    } else if (!item.recurring) {
+      addCharge(tenantId, {
+        description: item.description,
+        quantity: whole ? quantity : 1,
+        unitCents: whole ? Math.round(unit) : lineCents,
+        taxable: false,
+        wholesaleCents: Math.round(quantity * (Number(item.wholesale_unit_cents) || 0)),
+        quoteId: quote.id,
+        by,
+      });
+      carried.charges += 1;
+    }
+  }
+  return carried;
+}

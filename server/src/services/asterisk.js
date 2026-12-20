@@ -42,6 +42,7 @@ import {
 } from '../lib/sip.js';
 import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
+import { recordUsage } from './account-billing.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { contactAddress } from '../lib/known-addresses.js';
@@ -1300,6 +1301,19 @@ export class AmiDriver {
       );
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
+    // A conversation with an AI receptionist is minutes the platform pays its
+    // provider for, whoever's plan they fall under. Noted from the channel
+    // that answered, for an account whose plan bills usage; recordUsage
+    // never throws, so filing the call cannot fail on it.
+    if (billsec > 0 && String(e.DestinationChannel || '').startsWith(`PJSIP/${AI_ENDPOINT}-`)) {
+      recordUsage({
+        tenantId,
+        kind: 'ai_receptionist',
+        seconds: billsec,
+        ref: `cdr:${info.lastInsertRowid}`,
+        at: switchTimeToUtc(e.StartTime),
+      });
+    }
     this.#indexFax(e, { tenantId });
     this.#tellAboutMissed(e, { tenantId, direction, line });
   }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, download } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, post, useAction } from '../lib/hooks';
 import { date, money, number } from '../lib/format';
@@ -40,6 +40,26 @@ export async function goToProcessor(path: string, body: Record<string, unknown>)
   return new Promise<never>(() => {});
 }
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
+import { AccountCharges } from '../components/account-charges';
+
+/** What each kind of invoice line is, in words, beside its description. */
+const KIND_LABEL: Record<string, string> = {
+  recurring: 'monthly',
+  prorated: 'part month',
+  onetime: 'one-time',
+  usage: 'usage',
+  credit: 'credit',
+};
+
+/** How money arrived, as the person recording it would say it. */
+const PAYMENT_METHODS: [string, string][] = [
+  ['check', 'Cheque'],
+  ['transfer', 'Bank transfer'],
+  ['ach', 'ACH'],
+  ['card', 'Card, taken elsewhere'],
+  ['cash', 'Cash'],
+  ['other', 'Other'],
+];
 
 /** Customer-facing billing: what you owe, what you used, how you pay. */
 export function Billing() {
@@ -130,7 +150,11 @@ export function Billing() {
           tone={outstanding > 0 ? 'warning' : 'good'}
           sub={outstanding > 0 ? 'See the invoices below' : 'Nothing outstanding'}
         />
-        <StatTile label="Outbound minutes" value={number(usage.outbound_minutes)} sub="Unlimited — never billed" />
+        <StatTile
+          label="Outbound minutes"
+          value={number(usage.outbound_minutes)}
+          sub={usage.usage_billed ? 'Billed on the next invoice' : 'Unlimited — never billed'}
+        />
         <StatTile
           label="Subscriptions"
           value={`${number(usage.seats)} user${usage.seats === 1 ? '' : 's'}`}
@@ -208,11 +232,34 @@ export function Billing() {
               </div>
             </dl>
 
-            <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
-              <span className="font-medium text-slate-800 dark:text-neutral-200">Calling is included.</span>{' '}
-              {number(usage.calls)} calls and {number(usage.outbound_minutes + usage.inbound_minutes)} minutes
-              this period, none of them billed — your plans have no minute cap.
-            </div>
+            {/* The estimate is the recurring bill. What else waits for the
+                next invoice is said beside it rather than folded in, so the
+                number above stays the one that repeats every month. */}
+            {(usage.pending_charges_cents > 0 || usage.credit_cents > 0) && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Also on the next invoice:{' '}
+                {[
+                  ...(usage.pending_charges_cents > 0 ? [`${money(usage.pending_charges_cents)} of one-time charges`] : []),
+                  ...(usage.credit_cents > 0 ? [`${money(usage.credit_cents)} of credit off`] : []),
+                ].join(' and ')}
+                .
+              </p>
+            )}
+
+            {usage.usage_billed ? (
+              <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+                <span className="font-medium text-slate-800 dark:text-neutral-200">Usage is billed.</span>{' '}
+                {number(usage.calls)} calls and {number(usage.outbound_minutes + usage.inbound_minutes)} minutes
+                this period. Calls out, and any AI receptionist and transcription minutes, are billed on the next
+                invoice, with the detail to download from it.
+              </div>
+            ) : (
+              <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+                <span className="font-medium text-slate-800 dark:text-neutral-200">Calling is included.</span>{' '}
+                {number(usage.calls)} calls and {number(usage.outbound_minutes + usage.inbound_minutes)} minutes
+                this period, none of them billed — your plans have no minute cap.
+              </div>
+            )}
           </div>
         </Card>
 
@@ -255,6 +302,9 @@ export function Billing() {
           />
         </Card>
       </div>
+
+      {/* Only when there is something: a charge waiting, or credit. */}
+      <AccountCharges />
 
       <Card>
         <CardHeader
@@ -365,12 +415,45 @@ export function InvoiceDetail({
     enabled: !!invoice,
   });
 
+  // Recording money that arrived some other way: how much, how it came,
+  // and what finds it at the bank -- the cheque number, the transfer's id.
+  const [recording, setRecording] = useState(false);
+  const [payment, setPayment] = useState({ amount: '', method: 'check', reference: '' });
   const pay = useAction({
-    request: () => post(`/billing/invoices/${invoiceId}/pay`, { payment_method_id: cards.find((c) => c.is_default)?.id }),
+    request: () => {
+      const typed = Number(payment.amount.replace(/[$,\s]/g, ''));
+      const cents = payment.amount.trim() && Number.isFinite(typed) ? Math.round(typed * 100) : undefined;
+      const card = payment.method === 'card' && !payment.reference.trim() ? cards.find((c) => c.is_default)?.id : undefined;
+      return post(`/billing/invoices/${invoiceId}/pay`, {
+        method: payment.method,
+        ...(cents ? { amount_cents: cents } : {}),
+        ...(payment.reference.trim() ? { reference: payment.reference.trim() } : {}),
+        ...(card ? { payment_method_id: card } : {}),
+      });
+    },
     invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage']],
     success: 'Payment recorded',
     onDone: onClose,
   });
+
+  // The account's credit, used on this invoice the way a payment is.
+  const applyCredit = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/apply-credit`, {}),
+    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage'], ['credits']],
+    success: 'Credit applied to the invoice',
+  });
+  const [downloading, setDownloading] = useState(false);
+  const toast = useToast();
+  const downloadUsage = async () => {
+    setDownloading(true);
+    try {
+      await download(`/billing/invoices/${invoiceId}/usage.csv`, `${invoice?.number ?? 'invoice'}-usage.csv`);
+    } catch (err: any) {
+      toast(err?.message ?? 'The usage could not be downloaded', 'critical');
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const voidIt = useAction({
     request: () => post(`/billing/invoices/${invoiceId}/void`),
@@ -437,7 +520,9 @@ export function InvoiceDetail({
   };
 
   const payable = invoice && (invoice.status === 'open' || invoice.status === 'overdue');
-  const deletable = invoice && invoice.status !== 'paid' && !invoice.payments?.length;
+  // A paid invoice with nothing paid is one credit brought to $0.00 as it
+  // was made, and can be taken back like any other run made by mistake.
+  const deletable = invoice && !invoice.payments?.length && (invoice.status !== 'paid' || invoice.total_cents === 0);
   const paid = invoice?.payments?.reduce((s: number, p: any) => s + p.amount_cents, 0) ?? 0;
 
   return (
@@ -486,9 +571,26 @@ export function InvoiceDetail({
             it. They see the invoice and what is outstanding; paying is a
             conversation with their provider.
           */}
-          {payable && manage && (
-            <Button variant={taking ? 'secondary' : 'primary'} disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
-              {pay.isPending ? 'Recording…' : `Record payment of ${money(invoice.total_cents - paid)}`}
+          {payable && manage && invoice.credit_cents > 0 && (
+            <Button
+              disabled={applyCredit.isPending}
+              onClick={() =>
+                confirm(`Use ${money(Math.min(invoice.credit_cents, invoice.total_cents - paid))} of the account's credit to pay this invoice?`) &&
+                applyCredit.mutate(undefined)
+              }
+            >
+              {applyCredit.isPending ? 'Applying…' : `Apply ${money(Math.min(invoice.credit_cents, invoice.total_cents - paid))} credit`}
+            </Button>
+          )}
+          {payable && manage && !recording && (
+            <Button
+              variant={taking ? 'secondary' : 'primary'}
+              onClick={() => {
+                setPayment((p) => ({ ...p, amount: ((invoice.total_cents - paid) / 100).toFixed(2) }));
+                setRecording(true);
+              }}
+            >
+              Record a payment…
             </Button>
           )}
           {manage && invoice && invoice.status !== 'draft' && invoice.status !== 'void' && (
@@ -548,7 +650,7 @@ export function InvoiceDetail({
                   <tr key={item.id}>
                     <td className="px-4 py-2.5">
                       {item.description}
-                      <span className="ml-2 text-xs text-slate-400">{item.kind}</span>
+                      <span className="ml-2 text-xs text-slate-400 dark:text-neutral-500">{KIND_LABEL[item.kind] ?? item.kind}</span>
                     </td>
                     <td className="tnum px-4 py-2.5 text-right">{number(item.quantity)}</td>
                     <td className="tnum px-4 py-2.5 text-right">{money(item.unit_cents)}</td>
@@ -584,6 +686,49 @@ export function InvoiceDetail({
             </table>
           </div>
 
+          {/* The calls and minutes its usage lines were made of. */}
+          {invoice.usage_records > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
+              <span>
+                The usage on this invoice is {number(invoice.usage_records)} call{invoice.usage_records === 1 ? '' : 's'} and
+                minute record{invoice.usage_records === 1 ? '' : 's'}.
+              </span>
+              <Button size="sm" disabled={downloading} onClick={downloadUsage}>
+                {downloading ? 'Downloading…' : 'Download the detail (CSV)'}
+              </Button>
+            </div>
+          )}
+
+          {recording && payable && manage && (
+            <div className="space-y-3 rounded-lg border border-slate-200 px-4 py-3 dark:border-neutral-800">
+              <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Record a payment</p>
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Money that arrived some other way. Nothing is charged here.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Amount ($)">
+                  <Input inputMode="decimal" value={payment.amount} onChange={(e) => setPayment((p) => ({ ...p, amount: e.target.value }))} />
+                </Field>
+                <Field label="How it was paid">
+                  <Select value={payment.method} onChange={(e) => setPayment((p) => ({ ...p, method: e.target.value }))}>
+                    {PAYMENT_METHODS.map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Reference" hint="Cheque number or transfer id">
+                  <Input maxLength={200} value={payment.reference} onChange={(e) => setPayment((p) => ({ ...p, reference: e.target.value }))} />
+                </Field>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button size="sm" onClick={() => setRecording(false)}>Cancel</Button>
+                <Button size="sm" variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
+                  {pay.isPending ? 'Recording…' : 'Record payment'}
+                </Button>
+              </div>
+            </div>
+          )}
+
           {invoice.payments.length > 0 && (
             <div>
               <p className="mb-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
@@ -593,7 +738,7 @@ export function InvoiceDetail({
                 {invoice.payments.map((p: any) => (
                   <li key={p.id} className="flex items-center justify-between gap-3 text-slate-600 dark:text-neutral-300">
                     <span className="min-w-0 truncate">
-                      {date(p.created_at)} · {p.method === 'refund' ? 'refund to card' : p.method}
+                      {date(p.created_at)} · {p.method === 'refund' ? 'refund to card' : p.method === 'credit' ? 'account credit' : p.method}
                       {p.reference && p.method !== 'refund' && !/^pi_/.test(p.reference) ? ` · ${p.reference}` : ''}
                     </span>
                     <span className="flex items-center gap-3">
@@ -625,7 +770,7 @@ export function InvoiceDetail({
             </div>
           )}
 
-          <ErrorNote error={pay.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
+          <ErrorNote error={pay.error ?? applyCredit.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
         </div>
       )}
     </Modal>

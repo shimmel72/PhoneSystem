@@ -246,8 +246,9 @@ seats is $15.89 a seat, $49 + 100 seats is $11.48.
 
 ## Charging for features
 
-The invoice model is per-seat and all-inclusive for calling: no per-minute
-line. Numbers are the one thing outside the seat — each is billed every month
+The invoice model is per-seat and, by default, all-inclusive for calling: no
+per-minute line unless the plan is set to bill usage (see *Usage* under
+*Billing runs on its own*). Numbers are the one thing outside the seat — each is billed every month
 at the price on the number (`monthly_price_cents`, set when it is bought or
 handed to the account), because a number is a hard monthly cost that does not
 care whether anyone calls it. Extras are added alongside, the way the
@@ -265,7 +266,8 @@ figures:
 Two of these are not like the others:
 
 - **Voicemail transcription** and **the AI receptionist** carry a real
-  per-minute charge from the speech provider. Meter them or cap them. The AI
+  per-minute charge from the speech provider. Meter them or cap them — a plan
+  can bill them per minute (below). The AI
   receptionist is the most expensive thing per call in this system and should
   never be inside an unlimited bundle.
 - **Extra numbers** are a hard recurring carrier cost. Bundle one; anything
@@ -384,10 +386,43 @@ log. Two rules:
 - The automatic run does not remake an invoice that was deleted. If it should
   exist after all, run billing by hand.
 
-**Being paid.** Payments are recorded by hand. No card processor is built in
+**Being paid.** Payments are recorded by hand, with how the money came and a
+reference (a cheque number, a transfer's id) that the invoice then shows. No card processor is built in
 at the moment; with one connected, each account is emailed its invoice and can
 pay it by card, and one on autopay is charged for it —
 [payments.md](payments.md).
+
+**A one-time charge.** *Invoices → One-time charges and credit*, choose the
+account, *Add a charge*: what it is, the price each, how many, and whether
+sales tax applies. It goes on the account's next invoice, once, and is not
+discounted by the account's agreed discount. *Remove* takes it off while it is
+waiting; once it is on an invoice it stays there — void the invoice and it
+waits for the next one again. The platform and a reseller (for its own
+customers) can add one; a customer cannot add one to their own account.
+Converting a quote carries the quote's one-time lines over as waiting charges.
+
+**Credit.** *Give credit* in the same place: an amount and a reason. It comes
+off the next invoice, never below $0.00, and what is left carries to the one
+after; or *Apply credit* on an invoice already issued pays it from the credit.
+Voiding an invoice gives back the credit it used. Every charge and credit is in
+the activity log, and both show on the customer's Billing page.
+
+**Part months (proration), off by default.** With `BILLING_PRORATION=true`, a
+person put on a plan or taken off one part way through a billed month adds a
+line to the next invoice for the rest of that month, by the day: "Business - 1
+user added Mar 10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal
+is the same, as a credit. Changes made while it is off are not charged later.
+
+**Usage, off by default.** On *Plans*, edit one of the platform's plans and
+tick *Bill usage on top of the seat price*. Calls are billed at their rated
+cost plus the markup you set (0% is at cost); the AI receptionist and voicemail
+transcription at a price per minute (0 leaves that one included). The invoice
+then has one line for each, with how many and how much, and *Download the
+detail (CSV)* on the invoice lists every call and minute behind them. An
+account bills usage when the plan set on the account (the one new users are
+put on) does; a reseller's version of a plan bills usage as the platform plan
+does. The first
+invoice after turning it on bills what was used since the previous invoice.
 
 **Settings**, in `server/.env`:
 
@@ -396,6 +431,7 @@ pay it by card, and one on autopay is charged for it —
 | `BILLING_AUTO` | `true` | `false` turns the automatic run off; overdue marking keeps running |
 | `BILLING_AUTO_STATUS` | `open` | `draft` makes drafts for a person to issue from the Invoices page |
 | `BILLING_SWEEP_MINUTES` | `60` | how often the run looks |
+| `BILLING_PRORATION` | `false` | `true` charges, or credits, part months when people are added or removed mid-month |
 
 **Coming from the calendar month.** Accounts that were already in service are
 given the day their first subscriber was added. The month they were last

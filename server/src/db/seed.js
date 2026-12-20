@@ -42,12 +42,15 @@ if (existing && !FORCE) {
 
 if (FORCE) {
   const tables = [
-    'audit_log', 'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
+    'audit_log', 'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
+    'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
     'plans', 'resellers',
+    // Last: emptying `users` writes a row here for every seat it removes.
+    'seat_events',
   ];
   db.exec('PRAGMA foreign_keys = OFF');
   for (const t of tables) db.exec(`DELETE FROM ${t}; DELETE FROM sqlite_sequence WHERE name='${t}';`);

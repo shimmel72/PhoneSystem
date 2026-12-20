@@ -1932,11 +1932,71 @@ platform staff, or a customer who has not been given a seat) is not billed.
 The account's own `plan_id` is only a default: what a newly added user is put
 on.
 
-**Subscriptions are all-inclusive.** One monthly price covers the person,
-every line they hold and their calling. There is no minute allowance, no
-overage rate and no minute cap — an invoice never carries a usage line. Calls
-are still rated, because carrying those minutes costs the platform money, but
-that number is reported as margin and never billed on to a customer.
+**Subscriptions are all-inclusive unless a plan says otherwise.** One monthly
+price covers the person, every line they hold and their calling. There is no
+minute allowance, no overage rate and no minute cap, and by default an invoice
+never carries a usage line. Calls are still rated, because carrying those
+minutes costs the platform money, and that number is reported as margin. The
+platform can turn usage billing on for one of its plans (below); nothing else
+changes until it does.
+
+#### One-time charges, credit, part months and usage
+
+Everything here is off, or empty, until somebody uses it: an account nobody
+adds a charge or credit to, on a plan that does not bill usage, with proration
+left off, is billed exactly as before.
+
+- **A one-time charge** — an installation fee, a handset, a site visit. On
+  **Invoices**, under *One-time charges and credit*, choose the account and
+  press **Add a charge**: a description, the price each, how many, and whether
+  sales tax applies. It waits on the account and goes on its next invoice, once.
+  Until then **Remove** takes it off; once it is on an invoice it cannot be
+  removed — void that invoice and the charge waits for the next one again. The
+  platform and a reseller (for its own customers, with the pricing permission)
+  can add one; a customer sees theirs on the **Billing** page but cannot add
+  or remove one. A Co-Op reseller's accounts are billed by the platform, so
+  only the platform adds charges there. Converting a quote turns the quote's
+  one-time lines into waiting charges on the new account (untaxed, as quoted),
+  and its credit lines into account credit. API: `POST /api/billing/charges`
+  `{tenant_id, description, unit_cents, quantity?, taxable?}`, `DELETE
+  /api/billing/charges/:id`.
+- **Account credit** — a goodwill credit, an outage refund that is not a card
+  refund. **Give credit** in the same place: an amount and a reason. It comes
+  off the account's next invoice, never taking it below zero; what is left
+  carries to the one after. Or, on an invoice already issued, **Apply credit**
+  pays it from the credit the way a payment would (it is recorded as a payment
+  with method `credit`). Both are in the audit log, and the credit shows on the
+  invoice and on the customer's Billing page. API: `POST /api/billing/credits`
+  `{tenant_id, amount_cents, reason}`, `POST
+  /api/billing/invoices/:id/apply-credit`.
+- **Part months (proration)** — **off by default.** Set
+  `BILLING_PRORATION=true` in `server/.env` and restart. Then a person put on a
+  plan, or taken off one, part way through a billed month adds a line to the
+  next invoice for the days left in the month already billed: a charge for an
+  addition, a credit for a removal, with the dates and the number of days on
+  the line. Changes made while it is off are not charged later. A removal worth
+  more than the whole next bill leaves a $0.00 invoice and the rest as credit.
+- **Usage** — **off by default, per plan.** On **Plans**, the platform edits
+  one of its plans and ticks *Bill usage on top of the seat price*: calls at
+  their rated cost plus a markup you choose, and AI receptionist and voicemail
+  transcription minutes at a price per minute (0 leaves that one included).
+  Each invoice then carries one line per kind, with the count, minutes and
+  amount, and **Download the detail (CSV)** on the invoice lists every call and
+  minute behind them. Whether an account bills usage follows the plan set on
+  the account (the one new users are put on), and a reseller's priced version
+  of a plan follows the platform plan. The first invoice after turning it on
+  bills what was used since the previous invoice.
+
+On a Co-Op account each new line has a buy price like a seat does: a charge's
+is what the platform sets for it (the whole charge, unless it says otherwise;
+a reseller's own charge has none, so it is all theirs), usage is the
+platform's, a part month uses the plan's buy price for the days, and a
+platform-funded credit comes off the platform's share.
+
+**Recording a payment** asks how the money came (cheque, bank transfer, ACH,
+card taken elsewhere, cash, other) and a reference — the cheque number or the
+transfer's id — which is what the invoice and receipts then show. Leave the
+reference empty and it is made up as before.
 
 **Phone numbers are billed monthly, beside the seats.** Each number carries
 its own price (`dids.monthly_price_cents`, set when it is bought or handed to
@@ -2005,7 +2065,8 @@ per-minute rate for the same call and cost different amounts to carry, and one
 column leaves nothing on the row to say which part is which.
 
 Both are platform cost, reported for margin. Neither reaches a customer's
-invoice: a plan is all-inclusive, with no allowance and no cap.
+invoice unless their plan bills usage (above); by default a plan is
+all-inclusive, with no allowance and no cap.
 
 Accounts that predate this carry no state at all.
 `sudo node scripts/billing-states.mjs` resolves every one of them the same way
