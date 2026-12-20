@@ -2311,6 +2311,74 @@ the identity's *Feedback notifications*) to a mailbox somebody reads, and
 correct the account's billing email when one arrives — the *bouncing* badge
 clears itself the next time a message to the corrected address is accepted.
 
+## 9.9 Tax-exempt accounts and the Form 499 worksheet
+
+**Nothing needs doing on update.** Two tables (`tax_exemptions`,
+`tax_exemption_certificates`) and two invoice columns (`tax_exempt_cents`,
+`tax_exemption`) are added on the next start. No account is exempt until
+somebody records it, so the next billing run makes exactly the invoices it
+did before.
+
+**Recording an exemption.** Customers → *Edit* on the account → *Tax
+exemption*. The platform, and the account's reseller with pricing access, can
+change it; the account's own administrators see it (on their Billing page)
+but cannot change it. Tick what the certificate exempts, and enter its
+number, the state that issued it and its expiry date, then *Save exemption*.
+Upload a copy of the certificate (PDF, PNG or JPEG, up to 5 MB) beside it.
+
+- **Sales and communications tax** is what a state's exemption certificate
+  is for. It takes off the state's tax lines and its county and city lines,
+  **only in the issuing state**: a Texas certificate on an account billed in
+  Ohio exempts nothing, and the panel says so.
+- **911 fees** and **universal service funds** start off, and should stay off
+  unless you are sure. Almost no state exempts its 911 fee, and only a buyer
+  that contributes to the federal fund itself (a carrier reselling the
+  service, with its own FCC filer ID) is exempt from USF. Ticking either by
+  habit leaves off charges you owe.
+- It applies to invoices made **from now on**, while the certificate is in
+  date in the account's own time zone. The day after it expires, new invoices
+  are taxed in full again; invoices already made are never changed. The
+  invoice, its PDF and the account's billing estimate carry a line saying
+  what was not charged and under which certificate.
+- **The 30-day warning.** The hourly billing sweep (it runs even with
+  `BILLING_AUTO=false`) emails the account's reseller support address and
+  `ALERT_EMAIL` once, 30 days before a certificate expires; the service log
+  has a `[billing] told ... tax exemption certificate` line. With no mail
+  configured, or neither address set, nobody is told: the panel's status
+  badge (*Certificate expiring*, *Certificate expired*) is then the only
+  warning. Look at the message under *Email templates* → *Tax exemption
+  certificate expiring*.
+
+**Where the certificates are kept.** In the database (`tax_exemption_certificates`),
+so the nightly database backup carries them and nothing else needs adding to
+it. Every upload is kept, the newest is the one in force; each upload and each
+download is in the audit log, with the file's SHA-256. A certificate is read
+only by platform staff, the account's reseller and the account's
+administrators.
+
+**The Form 499 worksheet.** Invoices → *Tax Tool* (platform operator only)
+→ *Form 499 revenue worksheet*, or `GET /api/platform/form-499.csv?from=YYYY-MM-DD&to=YYYY-MM-DD&method=records|safe_harbor`.
+It lays the platform's revenue for the range out the way Form 499-A asks:
+interstate, intrastate and international; by monthly service, calls billed by
+use and one-time charges; end users apart from wholesale resellers (carrier's
+carrier). It is **for your accountant; not a filing** — the page and the CSV
+both say so.
+
+- Revenue is each invoice before tax, by the day it was issued; voids and
+  drafts are left out. Taxes and surcharges are not revenue and are shown
+  separately so the figures add up, to the cent, to what was invoiced. If they
+  ever do not, the page says so in red.
+- A wholesale reseller's customer counts at what the reseller owes the
+  platform; what the reseller keeps is its revenue, not yours. Co-Op and
+  revenue-share customers are your end users.
+- *From the call records* places revenue by where each account's calls went
+  (the far end's area code against the account's billing state). An account
+  with no calls, or no state, is shown as *not placed* rather than guessed.
+  *Safe harbor* puts 64.9% of every figure interstate, as the FCC's safe
+  harbor for interconnected VoIP allows; it is labelled as such everywhere it
+  appears. Which one you may use, and whether your resellers' revenue counts
+  as carrier's carrier, is for whoever files to decide.
+
 ---
 
 ## 10. Upgrades

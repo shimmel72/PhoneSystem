@@ -2660,6 +2660,59 @@ CREATE TABLE IF NOT EXISTS invoice_usage (
 CREATE INDEX IF NOT EXISTS idx_invoice_usage_invoice ON invoice_usage(invoice_id);
 CREATE INDEX IF NOT EXISTS idx_invoice_usage_ref ON invoice_usage(kind, ref);
 
+-- ---------------------------------------------------------- tax exemption
+--
+-- An account that does not pay some of the taxes on its bill, and the
+-- certificate that says so (services/tax-exemptions.js). One row per account
+-- that has ever had one; no row is an account taxed as every account always
+-- was. Each kind of charge is exempted on its own, because a certificate
+-- that covers sales tax almost never covers the 911 fee or the universal
+-- service funds:
+--
+--   exempt_sales  the state's tax (or its estimate), and the county and city
+--                 lines, in the certificate's issuing state
+--   exempt_e911   that state's per-line 911 fee
+--   exempt_usf    the federal and state universal service funds
+--
+-- The exemption counts on an invoice made on or before `expires_on` (NULL is
+-- a certificate with no end date) and only with a certificate number and an
+-- issuing state. `warned_for` is the expiry date the provider was last
+-- emailed about, so the warning thirty days ahead goes once per certificate.
+CREATE TABLE IF NOT EXISTS tax_exemptions (
+  tenant_id          INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  exempt_sales       INTEGER NOT NULL DEFAULT 0,
+  exempt_e911        INTEGER NOT NULL DEFAULT 0,
+  exempt_usf         INTEGER NOT NULL DEFAULT 0,
+  certificate_number TEXT    NOT NULL DEFAULT '',
+  issuing_state      TEXT    NOT NULL DEFAULT '',
+  expires_on         TEXT,
+  note               TEXT    NOT NULL DEFAULT '',
+  certificate_id     INTEGER,
+  warned_for         TEXT    NOT NULL DEFAULT '',
+  updated_at         TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_by         TEXT    NOT NULL DEFAULT ''
+);
+
+-- The certificate files themselves: a PDF or a picture of the signed form.
+-- Kept in the database rather than beside the recordings because they are
+-- tax records the account's invoices rest on: the nightly database backup
+-- always carries them, where recordings are copied only when a media
+-- destination is set. Small by rule (the upload is refused over 5 MB), and
+-- never replaced: a new upload is a new row, and the account points at it,
+-- so the certificate an older invoice was exempted under is still here.
+CREATE TABLE IF NOT EXISTS tax_exemption_certificates (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  filename     TEXT    NOT NULL DEFAULT '',
+  content_type TEXT    NOT NULL,
+  size_bytes   INTEGER NOT NULL,
+  sha256       TEXT    NOT NULL,
+  content      BLOB    NOT NULL,
+  uploaded_by  TEXT    NOT NULL DEFAULT '',
+  uploaded_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tax_exemption_certificates_tenant ON tax_exemption_certificates(tenant_id);
+
 -- ------------------------------------------------------------- collections
 --
 -- The platform's own billing switches that are set from the portal rather

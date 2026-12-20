@@ -23,6 +23,7 @@ import { asterisk, driverKind, switchLink } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
+import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
@@ -158,6 +159,10 @@ app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRout
 // the route's job is to explain.
 app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
 app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
+// A tax exemption certificate: 5 MB at most, said by the route, with room
+// for the base64 around it -- and for a file somewhat over the limit, so its
+// sender reads the route's sentence rather than the parser's.
+app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -943,6 +948,16 @@ function runBillingSweep() {
       for (const e of errors) console.error(`[billing] collections: ${e.number ?? `account ${e.tenant_id}`}: ${e.error}`);
     })
     .catch((err) => console.error(`[billing] collections run failed: ${err.message}`));
+  // Tax exemption certificates running out within thirty days: the reseller
+  // who sold the account and the platform are told, once per certificate.
+  // Its own chain, so a mail server that is down for collections does not
+  // hold this up, nor the other way round.
+  runExemptionWarnings()
+    .then(({ warned, errors }) => {
+      for (const w of warned) console.log(`[billing] told ${w.to.join(', ')} that the tax exemption certificate for ${w.name} expires ${w.expires_on}`);
+      for (const e of errors) console.log(`[billing] tax exemption warning for account ${e.tenant_id} not sent: ${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] tax exemption warnings failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"

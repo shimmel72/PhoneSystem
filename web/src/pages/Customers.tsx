@@ -8,6 +8,7 @@ import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
+import { TaxExemptionPanel } from '../components/tax-exemption';
 import {
   AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
 } from '../components/account-closure';
@@ -602,7 +603,7 @@ function CloseAccountModal({
 }
 
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
-  const { isSuper } = useAuth();
+  const { isSuper, canPrice } = useAuth();
   const viewing = useReseller();
   const [form, setForm] = useState<any>(
     tenant ?? {
@@ -905,6 +906,11 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           city={form.billing_city ?? ''}
           onChange={(p) => set(p)}
         />
+
+        {/* The account's tax exemption, saved on its own button: it changes
+            what the account is charged, so it is never swept along by a
+            save of the address. Only once the account exists. */}
+        {tenant && <TaxExemptionPanel tenantId={tenant.id} states={states} canChange={canPrice} />}
 
         {/* The billing day. An account is billed each month on the day its
             service began; the date sets itself the first time somebody is

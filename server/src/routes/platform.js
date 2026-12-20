@@ -16,6 +16,7 @@ import { numberProvider } from '../services/number-provider.js';
 import { sweepVoiceBilling, channelBillingEnabled } from '../services/voice-billing.js';
 import { recentHits } from '../services/ceiling-alerts.js';
 import { CSV_SECTIONS, taxReport, taxReportCsv, taxReportFiles } from '../services/tax-report.js';
+import { defaultRange, form499Csv, form499Report } from '../services/form-499.js';
 import { tar } from '../lib/tar.js';
 import { listAgreements, readAgreement } from '../services/agreements.js';
 import { renderSamples } from '../services/email-samples.js';
@@ -981,6 +982,46 @@ router.get(
       .type('application/x-tar')
       .set('content-disposition', `attachment; filename="tax-${report.year}.tar"`)
       .send(tar(taxReportFiles(report)));
+  }),
+);
+
+// ------------------------------------------------------------- form 499 ---
+//
+// The year's revenue split the way the FCC's Form 499-A asks, for whoever
+// prepares it (services/form-499.js). The operator's alone, for the same
+// reason as the tax tool: it puts every reseller's book side by side.
+
+function form499Query(req) {
+  const fallback = defaultRange();
+  return {
+    from: String(req.query.from ?? fallback.from),
+    to: String(req.query.to ?? fallback.to),
+    method: String(req.query.method ?? 'records'),
+  };
+}
+
+router.get(
+  '/form-499',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    res.json({ data: form499Report(form499Query(req)) });
+  }),
+);
+
+router.get(
+  '/form-499.csv',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const report = form499Report(form499Query(req));
+    audit(req, {
+      action: 'form_499.exported',
+      entity: 'platform',
+      detail: { from: report.from, to: report.to, method: report.method },
+    });
+    res
+      .type('text/csv; charset=utf-8')
+      .set('content-disposition', `attachment; filename="form-499-worksheet-${report.from}-to-${report.to}.csv"`)
+      .send(form499Csv(report));
   }),
 );
 

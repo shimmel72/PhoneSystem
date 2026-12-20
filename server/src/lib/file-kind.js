@@ -24,3 +24,21 @@ export function documentKind(buffer) {
   if (head === 'II*\0' || head === 'MM\0*') return 'tiff';
   return null;
 }
+
+/**
+ * What an uploaded tax exemption certificate is, from its first bytes: a PDF
+ * or a photograph or scan of the signed form.
+ *
+ * The same rule as a fax: the bytes decide, not the name. A certificate is
+ * handed back to whoever opens it, with the type stored here as its content
+ * type, so a page or a script renamed .pdf must never be stored as one.
+ *
+ * Returns 'pdf', 'png', 'jpeg' or null.
+ */
+export function certificateKind(buffer) {
+  if (documentKind(buffer) === 'pdf') return 'pdf';
+  if (!buffer || buffer.length < 8) return null;
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpeg';
+  return null;
+}

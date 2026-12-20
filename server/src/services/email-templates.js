@@ -1548,6 +1548,62 @@ export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balance
   };
 }
 
+/**
+ * A customer's tax exemption certificate runs out soon.
+ *
+ * To whoever collects the account's tax -- the reseller who sold it and the
+ * platform -- not to the customer: it is the provider who has to ask for the
+ * renewed certificate, and who is answerable for tax left off a bill without
+ * one. Says what stops being exempted, and when, so the reader can decide
+ * whether to chase it today.
+ */
+export function taxCertificateExpiringEmail({
+  account, certificateNumber, state, expiresOn, daysLeft, covers = [], link = '', brand = PLATFORM_BRAND,
+}) {
+  const list = covers.length > 1 ? `${covers.slice(0, -1).join(', ')} and ${covers.at(-1)}` : covers[0] ?? 'tax';
+  const when = daysLeft <= 0 ? 'today' : `in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+  const headline = `The tax exemption certificate for ${account} expires ${when}, on ${day(expiresOn)}.`;
+  const after =
+    `Invoices made after that day charge ${account} ${list} again. Ask the customer for their renewed certificate, ` +
+    'then record it on the account (Customers, Edit, Tax exemption) with its new expiry date.';
+  const lines = [
+    headline,
+    '',
+    `Certificate: ${certificateNumber} (${state})`,
+    `Exempts: ${list}`,
+    '',
+    after,
+    ...(link ? ['', link] : []),
+  ];
+  const body = [
+    p(`${badge('warning', 'Expiring')}&nbsp;&nbsp;${escapeHtml(headline)}`),
+    facts([
+      ['Account', account],
+      ['Certificate', `${certificateNumber} (${state})`],
+      ['Exempts', list],
+      ['Expires', day(expiresOn)],
+    ]),
+    p(escapeHtml(after), { size: 14 }),
+    link ? button(link, 'Open customer accounts') : '',
+  ].join('');
+  const subject = `Tax exemption certificate for ${account} expires ${day(expiresOn)}`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `After that, invoices for ${account} are taxed in full.`,
+      eyebrow: 'Billing',
+      title: 'A tax exemption certificate is expiring',
+      context: account,
+      body,
+      tone: 'warning',
+      footer: 'Sent to the reseller who sold the account and the platform’s alert address, once per certificate.',
+    }),
+  };
+}
+
 /** The message behind the "send a test" button. */
 export function testEmail({ describe, sentAt, driver = '' }) {
   const text =

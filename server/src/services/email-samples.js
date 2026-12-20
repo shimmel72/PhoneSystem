@@ -18,6 +18,7 @@ import {
   paymentFailedEmail,
   invoiceReminderEmail,
   callingRestrictedEmail,
+  taxCertificateExpiringEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -207,6 +208,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outgoing calls restricted',
     audience: 'The account’s billing contact',
     when: 'Outgoing calls were restricted for non-payment, by the automatic run after its notice, or by staff who chose to tell the customer.',
+  },
+  {
+    slug: 'tax-certificate-expiring',
+    title: 'Tax exemption certificate expiring',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account’s tax exemption certificate expires within 30 days. Sent once per certificate; recording a renewed one with a new expiry date starts it again.',
   },
   {
     slug: 'mail-test',
@@ -521,6 +528,19 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
         }),
       };
     }
+    case 'tax-certificate-expiring':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...taxCertificateExpiringEmail({
+          account: tenant.name,
+          certificateNumber: 'STEC-B 0042917',
+          state: 'OH',
+          expiresOn: '2027-01-31',
+          daysLeft: 30,
+          covers: ['sales and communications tax'],
+          link: `${base()}/customers`,
+        }),
+      };
     case 'mail-test':
       return { to: 'you@example.com', ...testEmail({ describe: 'SES us-east-1', sentAt: '2026-10-05T14:30:00.000Z', driver: 'ses' }) };
     default:

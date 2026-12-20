@@ -42,6 +42,7 @@ export async function goToProcessor(path: string, body: Record<string, unknown>)
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 import { AccountCharges } from '../components/account-charges';
 import { AccountCollections } from '../components/collections';
+import { AccountTaxExemption } from '../components/tax-exemption';
 
 /** What each kind of invoice line is, in words, beside its description. */
 const KIND_LABEL: Record<string, string> = {
@@ -144,6 +145,9 @@ export function Billing() {
       <PageHeader title="Billing" subtitle="Who is subscribed, what it costs, invoices and payment methods" />
       {/* Says nothing unless calls out are restricted or the billing email bounces. */}
       <AccountCollections />
+      {/* Says nothing for an account with no tax exemption; never shown to
+          an account's plain users, whom the server refuses it anyway. */}
+      {canEdit && <AccountTaxExemption tenantId={usage.tenant_id} />}
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Current estimate" value={money(usage.estimated_total_cents)} sub="Including tax, so far this period" />
@@ -228,6 +232,9 @@ export function Billing() {
                   <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
                   <dd className="tnum">{money(usage.tax_cents)}</dd>
                 </div>
+              )}
+              {usage.tax_exemption && (
+                <p className="text-xs text-slate-500 dark:text-neutral-400">{usage.tax_exemption}</p>
               )}
               <div className="flex justify-between border-t border-slate-200 pt-2 dark:border-neutral-800">
                 <dt className="font-medium">Estimated total</dt>
@@ -693,6 +700,15 @@ export function InvoiceDetail({
                     <td className="tnum px-4 py-1.5 text-right">{money(value)}</td>
                   </tr>
                 ))}
+                {/* Which taxes the account's certificate kept off, in the
+                    words the PDF prints. Absent on every other invoice. */}
+                {invoice.tax_exemption && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-1.5 text-right text-xs text-slate-500 dark:text-neutral-400">
+                      {invoice.tax_exemption}
+                    </td>
+                  </tr>
+                )}
                 <tr>
                   <td colSpan={3} className="px-4 py-2 text-right font-semibold">Total</td>
                   <td className="tnum px-4 py-2 text-right font-semibold">{money(invoice.total_cents)}</td>

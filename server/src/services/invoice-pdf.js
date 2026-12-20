@@ -368,6 +368,19 @@ export function invoicePdf(invoiceId) {
     doc.y -= 16;
   }
 
+  // Tax left off under an exemption certificate, said on the bill: the
+  // customer's auditor and the state's both read it here. Nothing for an
+  // invoice made without one.
+  if (invoice.tax_exemption) {
+    const lines = wrap(invoice.tax_exemption, right - MARGIN, 9);
+    doc.y -= 8;
+    if (doc.ensure(lines.length * 12 + 6)) doc.y -= 4;
+    for (const line of lines) {
+      doc.text(MARGIN, doc.y, line, { size: 9, gray: 0.35 });
+      doc.y -= 12;
+    }
+  }
+
   // How to pay.
   const remit = facts.remittance;
   if (remit && invoice.status !== 'void' && invoice.status !== 'paid') {

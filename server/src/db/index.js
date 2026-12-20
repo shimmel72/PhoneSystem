@@ -911,6 +911,12 @@ export const ADDED_COLUMNS = [
   ['tenants', 'restricted_at', 'TEXT'],
   ['tenants', 'restricted_by', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'restricted_reason', "TEXT NOT NULL DEFAULT ''"],
+  // What a tax exemption kept off an invoice (services/tax-exemptions.js):
+  // the tax not charged, and the sentence the invoice carries saying under
+  // which certificate. 0 and '' on every invoice made without one, which is
+  // every invoice there is until somebody records an exemption.
+  ['invoices', 'tax_exempt_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  ['invoices', 'tax_exemption', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

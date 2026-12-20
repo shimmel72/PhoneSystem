@@ -3,6 +3,7 @@ import { archiveInvoiceLine } from './recording-archive.js';
 import { HttpError } from '../lib/http.js';
 import { taxOn } from './tax.js';
 import { resolveBillingPlace } from './tax-surcharges.js';
+import { activeExemption, applyExemption } from './tax-exemptions.js';
 import {
   creditBalance, creditLines, invoiceExtras, issueCredit, markTaken, pendingCharges, releaseTaken, usagePlanFor,
 } from './account-billing.js';
@@ -156,8 +157,15 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
   // The county and city as the invoice will work them out, so the estimate
   // carries the same surcharge lines the bill will.
   const place = resolveBillingPlace(tenant);
-  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats });
-  const taxCents = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
+  // Less what a tax exemption on the account covers, as the invoice will
+  // take it off. No exemption hands the same figures straight back.
+  const exempt = applyExemption(
+    taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats }),
+    activeExemption(tenantId, localDate(tenant.timezone)),
+    { fallbackCents: Math.round(subtotal * TAX_RATE) },
+  );
+  const rated = exempt.rated;
+  const taxCents = exempt.taxCents;
 
   return {
     tenant_id: tenantId,
@@ -200,6 +208,10 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     // that it could not be, and which counties the ZIP code could mean.
     tax_place: place,
     tax_cents: taxCents,
+    // What an exemption keeps off the bill, and the sentence the invoice will
+    // carry about it: 0 and '' for an account with none.
+    tax_exempt_cents: exempt.exemptCents,
+    tax_exemption: exempt.note,
     estimated_total_cents: subtotal + taxCents,
     // What the next invoice carries besides the service: one-time charges
     // waiting for it, and credit that will come off it. Beside the estimate
@@ -381,7 +393,11 @@ const addDays = (isoDate, n) => {
  * `periodEnd` is given by the caller that knows the account's billing day;
  * without one the period is a month from its start.
  */
-export function generateInvoice(tenantId, periodStart, { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual' } = {}) {
+export function generateInvoice(
+  tenantId,
+  periodStart,
+  { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual', now = new Date() } = {},
+) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
@@ -525,8 +541,18 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
   const place = resolveBillingPlace(tenant);
   // On what is taxable: the whole subtotal, unless a charge was marked not
   // taxable or a credit came off it.
-  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: taxable, seats });
-  const tax = rated.known ? rated.total_cents : Math.round(taxable * TAX_RATE);
+  //
+  // Less what the account's tax exemption covers, if it has one in force on
+  // the day the invoice is made (services/tax-exemptions.js): those lines are
+  // left off, and the invoice says under which certificate. An account with
+  // no exemption gets the very figures taxOn worked out.
+  const exempt = applyExemption(
+    taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: taxable, seats }),
+    activeExemption(tenantId, localDate(tenant.timezone, now)),
+    { fallbackCents: Math.round(taxable * TAX_RATE) },
+  );
+  const rated = exempt.rated;
+  const tax = exempt.taxCents;
   // Numbered for the period and the account. A period that has had an invoice
   // voided gets the next number in its sequence -- INV-202609-0001-2 -- so the
   // void stays on record under the number it went out with.
@@ -597,6 +623,16 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
         i.quantity * i.unit_cents,
         i.wholesale_cents ?? 0,
         i.credit_id ?? null,
+      );
+    }
+    // What an exemption kept off it, and the sentence that says so. Only
+    // written when there was one, so every other invoice is written exactly
+    // as it was.
+    if (exempt.note) {
+      db.prepare('UPDATE invoices SET tax_exempt_cents = ?, tax_exemption = ? WHERE id = ?').run(
+        exempt.exemptCents,
+        exempt.note,
+        info.lastInsertRowid,
       );
     }
     // What this invoice took, so nothing is billed twice: the charges, the
@@ -922,7 +958,7 @@ export function billAccount(tenantId, { periodStart, status = 'open', now = new 
   // billed before cancelling, or the account is reactivated to bill it.
   // An invoice it already has for the period is returned above, untouched.
   if (tenant.status === 'cancelled') throw cancelledRefusal(tenant);
-  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin });
+  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin, now });
   return { invoice, created: true, period };
 }
 

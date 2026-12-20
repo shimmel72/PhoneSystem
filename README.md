@@ -2104,6 +2104,74 @@ API: `GET|PUT /api/billing/collections/settings` (platform only),
 `PUT /api/billing/collections/account/:tenantId/restriction`
 `{restricted, reason?, notify?}`.
 
+#### Tax-exempt accounts
+
+An account can be exempt from tax under a certificate its state issued. The
+platform, and the account's reseller with pricing access, record it on the
+account (Customers → *Edit* → *Tax exemption*); the account's administrators
+see it on their Billing page and cannot change it. Each kind of tax is
+exempted on its own:
+
+| Kind | Starts | What it takes off |
+|---|---|---|
+| Sales and communications tax | off | the state's tax lines and its county and city lines, in the issuing state only; for a state with no rates on file, the flat fallback rate |
+| 911 fees | off | the state's per-line 911 fee. Almost no state exempts it; the panel says so |
+| Universal service funds | off | the federal (and state) USF lines. Only for a buyer that contributes to the fund itself; a state certificate does not cover it |
+
+An exemption needs the certificate's number and issuing state, and counts on
+invoices made while the certificate is in date in the account's own time
+zone: the day after it expires, the next invoice is taxed in full, and an
+invoice already made is never changed. The invoice records what was left off
+(`tax_exempt_cents`) and says why on a line of its own (`tax_exemption`),
+which the invoice page, its PDF and the billing estimate print. An account
+with no exemption gets exactly the invoice it got before this existed; the
+two new columns are 0 and empty on it.
+
+The certificate itself (PDF, PNG or JPEG, checked by its first bytes, at most
+5 MB) is stored in the database, so the database backup carries it. Every
+upload is kept; the newest is the one in force. It can be read by platform
+staff, the account's reseller and the account's administrators, and by
+nobody else; every upload and download is in the audit log. Thirty days before
+a certificate expires, the hourly billing sweep emails the reseller's support
+address and `ALERT_EMAIL`, once per certificate.
+
+API: `GET|PUT /api/tenants/:id/tax-exemption`
+`{exempt_sales, exempt_e911, exempt_usf, certificate_number, issuing_state, expires_on, note}`,
+`POST /api/tenants/:id/tax-exemption/certificate` `{document (base64), filename}`,
+`GET /api/tenants/:id/tax-exemption/certificate`.
+
+#### Form 499 revenue worksheet
+
+The tax tool (platform operator only) has a **Form 499 revenue worksheet**:
+the platform's revenue for any range of dates up to three years, split the way
+the FCC's Form 499-A asks for it. It is **for your accountant; not a filing**,
+and says so on the page and on the first line of its CSV.
+
+- **What counts.** Every invoice issued in the range that is not void or a
+  draft, at its figure before tax. Taxes, surcharges and 911 fees are not
+  revenue; they are given beside the table, so service plus tax adds up to
+  what was invoiced, to the cent.
+- **By service.** Monthly service (seats, numbers, storage, part months and
+  discounts), calls billed by use, one-time charges, AI receptionist and
+  transcription minutes (shown apart and never placed: they are most likely
+  not telecommunications), and account credit.
+- **End users and resellers.** Customers of the platform and of Co-Op and
+  revenue-share resellers are end users. A wholesale reseller's customer is
+  revenue from that reseller (carrier's carrier) at what the reseller owes the
+  platform; what the reseller keeps is shown so the totals reconcile and
+  counted in neither column.
+- **Interstate, intrastate, international.** *From the call records*: each
+  account's calls in the range, by the far end's area code against the
+  account's billing state (else its 911 address, else its typed address);
+  usage lines by the very calls behind them; everything else by the account's
+  minutes. Revenue with nothing to weigh it by is shown as *not placed*.
+  *Safe harbor*: 64.9% of every figure interstate, the rest intrastate, as the
+  FCC's safe harbor for interconnected VoIP allows, labelled wherever it shows.
+
+API: `GET /api/platform/form-499?from=&to=&method=records|safe_harbor`
+(defaults: last calendar year, from the records) and
+`GET /api/platform/form-499.csv` with the same query.
+
 #### One wholesale deck, plus tax by state
 
 There is exactly one rate deck. Every account on the platform is costed from
@@ -2585,7 +2653,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}`, `POST /quotes/reminders/run` |
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}`, `GET /platform/providers` (which carrier features are simulated; platform staff only) |
-| Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes) |
+| Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes), `GET /platform/form-499{,.csv}` (platform only), `GET/PUT /tenants/:id/tax-exemption`, `GET/POST /tenants/:id/tax-exemption/certificate` |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---
