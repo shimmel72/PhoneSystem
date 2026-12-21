@@ -214,7 +214,8 @@ backup. The portal warns about this at boot.
 
 - **API keys and webhooks** (Settings → Integrations): not offered to an
   account in PHI mode, and an existing key stops working the moment an
-  account is switched to it. Webhooks send nothing for such an account. A
+  account is switched to it. Webhooks send nothing new for such an account; messages already queued
+  before the switch are dropped rather than sent. A
   key or a receiver is outside the account's agreement with you.
 - **Single sign-on**: relying on the identity provider's own second step
   is never allowed where this platform requires an authenticator, which

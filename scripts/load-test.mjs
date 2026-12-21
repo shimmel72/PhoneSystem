@@ -15,10 +15,11 @@
  * --i-own-this-server first, because a load test against somebody else's
  * server is an attack on it.
  *
- * The portal's own rate limit (API_RATE_LIMIT, per address) will answer 429
- * well before the server is busy; that is counted separately and is the
- * limit working, not the server failing. Raise it on a test server to
- * measure the server itself.
+ * The portal's own rate limit (API_RATE_LIMIT, per address per minute) can
+ * answer 429 before the server is busy; that is counted separately and is
+ * the limit working, not the server failing. It does not apply to requests
+ * from this machine or a private network, so a test run on the server
+ * itself measures the server.
  */
 import readline from 'node:readline';
 
@@ -38,16 +39,25 @@ if (has('help') || !flag('url') || !flag('email')) {
 const base = String(flag('url')).replace(/\/+$/, '');
 const seconds = Math.max(1, Math.min(3600, Number(flag('seconds', 30)) || 30));
 const concurrency = Math.max(1, Math.min(500, Number(flag('concurrency', 20)) || 20));
-const paths = String(flag('paths', '/api/auth/me,/api/extensions,/api/cdrs,/api/dids'))
+// Not /api/auth/*: those share the sign-in limit (AUTH_RATE_LIMIT, 20 a
+// minute per address), and a load test there locks the address out of
+// signing in for a minute.
+const paths = String(flag('paths', '/api/extensions,/api/cdrs,/api/dids'))
   .split(',')
   .map((p) => p.trim())
   .filter(Boolean);
 
 let host;
 try {
-  host = new URL(base).hostname;
+  const u = new URL(base);
+  // Said without repeating it: the address would carry a password.
+  if (u.username || u.password) {
+    console.error('Put no user name or password in --url. The password comes from LOAD_TEST_PASSWORD.');
+    process.exit(2);
+  }
+  host = u.hostname;
 } catch {
-  console.error(`Not a web address: ${base}`);
+  console.error('That --url is not a web address.');
   process.exit(2);
 }
 const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host);
@@ -62,21 +72,33 @@ async function password() {
     console.error('Set LOAD_TEST_PASSWORD, or run this in a terminal to type it.');
     process.exit(2);
   }
+  process.stdout.write('Password: ');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  // Not echoed: written over as it is typed.
+  // Not echoed: what is typed is not written back.
   rl._writeToOutput = (s) => rl.output.write(s.includes('\n') ? '\n' : '');
-  const answer = await new Promise((r) => rl.question('Password: ', r));
+  rl.on('SIGINT', () => {
+    rl.close();
+    process.stdout.write('\n');
+    process.exit(130);
+  });
+  const answer = await new Promise((r) => rl.question('', r));
   rl.close();
   process.stdout.write('\n');
   return answer;
 }
 
 async function signIn() {
-  const res = await fetch(`${base}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: flag('email'), password: await password() }),
-  });
+  let res;
+  try {
+    res = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: flag('email'), password: await password() }),
+    });
+  } catch (err) {
+    console.error(`Could not reach ${base}: ${err.cause?.code ?? err.message}`);
+    process.exit(1);
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.token) {
     console.error(`Could not sign in (${res.status}): ${body.error ?? 'no token in the answer'}`);
@@ -89,7 +111,7 @@ async function signIn() {
   return body.token;
 }
 
-const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : 0);
+const pct = (sorted, p) => (sorted.length ? sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)] : 0);
 
 async function run({ token, until }) {
   const times = [];
@@ -128,7 +150,7 @@ const failed = total - ok - limited;
 console.log('');
 console.log(`Requests:      ${total} in ${elapsed.toFixed(1)}s (${(total / elapsed).toFixed(1)} a second)`);
 console.log(`Answered OK:   ${ok}`);
-console.log(`Rate-limited:  ${limited}${limited ? '  (the portal\'s own limit working -- see API_RATE_LIMIT)' : ''}`);
+console.log(`Rate-limited:  ${limited}${limited ? '  (the portal\'s own limit working -- API_RATE_LIMIT, which does not apply from this machine or a private network)' : ''}`);
 console.log(`Failed:        ${failed}${errors ? ` (${errors} never answered)` : ''}`);
 console.log(`Answer times:  median ${pct(times, 50).toFixed(0)} ms, 95% under ${pct(times, 95).toFixed(0)} ms, 99% under ${pct(times, 99).toFixed(0)} ms`);
 console.log(`By status:     ${[...byStatus.entries()].sort().map(([s, n]) => `${s}: ${n}`).join(', ') || 'none'}`);

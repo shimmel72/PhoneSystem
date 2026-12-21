@@ -274,7 +274,11 @@ one.
 - **Webhooks** (Settings → Integrations) are sent by the leader only. Each
   delivery is claimed before it is sent, so a test sent from another node
   and the leader's own run never send the same message twice.
-- **The status page's uptime record** is written by the leader only.
+- **The status page's uptime record** is written every five minutes by the
+  leader only, from the leader's own watchdog result. Install the watchdog
+  on every node that can become leader, or the page records "unknown" while
+  such a node leads. (Viewing the page also records a sample on the node
+  that answered; duplicates are ignored.)
 - **API keys, single sign-on, the directory and conference rooms** keep all
   their state in the database and work on any node. Conference rooms live on
   the switch: everybody in one room has to reach the same Asterisk.

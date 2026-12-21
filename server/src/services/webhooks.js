@@ -297,6 +297,12 @@ function claim(where, args, limit) {
 async function sendOne(d) {
   const e = db.prepare('SELECT * FROM webhook_endpoints WHERE id = ?').get(d.endpoint_id);
   if (!e) return false;
+  // Queued before the account started holding health information: dropped,
+  // not sent.
+  if (carriesPhi(e.tenant_id)) {
+    db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: the account now holds health information' WHERE id = ?").run(d.id);
+    return false;
+  }
   const ts = Math.floor(Date.now() / 1000);
   let ok = false;
   let code = null;
