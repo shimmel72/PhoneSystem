@@ -96,6 +96,8 @@ describe('API keys', () => {
       ['GET', `/devices/${device}/credentials`],
       ['GET', `/devices/${device}/CREDENTIALS`],
       ['GET', `/Devices/${device}/credentials`],
+      ['POST', `/devices/${device}/regenerate-secret`],
+      ['POST', `/devices/${device}/REGENERATE-SECRET/`],
       ['POST', '/dids/order'],
       ['POST', '/dids/carrier/claim'],
       ['GET', '/integrations'],
@@ -131,6 +133,27 @@ describe('API keys', () => {
     assert.equal((await withKey(c.key, '/extensions')).status, 401);
     portal.inDb(`db.prepare("UPDATE users SET role = 'customer_admin' WHERE email = '${ADMIN}'").run(); return 1`);
     assert.equal((await withKey(c.key, '/extensions')).status, 200);
+  });
+
+  test('stops when the account starts holding health information', async () => {
+    const { key } = await makeKey({});
+    assert.equal((await withKey(key, '/cdrs')).status, 200);
+    portal.inDb(`db.prepare('UPDATE tenants SET phi_mode = 1 WHERE id = 1').run(); return 1`);
+    try {
+      assert.equal((await withKey(key, '/cdrs')).status, 401);
+    } finally {
+      portal.inDb(`db.prepare('UPDATE tenants SET phi_mode = 0 WHERE id = 1').run(); return 1`);
+    }
+  });
+
+  test('expired keys do not count against the limit, and say they are expired', async () => {
+    portal.inDb(`db.prepare("UPDATE api_keys SET expires_at = datetime('now', '-1 day') WHERE tenant_id = 1 AND revoked_at IS NULL").run();
+      const ins = db.prepare("INSERT INTO api_keys (tenant_id, user_id, name, prefix, key_hash, expires_at) VALUES (1, (SELECT id FROM users WHERE email = '${ADMIN}'), 'old', ?, 'x', datetime('now', '-1 day'))");
+      for (let i = 0; i < 25; i++) ins.run('old' + String(i).padStart(5, '0'));
+      return 1`);
+    const list = await as(ADMIN, '/integrations');
+    assert.ok(list.body.data.keys.filter((k) => !k.revoked_at).every((k) => k.expired));
+    await makeKey({ name: 'Still possible' });
   });
 
   test("another account's data is out of reach", async () => {
@@ -227,13 +250,70 @@ describe('webhooks', () => {
     answer = 200;
   });
 
+  test("a switched-off webhook's backlog holds up nobody else, and a test sends only itself", async () => {
+    // Account 2 builds a backlog, then switches its webhook off.
+    const theirs = await as('admin@sunrise.demo.com', '/integrations/webhooks', { method: 'POST', body: { url: receiverUrl, events: ['call.completed'] } });
+    assert.equal(theirs.status, 201, theirs.text);
+    answer = 500;
+    portal.inDb(`const ins = db.prepare("INSERT INTO cdrs (tenant_id, uniqueid, calldate, src, dst) VALUES (2, ?, datetime('now'), '1', '2')");
+      for (let i = 0; i < 260; i++) ins.run('backlog-' + i); return 1`);
+    await tick();
+    assert.equal((await as('admin@sunrise.demo.com', `/integrations/webhooks/${theirs.body.data.id}`, { method: 'PUT', body: { enabled: false } })).status, 200);
+    assert.equal(portal.inDb(`return db.prepare("SELECT COUNT(*) AS n FROM webhook_deliveries WHERE endpoint_id = ${theirs.body.data.id} AND status = 'pending'").get().n`), 0);
+    answer = 200;
+    received.length = 0;
+    portal.inDb(`db.prepare("UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = datetime('now') WHERE status = 'pending'").run();
+      db.prepare("INSERT INTO cdrs (tenant_id, uniqueid, calldate, src, dst) VALUES (1, 'after-backlog', datetime('now'), '1', '2')").run(); return 1`);
+    await tick();
+    assert.ok(received.some((r) => r.body.includes('after-backlog')), 'account 1 was held up');
+    // The test button sends its own row and nothing that is waiting.
+    portal.inDb(`db.prepare("UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = datetime('now', '+1 hour') WHERE payload LIKE '%hook-call-2%'").run(); return 1`);
+    received.length = 0;
+    await as(ADMIN, `/integrations/webhooks/${hook.id}/test`, { method: 'POST' });
+    assert.deepEqual(received.map((r) => JSON.parse(r.body).event), ['test']);
+  });
+
+  test('a receiver that trickles its answer is cut off at the deadline', async () => {
+    const slow = http.createServer((req, res) => {
+      req.resume();
+      res.socket.write('HTTP/1.1 200 OK\r\n');
+      const t = setInterval(() => res.socket.writable && res.socket.write('X-Slow: 1\r\n'), 500);
+      res.socket.on('close', () => clearInterval(t));
+    });
+    await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+    try {
+      const made = await as(ADMIN, '/integrations/webhooks', { method: 'POST', body: { url: `http://127.0.0.1:${slow.address().port}/`, events: ['call.completed'] } });
+      const started = Date.now();
+      const t = await as(ADMIN, `/integrations/webhooks/${made.body.data.id}/test`, { method: 'POST' });
+      assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started}ms`);
+      assert.equal(t.body.data.status, 'failed');
+      assert.match(t.body.data.error, /10 seconds/);
+      await as(ADMIN, `/integrations/webhooks/${made.body.data.id}`, { method: 'DELETE' });
+    } finally {
+      slow.close();
+    }
+  });
+
+  test('only a new voicemail in the inbox is sent', async () => {
+    received.length = 0;
+    portal.inDb(`const box = db.prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = 1 LIMIT 1').get().id;
+      const ins = db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, received_at, created_at) VALUES (1, ?, ?, ?, ?, ?, datetime('now', '-1 minute'))");
+      ins.run(box, 'INBOX', '+15550001111', 'hook/new.wav', new Date().toISOString().slice(0, 19).replace('T', ' '));
+      ins.run(box, 'Old', '+15550002222', 'hook/heard.wav', new Date().toISOString().slice(0, 19).replace('T', ' '));
+      ins.run(box, 'INBOX', '+15550003333', 'hook/ancient.wav', '2020-01-01 00:00:00');
+      return 1`);
+    await tick();
+    const vms = received.map((r) => JSON.parse(r.body)).filter((b) => b.event === 'voicemail.received');
+    assert.deepEqual(vms.map((v) => v.data.from), ['+15550001111']);
+  });
+
   test('addresses that are not public https are refused', async () => {
     const saved = process.env.WEBHOOK_ALLOW_PRIVATE_FOR_TESTS;
     delete process.env.WEBHOOK_ALLOW_PRIVATE_FOR_TESTS;
     try {
       const { urlProblem } = await import('../src/services/webhooks.js');
       const { publicLookup } = await import('../src/lib/public-address.js');
-      for (const u of ['http://example.com/x', 'https://127.0.0.1/x', 'https://10.0.0.5/', 'https://[::1]/', 'https://localhost/', 'https://a:b@example.com/', 'ftp://example.com', 'not a url']) {
+      for (const u of ['https://[::ffff:7f00:1]/', 'https://[::ffff:a9fe:a9fe]/', 'https://[64:ff9b::7f00:1]/', 'https://[2002:7f00:1::]/', 'https://2130706433/', 'https://0x7f.1/', 'http://example.com/x', 'https://127.0.0.1/x', 'https://10.0.0.5/', 'https://[::1]/', 'https://localhost/', 'https://a:b@example.com/', 'ftp://example.com', 'not a url']) {
         assert.ok(urlProblem(u), u);
       }
       assert.equal(urlProblem('https://hooks.example.com/phone'), '');

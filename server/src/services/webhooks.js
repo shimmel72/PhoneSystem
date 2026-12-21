@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import https from 'node:https';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
@@ -56,7 +57,7 @@ export function urlProblem(raw) {
   if (!testing() && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))) {
     return 'The address must be on the public internet';
   }
-  if (!testing() && /^[\d.]+$|:/.test(host) && privateAddress(host)) return 'The address must be on the public internet';
+  if (!testing() && net.isIP(host) && privateAddress(host)) return 'The address must be on the public internet';
   return '';
 }
 
@@ -138,6 +139,11 @@ const SOURCES = [
     event: 'voicemail.received',
     table: 'voicemail_messages',
     cursor: 'webhook_cursor_voicemail',
+    // A new message only: a message heard on a handset moves to Old and is
+    // indexed again as a new row, and a mailbox indexed for the first time
+    // finds every old message -- neither is "a voicemail was left".
+    settle: "AND created_at <= datetime('now', '-30 seconds')",
+    send: (r) => r.folder === 'INBOX' && Date.parse(`${String(r.received_at).replace(' ', 'T')}Z`) >= Date.now() - 6 * 3600_000,
     row: (r) => ({
       id: r.id,
       mailbox_id: r.box_id,
@@ -181,10 +187,15 @@ export function collect() {
   for (const s of SOURCES) {
     const wanting = endpoints.filter((e) => e.events.split(',').includes(s.event));
     const from = Number(platformSetting(s.cursor)) || 0;
-    const rows = db.prepare(`SELECT * FROM ${s.table} WHERE id > ? ORDER BY id LIMIT ?`).all(from, BATCH);
+    // A voicemail is left for half a minute first (settle), so the caller
+    // details the switch writes beside it are there before it is sent.
+    const rows = db
+      .prepare(`SELECT * FROM ${s.table} WHERE id > ? ${s.settle ?? ''} ORDER BY id LIMIT ?`)
+      .all(from, BATCH);
     if (!rows.length) continue;
     db.transaction(() => {
       for (const r of rows) {
+        if (s.send && !s.send(r)) continue;
         for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id)) {
           const eventId = `evt_${s.event.split('.')[0]}_${r.id}`;
           const payload = JSON.stringify({ id: eventId, event: s.event, created_at: new Date().toISOString(), account_id: r.tenant_id, data: s.row(r) });
@@ -209,94 +220,160 @@ export function queueTest(endpoint) {
 
 // --------------------------------------------------------------- sending ---
 
-/** One POST. Resolves to { status } or rejects with a short reason. */
+const DEADLINE_MS = 10_000;
+const RUN_LIMIT_MS = 60_000;
+
+/**
+ * One POST. Resolves to { status } or rejects with a short reason.
+ *
+ * The deadline is for the whole request: node's own timeout is only for
+ * silence, and a receiver that sends one byte every few seconds would
+ * otherwise hold a delivery open for hours. The address connected to is
+ * checked again once connected, which covers an address typed as a number
+ * (no lookup happens for those).
+ */
 function post(url, body, headers) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const lib = u.protocol === 'https:' ? https : http;
+    let settled = false;
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(v);
+    };
     const req = lib.request(
       u,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
-        timeout: 10_000,
         ...(testing() ? {} : { lookup: publicLookup }),
       },
       (res) => {
         // Nothing the receiver says is kept beyond its status.
         res.resume();
-        resolve({ status: res.statusCode });
+        res.on('error', () => {});
+        done(resolve, { status: res.statusCode });
+        req.destroy();
       },
     );
-    req.on('timeout', () => req.destroy(new Error('No answer within 10 seconds')));
-    req.on('error', (err) => reject(new Error(err.code === 'EPRIVATEADDRESS' ? 'The address is not on the public internet' : err.code || err.message)));
+    const timer = setTimeout(() => {
+      req.destroy();
+      done(reject, new Error('No answer within 10 seconds'));
+    }, DEADLINE_MS);
+    req.on('socket', (socket) => {
+      socket.once('connect', () => {
+        if (!testing() && privateAddress(socket.remoteAddress)) {
+          req.destroy();
+          done(reject, new Error('The address is not on the public internet'));
+        }
+      });
+    });
+    req.on('error', (err) => done(reject, new Error(err.code === 'EPRIVATEADDRESS' ? 'The address is not on the public internet' : err.code || err.message)));
     req.end(body);
   });
 }
 
-let sending = false;
+/**
+ * Takes rows to send, so that no other run (another node, the test button)
+ * sends the same one. A row held by a run that died is free again after two
+ * minutes.
+ */
+function claim(where, args, limit) {
+  db.prepare("UPDATE webhook_deliveries SET status = 'pending' WHERE status = 'sending' AND next_attempt_at <= datetime('now')").run();
+  return db
+    .prepare(
+      `UPDATE webhook_deliveries SET status = 'sending', next_attempt_at = datetime('now', '+2 minutes')
+       WHERE id IN (
+         SELECT d.id FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
+         WHERE d.status = 'pending' AND d.next_attempt_at <= datetime('now') AND (e.enabled = 1 OR d.event = 'test') ${where}
+         ORDER BY d.id LIMIT ?)
+       RETURNING *`,
+    )
+    .all(...args, limit);
+}
 
-/** Sends what is due. One run at a time. */
-export async function deliver({ limit = 50 } = {}) {
-  if (sending) return 0;
-  sending = true;
-  let sent = 0;
+async function sendOne(d) {
+  const e = db.prepare('SELECT * FROM webhook_endpoints WHERE id = ?').get(d.endpoint_id);
+  if (!e) return false;
+  const ts = Math.floor(Date.now() / 1000);
+  let ok = false;
+  let code = null;
+  let error = '';
   try {
-    const due = db
-      .prepare(
-        `SELECT d.*, e.url, e.secret, e.enabled FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id = d.endpoint_id
-         WHERE d.status = 'pending' AND d.next_attempt_at <= datetime('now') ORDER BY d.id LIMIT ?`,
-      )
-      .all(limit);
-    for (const d of due) {
-      if (!d.enabled && d.event !== 'test') continue;
-      const ts = Math.floor(Date.now() / 1000);
-      let ok = false;
-      let code = null;
-      let error = '';
-      try {
-        const res = await post(d.url, d.payload, {
-          'user-agent': 'PhoneSystem-Webhooks/1',
-          'x-webhook-id': d.event_id,
-          'x-webhook-event': d.event,
-          'x-webhook-signature': signature(decrypt(d.secret), ts, d.payload),
-        });
-        code = res.status;
-        ok = code >= 200 && code < 300;
-        if (!ok) error = code >= 300 && code < 400 ? 'Redirects are not followed' : `Answered ${code}`;
-      } catch (err) {
-        error = String(err.message).slice(0, 200);
-      }
-      const attempts = d.attempts + 1;
-      if (ok) {
-        db.prepare("UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, response_code = ?, error = '', delivered_at = datetime('now') WHERE id = ?").run(attempts, code, d.id);
-        db.prepare('UPDATE webhook_endpoints SET failures = 0 WHERE id = ?').run(d.endpoint_id);
-        sent++;
-        continue;
-      }
-      const wait = BACKOFF_MINUTES[attempts - 1];
-      // A test is tried once: whoever pressed the button is watching for the answer.
-      if (wait === undefined || d.event === 'test') {
-        db.prepare("UPDATE webhook_deliveries SET status = 'failed', attempts = ?, response_code = ?, error = ? WHERE id = ?").run(attempts, code, error, d.id);
-      } else {
-        db.prepare(`UPDATE webhook_deliveries SET attempts = ?, response_code = ?, error = ?, next_attempt_at = datetime('now', '+${wait} minutes') WHERE id = ?`).run(attempts, code, error, d.id);
-      }
-      if (d.event !== 'test') {
-        const e = db.prepare('UPDATE webhook_endpoints SET failures = failures + 1 WHERE id = ? RETURNING failures').get(d.endpoint_id);
-        if (e.failures >= DISABLE_AFTER) {
-          db.prepare("UPDATE webhook_endpoints SET enabled = 0, disabled_reason = ?, updated_at = datetime('now') WHERE id = ?").run(
-            `Switched off after ${DISABLE_AFTER} failed deliveries in a row (last: ${error}). Fix the receiver, then switch it back on.`,
-            d.endpoint_id,
-          );
-          db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'The webhook was switched off' WHERE endpoint_id = ? AND status = 'pending'").run(d.endpoint_id);
-        }
-      }
-    }
-    db.prepare("DELETE FROM webhook_deliveries WHERE created_at < datetime('now', '-14 days')").run();
-  } finally {
-    sending = false;
+    const res = await post(e.url, d.payload, {
+      'user-agent': 'PhoneSystem-Webhooks/1',
+      'x-webhook-id': d.event_id,
+      'x-webhook-event': d.event,
+      'x-webhook-signature': signature(decrypt(e.secret), ts, d.payload),
+    });
+    code = res.status;
+    ok = code >= 200 && code < 300;
+    if (!ok) error = code >= 300 && code < 400 ? 'Redirects are not followed' : `Answered ${code}`;
+  } catch (err) {
+    error = String(err.message).slice(0, 200);
   }
+  const attempts = d.attempts + 1;
+  if (ok) {
+    db.prepare("UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, response_code = ?, error = '', delivered_at = datetime('now') WHERE id = ?").run(attempts, code, d.id);
+    if (d.event !== 'test') db.prepare("UPDATE webhook_endpoints SET failures = 0, last_success_at = datetime('now') WHERE id = ?").run(e.id);
+    return true;
+  }
+  const wait = BACKOFF_MINUTES[attempts - 1];
+  // A test is tried once: whoever pressed the button is watching for the answer.
+  if (wait === undefined || d.event === 'test') {
+    db.prepare("UPDATE webhook_deliveries SET status = 'failed', attempts = ?, response_code = ?, error = ? WHERE id = ?").run(attempts, code, error, d.id);
+  } else {
+    db.prepare(`UPDATE webhook_deliveries SET status = 'pending', attempts = ?, response_code = ?, error = ?, next_attempt_at = datetime('now', '+${wait} minutes') WHERE id = ?`).run(attempts, code, error, d.id);
+  }
+  if (d.event === 'test') return false;
+  const after = db.prepare('UPDATE webhook_endpoints SET failures = failures + 1 WHERE id = ? RETURNING failures, last_success_at, created_at').get(e.id);
+  // Switched off only after a day with nothing getting through, not after a
+  // burst: a busy account's minute-long outage is fifty failures on its own.
+  const since = Date.parse(`${(after.last_success_at ?? after.created_at).replace(' ', 'T')}Z`);
+  if (after.failures >= DISABLE_AFTER && since < Date.now() - 24 * 3600_000) {
+    switchOff(e.id, `Switched off after a day in which nothing could be delivered (last: ${error}). Fix the receiver, then switch it back on.`);
+  }
+  return false;
+}
+
+/** Stops a webhook, and drops what was waiting for it. */
+export function switchOff(endpointId, reason = '') {
+  db.prepare("UPDATE webhook_endpoints SET enabled = 0, disabled_reason = ?, updated_at = datetime('now') WHERE id = ?").run(reason, endpointId);
+  db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'The webhook was switched off' WHERE endpoint_id = ? AND status IN ('pending', 'sending') AND event != 'test'").run(endpointId);
+}
+
+/**
+ * Sends what is due: each webhook's in order, different webhooks side by
+ * side, so one slow receiver holds up only its own account.
+ */
+export async function deliver({ limit = 200 } = {}) {
+  const started = Date.now();
+  let sent = 0;
+  const rows = claim('', [], limit);
+  const byEndpoint = new Map();
+  for (const d of rows) byEndpoint.set(d.endpoint_id, [...(byEndpoint.get(d.endpoint_id) ?? []), d]);
+  await Promise.all(
+    [...byEndpoint.values()].map(async (queue) => {
+      for (const d of queue) {
+        // Past the run's time: handed back for the next run.
+        if (Date.now() - started > RUN_LIMIT_MS) {
+          db.prepare("UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = datetime('now') WHERE id = ? AND status = 'sending'").run(d.id);
+          continue;
+        }
+        if (await sendOne(d)) sent++;
+      }
+    }),
+  );
+  db.prepare("DELETE FROM webhook_deliveries WHERE created_at < datetime('now', '-14 days')").run();
   return sent;
+}
+
+/** Sends one row now -- the test button's -- and nothing else. */
+export async function deliverOne(id) {
+  const [d] = claim('AND d.id = ?', [id], 1);
+  if (d) await sendOne(d);
 }
 
 /** One pass: find, then send. */

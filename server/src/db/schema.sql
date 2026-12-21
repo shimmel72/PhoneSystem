@@ -3441,6 +3441,7 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints (
   events        TEXT    NOT NULL DEFAULT '',     -- comma-separated
   enabled       INTEGER NOT NULL DEFAULT 1,
   failures      INTEGER NOT NULL DEFAULT 0,      -- in a row
+  last_success_at TEXT,
   disabled_reason TEXT  NOT NULL DEFAULT '',
   created_by    TEXT    NOT NULL DEFAULT '',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),

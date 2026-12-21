@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { carriesPhi } from '../lib/phi.js';
 
 /**
  * API keys, for an account's own scripts and the systems it connects.
@@ -44,7 +45,7 @@ export const AREAS = [
  * a leaked read-only key register as the phone and make calls), and buying
  * or claiming numbers (it spends the account's money).
  */
-const NEVER = [/\/credentials(\/|$)/, /^\/api\/dids\/(order|carrier)(\/|$)/];
+const NEVER = [/\/credentials(\/|$)/, /\/regenerate-secret(\/|$)/, /^\/api\/dids\/(order|carrier)(\/|$)/];
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -60,7 +61,9 @@ function areaFor(url) {
 
 /** A new key. The whole key is in the answer and nowhere else. */
 export function createKey({ tenantId, user, name, access, expiresDays }) {
-  const live = db.prepare('SELECT COUNT(*) AS n FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL').get(tenantId).n;
+  const live = db
+    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE tenant_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))")
+    .get(tenantId).n;
   if (live >= MAX_KEYS) throw new HttpError(409, `An account can have ${MAX_KEYS} keys at once. Revoke one you no longer use first.`);
   let prefix;
   do prefix = crypto.randomBytes(8).toString('hex').slice(0, 8);
@@ -84,6 +87,7 @@ export const shownKey = (k) => ({
   access: k.access,
   acts_as: db.prepare('SELECT email FROM users WHERE id = ?').get(k.user_id)?.email ?? '',
   expires_at: k.expires_at,
+  expired: Boolean(k.expires_at && Date.parse(`${k.expires_at.replace(' ', 'T')}Z`) <= Date.now()),
   last_used_at: k.last_used_at,
   revoked_at: k.revoked_at,
   created_by: k.created_by,
@@ -119,6 +123,12 @@ export function keyHolder(token, req) {
   if (!READS.has(req.method) && !(k.access === 'write' && area.write)) {
     throw new HttpError(403, k.access === 'write' ? 'This cannot be changed with an API key.' : 'This key is read-only.');
   }
+
+  // An account that has since started holding health information, or a
+  // sign-up not yet checked, has no keys: the same rule as making one.
+  if (carriesPhi(k.tenant_id)) throw refused;
+  const tenant = db.prepare('SELECT calling_restricted, restricted_by FROM tenants WHERE id = ?').get(k.tenant_id);
+  if (!tenant || (tenant.calling_restricted && tenant.restricted_by === 'signup')) throw refused;
 
   const user = db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(k.user_id, k.tenant_id);
   // Acting as somebody who can no longer act is no action at all.

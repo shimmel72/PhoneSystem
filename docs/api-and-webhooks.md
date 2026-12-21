@@ -43,11 +43,16 @@ What a key can and cannot do:
   read-only even for a "Read and change" key, `/api/cdrs` (call history) and
   `/api/users` (people).
 - It never reaches: signing in or passwords, sessions, billing, single
-  sign-on, these Integrations settings, a phone's SIP password, or buying or
-  claiming numbers.
+  sign-on, these Integrations settings, a phone's SIP password (reading it or
+  making a new one), or buying or claiming numbers.
+- A "Read and change" key can change anything an administrator can in those
+  areas. That includes where calls forward (an outside number costs the
+  account per minute), voicemail PINs, queues and call monitoring. Give a
+  script a read-only key unless it really has to change things.
+- It stops working if the account starts holding health information.
 - Every change made with a key is in the activity log under the person's
   name, with the key's first characters (`psk_xxxxxxxx`) beside it.
-- An account can have 20 keys at once.
+- An account can have 20 working keys at once (expired ones do not count).
 
 ## Webhooks
 
@@ -62,7 +67,7 @@ Events:
 | Event | When | What is in `data` |
 |---|---|---|
 | `call.completed` | A call ended, answered or not | `call_id`, `started_at`, `direction`, `from`, `to`, `caller_id`, `result`, `duration_seconds`, `talk_seconds` |
-| `voicemail.received` | A voicemail was left | `mailbox_id`, `from`, `from_name`, `called_number`, `duration_seconds`, `received_at` |
+| `voicemail.received` | A new voicemail was left (sent about half a minute after) | `mailbox_id`, `from`, `from_name`, `called_number`, `duration_seconds`, `received_at` |
 
 No recordings, transcripts or audio are sent. Each message looks like:
 
@@ -89,9 +94,11 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 
 The receiver must answer with a 2xx status within 10 seconds. Otherwise the
 message is tried again after 1, 5, 30, 120, 360 and 720 minutes (about 20
-hours), then given up. Redirects are not followed. After 50 failures in a row
-the webhook switches itself off and says why on the Integrations tab; switch
-it back on once the receiver is fixed. **Recent deliveries** shows the last 50
+hours), then given up. Redirects are not followed. If nothing at all has been
+delivered for a day (and at least 50 tries have failed), the webhook switches
+itself off and says why on the Integrations tab; switch it back on once the
+receiver is fixed. Switching a webhook off drops whatever was waiting to be
+sent to it. One slow receiver does not hold up any other account's. **Recent deliveries** shows the last 50
 attempts. Delivery records are kept for 14 days.
 
 Only events that happen after the webhook is added are sent. If the portal

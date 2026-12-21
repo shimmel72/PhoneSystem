@@ -10,13 +10,14 @@ import { AREAS, createKey, keysFor, revokeKey } from '../services/api-keys.js';
 import {
   EVENTS,
   createEndpoint,
-  deliver,
+  deliverOne,
   deliveriesFor,
   endpointFor,
   endpointsFor,
   newSecret,
   queueTest,
   shownEndpoint,
+  switchOff,
   urlProblem,
 } from '../services/webhooks.js';
 
@@ -54,6 +55,7 @@ router.get(
     res.json({
       data: {
         available: !carriesPhi(tenant.id),
+        checked: !(tenant.calling_restricted && tenant.restricted_by === 'signup'),
         // Only one of the account's own administrators can make a key: a key
         // acts as the person who made it, and staff act across accounts.
         can_make_keys: !req.user.is_staff && req.user.role === 'customer_admin' && req.user.tenant_id === tenant.id,
@@ -126,14 +128,18 @@ router.put(
     const e = endpointFor(tenant.id, req.params.id);
     const body = parse(z.object({ url: url.optional(), events: eventList.optional(), enabled: z.boolean().optional() }), req.body ?? {});
     if (body.enabled) assertAllowed(tenant);
+    if (body.enabled === false && e.enabled) switchOff(e.id, '');
     db.prepare(
       `UPDATE webhook_endpoints SET url = ?, events = ?, enabled = ?, failures = CASE WHEN ? THEN 0 ELSE failures END,
-         disabled_reason = CASE WHEN ? THEN '' ELSE disabled_reason END, updated_at = datetime('now') WHERE id = ?`,
+         disabled_reason = CASE WHEN ? THEN '' ELSE disabled_reason END,
+         last_success_at = CASE WHEN ? THEN datetime('now') ELSE last_success_at END, updated_at = datetime('now') WHERE id = ?`,
     ).run(
       body.url ?? e.url,
       body.events ? [...new Set(body.events)].join(',') : e.events,
       body.enabled === undefined ? e.enabled : body.enabled ? 1 : 0,
       body.enabled ? 1 : 0,
+      body.enabled ? 1 : 0,
+      // Switching it back on starts the day's grace again.
       body.enabled ? 1 : 0,
       e.id,
     );
@@ -163,7 +169,7 @@ router.post(
     const recent = db.prepare("SELECT COUNT(*) AS n FROM webhook_deliveries WHERE endpoint_id = ? AND event = 'test' AND created_at > datetime('now', '-1 minute')").get(e.id).n;
     if (recent >= 5) throw new HttpError(429, 'Wait a minute before sending another test.');
     const id = queueTest(e);
-    await deliver({ limit: 20 });
+    await deliverOne(id);
     audit(req, { action: 'webhook.tested', entity: 'webhook', entityId: e.id, tenantId: tenant.id });
     res.json({ data: db.prepare('SELECT id, event, status, attempts, response_code, error, delivered_at, created_at FROM webhook_deliveries WHERE id = ?').get(id) });
   }),

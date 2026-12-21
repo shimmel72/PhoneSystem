@@ -19,6 +19,7 @@ type Key = {
   access: 'read' | 'write';
   acts_as: string;
   expires_at: string | null;
+  expired?: boolean;
   last_used_at: string | null;
   revoked_at: string | null;
   created_at: string;
@@ -33,6 +34,7 @@ type Hook = {
 };
 type Data = {
   available: boolean;
+  checked?: boolean;
   can_make_keys: boolean;
   keys: Key[];
   webhooks: Hook[];
@@ -74,6 +76,14 @@ export function IntegrationsCard({ params }: { params: Record<string, any> }) {
   const { data, error } = useQuery({ queryKey: key, queryFn: () => api<Data>(`/integrations${qs(params)}`) });
   if (error) return <ErrorNote error={error} />;
   if (!data) return null;
+  if (data.checked === false) {
+    return (
+      <Card className="lg:col-span-2">
+        <CardHeader title="API keys and webhooks" />
+        <p className="p-5 text-sm text-slate-600 dark:text-neutral-400">Available once your account has been checked.</p>
+      </Card>
+    );
+  }
   if (!data.available) {
     return (
       <Card className="lg:col-span-2">
@@ -126,7 +136,7 @@ function KeysCard({ data, params, queryKey }: { data: Data; params: Record<strin
         <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
           Send it as <code className="rounded bg-slate-100 px-1 dark:bg-neutral-800">Authorization: Bearer psk_…</code>. Reaches:{' '}
           {data.areas.map((a) => `${a.path}${a.write ? '' : ' (read only)'}`).join(', ')}. Never: signing in, passwords, billing, buying numbers,
-          phone passwords, or these settings.
+          phone passwords, or these settings. A read-and-change key can change anything an administrator can in those areas, including where calls forward.
         </p>
         {made && <ShownOnce label="Your new API key." value={made} onClose={() => setMade(null)} />}
         {live.length > 0 && (
@@ -136,11 +146,12 @@ function KeysCard({ data, params, queryKey }: { data: Data; params: Record<strin
                 <span className="font-medium text-slate-800 dark:text-neutral-100">{k.name}</span>
                 <code className="text-xs text-slate-500 dark:text-neutral-400">{k.prefix}…</code>
                 <Badge tone={k.access === 'write' ? 'warning' : 'neutral'}>{k.access === 'write' ? 'Read and change' : 'Read only'}</Badge>
+                {k.expired && <Badge tone="critical">Expired</Badge>}
                 <span className="text-xs text-slate-500 dark:text-neutral-400">
                   as {k.acts_as} · last used {when(k.last_used_at)}
                   {k.expires_at ? ` · ends ${when(k.expires_at)}` : ''}
                 </span>
-                <Button size="sm" variant="danger" className="ml-auto" disabled={revoke.isPending} onClick={() => revoke.mutate(k.id)}>
+                <Button size="sm" variant="danger" className="ml-auto" disabled={revoke.isPending} onClick={() => confirm(`Revoke "${k.name}"? Anything using it stops working at once.`) && revoke.mutate(k.id)}>
                   Revoke
                 </Button>
               </li>
@@ -292,10 +303,10 @@ function HookRow({
         <Button size="sm" onClick={onOpen}>
           {open ? 'Hide deliveries' : 'Recent deliveries'}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => rotate.mutate(undefined)}>
+        <Button size="sm" variant="ghost" onClick={() => confirm('Make a new signing secret? The old one stops signing at once.') && rotate.mutate(undefined)}>
           New secret
         </Button>
-        <Button size="sm" variant="danger" onClick={() => remove.mutate(undefined)}>
+        <Button size="sm" variant="danger" onClick={() => confirm(`Remove the webhook to ${hook.url}?`) && remove.mutate(undefined)}>
           Remove
         </Button>
       </div>
