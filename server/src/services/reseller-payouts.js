@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { isWholesale } from './branding.js';
 import { HttpError } from '../lib/http.js';
 import { localDate, resellerAgreement } from './billing.js';
 
@@ -339,6 +340,9 @@ export function payoutsFor(resellerId, { now = new Date() } = {}) {
   return {
     reseller: { id: reseller.id, name: reseller.name },
     coop,
+    // Buys from the platform and bills its own customers, so it has a
+    // monthly wholesale statement (services/reseller-programme.js).
+    wholesale: isWholesale(reseller),
     coop_since: reseller.coop_since ?? null,
     minimum_cents: minimum,
     next_payout_date: nextPayoutDate(now),

@@ -77,6 +77,7 @@ import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
+import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
@@ -447,6 +448,8 @@ secured.use('/trust', trustRoutes);
 secured.use('/branding', brandRoutes);
 // The new-account checklist, the spreadsheet import, and onboarding switches.
 secured.use('/onboarding', onboardingRoutes);
+// Signed reseller agreements, payout statement downloads, wholesale statements.
+secured.use('/reseller-programme', resellerProgrammeRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

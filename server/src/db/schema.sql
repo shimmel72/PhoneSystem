@@ -3048,6 +3048,25 @@ CREATE TABLE IF NOT EXISTS dno_numbers (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ------------------------------------------------ reseller agreements
+-- Which agreement each reseller signed: the document (a slug from
+-- docs/legal), the version, the date, who signed it for them, and which
+-- member of staff recorded it. Only added to: a re-signed or newer version
+-- is another row, so the history of what they agreed to stays.
+CREATE TABLE IF NOT EXISTS reseller_agreements (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id   INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  agreement     TEXT NOT NULL,
+  version       TEXT NOT NULL DEFAULT '',
+  signed_on     TEXT NOT NULL,
+  signed_by     TEXT NOT NULL DEFAULT '',
+  signed_title  TEXT NOT NULL DEFAULT '',
+  notes         TEXT NOT NULL DEFAULT '',
+  recorded_by   TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_agreements ON reseller_agreements(reseller_id, signed_on);
+
 -- ------------------------------------------------- know your customer
 -- Who an account really is: the business, its identifier, the person
 -- answerable for it, and which member of staff checked it and when. One row
