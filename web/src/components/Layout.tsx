@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
@@ -83,6 +83,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // under Customers because a staff login is not a customer's -- a
       // reseller admin administers a book of them and belongs to none.
       { to: '/staff', label: 'Staff logins', icon: 'users', roles: ['super_admin', 'reseller_admin'] },
+      // Customers' requests for help, for the accounts this login looks after.
+      { to: '/support', label: 'Support queue', icon: 'mail', roles: ['super_admin', 'reseller_admin', 'reseller_tech'] },
     ],
   },
   {
@@ -155,6 +157,7 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // the other end: the log is every event, this is what they add up to.
       { to: '/compliance', label: 'Data protection', icon: 'shield' },
       { to: '/settings', label: 'Settings', icon: 'cog' },
+      { to: '/support', label: 'Get help', icon: 'activity', roles: ['customer_admin', 'customer_user'] },
     ],
   },
 ];
@@ -203,6 +206,7 @@ export function Layout() {
   const tenant = useTenant();
   const reseller = useReseller();
   const navigate = useNavigate();
+  const location = useLocation();
   const [dark, setDark] = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -438,6 +442,15 @@ export function Layout() {
             </div>
             {/* The reseller's own identifier, where somebody on a support call
                 can read it out without going looking for it. */}
+            {/* Help, with the page somebody was on when they asked. */}
+            {(user.role === 'customer_admin' || user.role === 'customer_user') && location.pathname !== '/support' && (
+              <Link
+                to={`/support?from=${encodeURIComponent(location.pathname + location.search)}`}
+                className="hidden shrink-0 text-sm text-brand-600 hover:underline sm:inline dark:text-brand-400"
+              >
+                Get help
+              </Link>
+            )}
             {user.reseller?.code && (
               <span
                 title={user.reseller.name}

@@ -128,6 +128,7 @@ describe('what answers without a session', () => {
     'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
     'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
     'GET /api/signup/': 'whether self-service sign-up is open; nothing else',
+    'GET /api/status/': 'the public status page: 404 until the operator turns it on; three components and uptime, nothing about how the server is built',
     'POST /api/signup/': 'self-service sign-up: 404 unless the operator opened it, limited per address, and the account it makes cannot call out until staff verify it',
   };
 
@@ -144,6 +145,7 @@ describe('what answers without a session', () => {
       '/prov': (await import('../src/routes/provisioning-public.js')).router,
       '/api/brand': (await import('../src/routes/brand.js')).publicRouter,
       '/api/signup': (await import('../src/routes/signup.js')).router,
+      '/api/status': (await import('../src/routes/support.js')).publicRouter,
     };
     const open = [];
     for (const [prefix, router] of Object.entries(routers)) {

@@ -78,6 +78,7 @@ import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
+import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
@@ -368,6 +369,8 @@ app.use('/api/brand', brandPublicRoutes);
 // A business signing itself up, when the operator has opened that; 404
 // otherwise. Limited per address inside the router.
 app.use('/api/signup', signupRoutes);
+// The public status page: a 404 until the operator turns it on.
+app.use('/api/status', statusPublicRoutes);
 
 // Where handsets fetch their own configuration.
 //
@@ -450,6 +453,8 @@ secured.use('/branding', brandRoutes);
 secured.use('/onboarding', onboardingRoutes);
 // Signed reseller agreements, payout statement downloads, wholesale statements.
 secured.use('/reseller-programme', resellerProgrammeRoutes);
+// Support requests from customers, the staff queue, and the help articles.
+secured.use('/support', supportRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
@@ -747,6 +752,9 @@ let stopLeadership = () => {};
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
+  // The status page's uptime record, one sample per watchdog run. Writes
+  // nothing while the status page is switched off.
+  startStatusRecorder();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

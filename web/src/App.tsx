@@ -42,6 +42,8 @@ import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
 import { Trust } from './pages/Trust';
 import { Signup } from './pages/Signup';
+import { Support } from './pages/Support';
+import { StatusPage } from './pages/Status';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
@@ -78,6 +80,7 @@ export function App() {
         <Route path="/login" element={<Login />} />
         {/* Open only when the operator has opened sign-up; the page says so otherwise. */}
         <Route path="/signup" element={<Signup />} />
+        <Route path="/status" element={<StatusPage />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
@@ -94,6 +97,7 @@ export function App() {
           redirecting them home would silently drop it. */}
       <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/status" element={<StatusPage />} />
       {/* Where a new tab lands to become one customer's phone system. Outside
           the shell: the shell decides its nav by whether an account is
           entered, and this is the moment that changes. */}
@@ -151,6 +155,8 @@ export function App() {
         <Route path="provisioning" element={<Provisioning />} />
         {canEdit && <Route path="audit" element={<AuditLog />} />}
         <Route path="settings" element={<Settings />} />
+        {/* Customers write in here; staff answer from the same page. */}
+        <Route path="support" element={<Support />} />
 
         {/* Customer-only billing self-service */}
         {!isAdmin && <Route path="billing" element={<Billing />} />}

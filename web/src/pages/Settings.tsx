@@ -1098,9 +1098,46 @@ function PlatformOptionsCard() {
             label="Let businesses open an account themselves (an “Open an account” link on the sign-in page)"
           />
         </div>
+        <SupportOptions />
         <ErrorNote error={save.error} />
       </div>
     </Card>
+  );
+}
+
+/** Where customers' requests for help go, and the public status page. */
+function SupportOptions() {
+  const { data } = useQuery({
+    queryKey: ['support-settings'],
+    queryFn: () => api<{ support_email: string; status_page_enabled: boolean }>('/support/settings'),
+  });
+  const [email, setEmail] = useState<string | null>(null);
+  const save = useAction({
+    request: (body: any) => put('/support/settings', body),
+    invalidate: [['support-settings']],
+    success: 'Saved',
+  });
+  if (!data) return null;
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
+      <Field
+        label="Support requests go to"
+        hint="One or more addresses, separated by commas. Empty means ALERT_EMAIL. A wholesale reseller's own support address is told as well, for its customers."
+      >
+        <div className="flex gap-2">
+          <Input value={email ?? data.support_email} onChange={(e) => setEmail(e.target.value)} placeholder="support@yourcompany.com" />
+          <Button disabled={email === null || save.isPending} onClick={() => save.mutate({ support_email: email ?? '' })}>
+            Save
+          </Button>
+        </div>
+      </Field>
+      <Toggle
+        checked={data.status_page_enabled}
+        onChange={(v) => save.mutate({ status_page_enabled: v })}
+        label="Public status page at /status (portal, calling and phones, with uptime, from the watchdog's checks)"
+      />
+      <ErrorNote error={save.error} />
+    </div>
   );
 }
 

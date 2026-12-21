@@ -3048,6 +3048,43 @@ CREATE TABLE IF NOT EXISTS dno_numbers (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ----------------------------------------------------------------- support
+-- A customer asking for help from inside the portal, and the conversation
+-- that follows. The account and the page they were on are kept with it, so
+-- whoever answers starts from where the customer was.
+CREATE TABLE IF NOT EXISTS support_requests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  reseller_id INTEGER,
+  user_id     INTEGER,
+  user_email  TEXT NOT NULL DEFAULT '',
+  user_name   TEXT NOT NULL DEFAULT '',
+  subject     TEXT NOT NULL,
+  page        TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',   -- open | answered | closed
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_support_tenant ON support_requests(tenant_id, id);
+CREATE TABLE IF NOT EXISTS support_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id  INTEGER NOT NULL REFERENCES support_requests(id) ON DELETE CASCADE,
+  author      TEXT NOT NULL DEFAULT 'customer', -- customer | staff
+  author_email TEXT NOT NULL DEFAULT '',
+  author_name TEXT NOT NULL DEFAULT '',
+  body        TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_support_messages ON support_messages(request_id, id);
+
+-- One row per watchdog run the portal saw: how the service looked from
+-- outside at that moment. The public status page's uptime is counted from
+-- these. Written only while the status page is switched on.
+CREATE TABLE IF NOT EXISTS status_samples (
+  ran_at  TEXT PRIMARY KEY,
+  status  TEXT NOT NULL            -- operational | degraded | outage
+);
+
 -- ------------------------------------------------ reseller agreements
 -- Which agreement each reseller signed: the document (a slug from
 -- docs/legal), the version, the date, who signed it for them, and which
