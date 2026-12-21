@@ -935,6 +935,11 @@ export const ADDED_COLUMNS = [
   // *72 / *73 / *78 / *79 from the phone. Off until the account switches
   // them on.
   ['tenants', 'star_codes_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // The account's own hold music for calls put on hold, and an announcement
+  // played before after-hours routing: '' (the switch's default / nothing)
+  // until somebody picks an uploaded file. See services/media.js.
+  ['tenants', 'moh_class', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'after_hours_prompt', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

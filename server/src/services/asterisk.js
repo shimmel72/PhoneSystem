@@ -48,7 +48,7 @@ import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
-import { promptPathFor } from './media-refs.js';
+import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, FWD_OUT } from './forward-dialplan.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
@@ -2454,6 +2454,9 @@ const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
+  const accountMoh = String(tenant.moh_class ?? '').startsWith('moh:') && mohClassFor(tenant.id, tenant.moh_class) !== 'default'
+    ? mohClassFor(tenant.id, tenant.moh_class)
+    : '';
   const devices = db
     .prepare(
       `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status,
@@ -2518,6 +2521,10 @@ function renderPjsipConfUnguarded(tenantId) {
       // bridge and the transfer. It is the field Asterisk provides for
       // exactly this question.
       `accountcode=tenant-${tenant.id}`,
+      // The account's own hold music, which a caller hears when this phone
+      // puts them on hold. Only when the account has picked one it uploaded;
+      // otherwise the line is not written and the switch's default plays.
+      ...(accountMoh ? [`moh_suggest=${accountMoh}`] : []),
       `disallow=all`,
       `allow=${d.codecs}`,
       // Match this endpoint on the *authentication* username as well as the
@@ -3250,6 +3257,11 @@ function renderAfterHours(tenant) {
   const L = ['; ---- after hours ----', `[afterhours-${tenant.id}]`];
   L.push(
     `exten => s,1,NoOp(closed -- \${NIGHT_DEST})`,
+    // The account's after-hours announcement, when it has uploaded one: said
+    // once, before the call goes wherever it goes. Nothing at all otherwise.
+    ...(promptPathFor(tenant.id, tenant.after_hours_prompt) && String(tenant.after_hours_prompt).startsWith('prompt:')
+      ? [' same => n,Answer()', ` same => n,Playback(${promptPathFor(tenant.id, tenant.after_hours_prompt)})`]
+      : []),
     // A holiday's own destination beats the account default.
     ` same => n,GotoIf($["\${NIGHT_DEST}" != ""]?tenant-${tenant.id},\${NIGHT_DEST},1)`,
   );
@@ -4487,7 +4499,9 @@ function renderParkingConfUnguarded() {
       `parkpos=${lot.start_slot}-${last}`,
       `context=tenant-${lot.tenant_id}`,
       `parkingtime=${lot.timeout}`,
-      `parkedmusicclass=${lot.music_class || 'default'}`,
+      // An uploaded class is the lot's account's own (services/media-refs.js);
+      // anything else is written as it always was.
+      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
       // What makes a slot watchable. res_parking defaults this to *no*, and
       // with it off there is no hint for a slot at all -- a phone subscribing
       // to 71 is answered "no such extension", the key stays dark whatever is
@@ -7074,7 +7088,12 @@ function renderIvrs(tenant, ivrs, exts) {
     // The mailbox numbered like the menu, whose recordings are the greeting.
     const box = ivrMailbox(ivr);
     const recorded = box && box.status === 'active';
-    const file = sanitize(ivr.greeting || 'custom/welcome');
+    // A prompt the account uploaded is its own file, found where the account's
+    // files are; one that has since gone falls back to the stock greeting
+    // rather than playing nothing. Anything else is as it always was.
+    const file = String(ivr.greeting ?? '').startsWith('prompt:')
+      ? promptPathFor(tenant.id, ivr.greeting) || 'custom/welcome'
+      : sanitize(ivr.greeting || 'custom/welcome');
     // "Press star to hear this again." Only a separate key when it is not
     // already an option; the option wins, because the greeting named it.
     const repeat = String(ivr.repeat_digit ?? '').trim();

@@ -2466,6 +2466,32 @@ account.
 cd /opt/phonesystem/app && sudo ./scripts/update.sh
 ```
 
+## 9.10 Your own hold music and prompts
+
+**What changed.** Under **Settings → Calls → Hold music and prompts** an
+account administrator can upload recordings and pick them for queues, menus,
+calls on hold and an after-hours announcement. A name that does not exist is
+refused when saved, and a file that goes missing shows as broken in the portal
+rather than failing on a call.
+
+**What to type.** The usual update. It also installs `ffmpeg-free` if it is
+missing, which converts MP3 and M4A uploads; if your server cannot install it
+(it comes from EPEL), WAV uploads still work and the update carries on:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+To install the converter by hand: `sudo dnf install epel-release && sudo dnf install ffmpeg-free`.
+
+The first time any account uploads hold music, the sync writes
+`/etc/asterisk/musiconhold_portal.conf` and adds one line to
+`/etc/asterisk/musiconhold.conf` to read it. Check with:
+
+```bash
+sudo asterisk -rx "moh show classes"
+```
+
 ---
 
 ## 10. Upgrades

@@ -55,6 +55,7 @@ import { router as extensionRoutes } from './routes/extensions.js';
 import { router as didRoutes } from './routes/dids.js';
 import { router as routingRoutes } from './routes/routing.js';
 import { router as queueRoutes } from './routes/queues.js';
+import { router as mediaRoutes } from './routes/media.js';
 import { router as callBlockRoutes } from './routes/call-blocks.js';
 import { router as spamRoutes } from './routes/spam.js';
 import { router as contactRoutes } from './routes/contacts.js';
@@ -159,6 +160,8 @@ app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRout
 // the route's job is to explain.
 app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
 app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
+// Hold music and prompts, base64: a 12 MB file is about 16 MB as text.
+app.use('/api/media', express.json({ limit: '17mb' }));
 // A tax exemption certificate: 5 MB at most, said by the route, with room
 // for the base64 around it -- and for a file somewhat over the limit, so its
 // sender reads the route's sentence rather than the parser's.
@@ -408,6 +411,7 @@ secured.use('/extensions', extensionRoutes);
 secured.use('/dids', didRoutes);
 secured.use('/routing', routingRoutes);
 secured.use('/queues', queueRoutes);
+secured.use('/media', mediaRoutes);
 secured.use('/call-blocks', callBlockRoutes);
 secured.use('/spam', spamRoutes);
 secured.use('/contacts', contactRoutes);

@@ -1857,6 +1857,37 @@ saves it on the line, writes it in the activity log and applies it to the
 switch within seconds. The existing "Forward every call" setting still dials
 its number first; an outside number goes through the same checked path now.
 
+### Hold music and prompts
+
+An account administrator uploads its own recordings under **Settings → Calls →
+Hold music and prompts**: *prompts* (menu greetings, queue announcements, an
+after-hours announcement) and *hold music* (per queue, per park group, or for
+every call put on hold from the account's phones). WAV is converted inside the
+portal; MP3, M4A and other compressed files are converted in the browser where
+it can, and on the server by ffmpeg (`scripts/update.sh` installs
+`ffmpeg-free` when it can, and WAV still works without it). Everything becomes
+the 8 kHz mono WAV Asterisk plays. Limits: 12 MB per upload, prompts up to 5
+minutes, hold music up to 20. The converter picks its decoder from the file's
+bytes, never its name, so a renamed document or a playlist that names other
+files is refused.
+
+Files live in `<VOICEMAIL_DIR>/portal-media/tenant-<id>/` — inside the voicemail
+spool, the one place the portal already writes and Asterisk already reads.
+Queues, menus, park groups and the account refer to them as `prompt:<name>` or
+`moh:<name>`, always resolved within the account that stores the reference, so
+no account can play another's file; no path is ever stored. Hold-music classes
+are written by the sync to `/etc/asterisk/musiconhold_portal.conf` as
+`t<account>-<name>`, and `musiconhold.conf` gets one `#tryinclude` line for it
+(the rest of that file is left alone; nothing is written until the first
+upload).
+
+**A name is checked when it is saved.** Naming an upload that does not exist
+on the account is refused with the reason. If a file later disappears, the
+queue, menu or account shows it as **broken** in the portal, the library marks
+it **file missing**, and calls carry on without it (the default music, or the
+call without that announcement) instead of failing. Sound names that ship with
+the switch (`custom/welcome`, `default`) are still accepted as before.
+
 ### Voicemail
 
 A message is somebody speaking to one person in confidence, believing only

@@ -13,6 +13,7 @@ import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
+import { MediaLibrary } from '../components/media-picker';
 
 /**
  * Settings, in tabs.
@@ -173,6 +174,13 @@ export function Settings() {
                 subtitle="Star codes anybody on the account can dial from a desk phone or the app"
               />
               <FeatureCodesCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Hold music and prompts"
+                subtitle="Your own recordings for queues, menus, calls on hold and after hours. Converted to what the phones play when you upload them."
+              />
+              <MediaLibrary params={isCustomer ? {} : { tenantId: tenant.id }} canEdit={canEdit} />
             </Card>
           </>
         )}

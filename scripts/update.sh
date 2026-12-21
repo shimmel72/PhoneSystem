@@ -1266,6 +1266,23 @@ if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && comma
   fi
 fi
 
+# ---- reading uploaded hold music and prompts
+#
+# An account can upload its own hold music and recorded prompts. A WAV is
+# converted inside the portal with nothing installed; an MP3, M4A or anything
+# else compressed needs ffmpeg, and without it that upload is refused with a
+# sentence saying so. Installed here when it is missing -- ffmpeg-free is in
+# EPEL on EL10 -- and never a reason for the update to stop: a host without
+# EPEL keeps working, it just takes WAV files only.
+if ! command -v ffmpeg >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+  if dnf -q -y install ffmpeg-free >/dev/null 2>&1; then
+    say "Installed ffmpeg-free, so uploaded MP3 and M4A hold music and prompts can be converted."
+  else
+    say "ffmpeg is not installed and dnf could not install ffmpeg-free. WAV uploads still work."
+    say "  For MP3 and M4A uploads: sudo dnf install epel-release && sudo dnf install ffmpeg-free"
+  fi
+fi
+
 # ---- our own phones are not attackers
 #
 # A handset whose credentials the switch does not have fails exactly the way

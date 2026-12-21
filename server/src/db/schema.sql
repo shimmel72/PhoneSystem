@@ -1898,6 +1898,24 @@ CREATE TABLE IF NOT EXISTS queue_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_qcall_queue ON queue_calls(queue_id, entered_at);
 CREATE INDEX IF NOT EXISTS idx_qcall_tenant ON queue_calls(tenant_id, entered_at);
+-- An account's own hold music and recorded prompts, uploaded in the portal
+-- and converted to what Asterisk plays. The file is at a path made from the
+-- account and the name (services/media.js); nothing stores a path. A queue,
+-- a menu or an account setting refers to one as `prompt:<name>` or
+-- `moh:<name>`, always resolved within that account.
+CREATE TABLE IF NOT EXISTS media_files (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL,               -- prompt | moh
+  name          TEXT    NOT NULL,               -- a-z, 0-9 and hyphens
+  original_name TEXT    NOT NULL DEFAULT '',
+  seconds       REAL    NOT NULL DEFAULT 0,
+  bytes         INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, kind, name)
+);
+
 -- How a queue event finds the call it is about: the queue and the caller's
 -- channel. Written from AMI (services/queue-events.js), which looks the row up
 -- before every change so an event seen twice changes nothing twice.
