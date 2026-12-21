@@ -275,8 +275,14 @@ describe('call handling changed from the handset', () => {
   });
 
   test('forwarding is set and cleared by its target', async () => {
-    await patch({ call_forward: '2000' });
-    assert.equal((await config()).settings.call_forward, '2000');
+    await patch({ call_forward: '(212) 555-0123' });
+    assert.equal((await config()).settings.call_forward, '+12125550123');
+    // Checked like the portal checks it: 911, or a number that is not on the
+    // account, is refused with the reason and leaves the setting alone.
+    const refused = await patch({ call_forward: '911' });
+    assert.equal(refused.status, 422);
+    assert.equal((await patch({ call_forward: '2000' })).status, 422);
+    assert.equal((await config()).settings.call_forward, '+12125550123');
     await patch({ call_forward: '' });
     assert.equal((await config()).settings.call_forward, '');
   });

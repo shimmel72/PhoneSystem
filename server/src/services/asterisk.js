@@ -49,7 +49,7 @@ import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
 import { promptPathFor } from './media-refs.js';
-import { forwardPlan, renderForwardOut, renderStarCodes, FWD_OUT } from './forward-dialplan.js';
+import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
@@ -9020,27 +9020,13 @@ function renderDialplanUnguarded(tenantId) {
     // does, so the person who rang in still reaches somebody.
     if (e.call_forward && tenant.calling_restricted) {
       L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
-    } else if (e.call_forward && toE164(e.call_forward).startsWith('+')) {
-      // An outside number: through fwdout, like every other forwarded leg --
-      // the line's caller ID, the account's outbound ceiling and its
-      // international and premium-rate permissions. It was dialled straight
-      // at the trunk, past all three, and a forward is set from a phone code
-      // or the app by anybody holding the line.
-      L.push(
-        ` same => n,Set(__FWD_LINE=${e.number})`,
-        ` same => n,Dial(Local/${toE164(e.call_forward)}@${FWD_OUT(tenant.id)}/n,30,r)`,
-      );
     } else if (e.call_forward) {
-      const trunk = outboundTrunkFor(tenant.id);
-      L.push(
-        trunk
-          // `r`: the caller hears ringing while the forward rings. A call
-          // that reached this line through a menu is already answered, and
-          // an answered caller hears nothing while a far end is dialled
-          // unless told to -- which reads as a dead line.
-          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30,r)`
-          : ` same => n,NoOp(WARNING ${e.number} forwards to ${sanitize(e.call_forward)} but the account has no trunk)`,
-      );
+      // An outside number through fwdout -- the line's caller ID, the
+      // account's outbound ceiling and permissions -- and a number on the
+      // account as a hop there. Anything else is refused. It used to be
+      // dialled straight at the trunk whatever it was, so a stored 911 or
+      // 9011... went to the carrier past every check. See alwaysForward.
+      L.push(...alwaysForward(tenant, e));
     }
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
@@ -9145,7 +9131,9 @@ function renderDialplanUnguarded(tenantId) {
     // renderDeclined): the same mailbox an unanswered call reaches, or, on a
     // line without one, the hang-up. Labelled only when there was a Dial to
     // decline.
-    const declined = targets.length ? '(declined)' : '';
+    // On a line with forwarding the label is in the forwarding block, which
+    // sends a busy or declining phone's caller to the busy forward first.
+    const declined = targets.length && !fwd?.ownsDeclined ? '(declined)' : '';
     if (mailboxes.has(e.id)) {
       L.push(` same => n${declined},VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()', '');
     } else {

@@ -37,6 +37,7 @@ export const FORWARD_FIELDS = ['forward_busy', 'forward_noanswer', 'forward_unav
 export const usesForwarding = (ext) => FORWARD_FIELDS.some((f) => String(ext?.[f] ?? '').trim() !== '');
 
 const N11 = /^[2-9]11$/;
+const FORWARDABLE = new Set(['extensions', 'ring_groups', 'queues', 'ivrs']);
 const EMERGENCY = new Set(['911', '933', '988', '711', '112', '999']);
 
 /**
@@ -66,6 +67,20 @@ export function checkForwardTarget(tenantId, raw, { label = 'That destination', 
     if (internalExtensionsOnly && holder.table !== 'extensions') {
       throw new HttpError(422, `${label} has to be a person's extension or an outside number here, because its phones ring alongside this line's.`);
     }
+    // Somewhere that answers a caller: a line, a group, a queue or a menu.
+    // Not a paging group, which would broadcast the caller over speakers,
+    // nor a receptionist (it has its own number for that).
+    if (!FORWARDABLE.has(holder.table)) {
+      throw new HttpError(422, `${label}: ${digits} is ${holder.description}, which a forwarded caller cannot be sent to. Use an extension, a ring group, a queue or a menu.`);
+    }
+    if (holder.table === 'extensions') {
+      const line = db
+        .prepare('SELECT e.status, u.status AS holder_status FROM extensions e LEFT JOIN users u ON u.id = e.user_id WHERE e.id = ?')
+        .get(holder.id);
+      if (line?.status !== 'active' || (line.holder_status && line.holder_status !== 'active')) {
+        throw new HttpError(422, `${label}: extension ${digits} is out of service, so a forwarded caller would reach nobody.`);
+      }
+    }
     return { kind: 'internal', value: digits };
   }
 
@@ -78,19 +93,51 @@ export function checkForwardTarget(tenantId, raw, { label = 'That destination', 
   else throw new HttpError(422, `${label}: ${typed} is not a full phone number. Enter all ten digits, with the area code.`);
   if (!/^\+[1-9]\d{6,14}$/.test(e164)) throw new HttpError(422, `${label}: ${typed} is not a phone number.`);
 
-  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
-  if (e164.startsWith('+1') && PREMIUM_AREA_CODES.includes(e164.slice(2, 5)) && !premiumAllowed(tenant)) {
-    throw new HttpError(422, `${label}: premium-rate numbers are not enabled on this account.`);
-  }
-  const domestic = e164.startsWith('+1') && NANP_ALLOWED.includes(e164.slice(2, 5));
-  if (!domestic && !internationalAllowed(tenant) && !(e164.startsWith('+1') && PREMIUM_AREA_CODES.includes(e164.slice(2, 5)))) {
-    throw new HttpError(422, `${label}: calls to ${e164} are international on this platform, and international calling is not enabled on this account.`);
-  }
+  const refusal = externalRefusal(db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId), e164);
+  if (refusal) throw new HttpError(422, `${label}: ${refusal}`);
   const own = db.prepare("SELECT 1 FROM dids WHERE tenant_id = ? AND e164 = ? AND status != 'released'").get(tenantId, e164);
   if (own) {
     throw new HttpError(422, `${label}: ${e164} is one of this account's own numbers. Forward to the extension it rings instead, or the call goes out and straight back in.`);
   }
   return { kind: 'external', value: e164 };
+}
+
+/**
+ * Why an account may not dial this outside number now, or ''. Asked when a
+ * destination is saved and again whenever the configuration is written: a
+ * permission switched off later must not leave a forward that the outbound
+ * path refuses with a recording -- which, behind a forwarded leg, answers the
+ * caller with it.
+ */
+export function externalRefusal(tenant, e164) {
+  if (!/^\+[1-9]\d{6,14}$/.test(String(e164 ?? ''))) return `${e164} is not a phone number.`;
+  if (e164.startsWith('+1') && PREMIUM_AREA_CODES.includes(e164.slice(2, 5)) && !premiumAllowed(tenant)) {
+    return 'premium-rate numbers are not enabled on this account.';
+  }
+  const domestic = e164.startsWith('+1') && NANP_ALLOWED.includes(e164.slice(2, 5));
+  if (!domestic && !internationalAllowed(tenant) && !(e164.startsWith('+1') && PREMIUM_AREA_CODES.includes(e164.slice(2, 5)))) {
+    return `calls to ${e164} are international on this platform, and international calling is not enabled on this account.`;
+  }
+  return '';
+}
+
+/**
+ * Whether a saved internal destination still answers: the number is still
+ * on the account, as something a caller can be sent to, and a line is in
+ * service. Asked when the configuration is written, so a line deleted since
+ * leaves a forward that is skipped rather than one that drops the caller.
+ */
+export function internalStillThere(tenantId, number) {
+  const holder = holderOf(tenantId, number);
+  if (!holder || !FORWARDABLE.has(holder.table)) return null;
+  if (holder.table === 'extensions') {
+    const line = db
+      .prepare('SELECT e.status, e.dnd, u.status AS holder_status FROM extensions e LEFT JOIN users u ON u.id = e.user_id WHERE e.id = ?')
+      .get(holder.id);
+    if (line?.status !== 'active' || (line.holder_status && line.holder_status !== 'active')) return null;
+    return { ...holder, dnd: Boolean(line.dnd) };
+  }
+  return holder;
 }
 
 /** How a stored destination reads in a sentence. */
