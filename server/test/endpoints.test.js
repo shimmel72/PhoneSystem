@@ -158,7 +158,7 @@ describe('what an extension lands on, and who may hold one', () => {
       token: tokens.admin,
       body: {
         email: 'lineless@acme.com', name: 'Lineless Person',
-        password: 'password123', role: 'customer_admin', tenant_id: 1,
+        password: 'password12345', role: 'customer_admin', tenant_id: 1,
       },
     });
     assert.equal(made_login.status, 201, made_login.body.error);
