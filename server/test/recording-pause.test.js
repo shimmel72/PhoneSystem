@@ -55,6 +55,18 @@ describe('pausing a recording', () => {
     assert.match(change, /"pause_allowed":true/);
   });
 
+  test('stopped while paused and started again, it is recording, not paused', async () => {
+    assert.equal((await as(ADMIN, `/system/channels/${call}/record/pause`, { method: 'POST' })).status, 200);
+    assert.equal((await as(ADMIN, `/system/channels/${call}/record/stop`, { method: 'POST' })).status, 200);
+    const stopped = await channel(call);
+    assert.equal(stopped.recording, false);
+    assert.equal(stopped.recording_paused, false);
+    assert.equal((await as(ADMIN, `/system/channels/${call}/record`, { method: 'POST' })).status, 200);
+    const again = await channel(call);
+    assert.equal(again.recording, true);
+    assert.equal(again.recording_paused, false);
+  });
+
   test('a call that is not being recorded cannot be paused', async () => {
     const other = await liveCall();
     assert.equal((await as(ADMIN, `/system/channels/${other}/record/pause`, { method: 'POST' })).status, 409);

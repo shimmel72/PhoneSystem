@@ -394,6 +394,8 @@ class MockDriver {
     if (!ch) return { success: false, message: 'That call has already ended' };
     if (ch.on_demand) return { success: true, already: true, message: 'This call is already being recorded' };
     ch.on_demand = { started_at: new Date().toISOString(), at_second: ch.duration, started_by: startedBy };
+    // A new recording starts unpaused, whatever the last one was.
+    ch.recording_paused = false;
     return { success: true, message: 'Recording started' };
   }
 
@@ -412,6 +414,7 @@ class MockDriver {
     if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
     this.#writeOnDemand(ch, null);
     ch.on_demand = null;
+    ch.recording_paused = false;
     return { success: true, message: 'Recording stopped' };
   }
 
@@ -1683,7 +1686,11 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
-      if (live) live.recording = true;
+      if (live) {
+        live.recording = true;
+        // A new recording starts unpaused, whatever the last one was.
+        live.recording_paused = false;
+      }
     }
     return { success, message: res.Message };
   }
@@ -1695,11 +1702,19 @@ export class AmiDriver {
    * still runs the length of the call and shows plainly where the gap was.
    */
   async pauseRecordChannel({ uniqueid, channel, paused }) {
-    const running = await this.client.action({ Action: 'Getvar', Channel: channel, Variable: 'MIXMONITOR_FILENAME' });
-    if (!String(running.Value ?? '').replace(/^\(null\)$/, '')) {
-      return { success: false, message: 'This call is not being recorded' };
+    const value = async (ch, v) => String((await this.client.action({ Action: 'Getvar', Channel: ch, Variable: v })).Value ?? '').replace(/^\(null\)$/, '');
+    // The recording may be on the other leg: the account's automatic
+    // recording runs on the channel that ran the dialplan (the caller's, on
+    // an inbound call), and a handset's one-touch recording on its peer.
+    let target = channel;
+    if (!(await value(channel, 'MIXMONITOR_FILENAME'))) {
+      const peer = await value(channel, 'BRIDGEPEER');
+      if (!peer || !(await value(peer, 'MIXMONITOR_FILENAME'))) {
+        return { success: false, message: 'This call is not being recorded' };
+      }
+      target = peer;
     }
-    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: channel, Direction: 'both', State: paused ? '1' : '0' });
+    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: target, Direction: 'both', State: paused ? '1' : '0' });
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
@@ -1713,7 +1728,10 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
-      if (live) live.recording = false;
+      if (live) {
+        live.recording = false;
+        live.recording_paused = false;
+      }
     }
     return { success, message: res.Message };
   }
@@ -1849,8 +1867,9 @@ export class AmiDriver {
       // means "not known here" rather than "not recording" -- the start action
       // asks the channel itself before doing anything.
       recording: this.live.get(r.Uniqueid)?.recording ?? null,
-      // Paused from this portal; null when it never was.
-      recording_paused: this.live.get(r.Uniqueid)?.recording_paused ?? null,
+      // Paused from this portal; null when not known (never paused here, or
+      // the portal has restarted since), and only while recording.
+      recording_paused: this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null),
     }));
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);

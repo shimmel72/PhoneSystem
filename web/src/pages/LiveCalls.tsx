@@ -141,8 +141,8 @@ export function LiveCalls() {
                     {/* Only what this portal started. A feature code pressed
                         on a handset never reaches us, so the absence of this
                         is not a promise that nothing is recording. */}
-                    {c.recording && (
-                      <span title="Recording started from the portal">
+                    {(c.recording || c.recording_paused) && (
+                      <span title="Recording started or paused from the portal">
                         <Badge tone="warning">{c.recording_paused ? 'recording paused' : 'recording'}</Badge>
                       </span>
                     )}
@@ -162,17 +162,24 @@ export function LiveCalls() {
                         account's policy and whose call this is. A plain user
                         sees their colleagues' calls on this page and may
                         record only their own. */}
-                    {c.recording && c.can_pause && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={pauseRecording.isPending}
-                        title={c.recording_paused ? 'Records again from now' : 'Records silence until resumed, for card numbers and the like'}
-                        onClick={() => pauseRecording.mutate({ c, paused: !c.recording_paused })}
-                      >
-                        {c.recording_paused ? 'Resume recording' : 'Pause recording'}
-                      </Button>
-                    )}
+                    {/* recording is null when the portal did not start it (the
+                        account's automatic recording, a handset's code) or has
+                        restarted since; pausing works on those too, and says
+                        so when there is nothing to pause. Both buttons when
+                        whether it is paused is not known here. */}
+                    {c.recording !== false && c.can_pause &&
+                      (c.recording_paused === null || c.recording_paused === undefined ? [true, false] : [!c.recording_paused]).map((p: boolean) => (
+                        <Button
+                          key={String(p)}
+                          size="sm"
+                          variant="ghost"
+                          disabled={pauseRecording.isPending}
+                          title={p ? 'Records silence until resumed, for card numbers and the like' : 'Records again from now'}
+                          onClick={() => pauseRecording.mutate({ c, paused: p })}
+                        >
+                          {p ? 'Pause recording' : 'Resume recording'}
+                        </Button>
+                      ))}
                     {c.recording ? (
                       <Button
                         size="sm"

@@ -12,7 +12,11 @@ regulator requires every second to be kept.
 
 ## Using it
 
-On **Live calls**, a call that is being recorded shows **Pause recording**.
+On **Live calls**, a call shows **Pause recording** once the account allows
+pausing. (For a recording the portal did not start itself, or after the portal
+restarts, it may show both Pause and Resume, because the portal cannot see
+whether it is paused; pressing one on a call that is not being recorded says
+so.)
 Press it before the card number, and **Resume recording** after. The badge on
 the call says "recording paused" in between.
 
@@ -22,8 +26,9 @@ the call says "recording paused" in between.
   staff for any call on the account, a plain user for their own calls only.
 - Every pause and resume is in the activity log, with who pressed it and how
   far into the call it was.
-- It works for recordings the account makes automatically and for ones started
-  part-way with **Record**.
+- It works for recordings the account makes automatically, ones started from a
+  handset, and ones started part-way with **Record**: the portal finds the
+  recording on either side of the call.
 
 Not done yet: a code to dial from the handset to pause (it is a button in the
 portal only), and showing the paused stretches on the recording itself (they
