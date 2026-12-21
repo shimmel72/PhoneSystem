@@ -85,3 +85,26 @@ describe('Snom and Cisco starters', () => {
     }
   });
 });
+
+describe('Snom and Cisco clock and codecs', () => {
+  test('New York: offset and the second-Sunday-in-March to first-Sunday-in-November rule', async () => {
+    const { timeSnom, timeCisco } = await import('../src/lib/phone-time.js');
+    const when = new Date('2026-06-01T00:00:00Z');
+    assert.match(timeSnom('America/New_York', when), /<utc_offset perm="">-18000<\/utc_offset>/);
+    assert.match(timeSnom('America/New_York', when), /<dst perm="">3600 03\.02\.07 02:00:00 11\.01\.07 02:00:00<\/dst>/);
+    assert.match(timeCisco('America/New_York', when), /<Time_Zone>GMT-05:00<\/Time_Zone>/);
+    assert.match(timeCisco('America/New_York', when), /start=3\/8\/7\/2;end=11\/1\/7\/2;save=1/);
+    // No clock change: said so, not left to the phone's default.
+    assert.match(timeCisco('Asia/Kolkata', when), /<Time_Zone>GMT\+05:30<\/Time_Zone>\n\s*<Daylight_Saving_Time_Enable>No/);
+  });
+
+  test('codecs in the chosen order; what a vendor cannot name is said, not guessed', async () => {
+    const { codecsSnom, codecsCisco } = await import('../src/lib/codecs.js');
+    assert.match(codecsSnom('g722,ulaw,ilbc'), /<codec_priority_list idx="1" perm="">g722,pcmu<\/codec_priority_list>/);
+    assert.match(codecsSnom('g722,ulaw,ilbc'), /No Snom codec name for: iLBC/);
+    const cisco = codecsCisco('ulaw,g722');
+    assert.match(cisco, /<Preferred_Codec_1_>G711u<\/Preferred_Codec_1_>/);
+    assert.match(cisco, /<Second_Preferred_Codec_1_>G722<\/Second_Preferred_Codec_1_>/);
+    assert.match(cisco, /<G729a_Enable_1_>No<\/G729a_Enable_1_>/);
+  });
+});

@@ -2693,7 +2693,8 @@ export const STARTER_PHONE_MODELS = [
     format: 'xml',
     supersedes: [],
     notes:
-      'Snom XML settings for the D7xx and D8xx desk phones (firmware 10.x). Sets line 1, the ' +
+      'Snom XML settings for the D7xx and D8xx desk phones (firmware 10.x). Sets line 1, its codecs, ' +
+      'the clock (UTC offset and daylight-saving rule), the ' +
       'voicemail number, the time server, the phone\'s own admin-mode password (not its web ' +
       'login, which is left as the phone has it), and the transport and ' +
       'SRTP to match the switch: on TLS the audio is encrypted, which the switch requires by ' +
@@ -2715,7 +2716,9 @@ export const STARTER_PHONE_MODELS = [
     <user_srtp idx="1" perm="">{{srtp_snom}}</user_srtp>
     <user_savp idx="1" perm="">{{savp_snom}}</user_savp>
     <user_mailbox idx="1" perm="">{{voicemail_number}}</user_mailbox>
+{{codecs_snom}}
     <ntp_server perm="">{{ntp_server}}</ntp_server>
+{{time_snom}}
     <admin_mode_password perm="">{{admin_password}}</admin_mode_password>
   </phone-settings>
 </settings>
@@ -2730,7 +2733,8 @@ export const STARTER_PHONE_MODELS = [
     notes:
       'For Cisco desk phones running multiplatform (MPP, also called 3PCC) firmware 11.x or 12.x. ' +
       'Phones on Cisco\'s enterprise (CUCM) firmware cannot use this: they have to be converted ' +
-      'to multiplatform firmware first, which Cisco licenses per phone. Sets line 1, the transport, ' +
+      'to multiplatform firmware first, which Cisco licenses per phone. Sets line 1, its codecs (the first three ' +
+      'chosen as preferences), the clock, the transport, ' +
       'secure calls (SRTP, as standard SDES rather than Cisco\'s own method) on TLS as the switch requires, the voicemail number, the time server and ' +
       'the phone\'s own admin password. Point the phone here under Voice → Provisioning → Profile Rule, ' +
       'as the provisioning address shown on the Devices page with $MA in place of the MAC ' +
@@ -2752,7 +2756,9 @@ export const STARTER_PHONE_MODELS = [
   <Secure_Call_Option_1_>{{srtp_cisco}}</Secure_Call_Option_1_>
   <SRTP_Method_1_>s-descriptor</SRTP_Method_1_>
   <Voice_Mail_Number>{{voicemail_number}}</Voice_Mail_Number>
+{{codecs_cisco}}
   <Primary_NTP_Server>{{ntp_server}}</Primary_NTP_Server>
+{{time_cisco}}
   <Admin_Password>{{admin_password}}</Admin_Password>
 </flat-profile>
 `,

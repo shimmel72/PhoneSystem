@@ -17,8 +17,8 @@ const readable = (stored) => {
     return '';
   }
 };
-import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
-import { knownZone, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
+import { codecsCisco, codecsFanvil, codecsGrandstream, codecsPolycom, codecsSnom, codecsYealink } from '../lib/codecs.js';
+import { knownZone, timeCisco, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeSnom, timeYealink } from '../lib/phone-time.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
@@ -249,6 +249,10 @@ export const VARIABLES = [
     'The account’s timezone as Grandstream P64 and P246: a self-defined zone with its '
       + 'daylight-saving rule',
   ],
+  ['time_snom', 'The account’s timezone as Snom utc_offset and dst settings'],
+  ['time_cisco', 'The account’s timezone as Cisco Time_Zone and daylight-saving rule'],
+  ['codecs_snom', 'This device’s codecs as a Snom codec_priority_list, in the chosen order'],
+  ['codecs_cisco', 'This device’s codecs for Cisco line 1: the first three as preferences, each switched on or off'],
   ['voicemail_number', 'What this phone dials to reach voicemail'],
   ['ntp_server', 'Time server, from NTP_SERVER (default pool.ntp.org)'],
   [
@@ -345,6 +349,8 @@ const RAW_VALUES = new Set([
   'codecs_polycom',
   'codecs_grandstream',
   'codecs_fanvil',
+  'codecs_snom',
+  'codecs_cisco',
   // Several lines of settings, generated from the account's own credential and
   // this deployment's own URL -- nothing an account can type reaches them. See
   // lib/auto-provision.js for why they must be able to render to nothing.
@@ -360,6 +366,8 @@ const RAW_VALUES = new Set([
   'time_fanvil_legacy',
   'time_polycom',
   'time_grandstream',
+  'time_snom',
+  'time_cisco',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -554,6 +562,8 @@ export function deviceVariables(deviceId) {
       codecs_polycom: codecsPolycom(device.codecs),
       codecs_grandstream: codecsGrandstream(device.codecs),
       codecs_fanvil: codecsFanvil(device.codecs),
+      codecs_snom: codecsSnom(device.codecs),
+      codecs_cisco: codecsCisco(device.codecs),
       tenant_name: device.tenant_name,
       timezone: zone,
       // The same zone in each vendor's own terms. A phone given the name
@@ -563,6 +573,8 @@ export function deviceVariables(deviceId) {
       time_fanvil_legacy: timeFanvilLegacy(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
       time_polycom: timePolycom(zone),
       time_grandstream: timeGrandstream(zone),
+      time_snom: timeSnom(zone),
+      time_cisco: timeCisco(zone),
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
       ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
       // Where this handset fetches from next time, and what it presents when

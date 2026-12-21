@@ -322,3 +322,38 @@ export function timeGrandstream(zone, now) {
   }
   return [`    <P64>customize</P64>`, `    <P246>${value}</P246>`].join('\n');
 }
+
+/**
+ * Snom: the offset in seconds, and the clock change as Snom writes it --
+ * "<saving in seconds> MM.WW.DD HH:MM:SS MM.WW.DD HH:MM:SS", week 5 being
+ * the last and Monday day 1, Sunday 7.
+ */
+export function timeSnom(zone, now) {
+  const z = zoneRules(zone, now);
+  const two = (n) => String(n).padStart(2, '0');
+  const at = (r) => `${two(r.month)}.${two(r.week)}.${two(r.weekday === 0 ? 7 : r.weekday)} ${two(r.hour)}:00:00`;
+  const lines = [`    <utc_offset perm="">${z.offset * 60}</utc_offset>`];
+  lines.push(z.dst ? `    <dst perm="">${z.dst.saving * 60} ${at(z.dst.start)} ${at(z.dst.end)}</dst>` : '    <dst perm=""></dst>');
+  return lines.join('\n');
+}
+
+/**
+ * Cisco multiplatform firmware: the zone as "GMT-05:00", and the change as
+ * start=month/day/weekday/hour -- a day of 8 meaning "on or after the 8th",
+ * -1 the last one, Monday 1 and Sunday 7 -- with the saving in hours.
+ */
+export function timeCisco(zone, now) {
+  const z = zoneRules(zone, now);
+  const gmt = (m) => `GMT${m < 0 ? '-' : '+'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
+  const lines = [`  <Time_Zone>${gmt(z.offset)}</Time_Zone>`];
+  if (!z.dst) lines.push('  <Daylight_Saving_Time_Enable>No</Daylight_Saving_Time_Enable>');
+  else {
+    const rule = (r) => `${r.month}/${r.week === 5 ? -1 : (r.week - 1) * 7 + 1}/${r.weekday === 0 ? 7 : r.weekday}/${r.hour}`;
+    const save = `${Math.floor(z.dst.saving / 60)}${z.dst.saving % 60 ? `:${String(z.dst.saving % 60).padStart(2, '0')}` : ''}`;
+    lines.push(
+      '  <Daylight_Saving_Time_Enable>Yes</Daylight_Saving_Time_Enable>',
+      `  <Daylight_Saving_Time_Rule>start=${rule(z.dst.start)};end=${rule(z.dst.end)};save=${save}</Daylight_Saving_Time_Rule>`,
+    );
+  }
+  return lines.join('\n');
+}
