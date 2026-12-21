@@ -250,3 +250,80 @@ describe('traceback', () => {
     assert.equal((await as(SUPER, '/trust/traceback?number=2125550100&from=2026-02-01T00:00&to=2026-01-01T00:00')).status, 422);
   });
 });
+
+describe('what the first review found', () => {
+  test('numbers are read the way a list writes them, and what cannot match is refused', async () => {
+    const { normalizeNumber } = await import('../src/services/trust.js');
+    assert.equal(normalizeNumber('011 44 20 7946 0960'), '+442079460960');
+    assert.equal(normalizeNumber('0044 20 7946 0960'), '+442079460960');
+    assert.equal(normalizeNumber('+44 20 7946 0960'), '+442079460960');
+    assert.equal(normalizeNumber('(800) 555-0199'), '+18005550199');
+    assert.equal(normalizeNumber('1-800-555-0199'), '+18005550199');
+    assert.equal(normalizeNumber('0123456789'), '');
+    assert.equal(normalizeNumber('800-555-0199 x123'), '');
+    assert.equal(normalizeNumber('12345'), '');
+  });
+
+  test('211, 311, 511 and 811 are checked too, and the refusal line has no comment character in it', async () => {
+    await as(SUPER, '/trust/dno', { method: 'POST', body: { number: '8005550177' } });
+    const plan = (await as(SUPER, '/system/config/outbound')).text;
+    const ctx = plan.split(/\n(?=\[)/).find((p) => p.startsWith('[outbound-tenant-1]'));
+    for (const n of ['211', '311', '511', '811']) {
+      const entry = ctx.split('\n').slice(ctx.split('\n').findIndex((l) => l.startsWith(`exten => ${n},1,`))).slice(0, 4).join('\n');
+      assert.match(entry, /DIALPLAN_EXISTS\(dno-list/, `${n} is not checked`);
+    }
+    const refusal = ctx.split('\n').find((l) => l.includes('tried to present'));
+    assert.ok(refusal && !refusal.includes(';'), refusal);
+    const id = (await as(SUPER, '/trust/dno?search=8005550177')).body.data[0].id;
+    await as(SUPER, `/trust/dno/${id}`, { method: 'DELETE' });
+  });
+
+  test('the list stops at its limit and says so', async () => {
+    const { DNO_LIMIT } = await import('../src/services/trust.js');
+    const have = portal.inDb(`return db.prepare('SELECT count(*) n FROM dno_numbers').get().n`);
+    portal.inDb(`const ins = db.prepare("INSERT INTO dno_numbers (e164, source) VALUES (?, 'test')");
+      db.transaction(() => { for (let i = 0; i < ${DNO_LIMIT - have}; i++) ins.run('+1303' + String(2000000 + i)); })(); return 1`);
+    const one = await as(SUPER, '/trust/dno', { method: 'POST', body: { number: '3035550123' } });
+    assert.equal(one.status, 422);
+    assert.match(one.body.error, /limit/);
+    const many = await as(SUPER, '/trust/dno/import', { method: 'POST', body: { text: '3035550124\n3035550125' } });
+    assert.equal(many.body.data.added, 0);
+    assert.equal(many.body.data.over_limit, 2);
+    // Rendering a full list still works, and is bounded.
+    const plan = await as(SUPER, '/system/config/outbound');
+    assert.equal(plan.status, 200);
+    portal.inDb(`db.prepare("DELETE FROM dno_numbers WHERE source = 'test'").run(); return 1`);
+  });
+
+  test('turning the hold off and on again keeps holding the accounts it held', async () => {
+    portal.inDb(`db.prepare('UPDATE tenants SET international_enabled = 1 WHERE id = 3').run(); db.prepare("UPDATE tenant_kyc SET verified_at = NULL WHERE tenant_id = 3").run(); return 1`);
+    await as(SUPER, '/trust/settings', { method: 'PUT', body: { kyc_hold_international: true } });
+    assert.equal((await as(SUPER, '/trust/kyc/3')).body.data.international_held, true);
+    await as(SUPER, '/trust/settings', { method: 'PUT', body: { kyc_hold_international: false } });
+    assert.equal((await as(SUPER, '/trust/kyc/3')).body.data.international_held, false);
+    await new Promise((r) => setTimeout(r, 1100));
+    await as(SUPER, '/trust/settings', { method: 'PUT', body: { kyc_hold_international: true } });
+    assert.equal((await as(SUPER, '/trust/kyc/3')).body.data.international_held, true, 'released by off and on');
+    await as(SUPER, '/trust/settings', { method: 'PUT', body: { kyc_hold_international: false } });
+    portal.inDb(`db.prepare('UPDATE tenants SET international_enabled = 0 WHERE id = 3').run(); return 1`);
+  });
+
+  test('a search to 23:59 takes in that whole minute, a London number is not a Maine one, and a busy day does not hide the call', async () => {
+    portal.inDb(`
+      const ins = db.prepare("INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction) VALUES (?, ?, ?, '', ?, ?, 'inbound')");
+      db.transaction(() => {
+        for (let i = 0; i < 1500; i++) ins.run(2, 'busy-' + i, '2026-11-05 08:' + String(i % 60).padStart(2, '0') + ':00', '+13125550000', '+12165550100');
+        ins.run(2, 'late-call', '2026-11-05 23:59:30', '+12079460958', '+12165550100');
+      })();
+      return 1;`);
+    const day = 'from=2026-11-05T00:00&to=2026-11-05T23:59';
+    const late = await as(SUPER, `/trust/traceback?number=2079460958&${day}`);
+    assert.ok(late.body.data.calls.some((c) => c.uniqueid === 'late-call'), 'the last minute was cut off');
+    const london = await as(SUPER, `/trust/traceback?number=${encodeURIComponent('+44 20 7946 0958')}&${day}`);
+    assert.equal(london.body.data.calls.length, 0);
+    const busy = await as(SUPER, `/trust/traceback?called=2165550100&${day}`);
+    assert.equal(busy.body.data.truncated, true);
+    assert.equal(busy.body.data.calls.length, 1000);
+    assert.equal((await as(SUPER, `/trust/traceback?number=11&${day}`)).status, 422);
+  });
+});

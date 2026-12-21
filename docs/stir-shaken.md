@@ -82,6 +82,17 @@ Staff add numbers one at a time or import a list. Sources worth importing:
 Emergency calls (911, 933, 988, 711) never pass this check: they leave by
 their own route before it.
 
+Limits worth knowing:
+
+- The list holds up to **5,000 numbers**. It is compiled into the switch's
+  dialplan, and Asterisk's reload slows sharply beyond a few thousand exact
+  numbers. Adding past the limit is refused with that reason. A full
+  industry list larger than this needs a lookup the switch does at call time
+  (not built yet); import the numbers that matter most to your customers.
+- A call **forwarded** out of the platform keeps the original caller's number
+  and is not checked. Ordinary outbound calls, transfers out of a menu and
+  211/311/511/811 are.
+
 ## What is not done here
 
 - The Robocall Mitigation Database filing, the FCC Form 499 and any state

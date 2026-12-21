@@ -31,7 +31,9 @@ const who = (req) => req.user?.email ?? '';
 function switchTime(value, label) {
   const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/.exec(String(value ?? ''));
   if (!m) throw new HttpError(422, `Enter the ${label} as a date and time.`);
-  return `${m[1]} ${m[2]}:${m[3] ?? '00'}`;
+  // An end given to the minute takes in the whole of that minute: "to 23:59"
+  // means up to midnight, not up to 23:59:00.
+  return `${m[1]} ${m[2]}:${m[3] ?? (label === 'end' ? '59' : '00')}`;
 }
 
 function tracebackQuery(req) {
@@ -55,12 +57,12 @@ router.get(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const query = tracebackQuery(req);
-    const calls = traceback(query);
+    const { calls, truncated, limit } = traceback(query);
     // Looking is recorded as well as exporting: a traceback reads every
     // account's call records, and who did that, and for what number, is
     // part of the evidence trail.
-    audit(req, { action: 'traceback.searched', entity: 'platform', detail: { ...query, found: calls.length } });
-    res.json({ data: { query, calls } });
+    audit(req, { action: 'traceback.searched', entity: 'platform', detail: { ...query, found: calls.length, truncated } });
+    res.json({ data: { query, calls, truncated, limit } });
   }),
 );
 
@@ -69,11 +71,13 @@ router.get(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const query = tracebackQuery(req);
-    const calls = traceback(query).map(tracebackRow);
-    audit(req, { action: 'traceback.exported', entity: 'platform', detail: { ...query, found: calls.length } });
+    const result = traceback(query);
+    const calls = result.calls.map(tracebackRow);
+    audit(req, { action: 'traceback.exported', entity: 'platform', detail: { ...query, found: calls.length, truncated: result.truncated } });
     const lines = [
       csvRow([`Traceback search: calling ${query.number || '(any)'}, called ${query.called || '(any)'}, ${query.from} to ${query.to} UTC`]),
       csvRow([`Exported ${new Date().toISOString()} by ${who(req)}`]),
+      ...(result.truncated ? [csvRow([`Only the first ${result.limit} matching calls are listed: narrow the time window to see the rest.`])] : []),
       '',
       csvRow(TRACEBACK_COLUMNS.map(([, label]) => label)),
       ...calls.map((c) => csvRow(TRACEBACK_COLUMNS.map(([key]) => c[key]))),
@@ -143,12 +147,17 @@ router.delete(
 
 // ------------------------------------------------------------ settings ---
 
+const holdState = () => {
+  const on = platformSetting('kyc_hold_international') === '1';
+  const since = platformSetting('kyc_hold_international_since');
+  return { kyc_hold_international: on, kyc_hold_international_since: on ? since || null : null };
+};
+
 router.get(
   '/settings',
   requireRole('super_admin'),
   wrap(async (_req, res) => {
-    const since = platformSetting('kyc_hold_international_since');
-    res.json({ data: { kyc_hold_international: Boolean(since), kyc_hold_international_since: since || null } });
+    res.json({ data: holdState() });
   }),
 );
 
@@ -157,20 +166,18 @@ router.put(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const body = parse(z.object({ kyc_hold_international: z.boolean() }), req.body ?? {});
-    const current = platformSetting('kyc_hold_international_since');
-    // The time it was turned on is what decides which accounts are new, so
-    // saving "on" again keeps the original time rather than moving it.
-    let since = current;
-    if (body.kyc_hold_international && !current) {
-      since = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    } else if (!body.kyc_hold_international) {
-      since = '';
+    const before = holdState();
+    if (body.kyc_hold_international !== before.kyc_hold_international) {
+      // The time it was first turned on decides which accounts are new, and
+      // is kept when it is turned off: switching it off and on again must
+      // not quietly release an account it was holding.
+      if (body.kyc_hold_international && !platformSetting('kyc_hold_international_since')) {
+        setPlatformSetting('kyc_hold_international_since', new Date().toISOString().replace('T', ' ').slice(0, 19), who(req));
+      }
+      setPlatformSetting('kyc_hold_international', body.kyc_hold_international ? '1' : '', who(req));
+      audit(req, { action: 'trust.settings_updated', entity: 'platform', detail: holdState() });
     }
-    if (since !== current) {
-      setPlatformSetting('kyc_hold_international_since', since, who(req));
-      audit(req, { action: 'trust.settings_updated', entity: 'platform', detail: { kyc_hold_international: Boolean(since), since } });
-    }
-    res.json({ data: { kyc_hold_international: Boolean(since), kyc_hold_international_since: since || null } });
+    res.json({ data: holdState() });
   }),
 );
 

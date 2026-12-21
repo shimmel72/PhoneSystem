@@ -31,7 +31,7 @@ import {
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
-import { dnoNumbers } from './trust.js';
+import { dnoNumbers, DNO_LIMIT } from './trust.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
@@ -8277,7 +8277,11 @@ export function outboundTrunkFor(tenantId) {
  * adds a number.
  */
 function renderDnoList() {
-  const numbers = dnoNumbers();
+  // Never more than the cap the portal enforces on adding (DNO_LIMIT in
+  // services/trust.js): reloading a dialplan of exact extensions slows
+  // sharply past a few thousand, and a reload that outlasts the sync's
+  // timeout is reported as a failed one.
+  const numbers = dnoNumbers().slice(0, DNO_LIMIT);
   if (!numbers.length) return [];
   const L = [
     '[dno-list]  ; do-not-originate: caller ids no call may leave with',
@@ -8308,7 +8312,7 @@ function dnoRefusal(tenant) {
   return [
     `exten => dno,1,NoOp(Caller ID \${CALLERID(num)} is on the do-not-originate list)`,
     ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried to present ` +
-      'do-not-originate number ${CALLERID(num)} dialling ${DIALNUM}; refused)',
+      'do-not-originate number ${CALLERID(num)} dialling ${DIALNUM} - refused)',
     // 21, call rejected: a refusal by policy, not a fault worth retrying.
     ' same => n,Playback(ss-noservice)',
     ' same => n,Hangup(21)',
@@ -8390,6 +8394,7 @@ function renderOutboundForTenant(tenant) {
     L.push(
       `exten => ${s.number},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ...dnoLines(dno),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ` same => n,Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
@@ -8520,7 +8525,8 @@ function renderOutboundUnguarded() {
     '',
   );
 
-  L.push(...renderDnoList());
+  // A loop, not a spread: a long list spread into push() runs out of stack.
+  for (const line of renderDnoList()) L.push(line);
 
   // One per account, so a Goto can never land in a context that is not there.
   for (const t of tenants) L.push(...renderOutboundForTenant(t));

@@ -32,17 +32,40 @@ import { presentedBy } from './caller-id.js';
  * pasted from a spreadsheet or a PDF reads the same as one typed by hand.
  */
 export function normalizeNumber(input) {
-  const digits = String(input ?? '').replace(/\D/g, '');
-  if (digits.length === 10 && /^[2-9]/.test(digits)) return `+1${digits}`;
-  if (digits.length === 11 && digits.startsWith('1') && /^1[2-9]/.test(digits)) return `+${digits}`;
-  if (digits.length >= 8 && digits.length <= 15 && !digits.startsWith('1')) return `+${digits}`;
+  const text = String(input ?? '').trim();
+  // An extension on the end ("x123", "ext 4") is not part of the number a
+  // switch presents, and keeping its digits would store a number that never
+  // matches. Refused rather than trimmed, so staff see what they typed.
+  if (/[a-z]/i.test(text.replace(/^\s*tel:/i, ''))) return '';
+  let digits = text.replace(/\D/g, '');
+  // International dialling prefixes, as a number copied from a list may
+  // carry them: 011 from North America, 00 from most other places.
+  if (!text.startsWith('+')) {
+    if (digits.startsWith('011')) digits = digits.slice(3);
+    else if (digits.startsWith('00')) digits = digits.slice(2);
+    else if (digits.length === 10 && /^[2-9]/.test(digits)) return `+1${digits}`;
+  }
+  if (digits.length === 11 && /^1[2-9]/.test(digits)) return `+${digits}`;
+  // A country code never starts with 0, and a +1 number is eleven digits.
+  if (/^[2-9]\d{7,14}$/.test(digits)) return `+${digits}`;
   return '';
 }
 
-/** The last ten digits, which is how a number is matched however it was written down. */
-const tail10 = (e164) => String(e164 ?? '').replace(/\D/g, '').slice(-10);
 
 // ------------------------------------------------- do not originate ---
+
+/**
+ * How many numbers the switch is given.
+ *
+ * The list is compiled into the dialplan as exact extensions, and Asterisk's
+ * reload of a context like that slows sharply past a few thousand: at twenty
+ * thousand numbers a reload takes longer than the sync waits for it. Adding
+ * beyond this is refused with that reason, rather than accepted and then
+ * not enforced.
+ */
+export const DNO_LIMIT = 5000;
+
+const dnoCount = () => db.prepare('SELECT count(*) AS n FROM dno_numbers').get().n;
 
 export function listDno({ search = '' } = {}) {
   const like = `%${String(search).replace(/\D/g, '')}%`;
@@ -74,6 +97,12 @@ export function addDno({ number, reason = '', source = 'staff', by = '' }) {
   if (!e164) throw new HttpError(422, `"${String(number).slice(0, 30)}" is not a phone number. Enter ten digits, or + and the country code.`);
   const existing = db.prepare('SELECT * FROM dno_numbers WHERE e164 = ?').get(e164);
   if (existing) return { row: existing, added: false };
+  if (dnoCount() >= DNO_LIMIT) {
+    throw new HttpError(
+      422,
+      `The do-not-originate list holds its limit of ${DNO_LIMIT} numbers. Remove numbers that no longer need it before adding more.`,
+    );
+  }
   const id = db
     .prepare('INSERT INTO dno_numbers (e164, reason, source, created_by) VALUES (?, ?, ?, ?)')
     .run(e164, String(reason).slice(0, 200), String(source).slice(0, 80) || 'staff', by).lastInsertRowid;
@@ -90,6 +119,7 @@ export function importDno({ text, source = 'import', by = '' }) {
   if (lines.length > 20000) throw new HttpError(413, 'That list is over 20,000 lines. Split it and import each part.');
   let added = 0;
   let already = 0;
+  let over = 0;
   const invalid = [];
   const insert = db.transaction(() => {
     for (const line of lines) {
@@ -100,6 +130,10 @@ export function importDno({ text, source = 'import', by = '' }) {
         if (!/number|phone|tn|e164/i.test(first)) invalid.push(line.slice(0, 60));
         continue;
       }
+      if (!db.prepare('SELECT 1 FROM dno_numbers WHERE e164 = ?').get(e164) && dnoCount() >= DNO_LIMIT) {
+        over++;
+        continue;
+      }
       const result = db
         .prepare('INSERT OR IGNORE INTO dno_numbers (e164, reason, source, created_by) VALUES (?, ?, ?, ?)')
         .run(e164, rest.join(',').trim().replace(/^"|"$/g, '').slice(0, 200), String(source).slice(0, 80) || 'import', by);
@@ -108,7 +142,7 @@ export function importDno({ text, source = 'import', by = '' }) {
     }
   });
   insert();
-  return { added, already, invalid: invalid.slice(0, 50), invalid_count: invalid.length };
+  return { added, already, over_limit: over, limit: DNO_LIMIT, invalid: invalid.slice(0, 50), invalid_count: invalid.length };
 }
 
 export function removeDno(id) {
@@ -236,6 +270,7 @@ export function kycVerified(tenantId) {
  */
 export function internationalHeld(tenant) {
   try {
+    if (platformSetting('kyc_hold_international') !== '1') return false;
     const since = platformSetting('kyc_hold_international_since');
     if (!since || !tenant?.id) return false;
     const created = String(tenant.created_at ?? '');
@@ -262,14 +297,28 @@ export function internationalHeld(tenant) {
  *
  * Times are the switch's, as stored (UTC on a standard install).
  */
-export function traceback({ number = '', called = '', from, to, limit = 500 }) {
-  const calling = tail10(number);
-  const dialled = tail10(called);
+export function traceback({ number = '', called = '', from, to, limit = 1000 }) {
+  const want = (raw, label) => {
+    const text = String(raw ?? '').trim();
+    if (!text) return null;
+    const e164 = normalizeNumber(text);
+    const digits = text.replace(/\D/g, '');
+    if (!e164 && digits.length < 7) {
+      throw new HttpError(422, `Enter the ${label} number with at least seven digits.`);
+    }
+    // A North American number is matched on its last ten digits, however
+    // the record wrote it; any other is matched on all of its digits, so a
+    // London number is not taken for a Maine one that ends the same way.
+    const full = e164 ? e164.slice(1) : digits;
+    return full.length === 11 && full.startsWith('1') ? full.slice(1) : full;
+  };
+  const calling = want(number, 'calling');
+  const dialled = want(called, 'called');
   if (!calling && !dialled) throw new HttpError(422, 'Enter the calling number, the called number, or both.');
   if (!from || !to) throw new HttpError(422, 'Enter the start and end of the time to search.');
 
   // Lines that present the calling number today, account by account.
-  const presenting = new Map();
+  const presenting = [];
   if (calling) {
     const owners = db
       .prepare(
@@ -278,45 +327,54 @@ export function traceback({ number = '', called = '', from, to, limit = 500 }) {
       )
       .all(`%${calling}`);
     for (const t of owners) {
-      const lines = db.prepare('SELECT * FROM extensions WHERE tenant_id = ?').all(t.id);
-      const set = new Set(lines.filter((e) => tail10(presentedBy(e, t).e164) === calling).map((e) => e.number));
-      if (set.size) presenting.set(t.id, set);
+      for (const e of db.prepare('SELECT * FROM extensions WHERE tenant_id = ?').all(t.id)) {
+        const shown = String(presentedBy(e, t).e164 ?? '').replace(/\D/g, '');
+        if (shown && shown.endsWith(calling)) presenting.push([t.id, e.number]);
+      }
     }
   }
+
+  // The matching is done by the database, so a busy day cannot push the
+  // call being looked for past a row limit. Digits only: the punctuation a
+  // record can carry around a number is stripped before comparing.
+  const digitsOf = (col) =>
+    `replace(replace(replace(replace(replace(replace(replace(replace(${col}, '+', ''), '-', ''), ' ', ''), '(', ''), ')', ''), '"', ''), '<', ''), '>', '')`;
+  const where = ['c.calldate >= @from', 'c.calldate <= @to'];
+  const params = { from, to, calling: `%${calling}`, dialled: `%${dialled}`, limit: limit + 1 };
+  const onRecord = `(${digitsOf('c.src')} LIKE @calling OR ${digitsOf('c.clid')} LIKE @calling)`;
+  let presentsSql = '0';
+  if (presenting.length) {
+    presentsSql =
+      "(c.direction = 'outbound' AND (" +
+      presenting
+        .map(([tid, ext], i) => {
+          params[`pt${i}`] = tid;
+          params[`pe${i}`] = ext;
+          return `(c.tenant_id = @pt${i} AND coalesce(nullif(c.line_extension, ''), c.src) = @pe${i})`;
+        })
+        .join(' OR ') +
+      '))';
+  }
+  if (calling) where.push(`(${onRecord} OR ${presentsSql})`);
+  if (dialled) where.push(`${digitsOf('c.dst')} LIKE @dialled`);
 
   const rows = db
     .prepare(
       `SELECT c.id, c.tenant_id, c.uniqueid, c.calldate, c.clid, c.src, c.dst, c.direction,
               c.channel, c.disposition, c.duration, c.billsec, c.line_extension,
               t.name AS tenant_name, t.status AS tenant_status, t.reseller_id,
-              r.name AS reseller_name
+              r.name AS reseller_name,
+              ${calling ? `CASE WHEN ${onRecord} THEN 'caller id on the record' ELSE 'the line presents this number (today''s settings)' END` : "'called number'"} AS matched_by
          FROM cdrs c
          JOIN tenants t ON t.id = c.tenant_id
          LEFT JOIN resellers r ON r.id = t.reseller_id
-        WHERE c.calldate >= ? AND c.calldate <= ?
+        WHERE ${where.join(' AND ')}
         ORDER BY c.calldate, c.id
-        LIMIT 50000`,
+        LIMIT @limit`,
     )
-    .all(from, to);
-
-  const digits = (s) => String(s ?? '').replace(/\D/g, '');
-  const found = [];
-  for (const c of rows) {
-    let how = '';
-    if (calling) {
-      if (digits(c.src).endsWith(calling) || digits(c.clid).endsWith(calling)) how = 'caller id on the record';
-      else if (
-        c.direction === 'outbound' &&
-        presenting.get(c.tenant_id)?.has(c.line_extension || c.src)
-      ) {
-        how = "the line presents this number (today's settings)";
-      }
-      if (!how) continue;
-    }
-    if (dialled && !digits(c.dst).endsWith(dialled)) continue;
-    found.push({ ...c, matched_by: how || 'called number' });
-    if (found.length >= limit) break;
-  }
+    .all(params);
+  const truncated = rows.length > limit;
+  const found = rows.slice(0, limit);
 
   // Which phone: the device whose SIP name the channel carries.
   const device = db.prepare(
@@ -326,7 +384,7 @@ export function traceback({ number = '', called = '', from, to, limit = 500 }) {
       WHERE d.tenant_id = ? AND d.sip_username = ?`,
   );
   const kyc = new Map();
-  return found.map((c) => {
+  const calls = found.map((c) => {
     const m = /^PJSIP\/(.+)-[0-9a-f]+$/i.exec(String(c.channel ?? ''));
     const dev = m ? device.get(c.tenant_id, m[1]) : null;
     if (!kyc.has(c.tenant_id)) kyc.set(c.tenant_id, kycFor(c.tenant_id));
@@ -345,6 +403,7 @@ export function traceback({ number = '', called = '', from, to, limit = 500 }) {
       },
     };
   });
+  return { calls, truncated, limit };
 }
 
 export const TRACEBACK_COLUMNS = [

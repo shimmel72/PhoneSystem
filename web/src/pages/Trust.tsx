@@ -61,7 +61,7 @@ function TracebackCard() {
 
   const result = useQuery({
     queryKey: ['traceback', query],
-    queryFn: () => api<{ calls: Call[] }>(`/trust/traceback${qs(query!)}`),
+    queryFn: () => api<{ calls: Call[]; truncated: boolean; limit: number }>(`/trust/traceback${qs(query!)}`),
     enabled: Boolean(query),
   });
 
@@ -148,6 +148,12 @@ function TracebackCard() {
           </Button>
         </div>
         <ErrorNote error={result.error} />
+        {result.data?.truncated && (
+          <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            Only the first {result.data.limit} matching calls are shown. Narrow the time window, or add the called
+            number, to see the rest.
+          </p>
+        )}
         {query && result.data && (
           result.data.calls.length ? (
             <DataTable columns={columns} rows={result.data.calls} rowKey={(c) => String(c.id)} />
@@ -189,8 +195,10 @@ function DnoCard() {
     request: () => api<any>('/trust/dno/import', { method: 'POST', body: { text, source: source || 'import' } }),
     invalidate: [['dno']],
     success: (r: any) =>
-      `${r.added} added, ${r.already} already listed` + (r.invalid_count ? `, ${r.invalid_count} lines were not numbers` : ''),
-    tone: (r: any) => (r.invalid_count ? 'warning' : 'good'),
+      `${r.added} added, ${r.already} already listed` +
+      (r.invalid_count ? `, ${r.invalid_count} lines were not numbers` : '') +
+      (r.over_limit ? `, ${r.over_limit} not added because the list holds its limit of ${r.limit}` : ''),
+    tone: (r: any) => (r.invalid_count || r.over_limit ? 'warning' : 'good'),
     onDone: () => {
       setText('');
       setImporting(false);
@@ -222,7 +230,7 @@ function DnoCard() {
     <Card>
       <CardHeader
         title="Do-not-originate list"
-        subtitle="No call leaves this platform presenting one of these numbers: the switch refuses it. Emergency calls are never checked."
+        subtitle="No call leaves this platform presenting one of these numbers: the switch refuses it. Emergency calls are never checked. Holds up to 5,000 numbers."
       />
       <div className="space-y-4 p-5">
         <div className="grid gap-3 sm:grid-cols-[1fr_2fr_auto] sm:items-end">

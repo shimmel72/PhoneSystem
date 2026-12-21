@@ -14,9 +14,12 @@ import { db } from '../db/index.js';
  */
 
 export const PLATFORM_DEFAULTS = Object.freeze({
-  // When set (an ISO time), accounts created at or after it cannot dial
-  // internationally until their know-your-customer record is verified.
-  // Accounts that existed before it was turned on are never held.
+  // '1' while accounts created at or after kyc_hold_international_since
+  // cannot dial internationally until their know-your-customer record is
+  // verified. The time is the first time it was turned on and is kept when
+  // it is turned off, so switching it off and on again does not release an
+  // account it was holding. Accounts older than that are never held.
+  kyc_hold_international: '',
   kyc_hold_international_since: '',
 });
 
