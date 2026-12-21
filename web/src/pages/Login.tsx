@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
-import { SkywayLockup } from '../components/Brand';
+import { SignInBrand } from '../components/Brand';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -165,7 +165,7 @@ export function Login() {
               brand should be standing here instead. */}
           <div className="mb-6">
             <h1>
-              <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />
+              <SignInBrand />
             </h1>
             <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
               Cloud phone system portal

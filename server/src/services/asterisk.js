@@ -31,6 +31,7 @@ import {
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
+import { dnoNumbers, DNO_LIMIT } from './trust.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
@@ -8513,6 +8514,65 @@ export function outboundTrunkFor(tenantId) {
  * reports as a chan_pjsip warning several layers away from anything naming the
  * account.
  */
+/**
+ * The do-not-originate list, as a context of exact numbers.
+ *
+ * No call may leave presenting one of these as its caller ID: numbers that
+ * only ever receive calls, numbers nobody has been assigned, numbers a
+ * traceback found being spoofed. The list is kept by platform staff
+ * (services/trust.js). Each number is written in the three forms a caller ID
+ * can take -- +1 and ten digits, 1 and ten digits, ten digits -- so the match
+ * does not depend on how the line was set up.
+ *
+ * Exact extensions and no pattern, so DIALPLAN_EXISTS() answers "is this
+ * number listed" and nothing else. Nothing is rendered while the list is
+ * empty, which keeps every installed configuration as it was until somebody
+ * adds a number.
+ */
+function renderDnoList() {
+  // Never more than the cap the portal enforces on adding (DNO_LIMIT in
+  // services/trust.js): reloading a dialplan of exact extensions slows
+  // sharply past a few thousand, and a reload that outlasts the sync's
+  // timeout is reported as a failed one.
+  const numbers = dnoNumbers().slice(0, DNO_LIMIT);
+  if (!numbers.length) return [];
+  const L = [
+    '[dno-list]  ; do-not-originate: caller ids no call may leave with',
+  ];
+  for (const e164 of numbers) {
+    const digits = String(e164).replace(/\D/g, '');
+    if (!digits) continue;
+    const forms = e164.startsWith('+1') && digits.length === 11
+      ? [`+${digits}`, digits, digits.slice(1)]
+      : [`+${digits}`, digits];
+    for (const form of forms) L.push(`exten => ${form},1,NoOp(on the do-not-originate list)`);
+  }
+  L.push('');
+  return L;
+}
+
+/**
+ * The check on the way out: the caller ID is set by now (cid-<tenant>, or the
+ * menu transfer that set it before jumping here), so this is the number the
+ * carrier would receive. Emergency calls never come through this context.
+ */
+function dnoLines(active) {
+  if (!active) return [];
+  return [' same => n,GotoIf(${DIALPLAN_EXISTS(dno-list,${CALLERID(num)},1)}?dno,1)'];
+}
+
+function dnoRefusal(tenant) {
+  return [
+    `exten => dno,1,NoOp(Caller ID \${CALLERID(num)} is on the do-not-originate list)`,
+    ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried to present ` +
+      'do-not-originate number ${CALLERID(num)} dialling ${DIALNUM} - refused)',
+    // 21, call rejected: a refusal by policy, not a fault worth retrying.
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup(21)',
+    '',
+  ];
+}
+
 function renderOutboundForTenant(tenant) {
   const trunk = outboundTrunkFor(tenant.id);
   const L = [`[outbound-tenant-${tenant.id}]  ; ${sanitize(tenant.name)}`];
@@ -8546,10 +8606,15 @@ function renderOutboundForTenant(tenant) {
   // The group is set *before* the count is read and after nothing else, so
   // two calls arriving together cannot both see the pre-increment figure.
   const cap = outboundCeiling(tenant);
+  const dno = dnoNumbers().length > 0;
   const dialled = (pattern) => {
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      // Only on the ordinary patterns. A restricted account routes 911, 933,
+      // 988 and 711 through this same body, and nothing may stand between an
+      // emergency call and the carrier.
+      ...dnoLines(dno && DIALLED_PATTERNS.includes(pattern)),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ...normaliseLines('dial'),
@@ -8613,6 +8678,7 @@ function renderOutboundForTenant(tenant) {
     L.push(
       `exten => ${s.number},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ...dnoLines(dno),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ` same => n,Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
@@ -8654,6 +8720,7 @@ function renderOutboundForTenant(tenant) {
     '',
   );
 
+  if (dno) L.push(...dnoRefusal(tenant));
   if (!internationalAllowed(tenant)) {
     L.push(
       'exten => intl,1,NoOp(International dialling is not enabled for this account)',
@@ -8741,6 +8808,9 @@ function renderOutboundUnguarded() {
     ' same => n,Hangup(38)',
     '',
   );
+
+  // A loop, not a spread: a long list spread into push() runs out of stack.
+  for (const line of renderDnoList()) L.push(line);
 
   // One per account, so a Goto can never land in a context that is not there.
   for (const t of tenants) L.push(...renderOutboundForTenant(t));

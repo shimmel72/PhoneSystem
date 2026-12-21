@@ -77,6 +77,8 @@ import { router as recordingRoutes, audioRouter as recordingAudioRouter } from '
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
+import { router as trustRoutes } from './routes/trust.js';
+import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
@@ -361,6 +363,10 @@ app.use('/api/resources', faxDocumentRouter);
 // router below. A limiter meant for anonymous strangers must not throttle the
 // person working their own pipeline.
 app.use('/api/quotes', quotePublicRouter);
+// The platform's name and pictures, and the reseller whose sign-in address
+// this is: the sign-in page needs them before anybody has signed in. Only
+// what that page shows. Changing them is under /api/branding, signed in.
+app.use('/api/brand', brandPublicRoutes);
 
 // Where handsets fetch their own configuration.
 //
@@ -438,6 +444,9 @@ secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
 secured.use('/platform', platformRoutes);
+// Traceback, the do-not-originate list and know-your-customer records.
+secured.use('/trust', trustRoutes);
+secured.use('/branding', brandRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

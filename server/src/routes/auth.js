@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { mfaIssuer } from '../lib/brand.js';
 import { isCoop } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -272,7 +273,7 @@ router.post(
       // What a QR code would encode. Shown as text as well, because a phone
       // photographing a screen is not always available and every authenticator
       // accepts a typed secret.
-      uri: otpauthUri({ secret, account: req.user.email, issuer: process.env.MFA_ISSUER || 'Skyway' }),
+      uri: otpauthUri({ secret, account: req.user.email, issuer: mfaIssuer() }),
     });
   }),
 );
@@ -1558,7 +1559,7 @@ export function publicUser(u) {
           // A code somebody can read down a phone line. Derived from the row
           // rather than stored, so it cannot drift from the account it names
           // and there is no second thing to keep unique.
-          `SELECT id, name, brand_name, brand_color,
+          `SELECT id, name, brand_name, brand_color, logo_updated_at,
                   'RS-' || substr('0000' || id, -4) AS code
              FROM resellers WHERE id=?`,
         )

@@ -60,7 +60,7 @@ export function Settings() {
     { id: 'you', label: 'You', show: true },
     { id: 'account', label: 'Account', show: !!tenant },
     { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser },
-    { id: 'branding', label: 'Branding', show: isReseller },
+    { id: 'branding', label: 'Branding', show: isReseller || isSuper },
     { id: 'system', label: 'System', show: !isPlainUser },
   ].filter((t) => t.show);
 
@@ -185,7 +185,7 @@ export function Settings() {
           </>
         )}
 
-        {active === 'branding' && <BrandingCard />}
+        {active === 'branding' && (isSuper ? <PlatformBrandingCard /> : <BrandingCard />)}
 
         {active === 'system' && (
           <>
@@ -1056,6 +1056,203 @@ function BrandingCard() {
         <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
           Save branding
         </Button>
+        <ResellerLogo resellerId={user!.reseller_id!} />
+      </div>
+    </Card>
+  );
+}
+
+/** A picked file as base64, for the JSON upload routes. */
+const fileAsBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/**
+ * A reseller's logo and the address their customers sign in at. The logo is
+ * theirs to change; the address needs a DNS record and a certificate on the
+ * server, so only the platform operator sets it.
+ */
+function ResellerLogo({ resellerId }: { resellerId: number }) {
+  const { data } = useQuery({
+    queryKey: ['reseller-brand', resellerId],
+    queryFn: () => api<{ logo_url: string | null; custom_domain: string }>(`/branding/resellers/${resellerId}`),
+  });
+  const upload = useAction({
+    request: async (file: File) => put(`/branding/resellers/${resellerId}/logo`, { data: await fileAsBase64(file) }),
+    invalidate: [['reseller-brand', resellerId], ['me']],
+    success: 'Logo uploaded',
+  });
+  const remove = useAction({
+    request: () => del(`/branding/resellers/${resellerId}/logo`),
+    invalidate: [['reseller-brand', resellerId], ['me']],
+    success: 'Logo removed',
+  });
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <Field label="Logo" hint="PNG or JPEG, up to 512 KB. Shown in the portal's corner and on your sign-in page.">
+        <div className="flex flex-wrap items-center gap-3">
+          {data?.logo_url && <img src={data.logo_url} alt="Your logo" className="h-10 max-w-[10rem] object-contain" />}
+          <input
+            type="file"
+            accept="image/png,image/jpeg"
+            onChange={(e) => e.target.files?.[0] && upload.mutate(e.target.files[0])}
+            className="text-sm"
+          />
+          {data?.logo_url && (
+            <Button size="sm" variant="ghost" onClick={() => remove.mutate(undefined)}>
+              Remove
+            </Button>
+          )}
+        </div>
+      </Field>
+      <ErrorNote error={upload.error || remove.error} />
+      <p className="text-xs text-slate-500 dark:text-neutral-400">
+        {data?.custom_domain
+          ? `Your customers can sign in at https://${data.custom_domain}, which shows your logo and name.`
+          : 'Your own sign-in address (for example portal.yourcompany.com) is set up by the platform operator; ask them.'}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The platform's own name, colour and tab icon -- one name for the portal,
+ * the sign-in page, the authenticator app and the emails -- and the address
+ * each reseller's customers sign in at.
+ */
+function PlatformBrandingCard() {
+  const { data } = useQuery({
+    queryKey: ['platform-brand'],
+    queryFn: () =>
+      api<{ name: string; shown_as: string; color: string; favicon: boolean; mfa_issuer_env: boolean; platform_name_env: string }>(
+        '/branding',
+      ),
+  });
+  const [form, setForm] = useState<{ name: string; color: string } | null>(null);
+  const values = form ?? { name: data?.name ?? '', color: data?.color ?? '' };
+  const save = useAction({
+    request: () => put('/branding', { name: values.name, ...(values.color ? { color: values.color } : {}) }),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Branding saved',
+    onDone: () => setForm(null),
+  });
+  const favicon = useAction({
+    request: async (file: File) => put('/branding/favicon', { data: await fileAsBase64(file) }),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Tab icon uploaded',
+  });
+  const noFavicon = useAction({
+    request: () => del('/branding/favicon'),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Tab icon removed',
+  });
+  const { data: resellers = [] } = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
+  const [pick, setPick] = useState('');
+  const [domain, setDomain] = useState('');
+  const setDomainFor = useAction({
+    request: () => put(`/branding/resellers/${pick}/domain`, { domain }),
+    invalidate: [['resellers'], ['reseller-brand']],
+    success: (d: any) => (d?.custom_domain ? `Sign-in address set to ${d.custom_domain}` : 'Sign-in address removed'),
+  });
+  if (!data) return null;
+  const set = (p: Partial<{ name: string; color: string }>) => setForm({ ...values, ...p });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Platform branding"
+        subtitle="One name for the portal, the sign-in page, the authenticator app and every email the platform sends"
+      />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error || favicon.error || noFavicon.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Platform name"
+            hint={
+              data.name
+                ? undefined
+                : `Not set, so the portal shows "${data.shown_as}" and emails ${
+                    data.platform_name_env ? `"${data.platform_name_env}" (PLATFORM_NAME)` : '"Cloud Pathway"'
+                  }, as before.`
+            }
+          >
+            <Input value={values.name} maxLength={60} onChange={(e) => set({ name: e.target.value })} placeholder={data.shown_as} />
+          </Field>
+          <Field label="Colour" hint="Used for the initial when there is no icon">
+            <div className="flex gap-2">
+              <input
+                type="color"
+                value={values.color || '#3b82f6'}
+                onChange={(e) => set({ color: e.target.value })}
+                className="h-9.5 w-12 rounded-lg border border-slate-300 dark:border-neutral-700"
+              />
+              <Input value={values.color} onChange={(e) => set({ color: e.target.value })} placeholder="#3b82f6" />
+            </div>
+          </Field>
+        </div>
+        {data.mfa_issuer_env && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            MFA_ISSUER is set in server/.env, so authenticator apps keep using that label instead of this name.
+          </p>
+        )}
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          Save branding
+        </Button>
+
+        <Field label="Tab icon" hint="PNG or ICO, up to 256 KB, square. Shown in the browser tab and beside the name.">
+          <div className="flex flex-wrap items-center gap-3">
+            {data.favicon && <img src={`/api/brand/favicon?v=${Date.now()}`} alt="Tab icon" className="h-8 w-8 object-contain" />}
+            <input
+              type="file"
+              accept="image/png,image/x-icon,.ico"
+              onChange={(e) => e.target.files?.[0] && favicon.mutate(e.target.files[0])}
+              className="text-sm"
+            />
+            {data.favicon && (
+              <Button size="sm" variant="ghost" onClick={() => noFavicon.mutate(undefined)}>
+                Remove
+              </Button>
+            )}
+          </div>
+        </Field>
+
+        <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+          <p className="text-sm font-medium">A reseller&rsquo;s own sign-in address</p>
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Their customers sign in at this address and see the reseller&rsquo;s logo and name. It needs a DNS record and a
+            certificate on this server first: see docs/white-label.md. Leave it empty to remove it.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+            <Field label="Reseller">
+              <Select
+                value={pick}
+                onChange={(e) => {
+                  setPick(e.target.value);
+                  setDomain(resellers.find((r: any) => String(r.id) === e.target.value)?.custom_domain ?? '');
+                }}
+              >
+                <option value="">Choose…</option>
+                {resellers.map((r: any) => (
+                  <option key={r.id} value={r.id}>
+                    {r.brand_name || r.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Address">
+              <Input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="portal.reseller.com" />
+            </Field>
+            <Button disabled={!pick || setDomainFor.isPending} onClick={() => setDomainFor.mutate(undefined)}>
+              Save address
+            </Button>
+          </div>
+          <ErrorNote error={setDomainFor.error} />
+          {pick && <ResellerLogo resellerId={Number(pick)} />}
+        </div>
       </div>
     </Card>
   );

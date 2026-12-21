@@ -4,7 +4,7 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
 import { Badge, Button, cx, StatusDot } from './ui';
-import { SkywayMark, SkywayWordmark } from './Brand';
+import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
 
@@ -73,6 +73,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // The customer, reseller and master agreements, read from the
       // server's own checkout. The operator's alone.
       { to: '/agreements', label: 'Agreements', icon: 'list', roles: ['super_admin'] },
+      // Finding who placed a call when a carrier asks, and the numbers no
+      // call may present. Reads every account's calls, so the operator's alone.
+      { to: '/trust', label: 'Traceback & trust', icon: 'shield', roles: ['super_admin'] },
       // Every email the portal sends, rendered with sample data, so the
       // look of them can be checked before a customer sees one.
       { to: '/email-templates', label: 'Email templates', icon: 'mail', roles: ['super_admin'] },
@@ -209,8 +212,10 @@ export function Layout() {
   // to fall back to 'Skyway' and then get rendered through the reseller's
   // initial-and-colour treatment, so the platform's own name arrived as a
   // letter S in a coloured square -- a white label of itself.
-  const branded = Boolean(user.reseller?.brand_name);
-  const brand = user.reseller?.brand_name || 'Skyway';
+  // An uploaded logo counts as putting their own brand on it, with or without
+  // a brand name typed beside it.
+  const branded = Boolean(user.reseller?.brand_name || user.reseller?.logo_updated_at);
+  const brand = user.reseller?.brand_name || user.reseller?.name || 'Skyway';
   const brandColor = user.reseller?.brand_color || '#3b82f6';
 
   // Two shells, one app. Staff see their own console -- customers, quotes,
@@ -271,12 +276,21 @@ export function Layout() {
         >
           {branded ? (
             <>
-              <span
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
-                style={{ background: brandColor }}
-              >
-                {brand.slice(0, 1)}
-              </span>
+              {user.reseller?.logo_updated_at ? (
+                // The reseller's uploaded logo, when they have one.
+                <img
+                  src={`/api/brand/reseller-logo/${user.reseller.id}?v=${encodeURIComponent(user.reseller.logo_updated_at)}`}
+                  alt=""
+                  className="h-8 w-8 shrink-0 rounded object-contain"
+                />
+              ) : (
+                <span
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
+                  style={{ background: brandColor }}
+                >
+                  {brand.slice(0, 1)}
+                </span>
+              )}
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{brand}</p>
                 <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
@@ -285,15 +299,7 @@ export function Layout() {
               </div>
             </>
           ) : (
-            <>
-              <SkywayMark className="h-8 w-8 shrink-0" />
-              <div className="min-w-0">
-                <SkywayWordmark className="block truncate text-sm" />
-                <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
-                  {ROLE_LABEL[user.role]}
-                </p>
-              </div>
-            </>
+            <PlatformCorner subtitle={ROLE_LABEL[user.role]} />
           )}
         </Link>
 

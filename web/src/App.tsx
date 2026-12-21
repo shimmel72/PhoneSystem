@@ -5,6 +5,7 @@ import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 import { AcknowledgementGate } from './components/Acknowledgement';
+import { useDocumentBrand } from './components/Brand';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
@@ -39,6 +40,7 @@ import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
+import { Trust } from './pages/Trust';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
@@ -51,6 +53,8 @@ import { Settings } from './pages/Settings';
 
 export function App() {
   const { user, loading } = useAuth();
+  // The tab's title and icon follow the brand the operator chose, if any.
+  useDocumentBrand();
 
   if (loading) {
     return (
@@ -167,6 +171,7 @@ export function App() {
             reseller reading the other reseller agreement learns the
             operator's terms of trade. */}
         {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
+        {user.role === 'super_admin' && <Route path="trust" element={<Trust />} />}
         {/* Every email the portal sends, rendered with sample data. */}
         {user.role === 'super_admin' && <Route path="email-templates" element={<EmailTemplates />} />}
 

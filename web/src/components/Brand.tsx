@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { cx } from './ui';
 
 /**
@@ -95,5 +97,122 @@ export function SkywayLockup({
       <SkywayMark className={markClass} />
       <SkywayWordmark className={textClass} />
     </span>
+  );
+}
+
+// ------------------------------------------------------- the chosen brand ---
+
+/**
+ * The name, colour and pictures the operator set under Settings → Branding,
+ * and the reseller whose own sign-in address this page was opened at.
+ * Answered without a session, so the sign-in page can use it.
+ *
+ * Until the operator chooses a name, `custom` is false and every place that
+ * shows the brand shows the mark above, exactly as before.
+ */
+export type BrandInfo = {
+  name: string;
+  custom: boolean;
+  color: string | null;
+  favicon_url: string | null;
+  reseller: { id: number; name: string; color: string | null; logo_url: string | null } | null;
+};
+
+export function useBrand() {
+  return useQuery({
+    queryKey: ['brand'],
+    queryFn: async (): Promise<BrandInfo> => {
+      const res = await fetch('/api/brand');
+      if (!res.ok) throw new Error(String(res.status));
+      return (await res.json()).data as BrandInfo;
+    },
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/**
+ * Keeps the tab's title and icon on the chosen brand. The page loads with
+ * the built-in ones, so nothing changes where nothing was chosen.
+ */
+export function useDocumentBrand() {
+  const { data } = useBrand();
+  useEffect(() => {
+    if (!data) return;
+    const name = data.reseller?.name || (data.custom ? data.name : '');
+    if (name) document.title = `${name} — Cloud PBX Portal`;
+    if (data.favicon_url && !data.reseller) {
+      for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]'))) {
+        link.href = data.favicon_url;
+        link.removeAttribute('type');
+      }
+    }
+  }, [data]);
+}
+
+/** A chosen name, set as text in the chosen colour. */
+function NameMark({ name, color, logo, className = '' }: { name: string; color: string | null; logo: string | null; className?: string }) {
+  return (
+    <span className={cx('flex min-w-0 items-center gap-3', className)}>
+      {logo ? (
+        <img src={logo} alt="" className="h-9 max-w-[9rem] shrink-0 object-contain" />
+      ) : (
+        <span
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-base font-semibold text-white"
+          style={{ backgroundColor: color || '#3b82f6' }}
+          aria-hidden
+        >
+          {name.slice(0, 1).toUpperCase()}
+        </span>
+      )}
+      <span className="truncate text-lg font-semibold text-slate-900 dark:text-neutral-50">{name}</span>
+    </span>
+  );
+}
+
+/**
+ * What heads the sign-in page: the reseller's logo and name on a reseller's
+ * own address, the chosen platform name once there is one, and the built-in
+ * mark otherwise.
+ */
+export function SignInBrand() {
+  const { data } = useBrand();
+  if (data?.reseller) return <NameMark name={data.reseller.name} color={data.reseller.color} logo={data.reseller.logo_url} />;
+  if (data?.custom) return <NameMark name={data.name} color={data.color} logo={data.favicon_url} />;
+  return <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />;
+}
+
+/** The platform's corner of the sidebar, for staff and accounts without a reseller brand. */
+export function PlatformCorner({ subtitle }: { subtitle: string }) {
+  const { data } = useBrand();
+  if (data?.custom) {
+    return (
+      <>
+        {data.favicon_url ? (
+          <img src={data.favicon_url} alt="" className="h-8 w-8 shrink-0 rounded object-contain" />
+        ) : (
+          <span
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-semibold text-white"
+            style={{ backgroundColor: data.color || '#3b82f6' }}
+            aria-hidden
+          >
+            {data.name.slice(0, 1).toUpperCase()}
+          </span>
+        )}
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{data.name}</p>
+          <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">{subtitle}</p>
+        </div>
+      </>
+    );
+  }
+  return (
+    <>
+      <SkywayMark className="h-8 w-8 shrink-0" />
+      <div className="min-w-0">
+        <SkywayWordmark className="block truncate text-sm" />
+        <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">{subtitle}</p>
+      </div>
+    </>
   );
 }

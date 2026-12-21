@@ -9,6 +9,12 @@ on:
   # cannot be re-run until GitHub retires it, and without this trigger the only
   # way to get a fresh run is to push another commit.
   workflow_dispatch:
+  # Once a week with nothing pushed, so a newly published advisory against a
+  # package already in use shows up in the audit step below even in a week
+  # when nobody changed anything. Monday 06:17 UTC, off the top of the hour
+  # when GitHub's scheduler is busiest.
+  schedule:
+    - cron: '17 6 * * 1'
 
 jobs:
   # Action versions are pinned to majors that run on Node 24. GitHub forced the
