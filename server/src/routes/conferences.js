@@ -38,12 +38,13 @@ const roomSchema = z.object({
 
 const MAX_ROOMS = 100;
 
+/** '' for no PIN, null for a PIN that cannot be read (never shown as "none"). */
 const reveal = (enc) => {
   if (!enc) return '';
   try {
     return decrypt(enc);
   } catch {
-    return '';
+    return null;
   }
 };
 
@@ -59,7 +60,12 @@ function shown(r, { plain }) {
     announce_count: Boolean(r.announce_count),
     enabled: r.status === 'active',
   };
-  return plain ? base : { ...base, pin: reveal(r.pin), host_pin: reveal(r.host_pin) };
+  if (plain) return base;
+  const pin = reveal(r.pin);
+  const host = reveal(r.host_pin);
+  // An unreadable PIN closes the room on the switch; the screen says so
+  // rather than showing an empty box that would save as "no PIN".
+  return { ...base, pin, host_pin: host, pin_unreadable: pin === null || host === null };
 }
 
 function room(tenantId, id) {
@@ -132,7 +138,7 @@ router.put(
     // Undefined keeps what is there; an empty string clears it.
     const pin = body.pin === undefined ? r.pin : body.pin ? encrypt(body.pin) : '';
     const host = body.host_pin === undefined ? r.host_pin : body.host_pin ? encrypt(body.host_pin) : '';
-    checkPins(reveal(pin), reveal(host));
+    checkPins(reveal(pin) || '', reveal(host) || '');
     db.prepare(
       `UPDATE conference_rooms SET number = ?, name = ?, pin = ?, host_pin = ?, wait_for_host = ?, max_members = ?, announce_count = ?, status = ?
        WHERE id = ?`,

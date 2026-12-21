@@ -85,6 +85,18 @@ describe('conference rooms', () => {
     if (fromPstn) assert.match(fromPstn, /Goto\(tenant-1,8800,1\)/);
   });
 
+  test('a PIN that cannot be read closes the room rather than opening it', async () => {
+    const made = await as(ADMIN, '/conferences', { method: 'POST', body: { number: '8803', name: 'Damaged', pin: '1357' } });
+    portal.inDb(`db.prepare("UPDATE conference_rooms SET pin = 'enc:v1:AAAA:BBBB:CCCC' WHERE id = ${made.body.data.id}").run(); return 1`);
+    const plan = dialplan(1);
+    const block = plan.slice(plan.indexOf('exten => 8803,1'));
+    assert.match(block.split('\n')[0], /cannot be read -- room closed/);
+    assert.ok(!block.slice(0, block.indexOf('\n\n')).includes('ConfBridge'), block);
+    const listed = (await as(ADMIN, '/conferences')).body.data.find((r) => r.number === '8803');
+    assert.equal(listed.pin_unreadable, true);
+    assert.equal(listed.pin, null);
+  });
+
   test('a plain user sees the room but not its PINs; another account sees nothing', async () => {
     portal.inDb(`const b = (await import('bcryptjs')).default;
       db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('plain.conf@acme.demo.com', 'Plain', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4)); return 1;`);

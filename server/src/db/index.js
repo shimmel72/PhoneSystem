@@ -1432,6 +1432,7 @@ function releaseOrphanedNumbers() {
     voicemail: 'voicemail_boxes',
     fax: 'fax_lines',
     ai_receptionist: 'ai_receptionists',
+    conference: 'conference_rooms',
   };
 
   let freed = 0;

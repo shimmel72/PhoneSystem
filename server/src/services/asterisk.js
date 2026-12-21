@@ -4178,16 +4178,29 @@ export function renderConferences(tenant) {
       L.push(`exten => ${number},1,NoOp(Conference room ${sanitize(r.name)} is switched off)`, ' same => n,Answer()', ' same => n,Playback(ss-noservice)', ' same => n,Hangup()', '');
       continue;
     }
+    // null is "there is a PIN and it cannot be read" (a changed key, a
+    // damaged row). That closes the room: reading it as "no PIN" would open
+    // a protected room to anybody who dials it.
     const digits = (enc) => {
       if (!enc) return '';
       try {
-        return String(decrypt(enc)).replace(/\D/g, '');
+        return String(decrypt(enc)).replace(/\D/g, '') || null;
       } catch {
-        return '';
+        return null;
       }
     };
     const pin = digits(r.pin);
     const host = digits(r.host_pin);
+    if (pin === null || host === null) {
+      L.push(
+        `exten => ${number},1,NoOp(WARNING conference room ${sanitize(r.name)}: its PIN cannot be read -- room closed until it is set again)`,
+        ' same => n,Answer()',
+        ' same => n,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
     const max = Math.max(2, Math.min(100, Number(r.max_members) || 20));
     L.push(
       `exten => ${number},1,NoOp(Conference room ${sanitize(r.name)})`,
@@ -4218,6 +4231,11 @@ export function renderConferences(tenant) {
       ` same => n(guest),Set(CONFBRIDGE(user,wait_marked)=${r.wait_for_host && host ? 'yes' : 'no'})`,
       ` same => n,Set(CONFBRIDGE(user,end_marked)=no)`,
       ` same => n(join),Set(CONFBRIDGE(bridge,max_members)=${max})`,
+      // Said outright rather than left to confbridge.conf's defaults, which
+      // on this platform were written for paging (quiet, no music).
+      ' same => n,Set(CONFBRIDGE(user,quiet)=no)',
+      ' same => n,Set(CONFBRIDGE(user,announce_only_user)=yes)',
+      ' same => n,Set(CONFBRIDGE(user,dtmf_passthrough)=no)',
       ` same => n,Set(CONFBRIDGE(user,announce_user_count)=${r.announce_count ? 'yes' : 'no'})`,
       ' same => n,Set(CONFBRIDGE(user,music_on_hold_when_empty)=yes)',
       ` same => n,ConfBridge(${bridge})`,

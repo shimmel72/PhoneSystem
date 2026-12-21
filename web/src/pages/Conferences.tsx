@@ -27,6 +27,7 @@ type Room = {
   max_members: number;
   announce_count: boolean;
   enabled: boolean;
+  pin_unreadable?: boolean;
 };
 
 const blank = { number: '', name: '', pin: '', host_pin: '', wait_for_host: false, max_members: 20, announce_count: true, enabled: true };
@@ -63,6 +64,7 @@ export function ConferencesPage() {
                   <span className="font-mono text-slate-700 dark:text-neutral-300">{r.number}</span>
                   <span className="font-medium text-slate-800 dark:text-neutral-100">{r.name}</span>
                   {!r.enabled && <Badge>Off</Badge>}
+                  {r.pin_unreadable && <Badge tone="critical">PIN unreadable: room closed, set the PINs again</Badge>}
                   {r.has_pin ? <Badge>PIN</Badge> : <Badge tone="warning">No PIN</Badge>}
                   {r.has_host_pin && <Badge>Host PIN</Badge>}
                   {r.wait_for_host && r.has_host_pin && <Badge>Waits for host</Badge>}
@@ -89,8 +91,15 @@ function RoomModal({ room, dids, params, onClose }: { room: typeof blank & { id?
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
   const save = useAction({
     request: () => {
-      const body = { ...form, max_members: Number(form.max_members) };
-      delete (body as any).id;
+      const body: any = { ...form, max_members: Number(form.max_members) };
+      delete body.id;
+      // An existing room's PINs are sent only if somebody changed them, so
+      // saving the name never clears a PIN the screen could not show.
+      if (room.id && form.pin === room.pin) delete body.pin;
+      if (room.id && form.host_pin === room.host_pin) delete body.host_pin;
+      delete body.has_pin;
+      delete body.has_host_pin;
+      delete body.pin_unreadable;
       return room.id ? put(`/conferences/${room.id}${qs(params)}`, body) : post(`/conferences${qs(params)}`, body);
     },
     invalidate: [['conferences']],
