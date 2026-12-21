@@ -1,0 +1,39 @@
+# Keeps the switch's local copy of call records from filling the disk.
+#
+# Install:
+#   sudo cp deploy/logrotate.d/phonesystem-cdr /etc/logrotate.d/
+#   sudo logrotate --debug /etc/logrotate.d/phonesystem-cdr     # a dry run
+#
+# scripts/update.sh installs it for you, along with
+# deploy/asterisk/cdr_custom.conf, which is what writes the file.
+#
+# The file is a safety copy: the portal reads it after an outage to file the
+# calls it missed (server/src/services/cdr-backfill.js). The portal's own
+# database is the record, so two weeks here is plenty -- the portal only looks
+# back a week (CDR_BACKFILL_DAYS). Rotated daily, and sooner where logrotate
+# is run more often than that and the file passes 100 MB.
+#
+# Its own file rather than a stanza in phonesystem-asterisk, because that one
+# is left out when something else already rotates /var/log/asterisk -- and
+# then nothing would rotate this.
+#
+# copytruncate for the same reason as the other Asterisk logs: Asterisk keeps
+# the file open and appends, and needs nothing done to it after a rotation.
+#
+# The su line is filled in by update.sh from whoever owns /var/log/asterisk.
+# Installing by hand, check with `stat -c '%U %G' /var/log/asterisk` and, if
+# that is not "root root", replace the commented line with e.g.
+#     su asterisk asterisk
+
+/var/log/asterisk/cdr-custom/phonesystem.csv
+{
+    daily
+    maxsize 100M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    # su OWNER GROUP
+}

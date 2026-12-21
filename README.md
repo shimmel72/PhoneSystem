@@ -1948,6 +1948,19 @@ crypto rather than two. Set `VOICEMAIL_DIR` to Asterisk's spool; the portal
 reads the same `msgNNNN.wav` / `.txt` pairs the handset does, so both show one
 inbox rather than two that disagree.
 
+### Call records survive an outage
+
+Asterisk keeps a local copy of every call record
+(`/var/log/asterisk/cdr-custom/phonesystem.csv`, from
+`deploy/asterisk/cdr_custom.conf`), and the portal reads it back whenever it
+connects to the switch, filing any call that ended while it was restarting or
+cut off — matched on the call's id and times, so never twice.
+`scripts/update.sh` installs the file and its log rotation (two weeks kept).
+Call records are kept for as long as the account's records unless
+`CDR_RETENTION_YEARS` says otherwise, and never less than
+`ACCOUNT_RECORD_RETENTION_YEARS`. Details and the monthly comparison with
+Telnyx's records: `docs/deploy-centos10.md`, *Call records through an outage*.
+
 ### Call history: export and emailed summaries
 
 **Export CSV** on the Call history page downloads every call the page's

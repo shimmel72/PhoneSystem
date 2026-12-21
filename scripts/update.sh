@@ -1264,7 +1264,9 @@ LOG_DIR=/var/log/asterisk
 ROTATE_SRC="$APP/deploy/logrotate.d/phonesystem-asterisk"
 ROTATE_DST=/etc/logrotate.d/phonesystem-asterisk
 if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && command -v logrotate >/dev/null 2>&1; then
-  if [ ! -f "$ROTATE_DST" ] && grep -rlqs "$LOG_DIR" /etc/logrotate.d; then
+  # phonesystem-cdr is ours and rotates one file of its own, so it is not
+  # "another file covering these logs".
+  if [ ! -f "$ROTATE_DST" ] && grep -rlqs --exclude=phonesystem-cdr "$LOG_DIR" /etc/logrotate.d; then
     say "Log rotation for $LOG_DIR is already set up by another file in /etc/logrotate.d; left as it is."
     say "  sudo node $APP/scripts/asterisk-doctor.mjs says whether it covers every log."
   else
@@ -1282,6 +1284,109 @@ if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && comma
       say "Installed log rotation for $LOG_DIR (a week kept, compressed): $ROTATE_DST"
     fi
     rm -f "$ROTATE_TMP"
+  fi
+fi
+
+# ---- a local copy of every call record
+#
+# The portal hears about a finished call once, over the manager interface,
+# and a call that ended while it was restarting or cut off from the switch
+# used to be lost from history and from the bill. deploy/asterisk/
+# cdr_custom.conf has Asterisk also write every record to
+# /var/log/asterisk/cdr-custom/phonesystem.csv, which the portal reads back
+# whenever it connects (server/src/services/cdr-backfill.js), and
+# deploy/logrotate.d/phonesystem-cdr keeps that file to two weeks.
+#
+# Ours to replace: no file, a file carrying our marker line, or the stock
+# sample (nothing in it but comments and section headers -- every mapping in
+# Asterisk's sample is commented out). A cdr_custom.conf with mappings of
+# somebody else's is theirs, and is left alone with a note of the line to add.
+# Reloading cdr_custom touches no call in progress.
+CDR_CONF_SRC="$APP/deploy/asterisk/cdr_custom.conf"
+CDR_CONF_DST=/etc/asterisk/cdr_custom.conf
+CDR_DIR=/var/log/asterisk/cdr-custom
+CDR_ROTATE_SRC="$APP/deploy/logrotate.d/phonesystem-cdr"
+CDR_ROTATE_DST=/etc/logrotate.d/phonesystem-cdr
+if [ -d /etc/asterisk ] && [ -d /var/log/asterisk ] && [ -f "$CDR_CONF_SRC" ]; then
+  CDR_OURS=0
+  if [ ! -e "$CDR_CONF_DST" ]; then
+    CDR_OURS=1
+  elif grep -q '^; phonesystem-managed' "$CDR_CONF_DST"; then
+    CDR_OURS=1
+  else
+    # Read to the end rather than with grep -q: under pipefail an early exit
+    # makes the first grep die of SIGPIPE, and a long file of somebody's own
+    # mappings then reads as empty and is replaced.
+    CDR_ACTIVE="$(grep -Ev '^[[:space:]]*(;.*)?$' "$CDR_CONF_DST" | grep -Ev '^[[:space:]]*\[[^]]*\][[:space:]]*(;.*)?$' || true)"
+    if [ -z "$CDR_ACTIVE" ]; then CDR_OURS=1; fi
+  fi
+  CDR_CHANGED=0
+  if [ "$CDR_OURS" -eq 1 ]; then
+    if ! cmp -s "$CDR_CONF_SRC" "$CDR_CONF_DST"; then
+      if [ -f "$CDR_CONF_DST" ]; then
+        if ! grep -q '^; phonesystem-managed' "$CDR_CONF_DST"; then
+          cp -p "$CDR_CONF_DST" "$CDR_CONF_DST.$(date +%Y%m%d%H%M%S).bak"
+        fi
+        # Into the file that is there, so it keeps its owner, mode and SELinux label.
+        cat "$CDR_CONF_SRC" > "$CDR_CONF_DST"
+      else
+        install -m 0644 -o "$(stat -c %u /etc/asterisk)" -g "$(stat -c %g /etc/asterisk)" "$CDR_CONF_SRC" "$CDR_CONF_DST"
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "$CDR_CONF_DST" 2>/dev/null || true
+      fi
+      CDR_CHANGED=1
+      say "Installed $CDR_CONF_DST: Asterisk now keeps a local copy of each call record, which the"
+      say "portal reads back after a restart or an outage so no call is missing from history or the bill."
+    fi
+  elif ! grep -q 'phonesystem\.csv' "$CDR_CONF_DST"; then
+    say "$CDR_CONF_DST has mappings of its own, so it was left alone. To keep call records through"
+    say "an outage, add the phonesystem.csv line from $CDR_CONF_SRC under its [mappings] and run:"
+    say "  sudo asterisk -rx 'module reload cdr_custom.so'"
+  fi
+  # Where it writes. Asterisk does not create the folder, and without it the
+  # copy is silently not kept. The switch's log owner, and its group can read:
+  # that is the group the portal is in (docs/deploy-centos10.md §6).
+  if [ ! -d "$CDR_DIR" ]; then
+    # By number: a directory owned by an id with no name is still owned.
+    CDR_OWNER="$(stat -c '%u' /var/log/asterisk 2>/dev/null || echo 0)"
+    CDR_GROUP="$(stat -c '%g' /var/log/asterisk 2>/dev/null || echo 0)"
+    install -d -m 2750 -o "$CDR_OWNER" -g "$CDR_GROUP" "$CDR_DIR"
+    command -v restorecon >/dev/null 2>&1 && restorecon -R "$CDR_DIR" 2>/dev/null || true
+    CDR_CHANGED=1
+  fi
+  if [ "$CDR_CHANGED" -eq 1 ] && [ "$CDR_OURS" -eq 1 ] && command -v asterisk >/dev/null 2>&1; then
+    if asterisk -rx 'module show like cdr_custom' 2>/dev/null | grep -q 'cdr_custom\.so'; then
+      CDR_SAID="$(asterisk -rx 'module reload cdr_custom.so' 2>&1 || true)"
+    else
+      CDR_SAID="$(asterisk -rx 'module load cdr_custom.so' 2>&1 || true)"
+    fi
+    if asterisk -rx 'module show like cdr_custom' 2>/dev/null | grep -q 'cdr_custom\.so'; then
+      say "Asterisk's cdr_custom module has read it."
+    else
+      say "Asterisk did not load cdr_custom (${CDR_SAID:-no answer}). When Asterisk is running:"
+      say "  sudo asterisk -rx 'module load cdr_custom.so'"
+    fi
+  fi
+  # Its rotation, in a file of its own: phonesystem-asterisk is left out when
+  # something else already rotates /var/log/asterisk, and then nothing would
+  # trim this one.
+  if [ -d /etc/logrotate.d ] && [ -f "$CDR_ROTATE_SRC" ] && command -v logrotate >/dev/null 2>&1; then
+    if [ ! -f "$CDR_ROTATE_DST" ] && grep -rlqs 'cdr-custom/phonesystem\.csv' /etc/logrotate.d; then
+      say "Rotation of $CDR_DIR/phonesystem.csv is already set up in /etc/logrotate.d; left as it is."
+    else
+      CDR_ROTATE_TMP="$(mktemp)"
+      CDR_LOG_OWNER="$(stat -c '%U %G' /var/log/asterisk 2>/dev/null || true)"
+      if printf '%s' "$CDR_LOG_OWNER" | grep -Eq '^[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+$' && [ "$CDR_LOG_OWNER" != "root root" ] \
+         && [ "$CDR_LOG_OWNER" != "UNKNOWN UNKNOWN" ]; then
+        sed "s|^    # su OWNER GROUP\$|    su $CDR_LOG_OWNER|" "$CDR_ROTATE_SRC" > "$CDR_ROTATE_TMP"
+      else
+        cp "$CDR_ROTATE_SRC" "$CDR_ROTATE_TMP"
+      fi
+      if ! cmp -s "$CDR_ROTATE_TMP" "$CDR_ROTATE_DST" 2>/dev/null; then
+        install -m 0644 -o root -g root "$CDR_ROTATE_TMP" "$CDR_ROTATE_DST"
+        say "Installed rotation for the call-record copy (two weeks kept, compressed): $CDR_ROTATE_DST"
+      fi
+      rm -f "$CDR_ROTATE_TMP"
+    fi
   fi
 fi
 

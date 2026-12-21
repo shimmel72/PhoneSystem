@@ -63,6 +63,7 @@ import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
 import { plainUserBilling } from './lib/own-lines.js';
 import { runCallReportSweep } from './services/call-reports.js';
+import { pruneCallRecords } from './services/cdr-retention.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -603,6 +604,14 @@ function runRetentionSweep() {
     pruneSmsMessages(Number(process.env.SMS_RETENTION_DAYS || 180));
   } catch (err) {
     console.error(`[sms] prune failed: ${err.message}`);
+  }
+  // Call records by age, only when CDR_RETENTION_YEARS is set, and never
+  // sooner than the account record retention (services/cdr-retention.js).
+  // Unset -- the default -- they are kept for as long as the account's records.
+  {
+    const cdr = pruneCallRecords();
+    if (cdr.removed) console.log(`[cdr] retention: deleted ${cdr.removed} call record(s) from before ${cdr.cutoff}`);
+    if (cdr.error) console.error(`[cdr] retention failed: ${cdr.error}`);
   }
   try {
     const result = sweepExpired();

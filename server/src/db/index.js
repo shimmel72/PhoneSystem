@@ -574,6 +574,10 @@ export const ADDED_COLUMNS = [
   // destination channel on an inbound call, because Channel is the trunk leg
   // there and the extension is on the other one.
   ['cdrs', 'line_extension', "TEXT NOT NULL DEFAULT ''"],
+  // What makes a record the same record whether it arrived over the manager
+  // interface or out of the switch's local file (services/cdr-backfill.js).
+  // Empty on rows written before it existed.
+  ['cdrs', 'cdr_key', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed
@@ -2173,6 +2177,11 @@ export function migrate() {
   // so it is in force before the backfill writes a row.
   adoptTrunkConnections();
   db.exec('CREATE INDEX IF NOT EXISTS idx_users_plan ON users(plan_id)');
+  // One row per call record, however it reached the portal: the live event
+  // and the file read back after an outage carry the same key, and the second
+  // is refused here rather than counted (and billed) twice. Partial, because
+  // rows from before the key existed all have it empty.
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_cdrs_key ON cdrs(cdr_key) WHERE cdr_key != ''");
   // Every provisioning request resolves an account by this, and it is the one
   // lookup on an unauthenticated route -- so it must not degrade to a scan.
   db.exec(

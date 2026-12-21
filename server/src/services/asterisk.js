@@ -20,6 +20,7 @@ import { EMERGENCY_ENDPOINT, companionOf } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
+import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
@@ -797,6 +798,11 @@ export class AmiDriver {
       // an estate of never-seen handsets for an hour after every restart --
       // of either process.
       this.#prime().catch((err) => console.warn(`[asterisk] could not read current state: ${err.message}`));
+      // And the calls that ended while nobody was listening. A Cdr event is
+      // sent once, to whoever is connected; the switch's local copy of each
+      // record (deploy/asterisk/cdr_custom.conf) is read back here, at start
+      // and after every reconnect, and anything not already filed is filed.
+      this.#reconcile();
     });
     this.client.on('close', ({ wasConnected }) => {
       if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
@@ -1322,17 +1328,26 @@ export class AmiDriver {
     }
   }
 
-  #storeCdr(e) {
-    this.cdrsSeen = (this.cdrsSeen ?? 0) + 1;
-    this.lastCdrAt = new Date().toISOString();
+  /**
+   * Files one call record. `backfill` is a record read back from the switch's
+   * local file rather than a live event (#reconcile): it is filed the same
+   * way, except that nobody is pushed a missed-call notice for a call that
+   * may be days old. Answers what happened -- 'filed', 'duplicate', or why
+   * not -- for the reconcile's count.
+   */
+  #storeCdr(e, { backfill = false } = {}) {
+    if (!backfill) {
+      this.cdrsSeen = (this.cdrsSeen ?? 0) + 1;
+      this.lastCdrAt = new Date().toISOString();
+    }
     // The on-site 911 alert's own call (renderEmergencyAlert) switches its
     // record off; this is for a switch that writes one anyway. It is not a
     // call anybody made, and it is already written down where it belongs --
     // in emergency_calls -- so it is neither filed nor counted as lost.
-    if (/^e911-(?:alert|say)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return;
+    if (/^e911-(?:alert|say)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return 'not a call';
     // The same for a queue agent button and a supervisor listening in (see
     // services/queue-dialplan.js): neither is a call anybody made.
-    if (/^(?:qctl|spy)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return;
+    if (/^(?:qctl|spy)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return 'not a call';
     // Accountcode first: it is stamped on the channel by the endpoint (or by
     // from-pstn on the way in) and survives leaving the tenant context, which
     // the context itself does not. The context is kept as a fallback so a
@@ -1341,6 +1356,9 @@ export class AmiDriver {
       tenantIdFromAccount(e.AccountCode) ||
       tenantIdFromContext(e.DestinationContext || e.Context);
     if (!tenantId) {
+      // Counted once, live: the same record read back on every reconnect is
+      // not another call that could not be placed.
+      if (backfill) return 'no account';
       this.cdrsUnattributed = (this.cdrsUnattributed ?? 0) + 1;
       // Named once. A CDR the portal cannot place is a call somebody made
       // that will never appear in their history or on their invoice, and
@@ -1352,7 +1370,25 @@ export class AmiDriver {
             'Regenerate the switch config: sudo systemctl start phonesystem-sync',
         );
       }
-      return;
+      return 'no account';
+    }
+    // Already filed: the live event and the switch's local file both carry
+    // every call, and whichever arrives second is the same record. See
+    // cdrKey for why the unique id alone is not enough to say so.
+    const key = cdrKey(e);
+    // `!= ''` as well, which says nothing new and is what lets SQLite use the
+    // partial index: without it this read every row of the table, for every
+    // call.
+    if (key && db.prepare("SELECT 1 FROM cdrs WHERE cdr_key = ? AND cdr_key != ''").get(key)) return 'duplicate';
+    // A record filed before the key existed has none, so one read back from
+    // the file is matched on what that row does have.
+    if (
+      backfill &&
+      db
+        .prepare(`SELECT 1 FROM cdrs WHERE cdr_key = '' AND tenant_id = ? AND uniqueid = ? AND calldate = ? AND channel = ?`)
+        .get(tenantId, e.UniqueID || '', switchTimeToUtc(e.StartTime), e.Channel || '')
+    ) {
+      return 'duplicate';
     }
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const deck = tenant && defaultDeckFor(tenant);
@@ -1417,8 +1453,9 @@ export class AmiDriver {
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                            disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                           line_extension)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                           line_extension, cdr_key)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT DO NOTHING`,
       )
       .run(
         tenantId,
@@ -1440,7 +1477,12 @@ export class AmiDriver {
         r.costCents,
         r.taxCents,
         line?.number ? String(line.number) : '',
+        key,
       );
+    // Filed by somebody else in the instant between the check and the write
+    // (another node on the same database): theirs stands, and nothing below
+    // runs a second time for it.
+    if (!info.changes) return 'duplicate';
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
     // A conversation with an AI receptionist is minutes the platform pays its
@@ -1457,7 +1499,50 @@ export class AmiDriver {
       });
     }
     this.#indexFax(e, { tenantId });
-    this.#tellAboutMissed(e, { tenantId, direction, line });
+    // A record read back is days old as often as not, and a missed-call push
+    // for it would be news about nothing. One that ended in the last couple of
+    // minutes is the exception: it can be read back an instant before its live
+    // event arrives, which then finds it filed and says nothing -- so it is
+    // told about here instead.
+    if (!backfill || recentlyEnded(e)) this.#tellAboutMissed(e, { tenantId, direction, line });
+    return 'filed';
+  }
+
+  /**
+   * Reads the switch's local copy of its call records and files what is
+   * missing. Single-flight: asked again while it runs (a reconnect during a
+   * long read), it runs once more afterwards, so a record written meanwhile
+   * is not left for the next outage.
+   */
+  async #reconcile() {
+    if (this.reconciling) {
+      this.reconcileAgain = true;
+      return;
+    }
+    this.reconciling = true;
+    try {
+      do {
+        this.reconcileAgain = false;
+        const r = await reconcileCdrs({ store: (e) => this.#storeCdr(e, { backfill: true }) });
+        this.lastBackfill = r;
+        if (r.filed) {
+          console.log(
+            `[asterisk] filed ${r.filed} call record(s) that ended while the portal was not listening (from ${r.file})`,
+          );
+        }
+        // Said once per reason. No file is the ordinary state of a switch on
+        // another host, or one not yet updated, and is not worth a line on
+        // every reconnect.
+        if (r.error && r.error !== this.lastBackfillError) {
+          console.warn(`[asterisk] call records were not read back from the switch's file: ${r.error}`);
+        }
+        this.lastBackfillError = r.error;
+      } while (this.reconcileAgain);
+    } catch (err) {
+      console.warn(`[asterisk] reading back call records failed: ${err.message}`);
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   /** The display name out of a CDR's `"Name" <number>`, or nothing. */
@@ -1845,6 +1930,9 @@ export class AmiDriver {
         received: this.cdrsSeen,
         unattributed: this.cdrsUnattributed,
         last_at: this.lastCdrAt,
+        // The last read-back of the switch's local copy: how many records it
+        // found that had been missed, and why it could not read, if it could not.
+        backfill: this.lastBackfill ?? null,
       },
       contacts_known: this.contacts.size,
       primed_at: this.primedAt,
@@ -2479,6 +2567,12 @@ function uptimeFrom(date, time) {
  * `core show channel` sees something they can act on rather than a bare
  * number.
  */
+/** Whether a call record ended within the last two minutes, by the switch's clock. */
+const recentlyEnded = (e, now = Date.now()) => {
+  const ended = Date.parse(`${switchTimeToUtc(e.EndTime || e.StartTime).replace(' ', 'T')}Z`);
+  return Number.isFinite(ended) && now - ended < 120_000;
+};
+
 const tenantIdFromAccount = (code) => {
   const m = /^tenant-(\d+)$/.exec(String(code || '').trim());
   return m ? Number(m[1]) : null;
