@@ -268,3 +268,16 @@ The keepalived side has **not** been run against a real pair — there is one
 server. The config and the health check are written and syntax-checked; the
 failover itself is untested until you have two machines and pull the plug on
 one.
+
+## Added since: which new work is leader-only
+
+- **Webhooks** (Settings → Integrations) are sent by the leader only. Each
+  delivery is claimed before it is sent, so a test sent from another node
+  and the leader's own run never send the same message twice.
+- **The status page's uptime record** is written by the leader only.
+- **API keys, single sign-on, the directory and conference rooms** keep all
+  their state in the database and work on any node. Conference rooms live on
+  the switch: everybody in one room has to reach the same Asterisk.
+
+To measure what one node carries before adding another, see
+docs/load-testing.md.

@@ -209,3 +209,21 @@ backup. The portal warns about this at boot.
 - Six years of retained documentation (§164.316(b)(2)).
 - Physical safeguards for wherever the switch actually lives (§164.310). A
   server under a desk fails this no matter what the code does.
+
+## 7. Features added since, and how each treats health information
+
+- **API keys and webhooks** (Settings → Integrations): not offered to an
+  account in PHI mode, and an existing key stops working the moment an
+  account is switched to it. Webhooks send nothing for such an account. A
+  key or a receiver is outside the account's agreement with you.
+- **Single sign-on**: relying on the identity provider's own second step
+  is never allowed where this platform requires an authenticator, which
+  includes every PHI account. The authenticator is still asked for.
+- **Pausing a recording**: an account can let people pause a recording for
+  a card number or similar. It is off by default; leave it off for an
+  account whose recordings must be complete.
+- **Directory, sites, departments, conference rooms**: carry no health
+  information themselves. A conference room's PIN is stored encrypted.
+- **Support requests**: what a customer types into a support request is
+  kept in the portal's database and readable by your staff. Tell PHI
+  customers not to put patient details in one.
