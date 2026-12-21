@@ -6,7 +6,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { assertTenantServed } from '../lib/service.js';
 import { requireCustomerAdmin } from './extensions.js';
-import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
+import { AudioError, hasFfmpeg, secondsOf, toAsteriskWavAsync } from '../services/audio.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import {
   KINDS, NAME, MAX_SECONDS, MAX_UPLOAD_BYTES, slug, findMedia, listMedia, mediaPath, mediaPresent,
@@ -42,7 +42,8 @@ const uploadSchema = z.object({
   data: z.string().min(1, 'Choose a file to upload'),
   filename: z.string().max(200).optional(),
   // Replacing a file keeps every queue and menu that uses it pointing at it.
-  replace: z.coerce.boolean().optional(),
+  // Strict: z.coerce.boolean() reads the string "false" as true.
+  replace: z.preprocess((v) => (v === 'true' || v === '1' ? true : v === 'false' || v === '0' || v === '' ? false : v), z.boolean()).optional(),
   tenant_id: z.coerce.number().optional(),
 });
 
@@ -74,7 +75,9 @@ router.post(
       // that is not audio -- a renamed document, a playlist that names other
       // files -- is refused by the converter, which chooses its decoder from
       // the bytes and never from the name.
-      wav = toAsteriskWav(raw, body.filename ?? '');
+      // Off the request's own thread for a compressed file, and stopped at
+      // the length limit; see toAsteriskWavAsync.
+      wav = await toAsteriskWavAsync(raw, body.filename ?? '', { maxSeconds: MAX_SECONDS[body.kind] });
     } catch (err) {
       if (err instanceof AudioError) throw new HttpError(422, err.message);
       throw err;
@@ -129,11 +132,12 @@ router.put(
   '/settings',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'change hold music or announcements');
     requireCustomerAdmin(req);
     const body = parse(
       z.object({
-        moh_class: z.string().max(60).optional(),
-        after_hours_prompt: z.string().max(60).optional(),
+        moh_class: z.string().trim().max(60).optional(),
+        after_hours_prompt: z.string().trim().max(60).optional(),
         tenant_id: z.coerce.number().optional(),
       }),
       req.body,
@@ -176,9 +180,18 @@ router.get(
     const row = loadMedia(req);
     const file = mediaPath(row.tenant_id, row.kind, row.name);
     if (!file || !mediaPresent(row)) throw new HttpError(404, 'The file is missing from the server. Upload it again.');
+    // Read whole (at most a few tens of megabytes) rather than streamed: a
+    // stream that fails -- the file deleted between the check and the open --
+    // raised an error nothing was listening for, and that ends the process.
+    let audio;
+    try {
+      audio = await fs.promises.readFile(file);
+    } catch {
+      throw new HttpError(404, 'The file is missing from the server. Upload it again.');
+    }
     res.setHeader('content-type', 'audio/wav');
     res.setHeader('cache-control', 'private, no-store');
-    fs.createReadStream(file).pipe(res);
+    res.send(audio);
   }),
 );
 

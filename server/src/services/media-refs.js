@@ -29,7 +29,9 @@ export function mohClassFor(tenantId, value) {
     const row = findMedia(tenantId, 'moh', v.slice(4));
     return row && mediaPresent(row) ? mohClassName(tenantId, row.name) : 'default';
   }
-  if (!v || !STOCK.test(v) || v.includes('/')) return 'default';
+  // t<account>-<name> is an uploaded class's name on the switch: reached only
+  // through a moh: reference of the same account, never typed in.
+  if (!v || !STOCK.test(v) || v.includes('/') || /^t\d+-/.test(v)) return 'default';
   return v;
 }
 

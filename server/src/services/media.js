@@ -27,6 +27,10 @@ import { HttpError } from '../lib/http.js';
  */
 
 export const KINDS = { prompt: 'Prompt', moh: 'Hold music' };
+/** The switch's name for an uploaded class; never accepted as a typed name. */
+export const UPLOADED_CLASS = /^t\d+-/;
+/** A sound that ships with the switch: letters, digits, `_ - . /`. */
+export const STOCK_SOUND = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,120}$/;
 export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Longest recording accepted, in seconds. */
 export const MAX_SECONDS = { prompt: 5 * 60, moh: 20 * 60 };
@@ -144,8 +148,13 @@ export function mediaRefProblem(tenantId, kind, value) {
     if (!mediaPresent(row)) return `The file for "${name}" is missing from the server. Upload it again under Settings, Calls, Hold music and prompts.`;
     return null;
   }
-  if (kind === 'moh') return /^[A-Za-z0-9_-]{1,60}$/.test(v) ? null : `"${v}" is not a hold-music name. Use "default" or pick one you uploaded.`;
-  return /^[A-Za-z0-9_][A-Za-z0-9_/-]{0,120}$/.test(v) && !v.includes('..') ? null : `"${v}" is not a sound name. Pick a prompt you uploaded.`;
+  if (kind === 'moh') {
+    // t<account>-<name> is how uploaded music is named on the switch, so a
+    // name of that shape typed in would play another account's upload.
+    if (UPLOADED_CLASS.test(v)) return `"${v}" is not a name you can use. Pick hold music you uploaded from the list.`;
+    return /^[A-Za-z0-9_-]{1,60}$/.test(v) ? null : `"${v}" is not a hold-music name. Use "default" or pick one you uploaded.`;
+  }
+  return STOCK_SOUND.test(v) && !v.includes('..') ? null : `"${v}" is not a sound name. Pick a prompt you uploaded.`;
 }
 
 /**
@@ -155,6 +164,9 @@ export function mediaRefProblem(tenantId, kind, value) {
  */
 export function assertMediaRefs(tenantId, fields, body, existing = {}) {
   for (const [field, { kind, label }] of Object.entries(fields)) {
+    // Stored trimmed, so what is saved is exactly what is looked up -- a
+    // trailing space would resolve on the switch and be missed by "used by".
+    if (typeof body[field] === 'string') body[field] = body[field].trim();
     if (body[field] === undefined || body[field] === existing[field]) continue;
     const problem = mediaRefProblem(tenantId, kind, body[field]);
     if (problem) throw new HttpError(422, `${label}: ${problem}`);
@@ -261,7 +273,8 @@ export function renderMusicOnHold() {
  * already has one. The rest of the file is the switch's and left as it is.
  */
 export function musicOnHoldWithInclude(existing) {
-  if (existing != null && existing.split('\n').some((l) => l.trim() === MOH_INCLUDE || l.trim() === `#include "${MOH_FILE}"`)) return null;
+  const includes = new RegExp(`^\\s*#(?:try)?include\\s+"?${MOH_FILE.replace('.', '\\.')}"?\\s*$`);
+  if (existing != null && existing.split('\n').some((l) => includes.test(l))) return null;
   const base = existing ?? '[default]\nmode=files\ndirectory=moh\n';
   return `${base.replace(/\n*$/, '\n')}\n; The accounts' own hold music, written by the portal.\n${MOH_INCLUDE}\n`;
 }

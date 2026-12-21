@@ -396,7 +396,25 @@ writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking
       // Absent: written with the stock default class and the include.
     }
     const withInclude = musicOnHoldWithInclude(existing);
-    if (withInclude) writeIfChanged(main, withInclude, 'moh');
+    if (withInclude && existing === null) {
+      writeIfChanged(main, withInclude, 'moh');
+    } else if (withInclude) {
+      // The operator's own file, with one fixed line added at the end. Not
+      // put through the generated-file check: the lines it would judge are
+      // theirs -- a streaming class that runs a player is an ordinary thing
+      // to have -- and refusing them would stop the sync on every run.
+      if (dryRun) {
+        log(`  would add    the include for ${MOH_FILE} to ${main}`);
+      } else {
+        const tmp = `${main}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, withInclude, { mode: fs.statSync(main).mode & 0o777 });
+        adoptOwnership(tmp, ETC);
+        fs.renameSync(tmp, main);
+        log(`  wrote        ${main}  (added the include for the accounts' own hold music)`);
+        wrote++;
+      }
+      changed.moh = true;
+    }
   }
 }
 

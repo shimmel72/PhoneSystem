@@ -118,6 +118,20 @@ describe('hold music and prompts', () => {
     assert.equal(res.status, 422);
   });
 
+  test('a WAV that lies about its rate is refused, and the server is still answering', async () => {
+    const lie = laptopWav(1);
+    lie.writeUInt32LE(1, 24); // one sample a second
+    let res = await call('/media', { token: tokens.admin, method: 'POST', body: { kind: 'prompt', name: 'liar', data: b64(lie) } });
+    assert.equal(res.status, 422);
+    lie.writeUInt32LE(0, 24);
+    res = await call('/media', { token: tokens.admin, method: 'POST', body: { kind: 'prompt', name: 'liar', data: b64(lie) } });
+    assert.equal(res.status, 422);
+    assert.equal((await call('/health')).status, 200);
+    // "false" means false: an existing name is not overwritten.
+    res = await call('/media', { token: tokens.admin, method: 'POST', body: { kind: 'prompt', name: 'main-greeting', replace: 'false', data: b64(laptopWav(1)) } });
+    assert.equal(res.status, 409);
+  });
+
   test('only an administrator uploads or deletes; nobody reaches another account\'s file', async () => {
     assert.equal((await call('/media', { token: tokens.user, method: 'POST', body: { kind: 'prompt', name: 'x', data: b64(laptopWav(1)) } })).status, 403);
     // Played by anyone on the account, as audio.
@@ -147,6 +161,14 @@ describe('hold music and prompts', () => {
     assert.equal(res.status, 200, res.text);
     res = await call('/media/settings', { token: tokens.admin, method: 'PUT', body: { after_hours_prompt: '/etc/passwd' } });
     assert.equal(res.status, 422);
+    // Another account's uploaded class, by the name the switch knows it by.
+    res = await call('/queues/1', { token: tokens.admin, method: 'PATCH', body: { music_class: 't2-anything' } });
+    assert.equal(res.status, 422);
+    // Stored trimmed, so "used by" finds it.
+    res = await call('/queues/2', { token: tokens.admin, method: 'PATCH', body: { music_class: 'moh:jazz ' } });
+    assert.equal(res.status, 200, res.text);
+    const jazz = (await call('/media', { token: tokens.admin })).body.data.find((m) => m.name === 'jazz');
+    assert.ok(jazz.used_by.some((u) => u.label.includes('701')), JSON.stringify(jazz.used_by));
     const ivrs = (await call('/routing/ivrs', { token: tokens.admin })).body.data;
     if (ivrs.length) {
       res = await call(`/routing/ivrs/${ivrs[0].id}`, { token: tokens.admin, method: 'PATCH', body: { greeting: 'prompt:nope' } });
@@ -167,12 +189,16 @@ describe('hold music and prompts', () => {
     const moh = renderMusicOnHold();
     assert.match(moh, /^\[t1-jazz\]\nmode=files\ndirectory=.*\/portal-media\/tenant-1\/moh\/jazz$/m);
     assert.match(ast.renderPjsipConf(1), /^moh_suggest=t1-jazz$/m);
+    // The queue's own channel names the class the switch has, not moh:jazz.
+    assert.match(ast.renderDialplan(1), /Set\(CHANNEL\(musicclass\)=t1-jazz\)/);
+    assert.doesNotMatch(ast.renderDialplan(1), /musicclass\)=moh:/);
     assert.doesNotMatch(ast.renderPjsipConf(2), /moh_suggest/);
     // The include is added once, and the rest of the switch's file kept.
     const stock = '[default]\nmode=files\ndirectory=moh\n';
     const once = musicOnHoldWithInclude(stock);
     assert.ok(once.startsWith(stock));
     assert.equal(musicOnHoldWithInclude(once), null);
+    assert.equal(musicOnHoldWithInclude('[default]\n#include musiconhold_portal.conf\n'), null);
   });
 
   test('a file that disappears shows as broken, and calls carry on without it', async () => {

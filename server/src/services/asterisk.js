@@ -4501,7 +4501,7 @@ function renderParkingConfUnguarded() {
       `parkingtime=${lot.timeout}`,
       // An uploaded class is the lot's account's own (services/media-refs.js);
       // anything else is written as it always was.
-      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
+      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(lot.music_class ?? '')) ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
       // What makes a slot watchable. res_parking defaults this to *no*, and
       // with it off there is no hint for a slot at all -- a phone subscribing
       // to 71 is answered "no such extension", the key stays dark whatever is
@@ -9590,7 +9590,9 @@ function renderDialplanUnguarded(tenantId) {
       ' same => n,Set(CDR(direction)=inbound)',
       // Which queue the call came through, so an agent's phone and the CDR
       // both say so rather than showing a bare caller id.
-      ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
+      // The class the switch knows it by: an upload's is t<account>-<name>,
+      // never the moh:<name> the portal stores. Anything else as it always was.
+      ` same => n,Set(CHANNEL(musicclass)=${String(q.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(q.music_class ?? '')) ? mohClassFor(tenant.id, q.music_class) : sanitize(q.music_class || 'default')})`,
       ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
       // Wake the agents who are apps. No wait here, unlike everywhere else:
       // app_queue keeps looking at its members for as long as somebody is
