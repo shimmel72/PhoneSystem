@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import jwt from 'jsonwebtoken';
 import { HttpError } from './http.js';
 
@@ -23,25 +25,81 @@ export function issuerFor({ provider, issuer = '', directory = '' }) {
     return `https://login.microsoftonline.com/${directory.toLowerCase()}/v2.0`;
   }
   const url = String(issuer).trim().replace(/\/$/, '');
-  const scheme = process.env.OIDC_ALLOW_HTTP_FOR_TESTS ? /^https?:\/\/[^\s/]+/ : /^https:\/\/[^\s/]+/;
+  const scheme = testing() ? /^https?:\/\/[^\s/]+/ : /^https:\/\/[^\s/]+/;
   if (!scheme.test(url)) {
     throw new HttpError(422, 'Validation failed', { issuer: 'The issuer URL, starting https://' });
   }
   return url;
 }
 
+/**
+ * The test suite's stand-in provider runs over plain http on this machine.
+ * Honoured only off a production server, so no setting on a live one can
+ * open the checks below.
+ */
+const testing = () => Boolean(process.env.OIDC_ALLOW_HTTP_FOR_TESTS) && process.env.NODE_ENV !== 'production';
+
+/** Addresses a provider can never be: this machine, private networks, cloud metadata. */
+function privateAddress(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v6 = ip.toLowerCase();
+  if (v6.startsWith('::ffff:')) return privateAddress(v6.slice(7));
+  return v6 === '::1' || v6 === '::' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80');
+}
+
+/**
+ * Refuses to fetch anything that is not a public https address. An account
+ * administrator chooses the issuer, and without this the portal could be
+ * pointed at its own internal services and made to read them back.
+ */
+async function assertPublic(url) {
+  if (testing()) return;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new HttpError(422, 'That is not a web address the identity provider could have.');
+  }
+  if (u.protocol !== 'https:') throw new HttpError(422, 'The identity provider must be reached over https.');
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true }).catch(() => []);
+  if (!addresses.length) throw new HttpError(422, 'The identity provider\'s address could not be found.');
+  if (addresses.some((a) => privateAddress(a.address))) {
+    throw new HttpError(422, 'The identity provider must be on the public internet.');
+  }
+}
+
 const cache = new Map();
 const TTL = 60 * 60_000;
 
+/**
+ * What the provider publishes. No redirects are followed (a redirect is how
+ * a public address is turned into an internal one), and nothing it says is
+ * repeated back in an error: the person is told what kind of thing failed,
+ * and the detail goes to the server's log.
+ */
 async function getJson(url, what) {
+  await assertPublic(url);
   let res;
   try {
-    res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    res = await fetch(url, { signal: AbortSignal.timeout(8000), redirect: 'error' });
   } catch (err) {
-    throw new HttpError(502, `Could not reach the identity provider for its ${what}: ${err.message}`);
+    console.error(`[sso] fetching the provider's ${what} failed: ${err.message}`);
+    throw new HttpError(502, `Could not get the identity provider's ${what}.`);
   }
-  if (!res.ok) throw new HttpError(502, `The identity provider answered ${res.status} for its ${what}`);
-  return res.json();
+  if (!res.ok) {
+    console.error(`[sso] the provider answered ${res.status} for its ${what}`);
+    throw new HttpError(502, `Could not get the identity provider's ${what}.`);
+  }
+  try {
+    return await res.json();
+  } catch {
+    throw new HttpError(502, `The identity provider's ${what} could not be read.`);
+  }
 }
 
 /** The provider's endpoints, from its discovery document. */
@@ -50,10 +108,10 @@ export async function discover(issuer) {
   if (hit && Date.now() - hit.at < TTL) return hit.value;
   const doc = await getJson(`${issuer}/.well-known/openid-configuration`, 'settings');
   if (doc.issuer !== issuer) {
-    throw new HttpError(502, `The identity provider says its issuer is "${String(doc.issuer).slice(0, 120)}", not ${issuer}`);
+    throw new HttpError(502, 'The identity provider\'s settings are for a different issuer than the one entered.');
   }
   for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
-    if (!/^https:\/\//.test(String(doc[k] ?? '')) && !process.env.OIDC_ALLOW_HTTP_FOR_TESTS) {
+    if (!/^https:\/\//.test(String(doc[k] ?? '')) && !testing()) {
       throw new HttpError(502, `The identity provider's settings have no usable ${k}`);
     }
   }
@@ -100,9 +158,11 @@ export function authorizeUrl(doc, { clientId, redirectUri, state, nonce, verifie
  * claims, or throws with what was wrong.
  */
 export async function redeem(doc, { issuer, clientId, clientSecret, redirectUri, code, verifier, nonce }) {
+  await assertPublic(doc.token_endpoint);
   let res;
   try {
     res = await fetch(doc.token_endpoint, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: new URLSearchParams({
@@ -116,11 +176,13 @@ export async function redeem(doc, { issuer, clientId, clientSecret, redirectUri,
       signal: AbortSignal.timeout(10_000),
     });
   } catch (err) {
-    throw new HttpError(502, `Could not reach the identity provider to finish signing in: ${err.message}`);
+    console.error(`[sso] the token request failed: ${err.message}`);
+    throw new HttpError(502, 'Could not reach the identity provider to finish signing in.');
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.id_token) {
-    throw new HttpError(401, `The identity provider refused the sign-in${body.error ? ` (${String(body.error).slice(0, 80)})` : ''}`);
+    console.error(`[sso] the provider refused the code: ${res.status} ${String(body.error ?? '').slice(0, 80)}`);
+    throw new HttpError(401, 'The identity provider refused the sign-in.');
   }
   const decoded = jwt.decode(body.id_token, { complete: true });
   if (!decoded?.header) throw new HttpError(401, 'The identity provider sent a sign-in that could not be read');
@@ -134,7 +196,8 @@ export async function redeem(doc, { issuer, clientId, clientSecret, redirectUri,
       clockTolerance: 60,
     });
   } catch (err) {
-    throw new HttpError(401, `The sign-in from the identity provider did not check out: ${err.message}`);
+    console.error(`[sso] an identity token was refused: ${err.message}`);
+    throw new HttpError(401, 'The sign-in from the identity provider did not check out.');
   }
   if (!nonce || claims.nonce !== nonce) throw new HttpError(401, 'The sign-in from the identity provider was not the one this page asked for');
   return claims;
@@ -147,11 +210,14 @@ export async function redeem(doc, { issuer, clientId, clientSecret, redirectUri,
  * only when that domain is one the account's administrator listed.
  */
 export function vouchedEmail(claims, provider) {
-  const email = String(claims.email ?? '').trim().toLowerCase();
-  if (email && claims.email_verified !== false) return email;
+  // Entra ID's email claim is a field any directory administrator can type
+  // into; the sign-in name (UPN) is the account itself. So for Microsoft it
+  // is the UPN, and only that.
   if (provider === 'microsoft') {
     const upn = String(claims.preferred_username ?? '').trim().toLowerCase();
-    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(upn)) return upn;
+    return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(upn) ? upn : '';
   }
-  return '';
+  // Everybody else must say they have checked the address.
+  const email = String(claims.email ?? '').trim().toLowerCase();
+  return email && claims.email_verified === true ? email : '';
 }

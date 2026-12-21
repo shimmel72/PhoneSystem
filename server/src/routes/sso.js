@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { encrypt, decrypt } from '../lib/secrets.js';
-import { authenticate, requireMfaComplete } from '../middleware/auth.js';
+import { authenticate, requireMfaComplete, mfaRequirement } from '../middleware/auth.js';
 import { attachScope } from '../middleware/scope.js';
 import { throttle } from '../middleware/throttle.js';
 import { authorizeUrl, discover, issuerFor, randomToken, redeem, vouchedEmail } from '../lib/oidc.js';
@@ -43,15 +43,29 @@ function configFor(tenantId) {
   return db.prepare('SELECT * FROM tenant_sso WHERE tenant_id = ?').get(Number(tenantId)) ?? null;
 }
 
-/** The enabled configuration that signs in for this email's domain, if any. */
+const domainsOf = (c) => String(c?.domains ?? '').split(',').map((d) => d.trim()).filter(Boolean);
+
+/** The enabled configuration that signs in for this email's domain, if any. Compared exactly. */
 function configForDomain(domain) {
   if (!domain) return null;
-  return (
-    db
-      .prepare("SELECT * FROM tenant_sso WHERE enabled = 1 AND (',' || domains || ',') LIKE ?")
-      .get(`%,${domain},%`) ?? null
-  );
+  return db.prepare('SELECT * FROM tenant_sso WHERE enabled = 1').all().find((c) => domainsOf(c).includes(domain)) ?? null;
 }
+
+/**
+ * The browser that started a sign-in is given a cookie, and only that
+ * browser can finish it. Without this, somebody could complete a sign-in
+ * as themselves and hand the link to somebody else, whose browser would then
+ * be signed in to the wrong person's account without noticing.
+ */
+const COOKIE = 'sso_bind';
+function bindingOf(req) {
+  const raw = String(req.headers.cookie ?? '');
+  const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,})`).exec(raw);
+  return m ? sha(m[1]) : '';
+}
+
+/** The fixed things the sign-in page may say; nothing a provider or a link writes is shown. */
+const ERRORS = ['expired', 'not_set_up', 'refused', 'no_email', 'no_login', 'other_browser', 'failed'];
 
 // -------------------------------------------------------------- signing in ---
 
@@ -70,8 +84,16 @@ router.get(
     const state = randomToken();
     const nonce = randomToken();
     const verifier = randomToken(48);
+    const bind = randomToken();
     db.prepare("DELETE FROM sso_logins WHERE created_at < datetime('now', '-10 minutes')").run();
-    db.prepare('INSERT INTO sso_logins (state, tenant_id, nonce, verifier) VALUES (?, ?, ?, ?)').run(sha(state), config.tenant_id, nonce, verifier);
+    db.prepare('INSERT INTO sso_logins (state, tenant_id, nonce, verifier, binding) VALUES (?, ?, ?, ?, ?)').run(sha(state), config.tenant_id, nonce, verifier, sha(bind));
+    res.cookie(COOKIE, bind, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: base().startsWith('https://'),
+      path: '/api/sso',
+      maxAge: 10 * 60_000,
+    });
     res.json({
       data: {
         sso: true,
@@ -82,6 +104,7 @@ router.get(
 );
 
 function back(res, params) {
+  if (params.sso_error && !ERRORS.includes(params.sso_error)) params = { sso_error: 'failed' };
   res.redirect(302, `/login#${new URLSearchParams(params).toString()}`);
 }
 
@@ -94,12 +117,13 @@ router.get(
     const login = state ? db.prepare('SELECT * FROM sso_logins WHERE state = ?').get(sha(state)) : null;
     // Used once, whatever happens next.
     if (login) db.prepare('DELETE FROM sso_logins WHERE state = ?').run(sha(state));
-    if (req.query.error) return back(res, { sso_error: `The identity provider said: ${String(req.query.error_description || req.query.error).slice(0, 200)}` });
+    if (req.query.error) return back(res, { sso_error: 'refused' });
     if (!login || Date.parse(`${login.created_at}Z`) < Date.now() - 10 * 60_000) {
-      return back(res, { sso_error: 'That sign-in had expired or was already used. Try again.' });
+      return back(res, { sso_error: 'expired' });
     }
+    if (!login.binding || bindingOf(req) !== login.binding) return back(res, { sso_error: 'other_browser' });
     const config = configFor(login.tenant_id);
-    if (!config?.enabled) return back(res, { sso_error: 'Single sign-on is no longer set up for this account.' });
+    if (!config?.enabled) return back(res, { sso_error: 'not_set_up' });
     try {
       const issuer = issuerFor(config);
       const doc = await discover(issuer);
@@ -113,23 +137,23 @@ router.get(
         nonce: login.nonce,
       });
       const email = vouchedEmail(claims, config.provider);
-      const domains = config.domains.split(',').map((d) => d.trim()).filter(Boolean);
-      if (!email || !domains.includes(domainOf(email))) {
-        return back(res, { sso_error: 'Your company account did not give an email address this account signs in for.' });
+      if (!email || !domainsOf(config).includes(domainOf(email))) {
+        return back(res, { sso_error: 'no_email' });
       }
       // On this account only. The same address on another account is a
       // different login, and this provider does not speak for it.
       const user = db.prepare('SELECT * FROM users WHERE lower(email) = ? AND tenant_id = ?').get(email, config.tenant_id);
       if (!user) {
         audit(req, { action: 'auth.sso_no_login', entity: 'tenant', entityId: config.tenant_id, tenantId: config.tenant_id, detail: { email } });
-        return back(res, { sso_error: `There is no portal login for ${email} on this account. Ask your administrator to add you.` });
+        return back(res, { sso_error: 'no_login' });
       }
       const exchange = randomToken();
       db.prepare("DELETE FROM sso_exchanges WHERE created_at < datetime('now', '-2 minutes')").run();
-      db.prepare('INSERT INTO sso_exchanges (code_hash, user_id, tenant_id) VALUES (?, ?, ?)').run(sha(exchange), user.id, config.tenant_id);
+      db.prepare('INSERT INTO sso_exchanges (code_hash, user_id, tenant_id, binding) VALUES (?, ?, ?, ?)').run(sha(exchange), user.id, config.tenant_id, login.binding);
       return back(res, { sso: exchange });
     } catch (err) {
-      return back(res, { sso_error: String(err.message ?? err).slice(0, 200) });
+      console.error(`[sso] sign-in for account ${login.tenant_id} failed: ${err.message}`);
+      return back(res, { sso_error: err.status === 401 ? 'refused' : 'failed' });
     }
   }),
 );
@@ -145,6 +169,12 @@ router.post(
     if (!row || Date.parse(`${row.created_at}Z`) < Date.now() - 60_000) {
       throw new HttpError(401, 'That sign-in had expired. Try again.');
     }
+    // Only in the browser that started it: a code sent to somebody else is
+    // useless to them.
+    if (!row.binding || bindingOf(req) !== row.binding) {
+      throw new HttpError(401, 'That sign-in was started in another browser. Start it again here.');
+    }
+    res.clearCookie(COOKIE, { path: '/api/sso' });
     const user = db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(row.user_id, row.tenant_id);
     if (!user) throw new HttpError(401, 'That sign-in had expired. Try again.');
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
@@ -154,11 +184,24 @@ router.post(
     }
     const config = configFor(row.tenant_id);
     req.user = user;
-    finishSignIn(req, res, user, { skipSecondFactor: Boolean(config?.skip_mfa), how: 'sso' });
+    // Relying on the provider's own second step is allowed only for the two
+    // large providers -- an account running its own OpenID provider could
+    // otherwise sign in as anybody on it, past their authenticator -- and
+    // never where this platform requires a second factor (health
+    // information, staff): that rule is not an account's to waive.
+    const skip = Boolean(config?.skip_mfa) && ['microsoft', 'google'].includes(config.provider) && !mfaRequirement(user).required;
+    finishSignIn(req, res, user, { skipSecondFactor: skip, how: 'sso' });
   }),
 );
 
 // --------------------------------------------------------------- set-up ---
+
+/** Mailbox providers whose domains belong to no company. */
+const PUBLIC_MAIL = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'ymail.com',
+  'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net', 'mail.com',
+  'yandex.com', 'zoho.com', 'fastmail.com', 'hey.com', 'comcast.net', 'verizon.net', 'att.net',
+]);
 
 const configSchema = z.object({
   provider: z.enum(['microsoft', 'google', 'oidc']),
@@ -215,11 +258,28 @@ configRouter.put(
     if (domains.some((d) => !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(d))) {
       throw new HttpError(422, 'Validation failed', { domains: 'Email domains like example.com, separated by commas' });
     }
-    // A domain signs in for one account only: otherwise whoever set it up
-    // second would decide where the first account's people are sent.
+    // An unchecked self-service sign-up cannot set up where other people's
+    // sign-ins go.
+    if (tenant.calling_restricted && tenant.restricted_by === 'signup') {
+      throw new HttpError(403, 'Single sign-on can be set up once your account has been checked.');
+    }
+    // A domain is this account's to claim only if it is plainly its own: not
+    // a public mailbox provider, used by at least one of this account's
+    // logins, and by nobody's anywhere else -- otherwise an account could
+    // send another company's people to a sign-in page of its choosing.
+    const others = db.prepare('SELECT * FROM tenant_sso WHERE tenant_id != ?').all(tenant.id);
     for (const d of domains) {
-      const other = db.prepare("SELECT tenant_id FROM tenant_sso WHERE tenant_id != ? AND (',' || domains || ',') LIKE ?").get(tenant.id, `%,${d},%`);
-      if (other) throw new HttpError(409, `${d} already signs in through another account's single sign-on.`);
+      if (PUBLIC_MAIL.has(d)) throw new HttpError(422, 'Validation failed', { domains: `${d} is a public email service, not your company's domain` });
+      // LIKE wildcards in the domain are escaped so "%" cannot match everything.
+      const at = `%@${d.replace(/[%_\\]/g, '\\$&')}`;
+      const ours = db.prepare("SELECT 1 FROM users WHERE tenant_id = ? AND lower(email) LIKE ? ESCAPE '\\'").get(tenant.id, at);
+      const theirs =
+        db.prepare("SELECT 1 FROM users WHERE tenant_id IS NOT ? AND lower(email) LIKE ? ESCAPE '\\'").get(tenant.id, at) ||
+        db.prepare("SELECT 1 FROM staff WHERE lower(email) LIKE ? ESCAPE '\\'").get(at) ||
+        others.some((c) => domainsOf(c).includes(d));
+      if (!ours || theirs) {
+        throw new HttpError(422, 'Validation failed', { domains: `${d} cannot be used: it must be the domain of this account's own logins, and nobody else's` });
+      }
     }
     const before = configFor(tenant.id);
     const secret = body.client_secret ? encrypt(body.client_secret) : before?.client_secret ?? '';

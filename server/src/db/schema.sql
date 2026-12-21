@@ -3104,6 +3104,7 @@ CREATE TABLE IF NOT EXISTS sso_logins (
   tenant_id   INTEGER NOT NULL,
   nonce       TEXT NOT NULL,
   verifier    TEXT NOT NULL,
+  binding     TEXT NOT NULL DEFAULT '',   -- hash of the cookie the starting browser was given
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- The one-time code the browser trades for a session after the provider
@@ -3112,6 +3113,7 @@ CREATE TABLE IF NOT EXISTS sso_exchanges (
   code_hash   TEXT PRIMARY KEY,
   user_id     INTEGER NOT NULL,
   tenant_id   INTEGER NOT NULL,
+  binding     TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

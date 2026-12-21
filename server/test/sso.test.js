@@ -73,28 +73,49 @@ after(() => {
 const as = async (email, p, opts = {}) => portal.call(p, { ...opts, token: await portal.login(email) });
 
 /** The browser's round trip: start, the provider's answer, the callback, the exchange. */
-async function signIn(email, { override = {}, key, expiresIn, tamper } = {}) {
+async function signIn(email, { override = {}, key, expiresIn, tamper, browser } = {}) {
   const start = await portal.call(`/sso/start?email=${encodeURIComponent(email)}`);
   if (!start.body.data.sso) return { sso: false };
+  // The cookie the starting browser was given; `browser` stands in for a different one.
+  const cookie = browser ?? String(start.headers.get('set-cookie') ?? '').split(';')[0];
+  assert.match(String(start.headers.get('set-cookie')), /HttpOnly/i);
   const url = new URL(start.body.data.url);
   const state = url.searchParams.get('state');
   const nonce = url.searchParams.get('nonce');
   const code = crypto.randomBytes(8).toString('hex');
   codes.set(code, { email: override.email ?? email, nonce: tamper === 'nonce' ? 'not-it' : nonce, override, key, expiresIn });
   const callback = async () => {
-    const res = await fetch(`${portal.base}/sso/callback?code=${code}&state=${encodeURIComponent(state)}`, { redirect: 'manual' });
+    const res = await fetch(`${portal.base}/sso/callback?code=${code}&state=${encodeURIComponent(state)}`, { redirect: 'manual', headers: { cookie } });
     return new URLSearchParams(new URL(res.headers.get('location'), 'http://x').hash.slice(1));
   };
   const back = await callback();
   if (back.get('sso_error')) return { error: back.get('sso_error'), replay: callback };
-  const exchange = await portal.call('/sso/exchange', { method: 'POST', body: { code: back.get('sso') } });
-  return { exchange, code: back.get('sso'), replay: callback };
+  const exchange = await portal.call('/sso/exchange', { method: 'POST', body: { code: back.get('sso') }, headers: { cookie } });
+  return { exchange, code: back.get('sso'), cookie, replay: callback };
 }
+
+describe('the provider address', () => {
+  test('a provider on this machine or a private network is never fetched on a live server', async () => {
+    const saved = process.env.OIDC_ALLOW_HTTP_FOR_TESTS;
+    delete process.env.OIDC_ALLOW_HTTP_FOR_TESTS;
+    try {
+      const { discover, issuerFor } = await import('../src/lib/oidc.js');
+      assert.throws(() => issuerFor({ provider: 'oidc', issuer: 'http://idp.example' }), /Validation/);
+      for (const url of ['https://127.0.0.1', 'https://10.1.2.3', 'https://169.254.169.254', 'https://[::1]', 'https://localhost']) {
+        await assert.rejects(discover(url), (err) => err.status === 422, url);
+      }
+    } finally {
+      if (saved !== undefined) process.env.OIDC_ALLOW_HTTP_FOR_TESTS = saved;
+    }
+  });
+});
 
 describe('setting it up', () => {
   test('only an account administrator, and the secret never comes back', async () => {
     const body = { provider: 'oidc', issuer, client_id: CLIENT_ID, client_secret: CLIENT_SECRET, domains: 'acme.demo.com', enabled: true };
-    assert.equal((await as('admin@sunrise.demo.com', '/sso/config?tenantId=1', { method: 'PUT', body: { ...body, domains: 'sunrise.example' } })).body.data?.domains, 'sunrise.example');
+    // A customer's own administrator works on their own account whatever the link says.
+    const own = await as('admin@sunrise.demo.com', '/sso/config?tenantId=1', { method: 'PUT', body: { ...body, domains: 'sunrise.demo.com' } });
+    assert.equal(own.body.data?.domains, 'sunrise.demo.com', own.text);
     const put = await as(ADMIN, '/sso/config', { method: 'PUT', body });
     assert.equal(put.status, 200, put.text);
     assert.equal(put.body.data.has_secret, true);
@@ -103,15 +124,57 @@ describe('setting it up', () => {
     assert.match(stored, /^enc:v1:/);
     const log = portal.inDb(`return db.prepare("SELECT detail FROM audit_log WHERE action = 'sso.configured'").all().map(r => r.detail).join()`);
     assert.ok(!log.includes(CLIENT_SECRET));
-    // Another account cannot claim the same domain.
-    const clash = await as('admin@sunrise.demo.com', '/sso/config', { method: 'PUT', body: { ...body, domains: 'acme.demo.com' } });
-    assert.equal(clash.status, 409);
+    // Another account cannot claim the same domain, a public mailbox domain,
+    // or a domain none of its own logins use.
+    for (const domains of ['acme.demo.com', 'gmail.com', 'some-other-company.example', 'sunrise.demo.com, acme.demo.com']) {
+      const clash = await as('admin@sunrise.demo.com', '/sso/config', { method: 'PUT', body: { ...body, domains } });
+      assert.equal(clash.status, 422, `${domains}: ${clash.text}`);
+    }
+    assert.equal(portal.inDb(`return db.prepare('SELECT domains FROM tenant_sso WHERE tenant_id = 2').get().domains`), 'sunrise.demo.com');
+  });
+
+  test('an unchecked self-service sign-up cannot set it up', async () => {
+    portal.inDb(`db.prepare("UPDATE tenants SET calling_restricted = 1, restricted_by = 'signup' WHERE id = 2").run(); return 1`);
+    const body = { provider: 'oidc', issuer, client_id: CLIENT_ID, client_secret: CLIENT_SECRET, domains: 'sunrise.demo.com', enabled: true };
+    assert.equal((await as('admin@sunrise.demo.com', '/sso/config', { method: 'PUT', body })).status, 403);
+    portal.inDb(`db.prepare("UPDATE tenants SET calling_restricted = 0, restricted_by = '' WHERE id = 2").run(); return 1`);
   });
 });
 
 describe('signing in', () => {
   test('an address in no configured domain is told there is no single sign-on', async () => {
     assert.deepEqual(await signIn('someone@nowhere.example'), { sso: false });
+    // A LIKE wildcard is just a character.
+    assert.deepEqual(await signIn('x@%'), { sso: false });
+    assert.deepEqual(await signIn('x@acme.demo.co_'), { sso: false });
+  });
+
+  test('only the browser that started a sign-in can finish it', async () => {
+    const elsewhere = await signIn(ADMIN, { browser: 'sso_bind=someone-elses-browser-cookie-value' });
+    assert.equal(elsewhere.error, 'other_browser');
+    const none = await signIn(ADMIN, { browser: '' });
+    assert.equal(none.error, 'other_browser');
+    // A finished callback's code is no use in a browser without the cookie.
+    const r = await signIn(ADMIN);
+    assert.equal(r.exchange.status, 200);
+    const start = await portal.call(`/sso/start?email=${encodeURIComponent(ADMIN)}`);
+    const url = new URL(start.body.data.url);
+    const code = crypto.randomBytes(8).toString('hex');
+    codes.set(code, { email: ADMIN, nonce: url.searchParams.get('nonce'), override: {} });
+    const cookie = String(start.headers.get('set-cookie')).split(';')[0];
+    const res = await fetch(`${portal.base}/sso/callback?code=${code}&state=${encodeURIComponent(url.searchParams.get('state'))}`, { redirect: 'manual', headers: { cookie } });
+    const handed = new URLSearchParams(new URL(res.headers.get('location'), 'http://x').hash.slice(1)).get('sso');
+    assert.ok(handed);
+    assert.equal((await portal.call('/sso/exchange', { method: 'POST', body: { code: handed } })).status, 401);
+  });
+
+  test('anything else in the error is replaced by a fixed word', async () => {
+    const start = await portal.call(`/sso/start?email=${encodeURIComponent(ADMIN)}`);
+    const state = new URL(start.body.data.url).searchParams.get('state');
+    const res = await fetch(`${portal.base}/sso/callback?state=${encodeURIComponent(state)}&error=x&error_description=${encodeURIComponent('Call 555-0100 now')}`, { redirect: 'manual' });
+    const location = res.headers.get('location');
+    assert.ok(!location.includes('555'), location);
+    assert.equal(new URLSearchParams(new URL(location, 'http://x').hash.slice(1)).get('sso_error'), 'refused');
   });
 
   test('the full round trip signs an existing person in, with PKCE and the client secret', async () => {
@@ -125,38 +188,38 @@ describe('signing in', () => {
     assert.equal(me.status, 200);
     // State and the one-time code each work once.
     const again = await r.replay();
-    assert.ok(again.get('sso_error'));
+    assert.equal(again.get('sso_error'), 'expired');
     assert.equal((await portal.call('/sso/exchange', { method: 'POST', body: { code: r.code } })).status, 401);
   });
 
   test('a token signed with another key, for another client, with the wrong nonce or expired is refused', async () => {
-    assert.match((await signIn(ADMIN, { key: otherKey })).error, /did not check out/);
-    assert.match((await signIn(ADMIN, { override: { aud: 'someone-else' } })).error, /did not check out/);
-    assert.match((await signIn(ADMIN, { tamper: 'nonce' })).error, /not the one/);
-    assert.match((await signIn(ADMIN, { expiresIn: -120 })).error, /did not check out/);
+    assert.equal((await signIn(ADMIN, { key: otherKey })).error, 'refused');
+    assert.equal((await signIn(ADMIN, { override: { aud: 'someone-else' } })).error, 'refused');
+    assert.equal((await signIn(ADMIN, { tamper: 'nonce' })).error, 'refused');
+    assert.equal((await signIn(ADMIN, { expiresIn: -120 })).error, 'refused');
   });
 
   test('an address outside the account, or with no login there, gets nobody', async () => {
     // A person on another account with an address in this domain would be the
     // danger; the provider here vouches for an address that has no login.
-    assert.match((await signIn('nobody@acme.demo.com')).error, /no portal login/);
-    assert.match((await signIn(ADMIN, { override: { email: 'admin@sunrise.demo.com' } })).error, /did not give an email address/);
-    assert.match((await signIn(ADMIN, { override: { email_verified: false, email: ADMIN } })).error, /did not give an email address/);
+    assert.equal((await signIn('nobody@acme.demo.com')).error, 'no_login');
+    assert.equal((await signIn(ADMIN, { override: { email: 'admin@sunrise.demo.com' } })).error, 'no_email');
+    // A general provider must say plainly that it checked the address.
+    assert.equal((await signIn(ADMIN, { override: { email_verified: false, email: ADMIN } })).error, 'no_email');
+    assert.equal((await signIn(ADMIN, { override: { email_verified: 'true', email: ADMIN } })).error, 'no_email');
   });
 
-  test('the second factor is asked for as after a password, unless the administrator chose otherwise', async () => {
+  test('the second factor is asked for as after a password; skipping it is limited', async () => {
     portal.inDb(`db.prepare("UPDATE users SET mfa_enabled = 1, mfa_secret = 'JBSWY3DPEHPK3PXP' WHERE email = '${ADMIN}'").run(); return 1`);
     const held = await signIn(ADMIN);
     assert.equal(held.exchange.body.mfa, 'required');
+    // A general provider is the account's own, so "rely on the provider's
+    // second step" is not honoured for it.
     const config = { provider: 'oidc', issuer, client_id: CLIENT_ID, domains: 'acme.demo.com', enabled: true, skip_mfa: true };
-    const token = (await portal.call('/auth/login', { method: 'POST', body: { email: 'admin@sunrise.demo.com', password: 'demo1234' } })).body.token;
-    assert.ok(token);
-    // Set by Acme's own administrator: a super admin's session does it here.
     assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'PUT', body: config })).status, 200);
-    const skipped = await signIn(ADMIN);
-    assert.ok(skipped.exchange.body.token);
-    assert.equal(skipped.exchange.body.mfa, undefined);
+    assert.equal((await signIn(ADMIN)).exchange.body.mfa, 'required');
     portal.inDb(`db.prepare("UPDATE users SET mfa_enabled = 0, mfa_secret = '' WHERE email = '${ADMIN}'").run(); return 1`);
+    assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'PUT', body: { ...config, skip_mfa: false } })).status, 200);
   });
 
   test('password sign-in is untouched for an account with single sign-on', async () => {

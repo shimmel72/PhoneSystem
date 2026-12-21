@@ -16,6 +16,17 @@ const ROLE_COPY: Record<string, { title: string; blurb: string }> = {
   customer_user: { title: 'Customer user', blurb: 'Self-service for a single seat' },
 };
 
+/** What each answer from the company sign-in means, in words. */
+const SSO_ERRORS: Record<string, string> = {
+  expired: 'That sign-in had expired or was already used. Try again.',
+  not_set_up: 'Company sign-in is no longer set up for this account. Use your password.',
+  refused: 'Your company account did not sign you in. Try again, or use your password.',
+  no_email: 'Your company account did not give an email address this account signs in for.',
+  no_login: 'There is no portal login for you on this account. Ask your administrator to add you.',
+  other_browser: 'That sign-in was started in another browser or window. Start it again here.',
+  failed: 'Company sign-in did not work. Try again, or use your password.',
+};
+
 export function Login() {
   const { login, verifyMfa } = useAuth();
   const navigate = useNavigate();
@@ -137,7 +148,8 @@ export function Login() {
     // one use and a minute, and is nobody's business after that.
     window.history.replaceState(null, '', window.location.pathname);
     if (problem) {
-      setError(new Error(problem));
+      // Only fixed sentences: the link's text is anybody's to write.
+      setError(new Error(Object.hasOwn(SSO_ERRORS, problem) ? SSO_ERRORS[problem] : SSO_ERRORS.failed));
       return;
     }
     setBusy(true);
