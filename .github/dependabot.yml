@@ -1,0 +1,31 @@
+# Dependency update pull requests, weekly.
+#
+# Majors are left out on purpose: a major version is a change of behaviour,
+# and is upgraded deliberately, by somebody reading its release notes, not by
+# a bot. Minor and patch releases -- which is where security fixes land -- are
+# grouped into one pull request per ecosystem so a week's updates are one
+# thing to test and merge. See docs/security-process.md.
+version: 2
+updates:
+  - package-ecosystem: npm
+    # The root lockfile covers both workspaces (server and web).
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+    groups:
+      minor-and-patch:
+        update-types: ['minor', 'patch']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']

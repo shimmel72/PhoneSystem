@@ -2812,7 +2812,9 @@ what is still wrong in plain words; run it first and last.
    reviewed; the portal will not publish one that still has a placeholder.
 10. **Tax table.** It ships as unverified estimates and the screen says so.
     Check the rates for every state you sell into.
-11. **Card payments** are not connected: there is no card processor yet, and
+11. **Patches.** Follow the monthly routine in
+    [docs/security-process.md](docs/security-process.md).
+12. **Card payments** are not connected: there is no card processor yet, and
     invoices are paid by the means the billing screens describe.
 
 What is already in place and needs nothing from you: SIP, voicemail and
