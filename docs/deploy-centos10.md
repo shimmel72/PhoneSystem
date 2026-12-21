@@ -564,6 +564,62 @@ Asterisk's own CDR destination is the last extension the channel reached.
 sudo systemctl enable --now asterisk
 ```
 
+### Call records through an outage
+
+The `Cdr` event is sent once, to whoever is connected at that moment. While
+the portal restarts, updates or loses the switch, calls still end — and their
+records used to go nowhere: missing from call history and from the bill.
+
+So Asterisk also writes every record to a local file,
+`/var/log/asterisk/cdr-custom/phonesystem.csv`, and the portal reads it back
+every time it connects to the switch (at start and after each reconnect) and
+files any call it did not already have. Each record is matched on the call's
+unique id and its times, so nothing is counted or billed twice.
+
+**`sudo ./scripts/update.sh` sets this up for you**: it installs
+`deploy/asterisk/cdr_custom.conf` as `/etc/asterisk/cdr_custom.conf`, creates
+the folder, asks Asterisk to load it (this touches no call in progress), and
+installs `/etc/logrotate.d/phonesystem-cdr`, which keeps the file to two weeks,
+compressed, and rotates it early if it passes 100 MB. If you already had a
+`cdr_custom.conf` with mappings of your own, it is left alone and the update
+prints the one line to add.
+
+To check it is working, make a test call and then:
+
+```bash
+sudo tail -1 /var/log/asterisk/cdr-custom/phonesystem.csv     # the call, starting "ps1"
+sudo journalctl -u phonesystem | grep 'call record' | tail -3
+```
+
+After a restart the portal says, in its log, `filed N call record(s) that
+ended while the portal was not listening` when it found any, and once if it
+could not read the file (with the reason). The portal
+user must be able to read the folder: it is in the `asterisk` group (see
+*Spool permissions* below), and the folder is created group-readable.
+
+The portal looks back seven days (`CDR_BACKFILL_DAYS` in `server/.env` to
+change it). A switch on a different host from the portal has no local file
+for it to read; the portal says so once and carries on as before.
+
+**How long call records are kept.** By default, for as long as the account's
+records are kept: nothing deletes a call record by age, and a cancelled
+account's records go only when it is purged after its retention period
+(§9.6). `CDR_RETENTION_YEARS` in `server/.env` deletes records older than that
+many years, on every account, but never sooner than
+`ACCOUNT_RECORD_RETENTION_YEARS` (seven unless you changed it) — a smaller
+number is raised to it. Each deletion is recorded in the activity log.
+
+**Comparing with the carrier's records.** The portal does not fetch Telnyx's
+usage records (the Telnyx connection here has no access to them), so a
+monthly check is by hand: in the Telnyx portal open *Reporting → Detail
+Records*, choose *Voice*, last month, and download the CSV; in this portal open
+**Call history**, set *From* and *To* to the same month and *Direction* to
+*Outbound*, and press **Export CSV**. Compare the number of calls and the total
+talk time. A handful of differences are normal (calls that never left the
+switch); dozens of carrier calls missing here mean records were lost — check
+the file above is being written.
+
+
 ### Check the whole integration in one command
 
 ```bash
