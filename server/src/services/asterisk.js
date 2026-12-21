@@ -4256,6 +4256,102 @@ function renderPageHeaders(tenant) {
 const PAGE_OVER = (tenantId) => `page-over-${tenantId}`;
 /** Starts one paged phone's own call. */
 const PAGE_CALL = (tenantId) => `page-call-${tenantId}`;
+/**
+ * Conference rooms (G32): a number that puts everybody who dials it into one
+ * ConfBridge.
+ *
+ * Everything is set on the call with CONFBRIDGE() rather than in a profile in
+ * confbridge.conf, so an account without a room changes no file at all and
+ * one with rooms changes only its own context. The PIN is asked for here,
+ * three tries, rather than by ConfBridge itself, because there are two: the
+ * host's PIN marks the host (and is the one "wait for host" waits for), the
+ * other lets anybody in. A room with neither is open to whoever dials it.
+ */
+export function renderConferences(tenant) {
+  let rooms;
+  try {
+    rooms = db.prepare('SELECT * FROM conference_rooms WHERE tenant_id = ? ORDER BY number').all(tenant.id);
+  } catch (err) {
+    // A database the portal has not migrated yet: no rooms to write.
+    if (/no such table/.test(err.message)) return [];
+    throw err;
+  }
+  const L = [];
+  for (const r of rooms) {
+    const number = sanitize(r.number);
+    const bridge = `t${tenant.id}-conf-${r.id}`;
+    if (r.status !== 'active') {
+      L.push(`exten => ${number},1,NoOp(Conference room ${sanitize(r.name)} is switched off)`, ' same => n,Answer()', ' same => n,Playback(ss-noservice)', ' same => n,Hangup()', '');
+      continue;
+    }
+    // null is "there is a PIN and it cannot be read" (a changed key, a
+    // damaged row). That closes the room: reading it as "no PIN" would open
+    // a protected room to anybody who dials it.
+    const digits = (enc) => {
+      if (!enc) return '';
+      try {
+        return String(decrypt(enc)).replace(/\D/g, '') || null;
+      } catch {
+        return null;
+      }
+    };
+    const pin = digits(r.pin);
+    const host = digits(r.host_pin);
+    if (pin === null || host === null) {
+      L.push(
+        `exten => ${number},1,NoOp(WARNING conference room ${sanitize(r.name)}: its PIN cannot be read -- room closed until it is set again)`,
+        ' same => n,Answer()',
+        ' same => n,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        '',
+      );
+      continue;
+    }
+    const max = Math.max(2, Math.min(100, Number(r.max_members) || 20));
+    L.push(
+      `exten => ${number},1,NoOp(Conference room ${sanitize(r.name)})`,
+      countHop(tenant),
+      ' same => n,Answer()',
+      ' same => n,Set(CONF_TRIES=0)',
+    );
+    if (pin || host) {
+      L.push(
+        ' same => n(pin),Read(CONF_PIN,conf-getpin,10,,1,10)',
+        ...(host ? [` same => n,GotoIf($["\${CONF_PIN}" = "${host}"]?host)`] : []),
+        // A room with a host PIN and no guest PIN: a guest just presses #.
+        ...(pin ? [` same => n,GotoIf($["\${CONF_PIN}" = "${pin}"]?guest)`] : [' same => n,GotoIf($["${CONF_PIN}" = ""]?guest)']),
+        ' same => n,Set(CONF_TRIES=$[${CONF_TRIES} + 1])',
+        ' same => n,Playback(conf-invalidpin)',
+        ' same => n,GotoIf($[${CONF_TRIES} < 3]?pin)',
+        ' same => n,Hangup()',
+      );
+    } else {
+      L.push(' same => n,Goto(guest)');
+    }
+    L.push(
+      ' same => n(host),Set(CONFBRIDGE(user,admin)=yes)',
+      ' same => n,Set(CONFBRIDGE(user,marked)=yes)',
+      ' same => n,Goto(join)',
+      // Without a host PIN nobody could ever be the host, so "wait for host"
+      // only applies where there is one.
+      ` same => n(guest),Set(CONFBRIDGE(user,wait_marked)=${r.wait_for_host && host ? 'yes' : 'no'})`,
+      ` same => n,Set(CONFBRIDGE(user,end_marked)=no)`,
+      ` same => n(join),Set(CONFBRIDGE(bridge,max_members)=${max})`,
+      // Said outright rather than left to confbridge.conf's defaults, which
+      // on this platform were written for paging (quiet, no music).
+      ' same => n,Set(CONFBRIDGE(user,quiet)=no)',
+      ' same => n,Set(CONFBRIDGE(user,announce_only_user)=yes)',
+      ' same => n,Set(CONFBRIDGE(user,dtmf_passthrough)=no)',
+      ` same => n,Set(CONFBRIDGE(user,announce_user_count)=${r.announce_count ? 'yes' : 'no'})`,
+      ' same => n,Set(CONFBRIDGE(user,music_on_hold_when_empty)=yes)',
+      ` same => n,ConfBridge(${bridge})`,
+      ' same => n,Hangup()',
+      '',
+    );
+  }
+  return L;
+}
+
 /** Where a paged phone's answered call listens to the pager. */
 const PAGE_LISTEN = (tenantId) => `page-listen-${tenantId}`;
 /** The pager's side while the page is on. */
@@ -7896,14 +7992,20 @@ const DESTINATION_TABLES = {
   // same way -- by dialling its number -- and none of them needs to know that
   // what answers is an agent rather than a menu.
   ai_receptionist: 'ai_receptionists',
+  // A conference room answers on its own number too (renderConferences).
+  conference: 'conference_rooms',
 };
 
 function destinationNumber(tenantId, type, id) {
   const table = DESTINATION_TABLES[type];
   if (!table || !id) return null;
-  const row = db
-    .prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`)
-    .get(Number(id), Number(tenantId));
+  let row;
+  try {
+    row = db.prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`).get(Number(id), Number(tenantId));
+  } catch (err) {
+    if (/no such table/.test(err.message)) return null;
+    throw err;
+  }
   return row?.number ?? null;
 }
 
@@ -9768,6 +9870,8 @@ function renderDialplanUnguarded(tenantId) {
   // see the note there, which is about a fault this ordering caused.
   L.push(...renderPickup(tenant));
   L.push(...renderPaging(tenant));
+  // Nothing at all for an account with no conference rooms.
+  L.push(...renderConferences(tenant));
   L.push(...renderParking(tenant));
   // In the tenant's own context, with the extensions it describes. See
   // renderHints: this is what makes a BLF key on a desk phone light up.

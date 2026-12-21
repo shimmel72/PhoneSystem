@@ -44,6 +44,7 @@ const DEST_LABELS: Record<string, string> = {
   ring_group: 'Ring group',
   queue: 'Queue',
   voicemail: 'Voicemail',
+  conference: 'Conference room',
   unrouted: 'Not routed',
 };
 

@@ -13,7 +13,7 @@ import { brandForTenant } from '../services/branding.js';
 import { assertSubscriptionAvailable, assertTenantServed, subscriptionsHeld } from '../lib/service.js';
 import { assertPlanUsable } from '../lib/plans.js';
 import { deleteLinesHeldBy } from '../lib/line-teardown.js';
-import { assertNotServiceNumber } from '../lib/numbering.js';
+import { assertNotServiceNumber, assertNumberFree } from '../lib/numbering.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 
 /**
@@ -281,6 +281,9 @@ router.post(
       // rest. This door writes the extension itself rather than going
       // through the Lines form, so it asks the same question that form does.
       assertNotServiceNumber(body.extension);
+      // Nor a ring group's, queue's, menu's, room's or parking slot's number:
+      // the same numbering every other door checks.
+      assertNumberFree(user.tenant_id, body.extension);
     }
 
     /**

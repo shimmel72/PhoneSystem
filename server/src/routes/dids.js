@@ -518,7 +518,7 @@ const routeSchema = z.object({
   // when receptionists were added -- so anything appearing in one is worth a
   // moment's thought about the other.
   destination_type: z.enum([
-    'extension', 'ivr', 'ring_group', 'queue', 'ai_receptionist', 'voicemail', 'fax', 'unrouted',
+    'extension', 'ivr', 'ring_group', 'queue', 'ai_receptionist', 'voicemail', 'fax', 'conference', 'unrouted',
   ]),
   destination_id: optionalId(),
   label: z.string().optional(),

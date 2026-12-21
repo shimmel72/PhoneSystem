@@ -65,7 +65,7 @@ describe('API keys', () => {
     assert.ok(!list.text.includes(made.key));
     assert.ok(list.body.data.keys.some((k) => k.prefix === made.prefix));
     const stored = portal.inDb(`return db.prepare('SELECT * FROM api_keys WHERE id = ${made.id}').get()`);
-    assert.ok(!JSON.stringify(stored).includes(made.key.split('_')[2]));
+    assert.ok(!JSON.stringify(stored).includes(made.key.slice('psk_xxxxxxxx_'.length)));
     assert.equal(stored.key_hash, crypto.createHash('sha256').update(made.key).digest('hex'));
   });
 

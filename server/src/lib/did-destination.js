@@ -26,6 +26,8 @@ export const DEST_TABLES = {
   // a DID reaches one by dialling it -- nothing about the number needs to know
   // that what answers is an agent rather than a recording.
   ai_receptionist: 'ai_receptionists',
+  // A conference room is a number in the tenant context like the rest.
+  conference: 'conference_rooms',
 };
 
 // A fax line is a destination too, but it is not in the dialable numbering

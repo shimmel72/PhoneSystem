@@ -347,6 +347,9 @@ export function callbackNumbers(tenantId) {
           rings = 'goes to a voicemail box';
         } else if (type === 'fax') {
           rings = `goes to a fax line (${didDestinationLabel(n)})`;
+        } else if (type === 'conference') {
+          // Nobody is there to pick up a dispatcher's call back.
+          rings = `goes to a conference room (${didDestinationLabel(n)}), where nobody may be listening`;
         } else if (WHAT[type]) {
           reach = 'answered';
           rings = `rings ${WHAT[type]} ${didDestinationLabel(n)}`;

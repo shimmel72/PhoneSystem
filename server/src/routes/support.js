@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
+import { leaderOnly } from '../lib/cluster.js';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
@@ -198,7 +199,11 @@ publicRouter.get(
 
 /** Called on a timer from index.js, so the uptime record does not depend on anybody looking. */
 export function startStatusRecorder() {
-  const timer = setInterval(() => recordStatusSample(statusOpts()), 5 * 60_000);
+  // On the leader only: two nodes would each write the same five minutes.
+  const record = leaderOnly('status-samples', async () => recordStatusSample(statusOpts()));
+  const timer = setInterval(() => {
+    record().catch((err) => console.error(`[status] ${err.message}`));
+  }, 5 * 60_000);
   timer.unref?.();
   return timer;
 }
