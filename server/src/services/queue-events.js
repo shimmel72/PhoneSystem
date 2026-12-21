@@ -94,9 +94,15 @@ function rowFor(queueId, uniqueid) {
 }
 
 /** A caller who is waiting, inserted once however often the switch says so. */
-export function callerJoined(queue, { uniqueid, callerNum = '', callerName = '', position = 0, waitedSeconds = 0 }) {
+export function callerJoined(queue, { uniqueid, callerNum = '', callerName = '', position = 0, waitedSeconds = 0, reentry = true }) {
   if (!queue || !uniqueid) return false;
-  if (rowFor(queue.id, uniqueid)) return false;
+  // One row per visit. The same caller can come back into the same queue --
+  // transferred back, or round a menu -- and that is a second visit once the
+  // first has ended; while a row is still waiting, a repeated join is the
+  // same visit seen twice.
+  const latest = rowFor(queue.id, uniqueid);
+  if (latest && latest.outcome === 'waiting') return false;
+  if (latest && !reentry) return false;
   db.prepare(
     `INSERT INTO queue_calls (tenant_id, queue_id, uniqueid, caller_num, caller_name, entered_at, outcome, position)
      VALUES (?, ?, ?, ?, ?, datetime('now', ?), 'waiting', ?)`,
@@ -119,11 +125,11 @@ export function recordQueueEvent(e) {
       case 'AgentConnect': {
         const queue = queueByName(e.Queue);
         if (!queue || !e.Uniqueid) return;
-        callerJoined(queue, { uniqueid: e.Uniqueid, callerNum: e.CallerIDNum, callerName: e.CallerIDName, waitedSeconds: e.HoldTime });
+        callerJoined(queue, { uniqueid: e.Uniqueid, callerNum: e.CallerIDNum, callerName: e.CallerIDName, waitedSeconds: e.HoldTime, reentry: false });
         const line = agentLine(queue.tenant_id, e.Interface, e.MemberName);
         db.prepare(
           `UPDATE queue_calls SET outcome = 'answered', wait_seconds = ?, extension_id = ?, agent_number = ?
-            WHERE queue_id = ? AND uniqueid = ? AND outcome = 'waiting'`,
+            WHERE id = (SELECT max(id) FROM queue_calls WHERE queue_id = ? AND uniqueid = ?) AND outcome = 'waiting'`,
         ).run(seconds(e.HoldTime), line?.id ?? null, line?.number ?? text(e.MemberName, 20), queue.id, e.Uniqueid);
         return;
       }
@@ -140,7 +146,7 @@ export function recordQueueEvent(e) {
                   wait_seconds = CASE WHEN outcome = 'waiting' THEN ? ELSE wait_seconds END,
                   extension_id = coalesce(extension_id, ?),
                   agent_number = CASE WHEN agent_number = '' THEN ? ELSE agent_number END
-            WHERE queue_id = ? AND uniqueid = ? AND outcome IN ('waiting', 'answered')`,
+            WHERE id = (SELECT max(id) FROM queue_calls WHERE queue_id = ? AND uniqueid = ?) AND outcome IN ('waiting', 'answered')`,
         ).run(seconds(e.TalkTime), seconds(e.HoldTime), line?.id ?? null, line?.number ?? '', queue.id, e.Uniqueid);
         return;
       }
@@ -149,7 +155,7 @@ export function recordQueueEvent(e) {
         if (!queue || !e.Uniqueid) return;
         db.prepare(
           `UPDATE queue_calls SET outcome = 'abandoned', wait_seconds = ?
-            WHERE queue_id = ? AND uniqueid = ? AND outcome = 'waiting'`,
+            WHERE id = (SELECT max(id) FROM queue_calls WHERE queue_id = ? AND uniqueid = ?) AND outcome = 'waiting'`,
         ).run(seconds(e.HoldTime), queue.id, e.Uniqueid);
         return;
       }
@@ -175,7 +181,8 @@ export function recordQueueEvent(e) {
           .prepare('SELECT id, tenant_id, number, name FROM queues WHERE id = ? AND tenant_id = ?')
           .get(Number(e.QQueue) || 0, Number(e.QTenant) || 0);
         if (!queue || !e.QId || !outcome) return;
-        if (!rowFor(queue.id, e.QId)) {
+        const latest = rowFor(queue.id, e.QId);
+        if (!latest || latest.outcome !== 'waiting') {
           // Turned away without ever joining: still a call this queue was offered.
           db.prepare(
             `INSERT INTO queue_calls (tenant_id, queue_id, uniqueid, caller_num, entered_at, outcome)
@@ -186,7 +193,7 @@ export function recordQueueEvent(e) {
         db.prepare(
           `UPDATE queue_calls
               SET outcome = ?, wait_seconds = max(0, cast(strftime('%s','now') AS INTEGER) - cast(strftime('%s', entered_at) AS INTEGER))
-            WHERE queue_id = ? AND uniqueid = ? AND outcome = 'waiting'`,
+            WHERE id = (SELECT max(id) FROM queue_calls WHERE queue_id = ? AND uniqueid = ?) AND outcome = 'waiting'`,
         ).run(outcome, queue.id, e.QId);
         return;
       }

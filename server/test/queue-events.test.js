@@ -74,9 +74,12 @@ describe('queues on the switch and their history', () => {
   test('queues.conf names each account\'s queues and agents, one member per phone that rings', () => {
     const conf = qconf.renderQueuesConf();
     const acme = ctx(conf, 'acme-700');
-    assert.match(acme, /^member => PJSIP\/acme-1001,0,1001,PJSIP\/acme-1001,,,no$/m);
+    assert.match(acme, /^member => PJSIP\/acme-1001,0,1001,hint:1001@tenant-1,,,no$/m);
     // Both of Uma's phones, at her penalty, starting paused as the portal has her.
-    assert.match(acme, /^member => PJSIP\/acme-1002,1,1002,PJSIP\/acme-1002,,,yes$/m);
+    assert.match(acme, /^member => PJSIP\/acme-1002,1,1002,hint:1002@tenant-1,,,yes$/m);
+    // One person, however many phones: every one of Uma's members watches her line's hint,
+    // so a call on her desk phone makes her busy for the queue on the softphone too.
+    assert.match(acme, /^member => PJSIP\/acme-1002-soft,1,1002,hint:1002@tenant-1,/m);
     assert.match(acme, /^member => PJSIP\/acme-1002-soft,1,1002,/m);
     assert.doesNotMatch(acme, /globex/);
     assert.match(ctx(conf, 'globex-700'), /member => PJSIP\/globex-1001,/);
@@ -100,6 +103,7 @@ describe('queues on the switch and their history', () => {
     assert.equal(qconf.mayReplaceQueuesConf(qconf.renderQueuesConf()), true);
     assert.equal(qconf.mayReplaceQueuesConf('[general]\npersistentmembers = yes\n;[sales]\n;member => x\n'), true);
     assert.equal(qconf.mayReplaceQueuesConf('[general]\n[myqueue]\nmember => PJSIP/x\n'), false);
+    assert.equal(qconf.mayReplaceQueuesConf('[general]\n#include queues-custom.conf\n'), false);
   });
 
   test('a caller who joins, is answered and finishes is one answered row, however often the events arrive', () => {
@@ -114,9 +118,11 @@ describe('queues on the switch and their history', () => {
     const connect = { Event: 'AgentConnect', Queue: 'acme-700', Uniqueid: '1700000000.1', Interface: 'PJSIP/acme-1002-soft', MemberName: '1002', HoldTime: '14', RingTime: '3' };
     events.recordQueueEvent(connect);
     events.recordQueueEvent({ Event: 'AgentComplete', Queue: 'acme-700', Uniqueid: '1700000000.1', Interface: 'PJSIP/acme-1002-soft', MemberName: '1002', HoldTime: '14', TalkTime: '95' });
-    // Seen again after a reconnect: changes nothing.
+    // Seen again: changes nothing. (A join after the visit has ended is a
+    // caller coming back -- see the next test -- and AMI does not replay old
+    // events after a reconnect; the switch is asked who is waiting instead.)
     events.recordQueueEvent(connect);
-    events.recordQueueEvent(join);
+    events.recordQueueEvent({ Event: 'AgentComplete', Queue: 'acme-700', Uniqueid: '1700000000.1', Interface: 'PJSIP/acme-1002-soft', MemberName: '1002', HoldTime: '14', TalkTime: '95' });
     rows = db.prepare("SELECT * FROM queue_calls WHERE uniqueid = '1700000000.1'").all();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].outcome, 'answered');
@@ -124,6 +130,20 @@ describe('queues on the switch and their history', () => {
     assert.equal(rows[0].talk_seconds, 95);
     assert.equal(rows[0].extension_id, 12);
     assert.equal(rows[0].agent_number, '1002');
+  });
+
+  test('a caller who comes back into the same queue is a second visit, counted on its own', () => {
+    const id = '1700000000.9';
+    events.recordQueueEvent({ Event: 'QueueCallerJoin', Queue: 'acme-700', Uniqueid: id });
+    events.recordQueueEvent({ Event: 'UserEvent', UserEvent: 'QueueResult', QTenant: '1', QQueue: '1', QId: id, QStatus: 'TIMEOUT' });
+    events.recordQueueEvent({ Event: 'QueueCallerJoin', Queue: 'acme-700', Uniqueid: id });
+    events.recordQueueEvent({ Event: 'QueueCallerJoin', Queue: 'acme-700', Uniqueid: id });
+    events.recordQueueEvent({ Event: 'AgentConnect', Queue: 'acme-700', Uniqueid: id, Interface: 'PJSIP/acme-1001', MemberName: '1001', HoldTime: '5' });
+    events.recordQueueEvent({ Event: 'AgentComplete', Queue: 'acme-700', Uniqueid: id, Interface: 'PJSIP/acme-1001', MemberName: '1001', HoldTime: '5', TalkTime: '30' });
+    const rows = db.prepare('SELECT outcome, talk_seconds FROM queue_calls WHERE uniqueid = ? ORDER BY id').all(id);
+    assert.deepEqual(rows.map((r) => r.outcome), ['timeout', 'answered']);
+    assert.equal(rows[1].talk_seconds, 30);
+    db.prepare('DELETE FROM queue_calls WHERE uniqueid = ?').run(id);
   });
 
   test('a caller who gives up is abandoned, and a late abandon does not rewrite an answered call', () => {
@@ -194,8 +214,11 @@ describe('queues on the switch and their history', () => {
     assert.match(qctl, /^exten => u700\*1001,1,/m);
     assert.match(qctl, /PauseQueueMember\(acme-700,PJSIP\/acme-1002-soft,,break\)/);
     assert.doesNotMatch(qctl, /globex/);
-    // The break key.
+    // The break key, which remembers which queues it paused so that ending
+    // the break does not log somebody back into a queue they had left.
     assert.match(conf, /^exten => \*46\*1001,1,/m);
+    assert.match(conf, /Set\(DB\(qbreak\/1\/1001\/700\)=1\)/);
+    assert.match(conf, /GotoIf\(\$\["\$\{DB\(qbreak\/1\/1001\/700\)\}" != "1"\]\?next700\)/);
     // And the report hears why Queue() came back.
     assert.match(conf, /UserEvent\(QueueResult,QTenant: 1,QQueue: 1,QId: \$\{UNIQUEID\},QStatus: \$\{QUEUESTATUS\}/);
   });
@@ -216,6 +239,11 @@ describe('queues on the switch and their history', () => {
     assert.match(spy, /CHANNELS\(\^PJSIP\/acme-1002-soft-\[0-9a-f\]\{8\}\$\)/);
     assert.match(spy, /ChanSpy\(\$\{SPYCHAN\},qESbw\)/);
     assert.match(spy, /ChanSpy\(\$\{SPYCHAN\},qESbB\)/);
+    // Never an emergency call: checked before every ChanSpy.
+    const lines = spy.split('\n');
+    lines.forEach((l, i) => {
+      if (/ChanSpy\(/.test(l)) assert.match(lines[i - 1], /IMPORT\(\$\{SPYCHAN\},EXTEN\).*emerg\)$/);
+    });
     assert.doesNotMatch(spy, /globex/);
     assert.doesNotMatch(spy, /,e\(/, 'enforced mode cuts names at the first hyphen and must not be used');
     assert.match(on, /^exten => _\*51X\.,1,/m);

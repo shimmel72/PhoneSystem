@@ -85,6 +85,10 @@ describe('wallboard, agent buttons and supervisor monitoring', () => {
     for (const k of ['offered', 'answered', 'abandoned']) assert.equal(typeof d.today[k], 'number');
     assert.equal(typeof d.longest_wait_seconds, 'number');
     assert.equal((await call('/queues/1/live', { token: tokens.user })).status, 200);
+    // A staff login's id is another table's: it is never "you" on a customer's wallboard.
+    const staffView = await call('/queues/1/live?tenant_id=1', { token: tokens.super });
+    assert.equal(staffView.status, 200, staffView.text);
+    assert.ok(staffView.body.data.agents.every((a) => a.mine === false));
     // Sunrise's administrator asking for Acme's queue: no such queue, as far as they can tell.
     assert.equal((await call('/queues/1/live', { token: tokens.otherAdmin })).status, 404);
   });
@@ -111,6 +115,10 @@ describe('wallboard, agent buttons and supervisor monitoring', () => {
 
     // Off: nobody can monitor, administrator included.
     assert.equal((await call('/queues/1/monitor', { token: tokens.admin, method: 'POST', body: { extension_id: 2, mode: 'listen' } })).status, 409);
+
+    // The string "false" means false, not "a non-empty string".
+    assert.equal((await call('/queues/monitoring', { token: tokens.admin, method: 'PUT', body: { enabled: 'false', acknowledge_consent: 'false' } })).status, 200);
+    assert.equal((await call('/queues/monitoring', { token: tokens.admin })).body.data.enabled, false);
 
     const on = await call('/queues/monitoring', { token: tokens.admin, method: 'PUT', body: { enabled: true, acknowledge_consent: true } });
     assert.equal(on.status, 200, on.text);
@@ -142,6 +150,11 @@ describe('wallboard, agent buttons and supervisor monitoring', () => {
     assert.equal(granted.body.data.can_monitor, 1);
     res = await call('/queues/1/monitor', { token: tokens.user, method: 'POST', body: { extension_id: ext.id, mode: 'listen' } });
     assert.equal(res.status, 200, res.text);
+    // And revoked with the string "false" too.
+    const revoked = await call('/users/2', { token: tokens.admin, method: 'PATCH', body: { can_monitor: 'false' } });
+    assert.equal(revoked.status, 200, revoked.text);
+    assert.equal(revoked.body.data.can_monitor, 0);
+    assert.equal((await call('/queues/1/monitor', { token: tokens.user, method: 'POST', body: { extension_id: ext.id, mode: 'listen' } })).status, 403);
   });
 
   test('every monitoring request is in the activity log', async () => {

@@ -144,7 +144,13 @@ function renderQueuesConfUnguarded() {
         const iface = `PJSIP/${String(sip).replace(/[^A-Za-z0-9._-]/g, '')}`;
         // interface, penalty, member name, state interface, ringinuse,
         // wrapuptime, paused.
-        L.push(`member => ${iface},${num(m.penalty)},${ext},${iface},,,${m.paused ? 'yes' : 'no'}`);
+        //
+        // The state interface is the *person's*: the hint for their line,
+        // which is every phone on it (renderHints). Each phone is its own
+        // member, so with the phone's own state a person talking on their
+        // desk phone was offered the next caller on their softphone, as if
+        // they were two free agents.
+        L.push(`member => ${iface},${num(m.penalty)},${ext},hint:${ext}@tenant-${Number(q.tenant_id)},,,${m.paused ? 'yes' : 'no'}`);
       }
     }
     L.push('');
@@ -166,6 +172,9 @@ export const renderQueuesConf = whileGenerating(renderQueuesConfUnguarded);
 export function mayReplaceQueuesConf(existing) {
   if (existing == null) return true;
   if (existing.startsWith(QUEUES_MARKER)) return true;
+  // An #include (or #exec) brings in queues from another file, which this
+  // check cannot see: replacing the file would drop them.
+  if (/^\s*#(?:include|tryinclude|exec)\b/im.test(existing)) return false;
   const sections = existing
     .split('\n')
     .map((l) => l.replace(/;.*$/, '').trim())

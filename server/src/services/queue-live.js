@@ -86,7 +86,8 @@ export async function wallboard(req, queue) {
       paused: fromSwitch ? s.paused : Boolean(m.paused),
       paused_reason: fromSwitch ? s.reason : m.paused_reason,
       calls_taken: rows.length ? Math.max(...rows.map((r) => Number(r.CallsTaken) || 0)) : null,
-      mine: m.user_id != null && m.user_id === req.user.id,
+      // Staff ids are another table's, and can equal a customer's.
+      mine: m.user_id != null && ['customer_admin', 'customer_user'].includes(req.user.role) && m.user_id === req.user.id,
     };
   });
 

@@ -119,24 +119,42 @@ export function renderQueueAgents(tenant, queues) {
     '',
   ];
   for (const [number, memberships] of byAgent) {
-    const first = memberships[0];
+    // Which queues the break paused, kept in the switch's own database, so
+    // ending the break puts the agent back in exactly those -- not in a queue
+    // they had logged out of before it, and without turning that log-out
+    // into a break.
+    const key = `qbreak/${tenant.id}/${number}`;
     tenantLines.push(
       `exten => *46*${number},1,NoOp(${number} starting or ending a break)`,
       ' same => n,Answer()',
-      // The switch's own answer, from the first queue they are in: a break
-      // that was started from the portal is ended from the phone and back.
-      ` same => n,GotoIf($["\${QUEUE_MEMBER(${first.name},paused,${first.ifaces[0]})}" = "1"]?back)`,
-      ...memberships.flatMap((m) => m.ifaces.map((i) => ` same => n,PauseQueueMember(${m.name},${i},,${PAUSE_REASONS.break})`)),
-      ...memberships.map((m) => ` same => n,Set(DEVICE_STATE(${lamp(m.queue, number)})=NOT_INUSE)`),
-      ' same => n,Playback(agent-loggedoff)',
-      ' same => n,Hangup()',
-      ` same => n(back),NoOp(${number} back from a break)`,
-      ...memberships.flatMap((m) => m.ifaces.map((i) => ` same => n,UnpauseQueueMember(${m.name},${i})`)),
-      ...memberships.map((m) => ` same => n,Set(DEVICE_STATE(${lamp(m.queue, number)})=INUSE)`),
-      ' same => n,Playback(agent-loginok)',
-      ' same => n,Hangup()',
-      '',
+      ` same => n,GotoIf($["\${DB(${key})}" = "1"]?back)`,
+      ` same => n,Set(DB(${key})=1)`,
     );
+    for (const m of memberships) {
+      const q = word(m.queue.number);
+      const paused = `\${QUEUE_MEMBER(${m.name},paused,${m.ifaces[0]})}`;
+      tenantLines.push(
+        // Already paused in this queue (logged out, or a break taken from the
+        // portal): left exactly as it is.
+        ` same => n,GotoIf($["${paused}" = "1"]?skip${q})`,
+        ...m.ifaces.map((i) => ` same => n,PauseQueueMember(${m.name},${i},,${PAUSE_REASONS.break})`),
+        ` same => n,Set(DB(${key}/${q})=1)`,
+        ` same => n,Set(DEVICE_STATE(${lamp(m.queue, number)})=NOT_INUSE)`,
+        ` same => n(skip${q}),NoOp()`,
+      );
+    }
+    tenantLines.push(' same => n,Playback(agent-loggedoff)', ' same => n,Hangup()', ` same => n(back),NoOp(${number} back from a break)`);
+    for (const m of memberships) {
+      const q = word(m.queue.number);
+      tenantLines.push(
+        ` same => n,GotoIf($["\${DB(${key}/${q})}" != "1"]?next${q})`,
+        ...m.ifaces.map((i) => ` same => n,UnpauseQueueMember(${m.name},${i})`),
+        ` same => n,Set(DB_DELETE(${key}/${q})=)`,
+        ` same => n,Set(DEVICE_STATE(${lamp(m.queue, number)})=INUSE)`,
+        ` same => n(next${q}),NoOp()`,
+      );
+    }
+    tenantLines.push(` same => n,Set(DB_DELETE(${key})=)`, ' same => n,Playback(agent-loginok)', ' same => n,Hangup()', '');
   }
   return { tenantLines, contexts: ctx };
 }
@@ -238,7 +256,15 @@ export function renderSupervisor(tenant) {
         // Nothing to listen to: that line is not on a call.
         ' same => n,Playback(beeperr)',
         ' same => n,Hangup()',
-        ` same => n(${m.letter}spy),ChanSpy(\${SPYCHAN},qESb${m.options})`,
+        // Never an emergency call. The phone's own channel is sitting in the
+        // 911 or 933 entry for the whole of such a call, and nobody listens
+        // to, whispers into or barges into that. (A character class rather
+        // than (911|933): no parenthesis inside a function's argument.)
+        ` same => n(${m.letter}spy),GotoIf($[\${REGEX("^9?9[13][13]$" \${IMPORT(\${SPYCHAN},EXTEN)})}]?${m.letter}emerg)`,
+        ` same => n,ChanSpy(\${SPYCHAN},qESb${m.options})`,
+        ' same => n,Hangup()',
+        ` same => n(${m.letter}emerg),NoOp(${number} is on an emergency call -- not monitored)`,
+        ' same => n,Playback(beeperr)',
         ' same => n,Hangup()',
       );
     }

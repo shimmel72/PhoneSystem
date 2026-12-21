@@ -117,7 +117,10 @@ const userSchema = z.object({
   // The supervisor permission: may listen in on, whisper to and barge into
   // this account's calls (see routes/queues.js). Granted by the account's own
   // administrators, on the PATCH below; ignored on create.
-  can_monitor: z.coerce.boolean().optional(),
+  // Strict: z.coerce.boolean() reads the string "false" as true.
+  can_monitor: z
+    .preprocess((v) => (v === 'true' || v === '1' || v === 1 ? true : v === 'false' || v === '0' || v === 0 ? false : v), z.boolean())
+    .optional(),
   reseller_id: optionalId(),
   tenant_id: optionalId(),
   /**

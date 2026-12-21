@@ -117,11 +117,21 @@ router.get(
   }),
 );
 
+/**
+ * A yes or no that means what it says. z.coerce.boolean() turns the string
+ * "false" into true, so an API client switching monitoring *off* that way
+ * switched it on.
+ */
+const strictBool = z.preprocess(
+  (v) => (v === 'true' || v === '1' || v === 1 ? true : v === 'false' || v === '0' || v === 0 ? false : v),
+  z.boolean({ message: 'Use true or false' }),
+);
+
 const monitoringSchema = z.object({
-  enabled: z.coerce.boolean(),
+  enabled: strictBool,
   // Switching it on is a statement that the account has dealt with notice and
   // consent; the screen asks for it in so many words.
-  acknowledge_consent: z.coerce.boolean().optional(),
+  acknowledge_consent: strictBool.optional(),
   tenant_id: z.coerce.number().optional(),
 });
 
