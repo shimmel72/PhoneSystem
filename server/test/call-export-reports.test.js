@@ -1,6 +1,6 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -264,6 +264,51 @@ describe('call history export and scheduled reports', () => {
     assert.equal(out.second.sent, 0, 'the same period went twice');
     assert.equal(out.third.sent, 1, 'the next day’s period did not go');
     assert.equal(out.row.last_period, 'daily:2026-12-02');
+  });
+
+  test('two servers sweeping at once send a period once', async () => {
+    inDb(`db.prepare("UPDATE call_reports SET frequency = 'daily', last_period = '', enabled = 1 WHERE id = ${reportId}").run();`);
+    const before = fs.readdirSync(outbox).length;
+    const sweep = () => new Promise((resolve, reject) => execFile(
+      process.execPath,
+      ['--input-type=module', '-e', `const { runCallReportSweep } = await import('./src/services/call-reports.js');
+         const r = await runCallReportSweep(new Date('2026-12-05T12:00:00Z')); process.stdout.write(JSON.stringify(r));`],
+      { cwd: SERVER, env: { ...process.env, DB_PATH: dbPath, MAIL_DRIVER: 'file', MAIL_OUTBOX: outbox } },
+      (err, stdout) => (err ? reject(err) : resolve(JSON.parse(stdout))),
+    ));
+    const results = await Promise.all([sweep(), sweep(), sweep()]);
+    assert.equal(results.reduce((n, r) => n + (r.sent ?? 0), 0), 1, JSON.stringify(results));
+    assert.equal(fs.readdirSync(outbox).length - before, 1);
+  });
+
+  test('moving the account’s time zone back does not send a day again', async () => {
+    const out = inDb(`
+      const { runCallReportSweep } = await import('./src/services/call-reports.js');
+      db.prepare("UPDATE call_reports SET frequency = 'daily', last_period = '' WHERE id = ${reportId}").run();
+      db.prepare("UPDATE tenants SET timezone = 'Pacific/Kiritimati' WHERE id = 1").run();
+      const first = await runCallReportSweep(new Date('2026-12-11T03:00:00Z'));
+      const sent = db.prepare('SELECT last_period FROM call_reports WHERE id = ${reportId}').get().last_period;
+      db.prepare("UPDATE tenants SET timezone = 'Pacific/Pago_Pago' WHERE id = 1").run();
+      const second = await runCallReportSweep(new Date('2026-12-11T03:10:00Z'));
+      db.prepare("UPDATE tenants SET timezone = 'America/New_York' WHERE id = 1").run();
+      say({ first, second, sent, after: db.prepare('SELECT last_period FROM call_reports WHERE id = ${reportId}').get().last_period });
+    `, { MAIL_DRIVER: 'file', MAIL_OUTBOX: outbox });
+    assert.equal(out.first.sent, 1);
+    assert.equal(out.sent, 'daily:2026-12-10');
+    assert.equal(out.second.sent, 0, 'an earlier day was sent after a later one');
+    assert.equal(out.after, 'daily:2026-12-10');
+  });
+
+  test('a report that cannot be sent lets its period go again', async () => {
+    const out = inDb(`
+      const { runCallReportSweep } = await import('./src/services/call-reports.js');
+      db.prepare("UPDATE call_reports SET frequency = 'daily', last_period = 'daily:2026-01-01' WHERE id = ${reportId}").run();
+      const r = await runCallReportSweep(new Date('2026-12-11T12:00:00Z'));
+      say({ r, row: db.prepare('SELECT last_period, last_error FROM call_reports WHERE id = ${reportId}').get() });
+    `, { MAIL_DRIVER: 'none' });
+    assert.equal(out.r.failed, 1);
+    assert.equal(out.row.last_period, 'daily:2026-01-01');
+    assert.match(out.row.last_error, /Email is not set up/);
   });
 
   test('periods: weeks run Monday to Sunday, months are calendar months', async () => {

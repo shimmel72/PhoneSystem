@@ -121,32 +121,42 @@ router.get(
     const withAccount = !req.scope.isCustomer;
     const head = ['when (UTC)', ...(withAccount ? ['account'] : []), 'from', 'to', 'direction', 'result', 'line',
       'caller id', 'duration (s)', 'talk time (s)', 'cost ($)', 'call id'];
-    const rows = db
-      .prepare(
-        `SELECT c.calldate, t.name AS tenant_name, c.src, c.dst, c.direction, c.disposition, c.line_extension,
-                c.clid, c.duration, c.billsec, c.cost_cents, c.uniqueid
-           FROM cdrs c JOIN tenants t ON t.id = c.tenant_id
-          WHERE ${where}
-          ORDER BY c.calldate DESC, c.id DESC
-          LIMIT ${EXPORT_LIMIT}`,
-      );
+    // A page at a time, newest first, each page starting where the last one
+    // stopped. Between pages the server answers everybody else, and waits for
+    // the connection to take what it has been given -- a hundred thousand rows
+    // read and written in one go held every other request for most of a
+    // second, and a slow download would have held them in memory.
+    const page = db.prepare(
+      `SELECT c.id, c.calldate, t.name AS tenant_name, c.src, c.dst, c.direction, c.disposition, c.line_extension,
+              c.clid, c.duration, c.billsec, c.cost_cents, c.uniqueid
+         FROM cdrs c JOIN tenants t ON t.id = c.tenant_id
+        WHERE ${where} AND (? IS NULL OR c.calldate < ? OR (c.calldate = ? AND c.id < ?))
+        ORDER BY c.calldate DESC, c.id DESC
+        LIMIT ?`,
+    );
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="call-history-${new Date().toISOString().slice(0, 10)}.csv"`);
     res.setHeader('Cache-Control', 'no-store');
+    res.write(`${head.join(',')}\r\n`);
     let count = 0;
-    let chunk = `${head.join(',')}\r\n`;
-    for (const r of rows.iterate(...params)) {
-      count += 1;
-      chunk += `${csvRow([
-        r.calldate, ...(withAccount ? [r.tenant_name] : []), r.src, r.dst, r.direction, r.disposition, r.line_extension,
-        r.clid, r.duration, r.billsec, (Number(r.cost_cents || 0) / 100).toFixed(4), r.uniqueid,
-      ])}\r\n`;
-      if (chunk.length > 64_000) {
-        res.write(chunk);
-        chunk = '';
+    let after = null;
+    while (count < EXPORT_LIMIT && !res.destroyed) {
+      const rows = page.all(...params, after?.calldate ?? null, after?.calldate ?? null, after?.calldate ?? null, after?.id ?? null,
+        Math.min(5000, EXPORT_LIMIT - count));
+      if (!rows.length) break;
+      let chunk = '';
+      for (const r of rows) {
+        chunk += `${csvRow([
+          r.calldate, ...(withAccount ? [r.tenant_name] : []), r.src, r.dst, r.direction, r.disposition, r.line_extension,
+          r.clid, r.duration, r.billsec, (Number(r.cost_cents || 0) / 100).toFixed(4), r.uniqueid,
+        ])}\r\n`;
       }
+      count += rows.length;
+      after = rows[rows.length - 1];
+      if (!res.write(chunk)) await new Promise((resolve) => { res.once('drain', resolve); res.once('close', resolve); });
+      else await new Promise((resolve) => setImmediate(resolve));
     }
-    res.end(chunk);
+    res.end();
     audit(req, {
       action: 'cdrs.exported',
       entity: 'cdr',

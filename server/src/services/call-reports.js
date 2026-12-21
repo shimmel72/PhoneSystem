@@ -221,11 +221,38 @@ export async function sendReport(report, period, { record = true } = {}) {
   }
 }
 
+/** The first day of the period a key names, for ordering: '' when it names none. */
+export function periodStart(key) {
+  const m = /^(daily|weekly|monthly):(\d{4}-\d{2})(-\d{2})?$/.exec(String(key ?? ''));
+  if (!m) return '';
+  return m[3] ? `${m[2]}${m[3]}` : `${m[2]}-01`;
+}
+
+/**
+ * Whether this period is due on this report: newer than the last one sent of
+ * the same kind. "Different from" is not enough -- a change to the account's
+ * time zone can move "the last finished day" back to one already sent.
+ */
+export function isDue(report, period) {
+  const last = String(report.last_period ?? '');
+  if (last === period.key) return false;
+  if (last.startsWith(`${report.frequency}:`) && periodStart(period.key) <= periodStart(last)) return false;
+  return true;
+}
+
 let sweeping = false;
 
 /**
- * Every enabled report whose latest finished period has not gone yet.
- * Single-flight: a sweep still sending when the next is due is left to finish.
+ * Every enabled report whose latest finished period is due.
+ *
+ * Each report is *claimed* before its mail goes: the period is written onto
+ * the row only if the row still says what it said when it was read, so of two
+ * sweeps that reach the same report at once -- two servers on one database, a
+ * slow mail server overlapping the next hour -- one sends and the other finds
+ * it taken. A report turned off, changed or removed in the meantime is not
+ * claimed either. If the mail then fails the claim is let go, so the period
+ * goes next time; a crash between the claim and the send loses that one email
+ * rather than ever sending it twice. Single-flight within one process as well.
  */
 export async function runCallReportSweep(now = new Date()) {
   if (sweeping) return { skipped: true };
@@ -244,12 +271,33 @@ export async function runCallReportSweep(now = new Date()) {
       // A database from before this table existed has no reports to send.
       return out;
     }
-    for (const report of reports) {
-      const period = lastFinishedPeriod(report.frequency, report.timezone, now);
-      if (report.last_period === period.key) continue;
-      const result = await sendReport(report, period);
-      if (result.sent) out.sent += 1;
-      else out.failed += 1;
+    for (const seen of reports) {
+      const period = lastFinishedPeriod(seen.frequency, seen.timezone, now);
+      if (!isDue(seen, period)) continue;
+      const claimed = db
+        .prepare(
+          `UPDATE call_reports SET last_period = ?
+            WHERE id = ? AND enabled = 1 AND last_period = ? AND frequency = ?`,
+        )
+        .run(period.key, seen.id, seen.last_period, seen.frequency).changes;
+      if (!claimed) continue;
+      // Read again: who it goes to is what the row says now.
+      const report = db.prepare('SELECT * FROM call_reports WHERE id = ?').get(seen.id);
+      if (!report) continue;
+      const result = await sendReport(report, period, { record: false });
+      if (result.sent) {
+        db.prepare("UPDATE call_reports SET last_sent_at = datetime('now'), last_attempt_at = datetime('now'), last_error = '' WHERE id = ?")
+          .run(report.id);
+        out.sent += 1;
+      } else {
+        // Let the period go again, unless somebody has changed the row since.
+        db.prepare(
+          `UPDATE call_reports SET last_period = CASE WHEN last_period = ? THEN ? ELSE last_period END,
+                                   last_error = ?, last_attempt_at = datetime('now')
+            WHERE id = ?`,
+        ).run(period.key, seen.last_period, String(result.error ?? '').slice(0, 300), report.id);
+        out.failed += 1;
+      }
     }
     return out;
   } finally {
