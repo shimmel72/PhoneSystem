@@ -544,8 +544,8 @@ export function deviceVariables(deviceId) {
       srtp_snom: sdesTransport(device.transport) ? 'on' : 'off',
       savp_snom: sdesTransport(device.transport) ? (srtpRequired() ? 'mandatory' : 'optional') : 'off',
       // Cisco's multiplatform (MPP / 3PCC) firmware names them in words. Its
-      // secure-call option has no "off": Optional offers SRTP and accepts
-      // plain audio, which is what a UDP line gets.
+      // secure-call option has no "off"; Optional is what a line the switch
+      // does not require encryption on gets.
       transport_cisco: transport === 'tls' ? 'TLS' : transport === 'tcp' ? 'TCP' : 'UDP',
       srtp_cisco: sdesTransport(device.transport) && srtpRequired() ? 'Required' : 'Optional',
       domain: device.sip_domain,

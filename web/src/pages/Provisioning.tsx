@@ -593,7 +593,7 @@ export function Provisioning() {
             <StatTile
               label="Vendors"
               value={String(new Set(models.map((m) => m.vendor)).size)}
-              sub="Yealink, Fanvil, Grandstream, Polycom…"
+              sub="Yealink, Fanvil, Grandstream, Polycom, Snom, Cisco…"
             />
           </>
         ) : (

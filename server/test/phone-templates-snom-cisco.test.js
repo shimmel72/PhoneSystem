@@ -59,10 +59,16 @@ describe('Snom and Cisco starters', () => {
     assert.deepEqual(tls.problems, []);
     assert.match(tls.text, /<SIP_Transport_1_>TLS<\/SIP_Transport_1_>/);
     assert.match(tls.text, /<Secure_Call_Option_1_>Required<\/Secure_Call_Option_1_>/);
+    // Standard SDES, which is what the switch speaks; Cisco's own method is refused with 488.
+    assert.match(tls.text, /<SRTP_Method_1_>s-descriptor<\/SRTP_Method_1_>/);
     assert.match(tls.text, /<Password_1_>[^<{]+<\/Password_1_>/);
     const udp = renderAs('Cisco', 'udp');
     assert.match(udp.text, /<SIP_Transport_1_>UDP<\/SIP_Transport_1_>/);
     assert.match(udp.text, /<Secure_Call_Option_1_>Optional<\/Secure_Call_Option_1_>/);
+  });
+
+  test('a label with -- in it cannot break the file', () => {
+    for (const vendor of ['Snom', 'Cisco']) assert.ok(!starter(vendor).template.includes('<!--'), vendor);
   });
 
   test('every element opened is closed', () => {
