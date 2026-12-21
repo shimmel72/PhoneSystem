@@ -558,12 +558,17 @@ describe('restricted calling', () => {
       assert.match(refused, /Playback\(cannot-complete-temp-error,noanswer\)/);
       assert.match(refused, /Hangup\(21\)/);
     }
-    // The only things in it that still dial are 911, 933, 988 and 711, each
-    // exactly as the pattern it used to fall into, and the free service lines.
+    // The only things in it that still dial are 911, 933, 988 and 711, and
+    // the free service lines. The four go straight to the carrier: they used
+    // to run the same body as the pattern, whose permission gate sends
+    // anything not starting +1 to the international refusal -- so with
+    // international calling off, "911" arriving here was refused.
     const dials = dialsByExten(out);
     assert.deepEqual(Object.keys(dials).sort(), ['211', '311', '511', '711', '811', '911', '933', '988']);
     for (const n of ['911', '933', '988', '711']) {
-      assert.equal(exten(out, n), exten(outBefore, '_X.').replaceAll('exten => _X.,', `exten => ${n},`), n);
+      const body = exten(out, n);
+      assert.match(body, new RegExp(`Dial\\(PJSIP/\\$\\{DIALNUM\\}@trunk-${trunk},60,`), n);
+      assert.doesNotMatch(body, /intl|premium|GROUP_COUNT|REGEX/, `${n} passes a gate or the ceiling`);
     }
     for (const n of ['211', '311', '511', '811']) assert.equal(exten(out, n), exten(outBefore, n));
     // And in the account's own context, nothing dials the trunk but the
