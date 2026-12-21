@@ -2682,4 +2682,79 @@ export const STARTER_PHONE_MODELS = [
       'switch requires.',
     template: FANVIL_V3_SRTP_AP_CLOCK,
   },
+  {
+    vendor: 'Snom',
+    model: 'D7xx / D8xx series',
+    // The phone substitutes its own MAC into the setting server address, so
+    // the address given to it ends {mac}.xml; the provisioning endpoint also
+    // finds the handset from the MAC inside Snom's own default names
+    // (snomD785-000413ABCDEF.htm).
+    file_pattern: '{mac}.xml',
+    format: 'xml',
+    supersedes: [],
+    notes:
+      'Snom XML settings for the D7xx and D8xx desk phones (firmware 10.x). Sets line 1, the ' +
+      'voicemail number, the time server, the phone\'s own web password, and the transport and ' +
+      'SRTP to match the switch: on TLS the audio is encrypted, which the switch requires by ' +
+      'default; without it every call is refused with 488 Not Acceptable Here. Point the phone ' +
+      'at this server under Advanced → Update → Setting URL (or by DHCP option 66, or from Snom\'s ' +
+      'redirection service), using the provisioning address shown on the Devices page. Function ' +
+      'keys, the clock format and paging are not written: set them on the phone, or add Snom\'s ' +
+      'own settings for your model below. Test one phone before provisioning more.',
+    template: `<?xml version="1.0" encoding="utf-8"?>
+<settings>
+  <phone-settings e="2">
+    <!-- {{tenant_name}}: {{label}} -->
+    <user_active idx="1" perm="">on</user_active>
+    <user_realname idx="1" perm="">{{display_name}}</user_realname>
+    <user_name idx="1" perm="">{{sip_username}}</user_name>
+    <user_pname idx="1" perm="">{{sip_username}}</user_pname>
+    <user_pass idx="1" perm="">{{sip_password}}</user_pass>
+    <user_host idx="1" perm="">{{server}}:{{port}};transport={{transport_snom}}</user_host>
+    <user_outbound idx="1" perm="">{{server}}:{{port}};transport={{transport_snom}}</user_outbound>
+    <user_srtp idx="1" perm="">{{srtp_snom}}</user_srtp>
+    <user_savp idx="1" perm="">{{savp_snom}}</user_savp>
+    <user_mailbox idx="1" perm="">{{voicemail_number}}</user_mailbox>
+    <ntp_server perm="">{{ntp_server}}</ntp_server>
+    <admin_mode_password perm="">{{admin_password}}</admin_mode_password>
+  </phone-settings>
+</settings>
+`,
+  },
+  {
+    vendor: 'Cisco',
+    model: 'IP Phone 6800 / 7800 / 8800 (multiplatform firmware)',
+    file_pattern: '{mac}.xml',
+    format: 'xml',
+    supersedes: [],
+    notes:
+      'For Cisco desk phones running multiplatform (MPP, also called 3PCC) firmware 11.x or 12.x. ' +
+      'Phones on Cisco\'s enterprise (CUCM) firmware cannot use this: they have to be converted ' +
+      'to multiplatform firmware first, which Cisco licenses per phone. Sets line 1, the transport, ' +
+      'secure calls (SRTP) on TLS as the switch requires, the voicemail number, the time server and ' +
+      'the phone\'s own admin password. Point the phone here under Voice → Provisioning → Profile Rule, ' +
+      'as the provisioning address shown on the Devices page with $MA in place of the MAC ' +
+      '(for example https://…/$MA.xml), or from Cisco\'s activation service. Line keys, the clock ' +
+      'format and paging are not written. Parameter names follow Cisco\'s published MPP ' +
+      'administration guide; test one phone before provisioning more.',
+    template: `<flat-profile>
+  <!-- {{tenant_name}}: {{label}} -->
+  <Station_Display_Name>{{label}}</Station_Display_Name>
+  <Line_Enable_1_>Yes</Line_Enable_1_>
+  <Display_Name_1_>{{display_name}}</Display_Name_1_>
+  <User_ID_1_>{{sip_username}}</User_ID_1_>
+  <Auth_ID_1_>{{sip_username}}</Auth_ID_1_>
+  <Use_Auth_ID_1_>Yes</Use_Auth_ID_1_>
+  <Password_1_>{{sip_password}}</Password_1_>
+  <Proxy_1_>{{server}}:{{port}}</Proxy_1_>
+  <Register_1_>Yes</Register_1_>
+  <Make_Call_Without_Reg_1_>No</Make_Call_Without_Reg_1_>
+  <SIP_Transport_1_>{{transport_cisco}}</SIP_Transport_1_>
+  <Secure_Call_Option_1_>{{srtp_cisco}}</Secure_Call_Option_1_>
+  <Voice_Mail_Number>{{voicemail_number}}</Voice_Mail_Number>
+  <Primary_NTP_Server>{{ntp_server}}</Primary_NTP_Server>
+  <Admin_Password>{{admin_password}}</Admin_Password>
+</flat-profile>
+`,
+  },
 ];

@@ -18,10 +18,17 @@ screen; the per-phone half only appears when there is a customer to show it for.
 
 ## The short version
 
-1. **Phone provisioning → Add a phone model**, or use one of the seven that
-   ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT bases,
-   Yealink conference phones, Fanvil X/XU, Grandstream GRP26xx/GXP21xx,
-   Polycom VVX).
+1. **Phone provisioning → Add a phone model**, or use one of the templates
+   that ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT
+   bases, Yealink conference phones, Fanvil X/XU and older X-S/X-G,
+   Grandstream GRP26xx/GXP21xx, Polycom VVX, Snom D7xx/D8xx, and Cisco
+   6800/7800/8800 on multiplatform firmware). The Snom and Cisco templates
+   are new: they set the line, transport, encrypted audio on TLS, voicemail
+   number, time server and the phone's own admin password, and nothing else.
+   Test one phone of each before provisioning a fleet; each template's notes
+   say where on the phone to enter the provisioning address. A new install,
+   or an upgrade, gets them added automatically; one you deleted is not put
+   back.
 2. Under **Devices → Add device**, pick the **Make** and **Model**. Both
    dropdowns are built from the templates this account can use, so choosing a
    model *is* choosing the template — there is no separate picker. Add the
