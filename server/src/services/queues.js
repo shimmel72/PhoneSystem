@@ -177,6 +177,14 @@ export function readiness(queueId) {
 // ------------------------------------------------------------------- stats ---
 
 /**
+ * Calls that have not ended, or whose ending the portal never heard. Left out
+ * of every figure: a caller still on hold has not been answered or abandoned
+ * yet, and counting them as either would move the service level while they
+ * wait.
+ */
+const UNSETTLED = "'waiting', 'unknown'";
+
+/**
  * How the queue has actually been performing.
  *
  * Service level is the figure a contact centre is judged on: the share of
@@ -200,7 +208,7 @@ export function stats(queueId, { days = 7 } = {}) {
               coalesce(round(avg(CASE WHEN outcome='answered' THEN talk_seconds END),0),0) AS avg_talk,
               coalesce(sum(talk_seconds),0) AS talk_seconds
          FROM queue_calls
-        WHERE queue_id = ? AND entered_at >= datetime('now', ?)`,
+        WHERE queue_id = ? AND entered_at >= datetime('now', ?) AND outcome NOT IN (${UNSETTLED})`,
     )
     .get(queue.service_level, Number(queueId), `-${Number(days)} days`);
 
@@ -243,7 +251,7 @@ export function hourlyVolume(queueId, { days = 7 } = {}) {
               coalesce(sum(CASE WHEN outcome='abandoned' THEN 1 ELSE 0 END),0) AS abandoned,
               coalesce(round(avg(wait_seconds),0),0) AS avg_wait
          FROM queue_calls
-        WHERE queue_id = ? AND entered_at >= datetime('now', ?)
+        WHERE queue_id = ? AND entered_at >= datetime('now', ?) AND outcome NOT IN (${UNSETTLED})
         GROUP BY hour ORDER BY hour`,
     )
     .all(Number(queueId), `-${Number(days)} days`);

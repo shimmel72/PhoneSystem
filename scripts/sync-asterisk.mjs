@@ -56,6 +56,7 @@ const {
 const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/src/lib/emergency-route.js');
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
+const { renderQueuesConf, mayReplaceQueuesConf } = await import('../server/src/services/queue-config.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
 
 const args = new Set(process.argv.slice(2));
@@ -377,6 +378,29 @@ writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicema
 // res_parking has no #include, so one file carries every account's lots and
 // the separation is the tenant-scoped lot name inside it.
 writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking');
+// The call queues. Without this file a queue saved in the portal does not
+// exist on the switch -- see services/queue-config.js -- so every caller went
+// straight to the overflow and no agent's phone ever rang. A queues.conf
+// somebody wrote by hand is left exactly as it is and named here, because
+// replacing it would delete their queues.
+{
+  const target = path.join(ETC, 'queues.conf');
+  let existing = null;
+  try {
+    existing = fs.readFileSync(target, 'utf8');
+  } catch {
+    // Absent: written fresh.
+  }
+  if (mayReplaceQueuesConf(existing)) {
+    writeIfChanged(target, renderQueuesConf(), 'queues');
+  } else {
+    console.error(
+      `\n  WARNING  ${target} has queues in it that were not written by the portal, so it was left alone.` +
+        '\n           The portal\'s queues will not exist on the switch until that file is moved aside:' +
+        `\n           sudo mv ${target} ${target}.by-hand   and the next sync writes it.\n`,
+    );
+  }
+}
 
 // ------------------------------------------------------------ tone zones ---
 //
@@ -474,14 +498,18 @@ let managerStale = false;
   const line = block && READ.exec(block[0]);
   const classes = line ? line[2].split(',').map((c) => c.trim().toLowerCase()).filter(Boolean) : [];
 
-  if (line && !classes.includes('user') && !classes.includes('all')) {
+  // `agent` as well, for the same reason: it is the class app_queue's events
+  // are sent under -- a caller joining a queue, an agent answering, a pause --
+  // and without it the queue reports and the wallboard hear nothing.
+  const missing = classes.includes('all') ? [] : ['user', 'agent'].filter((c) => !classes.includes(c));
+  if (line && missing.length) {
     const repaired =
       text.slice(0, block.index) +
-      block[0].replace(READ, (_m, lead, value, comment) => `${lead}${value.trimEnd()},user${comment ?? ''}`) +
+      block[0].replace(READ, (_m, lead, value, comment) => `${lead}${value.trimEnd()},${missing.join(',')}${comment ?? ''}`) +
       text.slice(block.index + block[0].length);
 
     if (dryRun) {
-      log(`  would write  ${target}  ([${amiUser}] read= lacks "user", so no mobile app is ever woken)`);
+      log(`  would write  ${target}  ([${amiUser}] read= lacks "${missing.join('", "')}": mobile apps are not woken and queue reports stay empty)`);
     } else {
       // Atomic, like every other file here, and keeping the mode it already
       // had: this one holds a password and is not ours to widen.
@@ -489,7 +517,7 @@ let managerStale = false;
       fs.writeFileSync(tmp, repaired, { mode: fs.statSync(target).mode & 0o777 });
       adoptOwnership(tmp, ETC);
       fs.renameSync(tmp, target);
-      log(`  wrote        ${target}  (added "user" to [${amiUser}] read=; mobile apps could not be woken without it)`);
+      log(`  wrote        ${target}  (added "${missing.join('", "')}" to [${amiUser}] read=; mobile app wake-ups and queue reports need them)`);
       managerRepaired = true;
       wrote++;
     }
@@ -513,9 +541,9 @@ let managerStale = false;
       const loaded = /^\s*read\s*perm\s*:\s*(.*)$/im.exec(shown)?.[1];
       if (loaded !== undefined) {
         const have = loaded.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
-        if (!have.includes('user') && !have.includes('all')) {
+        if (!have.includes('all') && (!have.includes('user') || !have.includes('agent'))) {
           managerStale = true;
-          log(`  stale        ${target}  (grants "user" to [${amiUser}]; the running switch has not read it)`);
+          log(`  stale        ${target}  (grants "user" and "agent" to [${amiUser}]; the running switch has not read it)`);
         }
       }
     } catch {
@@ -578,6 +606,9 @@ if (changed.voicemail || pinsPushed || forceReload) reloads.push('module reload 
 // lots it loaded at boot -- so a newly created parking lot does not exist
 // until somebody restarts Asterisk.
 if (changed.parking || forceReload) reloads.push('module reload res_parking.so');
+// app_queue re-reads queues.conf on its own reload, and keeps each agent's
+// pause through it.
+if (changed.queues || forceReload) reloads.push('module reload app_queue.so');
 // Asterisk 21 and later read the file in the core `indications` module, which
 // is reloaded by name; before that it was res_indications.so, which declined
 // to load without the file and so has to be loaded rather than reloaded. The

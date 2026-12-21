@@ -917,6 +917,12 @@ export const ADDED_COLUMNS = [
   // every invoice there is until somebody records an exemption.
   ['invoices', 'tax_exempt_cents', 'INTEGER NOT NULL DEFAULT 0'],
   ['invoices', 'tax_exemption', "TEXT NOT NULL DEFAULT ''"],
+  // Supervisor listen / whisper / barge on queue and line calls. Off until an
+  // account administrator switches it on, having read the notice about
+  // consent; see services/queue-dialplan.js.
+  ['tenants', 'monitoring_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // A person who may monitor calls without being an account administrator.
+  ['users', 'can_monitor', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

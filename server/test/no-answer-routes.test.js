@@ -69,7 +69,7 @@ describe('no answer lands where the portal said, or says why it cannot', () => {
     queue(1, '800', 'extension', 1);
     const b = block(render(1), '800', 'Queue');
     assert.match(b, /Queue\(acme-800,/);
-    assert.match(b, /did not answer[^\n]*\n same => n,Goto\(tenant-1,1001,1\)/);
+    assert.match(b, /did not answer[^\n]*\n same => n,UserEvent\(QueueResult,[^\n]*\n same => n,Goto\(tenant-1,1001,1\)/);
     assert.doesNotMatch(b, /ss-noservice/);
   });
 

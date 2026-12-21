@@ -45,6 +45,10 @@ import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-recep
 import { recordUsage } from './account-billing.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
+import { audit } from '../lib/audit.js';
+import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
+import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
+import { promptPathFor } from './media-refs.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
 /**
@@ -317,6 +321,55 @@ class MockDriver {
       duration: 0,
     });
     return { success: true, uniqueid: id };
+  }
+
+  /**
+   * A queue on the simulated switch: the callers the portal has recorded as
+   * still waiting, and each agent's state from the portal's own rows. The
+   * same shape as the AMI driver's, so the wallboard cannot depend on a field
+   * only one of them has.
+   */
+  async queueStatus(name) {
+    const queue = queueByName(name);
+    if (!queue) return { found: false, params: null, members: [], entries: [] };
+    const members = db
+      .prepare(
+        `SELECT m.paused, m.paused_reason, e.number FROM queue_members m
+           JOIN extensions e ON e.id = m.extension_id WHERE m.queue_id = ?`,
+      )
+      .all(queue.id)
+      .flatMap((m) =>
+        lineDevices(queue.tenant_id, m.number).map((d) => ({
+          Queue: name,
+          Name: m.number,
+          Interface: `PJSIP/${d}`,
+          Status: '1',
+          Paused: m.paused ? '1' : '0',
+          PausedReason: m.paused_reason ?? '',
+          InCall: '0',
+        })),
+      );
+    const entries = db
+      .prepare(
+        `SELECT uniqueid, caller_num, caller_name,
+                cast(strftime('%s','now') AS INTEGER) - cast(strftime('%s', entered_at) AS INTEGER) AS wait
+           FROM queue_calls WHERE queue_id = ? AND outcome = 'waiting' ORDER BY entered_at`,
+      )
+      .all(queue.id)
+      .map((c, i) => ({ Queue: name, Position: String(i + 1), Uniqueid: c.uniqueid, CallerIDNum: c.caller_num, CallerIDName: c.caller_name, Wait: String(c.wait) }));
+    return { found: true, params: { Queue: name, Calls: String(entries.length) }, members, entries };
+  }
+
+  /** Nothing to pause on a simulated switch: the portal's rows are the state. */
+  async agentControl() {
+    return { success: true, message: 'simulated' };
+  }
+
+  async monitorCall({ tenantId, supervisorNumber }) {
+    if (!lineDevices(tenantId, supervisorNumber).length) {
+      return { success: false, message: `No handset is set up on ${supervisorNumber}` };
+    }
+    return { success: true, message: 'simulated' };
   }
 
   async hangup(uniqueid) {
@@ -811,6 +864,10 @@ export class AmiDriver {
         // key, dialled through, asked for a replay, got it wrong, or said
         // nothing. One row each -- see services/ivrs.js.
         else if (e.UserEvent === 'IvrKey') this.#storeIvrEvent(e);
+        // Queue() came back without an answer, and why. See queue-events.js.
+        else if (e.UserEvent === 'QueueResult') recordQueueEvent(e);
+        // A supervisor started listening, whispering or barging from a phone.
+        else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -824,6 +881,16 @@ export class AmiDriver {
         else if (e.UserEvent === EMERGENCY_RETRIED_EVENT) this.#emergencyCallRetried(e);
         // 988 or 711 was dialled and no road to the carrier would take it.
         else if (e.UserEvent === SERVICE_CALL_FAILED_EVENT) this.#serviceCallFailed(e);
+        break;
+      // A caller joining, being answered, finishing, giving up; an agent
+      // paused or back. What the queue reports and the wallboard are made of.
+      // Never throws: see services/queue-events.js.
+      case 'QueueCallerJoin':
+      case 'AgentConnect':
+      case 'AgentComplete':
+      case 'QueueCallerAbandon':
+      case 'QueueMemberPause':
+        recordQueueEvent(e);
         break;
       // Registration. See #onContactStatus.
       case 'ContactStatus':
@@ -863,6 +930,28 @@ export class AmiDriver {
         direction: /^from-pstn/.test(row.Context || '') ? 'inbound' : 'outbound',
         duration: Number(row.Duration || 0),
       });
+    }
+    // Who is waiting in a queue right now. Events only describe what happens
+    // from here on, so a caller who joined while the connection was down is
+    // otherwise missing from the wallboard and the report; and a caller the
+    // portal saw join and never saw leave is settled, not left 'waiting'.
+    try {
+      const status = await this.client.action({ Action: 'QueueStatus' });
+      const waiting = new Set();
+      for (const row of status.rows || []) {
+        if (row.Event !== 'QueueEntry' || !row.Uniqueid) continue;
+        waiting.add(row.Uniqueid);
+        callerJoined(queueByName(row.Queue), {
+          uniqueid: row.Uniqueid,
+          callerNum: row.CallerIDNum,
+          callerName: row.CallerIDName,
+          position: row.Position,
+          waitedSeconds: row.Wait,
+        });
+      }
+      settleStaleQueueCalls({ stillWaiting: waiting });
+    } catch (err) {
+      console.warn(`[asterisk] could not read the queues: ${err.message}`);
     }
     this.primedAt = new Date().toISOString();
     const registered = this.contacts.size;
@@ -1175,6 +1264,38 @@ export class AmiDriver {
     }
   }
 
+  /**
+   * A supervisor began monitoring from a phone (*51/*52/*53). Written into the
+   * activity log under the person who holds the dialling device, inside the
+   * account the event names -- a device from any other account is ignored.
+   */
+  #monitoringStarted(e) {
+    try {
+      const tenantId = Number(e.MTenant) || 0;
+      const device = db
+        .prepare(
+          `SELECT d.id, e.number, u.id AS user_id, u.email, u.role
+             FROM devices d JOIN extensions e ON e.id = d.extension_id
+             LEFT JOIN users u ON u.id = e.user_id
+            WHERE d.sip_username = ? AND d.tenant_id = ?`,
+        )
+        .get(String(e.MEndpoint ?? ''), tenantId);
+      if (!device) return;
+      audit(
+        { user: { id: device.user_id ?? null, email: device.email ?? `extension ${device.number}`, role: device.role ?? '' } },
+        {
+          action: 'queue.monitoring_started',
+          entity: 'extension',
+          entityId: String(e.MTarget ?? ''),
+          tenantId,
+          detail: { mode: String(e.MMode ?? ''), target: String(e.MTarget ?? ''), from: device.number, via: 'phone code' },
+        },
+      );
+    } catch (err) {
+      console.warn(`[ami] could not record a monitoring event: ${err.message}`);
+    }
+  }
+
   #storeIvrEvent(e) {
     try {
       recordIvrEvent(e);
@@ -1191,6 +1312,9 @@ export class AmiDriver {
     // call anybody made, and it is already written down where it belongs --
     // in emergency_calls -- so it is neither filed nor counted as lost.
     if (/^e911-(?:alert|say)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return;
+    // The same for a queue agent button and a supervisor listening in (see
+    // services/queue-dialplan.js): neither is a call anybody made.
+    if (/^(?:qctl|spy)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return;
     // Accountcode first: it is stamped on the channel by the endpoint (or by
     // from-pstn on the way in) and survives leaving the tenant context, which
     // the context itself does not. The context is kept as a fallback so a
@@ -2070,6 +2194,66 @@ export class AmiDriver {
       Async: 'true',
     });
     return { success: /success/i.test(res.Response || ''), message: res.Message };
+  }
+
+  /**
+   * One queue as the switch sees it this second: who is waiting and for how
+   * long, and each agent's state. Asking also makes app_queue re-read the
+   * queue, so it is cheap to call on every wallboard refresh.
+   */
+  async queueStatus(name) {
+    const res = await this.client.action({ Action: 'QueueStatus', Queue: name });
+    const rows = res.rows || [];
+    const params = rows.find((r) => r.Event === 'QueueParams' && r.Queue === name) ?? null;
+    return {
+      found: Boolean(params),
+      params,
+      members: rows.filter((r) => r.Event === 'QueueMember' && r.Queue === name),
+      entries: rows.filter((r) => r.Event === 'QueueEntry' && r.Queue === name),
+    };
+  }
+
+  /**
+   * Log an agent in or out, or put them on a break, from the portal: a call
+   * into the account's qctl context, whose extension does the pausing (see
+   * services/queue-dialplan.js for why it is not QueuePause).
+   */
+  async agentControl({ tenantId, queueNumber, extNumber, op }) {
+    const exten = agentControlExten(op, queueNumber, extNumber);
+    if (!exten) return { success: false, message: 'Unknown agent action' };
+    const res = await this.client.action({
+      Action: 'Originate',
+      Channel: `Local/${exten}@qctl-${Number(tenantId)}/n`,
+      Application: 'Wait',
+      Data: '1',
+      Variable: 'CDR_PROP(disable)=1',
+      Async: 'true',
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
+  }
+
+  /**
+   * Ring a supervisor's phone and, when they answer, connect them to a line's
+   * call to listen, whisper or barge. The listening happens in the account's
+   * spy context, which only exists while the account has monitoring on and
+   * only names that account's own phones.
+   */
+  async monitorCall({ tenantId, supervisorNumber, targetNumber, mode, letter }) {
+    const devices = lineDevices(tenantId, supervisorNumber);
+    // A registered device first, so the call rings a phone that can answer.
+    const device = devices.find((d) => this.contacts.has(d)) ?? devices[0];
+    if (!device) return { success: false, message: `No handset is set up on ${supervisorNumber}` };
+    const res = await this.client.action({
+      Action: 'Originate',
+      Channel: `PJSIP/${device}`,
+      Context: `spy-${Number(tenantId)}`,
+      Exten: `${letter}${targetNumber}`,
+      Priority: 1,
+      CallerID: `"${mode} ${targetNumber}" <${targetNumber}>`,
+      Variable: 'CDR_PROP(disable)=1',
+      Async: 'true',
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
   }
 
   async hangup(uniqueid) {
@@ -3725,12 +3909,15 @@ function renderQueueSignIn(tenant, queues) {
         ' same => n,Answer()',
         // QUEUE_MEMBER(...,paused) is the switch's own answer, so this reads
         // the state rather than keeping a second copy that can disagree.
-        ` same => n,GotoIf($["\${QUEUE_MEMBER(${q.number},paused,${ifaces[0]})}" = "1"]?in)`,
-        ...ifaces.map((iface) => ` same => n,PauseQueueMember(${q.number},${iface})`),
+        //
+        // By the queue's name on the switch, `<account>-<number>`. These used
+        // the bare number, which names no queue, so the key paused nobody.
+        ` same => n,GotoIf($["\${QUEUE_MEMBER(${tenant.slug}-${q.number},paused,${ifaces[0]})}" = "1"]?in)`,
+        ...ifaces.map((iface) => ` same => n,PauseQueueMember(${tenant.slug}-${q.number},${iface},,${PAUSE_REASONS.logged_out})`),
         ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
         ' same => n,Playback(agent-loggedoff)',
         ' same => n,Hangup()',
-        ...ifaces.map((iface, i) => ` same => n${i === 0 ? '(in)' : ''},UnpauseQueueMember(${q.number},${iface})`),
+        ...ifaces.map((iface, i) => ` same => n${i === 0 ? '(in)' : ''},UnpauseQueueMember(${tenant.slug}-${q.number},${iface})`),
         ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
         ' same => n,Playback(agent-loggedon)',
         ' same => n,Hangup()',
@@ -9316,6 +9503,13 @@ function renderDialplanUnguarded(tenantId) {
 
   // Signing in and out of a queue, and the night switch.
   L.push(...renderQueueSignIn(tenant, queues));
+  // The break key, and the extensions the portal's agent buttons dial; and
+  // supervisor monitoring where the account has switched it on. See
+  // services/queue-dialplan.js. Both are nothing at all for an account
+  // without queue agents or without monitoring.
+  const agentPlan = renderQueueAgents(tenant, queues);
+  const supervisorPlan = renderSupervisor(tenant);
+  L.push(...agentPlan.tenantLines, ...supervisorPlan.tenantLines);
   L.push(...renderNightSwitch(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
@@ -9376,12 +9570,21 @@ function renderDialplanUnguarded(tenantId) {
         ? [wakeMobile(tenant)]
         : []),
       ...queueRecording(tenant, q, recordingSettings, queueTouch),
+      // The announcement the caller hears once, on joining. Played here
+      // rather than handed to app_queue, whose `announce` is read to the
+      // agent; a name that no longer resolves to a file is left out.
+      ...(promptPathFor(tenant.id, q.join_announce) ? [` same => n,Playback(${promptPathFor(tenant.id, q.join_announce)})`] : []),
       // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
       // that way, and passing a literal 0 would drop the caller at once.
       ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')},,,${q.max_wait > 0 ? q.max_wait : ''})`,
       // Reached when the queue gives up: timed out, full, or nobody able to
       // take it. Without this the caller is hung up on without a word.
       ` same => n,NoOp(Queue ${sanitize(q.name)} did not answer -- QUEUESTATUS=\${QUEUESTATUS})`,
+      // And the queue report hears why. A caller turned away at the door --
+      // full, or nobody logged in -- never joined, so app_queue raises
+      // nothing else about them. See services/queue-events.js.
+      ` same => n,UserEvent(QueueResult,QTenant: ${tenant.id},QQueue: ${q.id},QId: \${UNIQUEID},` +
+        'QStatus: ${QUEUESTATUS},QNum: ${FILTER(0-9+,${CALLERID(num)})})',
       ...queueOverflow(tenant, q),
       '',
     );
@@ -9650,6 +9853,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));
+  L.push(...agentPlan.contexts, ...supervisorPlan.contexts);
   return L.join('\n') + '\n';
 }
 

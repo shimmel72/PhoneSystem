@@ -152,14 +152,14 @@ describe('what rings for a line', () => {
     const plan = render(1);
     // The queue's members are devices -- the realtime view says so -- so the
     // key has to pause the devices, not an endpoint the queue never had.
-    assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-k3j9x2\)/);
-    assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-p8q1zz\)/);
-    assert.match(plan, /QUEUE_MEMBER\(700,paused,PJSIP\/acme-k3j9x2\)/);
-    assert.match(plan, /n\(in\),UnpauseQueueMember\(700,PJSIP\/acme-k3j9x2\)[\s\S]*n,UnpauseQueueMember\(700,PJSIP\/acme-p8q1zz\)/);
-    assert.doesNotMatch(plan, /QueueMember\(700,PJSIP\/acme-100\d\)/);
+    assert.match(plan, /PauseQueueMember\(acme-700,PJSIP\/acme-k3j9x2,,logged-out\)/);
+    assert.match(plan, /PauseQueueMember\(acme-700,PJSIP\/acme-p8q1zz,,logged-out\)/);
+    assert.match(plan, /QUEUE_MEMBER\(acme-700,paused,PJSIP\/acme-k3j9x2\)/);
+    assert.match(plan, /n\(in\),UnpauseQueueMember\(acme-700,PJSIP\/acme-k3j9x2\)[\s\S]*n,UnpauseQueueMember\(acme-700,PJSIP\/acme-p8q1zz\)/);
+    assert.doesNotMatch(plan, /QueueMember\(acme-700,PJSIP\/acme-100\d[,)]/);
     // A member with no handset gets a key that says so instead of a pause of nothing.
     assert.match(plan, /1003 has no handset to sign in or out of Support/);
-    assert.doesNotMatch(plan, /QueueMember\(700,\)/);
+    assert.doesNotMatch(plan, /QueueMember\(acme-700,[,)]/);
   });
 
   test('click-to-call originates on the person’s handset', async () => {
@@ -289,8 +289,8 @@ describe('what rings for a line', () => {
       assert.ok(dials(plan, 'acme-m2n4bb'), 'the desk phone still rings');
       assert.ok(!dials(plan, 'acme-app-two'), 'the app is quiet');
       assert.deepEqual(queueHas(), ['PJSIP/acme-m2n4bb'], 'the queue agrees');
-      assert.match(plan, /PauseQueueMember\(700,PJSIP\/acme-m2n4bb\)/);
-      assert.doesNotMatch(plan, /PauseQueueMember\(700,PJSIP\/acme-app-two\)/);
+      assert.match(plan, /PauseQueueMember\(acme-700,PJSIP\/acme-m2n4bb,,logged-out\)/);
+      assert.doesNotMatch(plan, /PauseQueueMember\(acme-700,PJSIP\/acme-app-two[,)]/);
       // A page arrives on the app as a call, so Do Not Disturb keeps it off
       // the app too -- and the desk phone is paged as ever.
       assert.doesNotMatch(block(plan, '600', 'Paging'), /acme-app-two/);

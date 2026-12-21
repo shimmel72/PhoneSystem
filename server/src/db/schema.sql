@@ -1881,7 +1881,9 @@ CREATE TABLE IF NOT EXISTS queue_calls (
   caller_num    TEXT    NOT NULL DEFAULT '',
   caller_name   TEXT    NOT NULL DEFAULT '',
   entered_at    TEXT    NOT NULL,
-  -- answered | abandoned | timeout | full | joinempty | leaveempty
+  -- answered | abandoned | timeout | full | joinempty | leaveempty, and two
+  -- that the reports leave out: waiting (still in the queue) and unknown (the
+  -- portal never heard how it ended -- the switch or the connection was down).
   outcome       TEXT    NOT NULL DEFAULT 'answered',
   -- Seconds on hold before it was answered or given up on. The number the
   -- service level is measured against.
@@ -1896,6 +1898,10 @@ CREATE TABLE IF NOT EXISTS queue_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_qcall_queue ON queue_calls(queue_id, entered_at);
 CREATE INDEX IF NOT EXISTS idx_qcall_tenant ON queue_calls(tenant_id, entered_at);
+-- How a queue event finds the call it is about: the queue and the caller's
+-- channel. Written from AMI (services/queue-events.js), which looks the row up
+-- before every change so an event seen twice changes nothing twice.
+CREATE INDEX IF NOT EXISTS idx_qcall_uniqueid ON queue_calls(queue_id, uniqueid);
 
 -- Every call that reached a ring group, and what became of it.
 --

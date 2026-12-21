@@ -32,7 +32,7 @@ router.get(
   wrap(async (req, res) => {
     const s = req.scope;
     let sql = `SELECT u.id, u.email, u.name, u.role, u.status, u.reseller_id, u.tenant_id, u.can_price,
-             u.account_kind,
+             u.account_kind, u.can_monitor,
                       u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
                       u.welcome_status, u.welcome_error, u.welcome_at,
                       u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
@@ -114,6 +114,13 @@ const userSchema = z.object({
   // an older client sending the field gets its user created rather than a
   // validation error about a field that no longer applies to anybody here.
   can_price: z.coerce.boolean().optional(),
+  // The supervisor permission: may listen in on, whisper to and barge into
+  // this account's calls (see routes/queues.js). Granted by the account's own
+  // administrators, on the PATCH below; ignored on create.
+  // Strict: z.coerce.boolean() reads the string "false" as true.
+  can_monitor: z
+    .preprocess((v) => (v === 'true' || v === '1' || v === 1 ? true : v === 'false' || v === '0' || v === 0 ? false : v), z.boolean())
+    .optional(),
   reseller_id: optionalId(),
   tenant_id: optionalId(),
   /**
@@ -346,6 +353,17 @@ router.patch(
       );
     }
 
+    // Only the account's own administrators decide who may listen in on its
+    // calls -- not the reseller or the platform, who administer the account
+    // but are not part of it.
+    if (body.can_monitor !== undefined && Boolean(body.can_monitor) !== Boolean(target.can_monitor)) {
+      if (req.user.role !== 'customer_admin' || !target.tenant_id || Number(req.user.tenant_id) !== Number(target.tenant_id)) {
+        throw new HttpError(403, "Only this account's own administrators can make somebody a supervisor.");
+      }
+      sets.push('can_monitor = ?');
+      params.push(body.can_monitor ? 1 : 0);
+    }
+
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(target.id);
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
@@ -396,7 +414,7 @@ router.patch(
       noticeOfChange({ kind: 'user', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
     }
     res.json({
-      data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price FROM users WHERE id=?').get(target.id),
+      data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price,can_monitor FROM users WHERE id=?').get(target.id),
     });
   }),
 );

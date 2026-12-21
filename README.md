@@ -1721,14 +1721,18 @@ queues.conf's ordering:
 | **Limits & overflow** | how long a caller may wait, how many may wait, join-empty and leave-when-empty, the answer target the service level is measured against, and where a caller goes when the queue gives up |
 | **Agents** | penalty tiers, pause state, auto-pause and its delay |
 
-**The queue had to exist before any of it mattered.** The dialplan has always
-generated `Queue(<slug>-<number>)`, and nothing ever defined that queue — so
-app_queue refused the call and the caller was dropped. Queues and their agents
-are now read live through the `ast_queues` and `ast_queue_members` views, which
-translate our readable column names into the ones queues.conf uses, so
-`penaltymemberslimit` never has to appear in the API or on a screen. Both need
-mapping in `extconfig.conf`, with explicit table names because the family
-app_queue asks for is also called `queues`.
+**The queue had to exist before any of it mattered.** The dialplan generates
+`Queue(<slug>-<number>)`, and app_queue only answers for a queue it has been
+told about. The `ast_queues` / `ast_queue_members` realtime views describe the
+queues, but a file-based switch (every install: EL10 has no SQLite ODBC driver)
+never reads them — so a saved queue did not exist on the switch, every caller
+went straight to the overflow and no agent ever rang. The sync now writes
+**`/etc/asterisk/queues.conf`** from the same rows (`services/queue-config.js`)
+and reloads `app_queue.so` when it changes. Each account's queues are named
+`<slug>-<number>`; agents are static members, one per device that rings for
+their line, with the extension number as the member name. A `queues.conf`
+somebody wrote by hand (anything with a queue section the portal did not write)
+is left alone and the sync prints a WARNING saying how to move it aside.
 
 **Agents are rows, not a list of numbers.** An agent has state — a penalty
 deciding when they are reached, and whether they are paused — and both change
@@ -1759,6 +1763,64 @@ everything; see [Call recording](#call-recording).
 how long each waited. Service level is computed over everything offered, not
 just what was answered: excluding abandons flatters the figure by hiding
 exactly the callers who gave up waiting, which is the thing being measured.
+
+**Where the figures come from.** Until now only the demo seed wrote
+`queue_calls`, so every real report was empty. It is written from app_queue's
+own AMI events (`services/queue-events.js`): `QueueCallerJoin` makes the row
+(outcome `waiting`), `AgentConnect` marks it answered with the wait and who took
+it, `AgentComplete` adds the talk time, `QueueCallerAbandon` marks it abandoned.
+A caller turned away at the door (queue full, nobody logged in) never joins, so
+the dialplan raises a `QueueResult` UserEvent after `Queue()` returns with
+`QUEUESTATUS`, which records timeouts, full and empty queues. Every write moves
+a row only from the state it expects, so an event seen twice (or re-read after
+the AMI connection drops and comes back, when the portal asks the switch who
+is still waiting) changes nothing twice. A caller whose ending the portal never
+heard is settled as `unknown` and left out of the figures. These events are in
+the AMI `agent` read class; the sync adds `agent` (and `user`) to the portal's
+`read=` line in `manager.conf` if it is missing.
+
+**The wallboard.** Each queue has a live page — **Call routing → Queues →
+Wallboard**, or `/queues/<id>/wallboard` — refreshed every five seconds:
+callers waiting and for how long, the longest wait, agents available / on a
+call / on a break / logged out, and today's calls, answers, abandons and
+service level (today is midnight in the account's time zone). It reads the
+switch with the AMI `QueueStatus` action, and says so plainly when it is
+showing the portal's last record instead.
+
+**Agents log in, log out and take breaks** from the queue's Agents tab or the
+wallboard (an agent for themselves; an administrator for anyone), or from the
+phone: `*48<queue>` logs in or out of one queue, `*46` starts or ends a break in
+every queue the caller answers. The portal's buttons reach the switch by
+placing a call into the account's `qctl-<id>` context, whose extensions do the
+pausing — the portal's AMI account has no `agent` *write* permission, and this
+needs none. app_queue's `QueueMemberPause` events are mirrored back onto the
+agent's row, so a key pressed on a phone shows in the portal. The `*48` keys
+used to name the queue by its bare number, which named no queue, and paused
+nobody.
+
+**Supervisor listen / whisper / barge.** Off until an account's own
+administrator switches it on (on any queue's wallboard), ticking that the
+people on calls are told they may be monitored where the law asks for it.
+Then account administrators, and anyone an administrator marks
+**Supervisor** on the Users page, can press **Listen**, **Whisper** or
+**Barge** beside an agent on a call: their own phone rings first, and answering
+connects them. From a desk phone: `*51` (listen), `*52` (whisper, only the
+agent hears), `*53` (barge, both hear) followed by the extension. It is
+`ChanSpy` on one exact channel found at call time from that account's own
+device names (`CHANNELS()` with an anchored pattern), with `q` (silent), `E`
+(stop when the call ends), `S` (stop if there is nothing to monitor), `b` (only
+connected calls) and `w` or `B`. Never across accounts, never for reseller or
+platform staff, and every request — from the portal or a phone code — is in the
+activity log (`queue.monitoring_started`).
+
+**Monitoring and the law.** Listening in on a call is treated like recording
+it in many US states, and some (California, Florida, Illinois, Pennsylvania,
+Washington and others — the same all-party list the recording page uses)
+require everybody on the call to be told, or to agree. The monitoring card
+names any such state where the account's phones are registered. A recorded
+"this call may be monitored or recorded" announcement and a written policy
+staff have seen are the usual ways to meet it. This is a prompt to take advice,
+not advice.
 
 ### Voicemail
 
