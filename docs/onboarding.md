@@ -21,7 +21,9 @@ and the card disappears once all are. **Hide** puts it away in that browser.
    row is listed with what will happen to it, or with every problem found
    (a number the account does not have, an extension already used, a MAC on
    another account, a line repeated in the file...).
-3. **Import.** Only the rows that passed are carried out, through the same
+3. **Import.** It runs on the server and the dialog shows how far it has
+   got; closing the dialog does not stop it, and a second import on the same
+   account waits until the first has finished. Only the rows that passed are carried out, through the same
    rules as the Users and Devices pages. Each new person is sent the welcome
    email to set their password. Running the same file again changes nothing:
    people, lines and phones already there are left as they are.
@@ -43,9 +45,16 @@ Off until you turn it on, in the same card:
 2. Turn on "Let businesses open an account themselves". The sign-in page then
    shows **Open an account**.
 
+Sign-up needs `PUBLIC_BASE_URL` set and email working: the business is
+emailed a link to confirm its address, and its login works only once that is
+followed. A sign-up not confirmed within a day is removed, so nobody can hold
+an address that is not theirs.
+
 A business that signs up gets a **trial** account with one administrator
-login, and **cannot call outside numbers** until you have checked it (911,
-933, 988 and 711 are never blocked). Waiting sign-ups are listed at the top of
+login and room for three people, and until you have checked it: it **cannot
+call outside numbers** (911, 933, 988 and 711 are never blocked), cannot add
+logins or use the spreadsheet import (each new login sends an email), and
+cannot take numbers from its reseller's stock. Waiting sign-ups are listed at the top of
 **Traceback & trust**. To approve one: Accounts → find it → Edit → Know your
 customer → add the business identifier → **Mark verified**. That lifts the
 sign-up restriction (and only that one: a restriction for an unpaid bill

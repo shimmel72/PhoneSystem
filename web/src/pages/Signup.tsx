@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { fieldErrors } from '../lib/hooks';
@@ -23,6 +24,16 @@ export function Signup() {
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
   const errs = fieldErrors(error);
 
+  // The link from the confirmation email lands here with ?confirm=.
+  const [search] = useSearchParams();
+  const confirm = search.get('confirm');
+  useEffect(() => {
+    if (!confirm) return;
+    api<{ message: string }>('/signup/confirm', { method: 'POST', body: { token: confirm } })
+      .then((r) => setDone(r.message))
+      .catch(setError);
+  }, [confirm]);
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -44,7 +55,9 @@ export function Signup() {
           <SignInBrand />
           <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">Open an account</p>
         </div>
-        {open.data && !open.data.enabled ? (
+        {confirm && !done ? (
+          <ErrorNote error={error} />
+        ) : open.data && !open.data.enabled && !done ? (
           <p className="text-sm text-slate-600 dark:text-neutral-300">
             Accounts are not opened online here. Contact us to open one.
           </p>

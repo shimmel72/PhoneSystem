@@ -318,8 +318,11 @@ router.post(
       // Giving it to a person on this account claims it for the account, in
       // the same act, because that is how it is meant -- nobody hands out a
       // number and separately decides whose company it is.
+      // A sign-up not yet checked by staff takes nothing from its reseller's
+      // stock; it uses numbers already on the account.
+      const unchecked = tenant.calling_restricted && tenant.restricted_by === 'signup';
       const mine = did && (did.tenant_id === user.tenant_id ||
-        (did.tenant_id === null && did.reseller_id === account?.reseller_id));
+        (!unchecked && did.tenant_id === null && did.reseller_id === account?.reseller_id));
       if (!mine) throw new HttpError(404, 'Number not found');
       if (did.destination_id && did.destination_type !== 'unrouted') {
         throw new HttpError(409, `${did.e164} already rings somewhere. Release it first.`);

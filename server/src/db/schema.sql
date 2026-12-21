@@ -3068,6 +3068,53 @@ CREATE TABLE IF NOT EXISTS dno_numbers (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- A self-service sign-up waiting for its email address to be confirmed. The
+-- login stays disabled until the link in the email is followed; a sign-up
+-- not confirmed within a day is removed, so nobody can hold an address they
+-- do not own.
+CREATE TABLE IF NOT EXISTS signup_confirmations (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL,
+  tenant_id   INTEGER NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- -------------------------------------------------------- single sign-on
+-- An account's own identity provider (Microsoft Entra ID, Google, or any
+-- OpenID Connect provider), set up by the account's administrator. People
+-- whose email is in one of `domains` can sign in through it; their password
+-- keeps working beside it. The client secret is stored encrypted.
+CREATE TABLE IF NOT EXISTS tenant_sso (
+  tenant_id     INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  provider      TEXT NOT NULL DEFAULT 'oidc',   -- microsoft | google | oidc
+  issuer        TEXT NOT NULL DEFAULT '',
+  directory     TEXT NOT NULL DEFAULT '',
+  client_id     TEXT NOT NULL DEFAULT '',
+  client_secret TEXT NOT NULL DEFAULT '',       -- encrypted
+  domains       TEXT NOT NULL DEFAULT '',       -- comma separated, lower case
+  enabled       INTEGER NOT NULL DEFAULT 0,
+  skip_mfa      INTEGER NOT NULL DEFAULT 0,
+  updated_by    TEXT NOT NULL DEFAULT '',
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- A sign-in in flight: made when the browser is sent to the provider, used
+-- once when it comes back, and worthless after ten minutes.
+CREATE TABLE IF NOT EXISTS sso_logins (
+  state       TEXT PRIMARY KEY,
+  tenant_id   INTEGER NOT NULL,
+  nonce       TEXT NOT NULL,
+  verifier    TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- The one-time code the browser trades for a session after the provider
+-- has vouched for it. Stored as a hash; lives a minute.
+CREATE TABLE IF NOT EXISTS sso_exchanges (
+  code_hash   TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL,
+  tenant_id   INTEGER NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ----------------------------------------------------------------- support
 -- A customer asking for help from inside the portal, and the conversation
 -- that follows. The account and the page they were on are kept with it, so

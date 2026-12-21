@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { normalizeMac } from '../lib/mac.js';
+import { textProblems } from '../lib/config-safe.js';
+import { serviceNumberRefusal } from '../lib/service-numbers.js';
 
 /**
  * Setting up an account's people, lines and phones from a spreadsheet.
@@ -31,7 +33,7 @@ export const COLUMNS = [
   ['device_label', 'A name for their desk phone. Blank means no phone.'],
   ['device_kind', 'desk_phone, softphone, ata or conference. Blank means desk_phone.'],
   ['mac_address', 'The desk phone MAC address, for automatic set-up.'],
-  ['phone_model', 'Make and model, as on the Devices page, e.g. "Yealink T54W".'],
+  ['phone_model', 'Make and model exactly as the Devices page lists them, e.g. "Yealink T4x / T5x series".'],
 ];
 
 export const MAX_ROWS = 500;
@@ -39,18 +41,27 @@ export const MAX_ROWS = 500;
 export function templateCsv() {
   return [
     COLUMNS.map(([c]) => c).join(','),
-    'Dana Smith,dana@example.com,user,1001,+12165550100,,Dana desk phone,desk_phone,00:15:65:aa:bb:cc,Yealink T54W',
+    'Dana Smith,dana@example.com,user,1001,+12165550100,,Dana desk phone,desk_phone,00:15:65:aa:bb:cc,Yealink T4x / T5x series',
     'Lee Jones,lee@example.com,admin,1002,+12165550101,,,,,',
     '',
   ].join('\r\n');
 }
 
-/** A CSV file as rows of cells: quoted fields, doubled quotes, CRLF or LF. */
+/**
+ * A CSV file as rows of cells: quoted fields, doubled quotes, CRLF or LF.
+ * Each row carries the line of the file it starts on, which is what a
+ * person looking at the file in an editor counts by; a quote that is opened
+ * and never closed is an error, not a reason for the rest of the file to
+ * disappear into one cell.
+ */
 export function parseCsv(text) {
   const rows = [];
   let row = [];
   let cell = '';
   let quoted = false;
+  let line = 1;
+  let rowLine = 1;
+  let quoteLine = 0;
   const s = String(text ?? '').replace(/^\uFEFF/, '');
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -59,21 +70,33 @@ export function parseCsv(text) {
         cell += '"';
         i++;
       } else if (c === '"') quoted = false;
-      else cell += c;
-    } else if (c === '"' && cell === '') quoted = true;
-    else if (c === ',') {
+      else {
+        if (c === '\n') line++;
+        cell += c;
+      }
+    } else if (c === '"' && cell === '') {
+      quoted = true;
+      quoteLine = line;
+    } else if (c === ',') {
       row.push(cell);
       cell = '';
     } else if (c === '\n' || c === '\r') {
       if (c === '\r' && s[i + 1] === '\n') i++;
       row.push(cell);
+      row.line = rowLine;
       rows.push(row);
       row = [];
       cell = '';
+      line++;
+      rowLine = line;
     } else cell += c;
+  }
+  if (quoted) {
+    throw new HttpError(422, `A quote opened on line ${quoteLine} of the file is never closed. Correct that line and check the file again.`);
   }
   if (cell !== '' || row.length) {
     row.push(cell);
+    row.line = rowLine;
     rows.push(row);
   }
   return rows.filter((r) => r.some((c) => c.trim() !== ''));
@@ -113,7 +136,7 @@ export function preview(tenant, text) {
   const seen = { email: new Map(), extension: new Map(), number: new Map(), mac: new Map() };
 
   const rows = body.map((cells, i) => {
-    const line = i + 2;
+    const line = cells.line ?? i + 2;
     const get = (name) => {
       const at = header.indexOf(name);
       return at >= 0 ? String(cells[at] ?? '').trim() : '';
@@ -141,12 +164,22 @@ export function preview(tenant, text) {
     };
 
     if (r.name.length < 2) errors.push('name is required');
+    // The same rules the Users page's save is held to, so a row that passes
+    // here is not refused halfway through the import.
+    if (Object.keys(textProblems({ name: r.name, device_label: r.device_label })).length) {
+      errors.push('name and device_label must be one line, with no control characters');
+    }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r.email)) errors.push('email is not an email address');
     if (!['user', 'admin'].includes(r.role)) errors.push('role must be user or admin');
     dup('email', r.email);
 
     const person = r.email ? db.prepare('SELECT id, tenant_id FROM users WHERE lower(email) = ?').get(r.email) : null;
-    if (person && person.tenant_id !== tenant.id) errors.push(`${r.email} already signs in to another account`);
+    // Not which account, or whether it is staff: only that this address
+    // cannot be used for a new login here.
+    if (person && person.tenant_id !== tenant.id) errors.push(`${r.email} cannot be used for a new login here`);
+    else if (!person && r.email && db.prepare('SELECT 1 FROM staff WHERE lower(email) = ?').get(r.email)) {
+      errors.push(`${r.email} cannot be used for a new login here`);
+    }
     const held = person && person.tenant_id === tenant.id
       ? db.prepare("SELECT number FROM extensions WHERE user_id = ? AND status = 'active' ORDER BY id LIMIT 1").get(person.id)
       : null;
@@ -154,6 +187,7 @@ export function preview(tenant, text) {
 
     if (r.extension) {
       if (!/^\d{2,6}$/.test(r.extension)) errors.push('extension must be 2 to 6 digits');
+      else if (serviceNumberRefusal(r.extension)) errors.push(serviceNumberRefusal(r.extension));
       dup('extension', r.extension);
       if (held) {
         steps.push(held.number === r.extension ? 'line already set up' : `already has line ${held.number}; left as it is`);
@@ -186,6 +220,9 @@ export function preview(tenant, text) {
       errors.push('a number or plan needs an extension to go with');
     }
 
+    if ((r.device_label || r.mac_address || r.phone_model) && !r.extension && !held) {
+      errors.push('a phone needs a line to ring: give this person an extension as well');
+    }
     if (r.device_label || r.mac_address || r.phone_model) {
       if (!['desk_phone', 'softphone', 'ata', 'conference'].includes(r.device_kind)) errors.push('device_kind must be desk_phone, softphone, ata or conference');
       if (!r.device_label) r.device_label = r.phone_model || `${r.name} phone`;
@@ -228,7 +265,7 @@ export function preview(tenant, text) {
  * as the person importing. A row stops at its first refusal, which is
  * reported with the API's own words; the rows after it still go ahead.
  */
-export async function apply(tenant, text, { origin, authorization, resellerHeader }) {
+export async function apply(tenant, text, { origin, authorization, resellerHeader, onProgress = () => {} }) {
   const checked = preview(tenant, text);
   const call = async (method, path, body) => {
     const res = await fetch(`${origin}/api${path}`, {
@@ -251,6 +288,7 @@ export async function apply(tenant, text, { origin, authorization, resellerHeade
 
   const results = [];
   for (const r of checked.rows) {
+    onProgress(results.length, checked.rows.length);
     if (!r.ok) {
       results.push({ line: r.line, email: r.email, outcome: 'skipped', detail: r.errors.join('; ') });
       continue;

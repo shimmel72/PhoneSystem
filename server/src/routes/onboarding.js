@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
+import { throttle } from '../middleware/throttle.js';
+import crypto from 'node:crypto';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
@@ -83,17 +85,37 @@ router.get(
   wrap(async (_req, res) => res.json({ data: COLUMNS.map(([name, hint]) => ({ name, hint })) })),
 );
 
-const importSchema = z.object({ csv: z.string().min(1, 'Choose a file').max(2_000_000) });
+// Under the 1 MB limit every JSON body here has, so a file that is too big
+// is told so in these words rather than by the body parser.
+const importSchema = z.object({ csv: z.string().min(1, 'Choose a file').max(900_000, 'That file is over 900 KB. Split it into smaller files.') });
+
+/** At most this many checks and imports an hour per person: each reads the whole account. */
+const importLimit = throttle({ name: 'import', limit: Number(process.env.IMPORT_RATE_LIMIT || 60), windowMs: 60 * 60_000, keyBy: (req) => `u:${req.user?.id}` });
 
 /** Who may import: an account's administrators, and staff over it. */
 function importer(req) {
   const tenant = req.scope.resolveTenant(req);
   requireCustomerAdmin(req);
+  // A sign-up not yet checked by staff is not given a way to make logins --
+  // and with them, welcome emails to anybody -- in bulk.
+  if (tenant.calling_restricted && tenant.restricted_by === 'signup') {
+    throw new HttpError(403, 'The import opens once your account has been checked. Add people one at a time until then.');
+  }
   return tenant;
 }
 
+/**
+ * Imports in progress, one per account at a time. Held in this process:
+ * an import is a few minutes of requests to this same server, and if the
+ * server restarts mid-way the file can simply be run again -- what was
+ * done is skipped.
+ */
+const jobs = new Map();
+const running = new Map();
+
 router.post(
   '/import/preview',
+  importLimit,
   wrap(async (req, res) => {
     const tenant = importer(req);
     const { csv } = parse(importSchema, req.body ?? {}, { verbatim: ['csv'] });
@@ -101,26 +123,68 @@ router.post(
   }),
 );
 
+/**
+ * Starts an import and answers at once: a large file takes longer than a
+ * web server in front of the portal waits for one answer. The page asks
+ * /import/jobs/:id until it is done. A second import on the same account
+ * while one is running is refused, so pressing the button twice cannot run
+ * the file twice side by side.
+ */
 router.post(
   '/import/apply',
+  importLimit,
   wrap(async (req, res) => {
     const tenant = importer(req);
     const { csv } = parse(importSchema, req.body ?? {}, { verbatim: ['csv'] });
-    // Each step is a request to this same server, made as the person
-    // importing -- see services/bulk-import.js.
-    const result = await apply(tenant, csv, {
+    if (running.has(tenant.id)) {
+      throw new HttpError(409, 'An import is already running for this account. Wait for it to finish.');
+    }
+    preview(tenant, csv); // a file that cannot be read is refused now, not later
+    const id = crypto.randomBytes(12).toString('hex');
+    const job = { id, tenant_id: tenant.id, owner: `${req.user.is_staff ? 'staff' : 'user'}:${req.user.id}`, status: 'running', done_rows: 0, total_rows: 0, result: null, error: '' };
+    jobs.set(id, job);
+    running.set(tenant.id, id);
+    const options = {
       origin: `http://127.0.0.1:${req.socket.localPort}`,
       authorization: req.headers.authorization,
       resellerHeader: req.headers['x-reseller'],
-    });
-    audit(req, {
-      action: 'import.applied',
-      entity: 'tenant',
-      entityId: tenant.id,
-      tenantId: tenant.id,
-      detail: { done: result.done, already: result.already, failed: result.failed, skipped: result.skipped },
-    });
-    res.json({ data: result });
+      onProgress: (done, total) => {
+        job.done_rows = done;
+        job.total_rows = total;
+      },
+    };
+    apply(tenant, csv, options)
+      .then((result) => {
+        job.status = 'done';
+        job.result = result;
+        job.done_rows = job.total_rows;
+        audit(req, {
+          action: 'import.applied',
+          entity: 'tenant',
+          entityId: tenant.id,
+          tenantId: tenant.id,
+          detail: { done: result.done, already: result.already, failed: result.failed, skipped: result.skipped },
+        });
+      })
+      .catch((err) => {
+        job.status = 'failed';
+        job.error = String(err.message ?? err).slice(0, 300);
+      })
+      .finally(() => {
+        running.delete(tenant.id);
+        // Kept long enough to be read, then forgotten.
+        setTimeout(() => jobs.delete(id), 60 * 60_000).unref?.();
+      });
+    res.status(202).json({ data: { job: id, status: 'running' } });
+  }),
+);
+
+router.get(
+  '/import/jobs/:id',
+  wrap(async (req, res) => {
+    const job = jobs.get(String(req.params.id));
+    if (!job || job.owner !== `${req.user.is_staff ? 'staff' : 'user'}:${req.user.id}`) throw new HttpError(404, 'No such import');
+    res.json({ data: { status: job.status, done_rows: job.done_rows, total_rows: job.total_rows, result: job.result, error: job.error } });
   }),
 );
 

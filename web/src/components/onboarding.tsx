@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { useAction } from '../lib/hooks';
 import { Badge, Button, Card, CardHeader, ErrorNote, Modal } from './ui';
@@ -112,13 +112,41 @@ export function ImportDialog({ params, onClose }: { params: Record<string, any>;
       setResults(null);
     },
   });
+  // An import runs on the server and is followed here until it finishes: a
+  // big file takes longer than one request is allowed to.
+  const [job, setJob] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const qc = useQueryClient();
   const run = useAction({
-    request: () => api<any>(`/onboarding/import/apply${qs(params)}`, { method: 'POST', body: { csv } }),
-    invalidate: [['users'], ['extensions'], ['devices'], ['endpoint-users'], ['setup-checklist']],
-    success: (d: any) => `${d.done} imported${d.failed ? `, ${d.failed} failed` : ''}`,
-    tone: (d: any) => (d.failed ? 'warning' : 'good'),
-    onDone: (d: any) => setResults(d),
+    request: () => api<{ job: string }>(`/onboarding/import/apply${qs(params)}`, { method: 'POST', body: { csv } }),
+    onDone: (d: any) => setJob(d.job),
   });
+  useEffect(() => {
+    if (!job) return;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const j = await api<any>(`/onboarding/import/jobs/${job}`);
+        if (stop) return;
+        setProgress({ done: j.done_rows, total: j.total_rows });
+        if (j.status === 'running') {
+          setTimeout(tick, 1500);
+          return;
+        }
+        setJob(null);
+        if (j.result) setResults(j.result);
+        for (const key of [['users'], ['extensions'], ['devices'], ['endpoint-users'], ['setup-checklist']]) {
+          qc.invalidateQueries({ queryKey: key });
+        }
+      } catch {
+        if (!stop) setTimeout(tick, 3000);
+      }
+    };
+    tick();
+    return () => {
+      stop = true;
+    };
+  }, [job, qc]);
 
   const ready = rows?.filter((r) => r.ok).length ?? 0;
 
@@ -133,8 +161,10 @@ export function ImportDialog({ params, onClose }: { params: Record<string, any>;
         <>
           <Button onClick={onClose}>Close</Button>
           {rows && !results && (
-            <Button variant="primary" disabled={!ready || run.isPending} onClick={() => run.mutate(undefined)}>
-              {run.isPending ? 'Importing…' : `Import ${ready} row${ready === 1 ? '' : 's'}`}
+            <Button variant="primary" disabled={!ready || run.isPending || Boolean(job)} onClick={() => run.mutate(undefined)}>
+              {job
+                ? `Importing… ${progress?.done ?? 0} of ${progress?.total || ready}`
+                : `Import ${ready} row${ready === 1 ? '' : 's'}`}
             </Button>
           )}
         </>

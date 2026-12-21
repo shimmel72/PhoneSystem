@@ -23,8 +23,13 @@ const OTHER_RESELLER = 'admin@beacon.demo.com'; // not Acme's reseller
 const USER_ADMIN_ELSEWHERE = 'admin@sunrise.demo.com';
 
 let portal;
+let mailDir;
 before(async () => {
-  portal = await demoPortal({ prefix: 'onboard-' });
+  mailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onboard-mail-'));
+  portal = await demoPortal({
+    prefix: 'onboard-',
+    env: { PUBLIC_BASE_URL: 'https://portal.example.com', MAIL_DRIVER: 'file', MAIL_OUTBOX: mailDir },
+  });
   // Two spare numbers on Acme (tenant 1) for the import to hand out.
   portal.inDb(`
     const ins = db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (1, 1, ?, 'active', 'unrouted')");
@@ -32,6 +37,17 @@ before(async () => {
 });
 after(() => portal?.stop());
 const as = async (email, p, opts = {}) => portal.call(p, { ...opts, token: await portal.login(email) });
+
+/** Starts an import and follows it to the end, as the page does. */
+async function runImport(email, csv, tenantQuery = '?tenantId=1') {
+  const started = await as(email, `/onboarding/import/apply${tenantQuery}`, { method: 'POST', body: { csv } });
+  if (started.status !== 202) return started;
+  for (;;) {
+    const job = await as(email, `/onboarding/import/jobs/${started.body.data.job}`);
+    if (job.body.data.status !== 'running') return { status: 200, body: { data: job.body.data.result }, text: JSON.stringify(job.body) };
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
 
 const CSV = [
   'name,email,role,extension,number,plan,device_label,device_kind,mac_address,phone_model',
@@ -67,7 +83,7 @@ describe('the spreadsheet import', () => {
   });
 
   test('apply carries out the good rows through the ordinary rules, and running it again changes nothing', async () => {
-    const first = await as(ADMIN, '/onboarding/import/apply?tenantId=1', { method: 'POST', body: { csv: CSV } });
+    const first = await runImport(ADMIN, CSV);
     assert.equal(first.status, 200, first.text);
     assert.equal(first.body.data.done, 2, JSON.stringify(first.body.data.results));
     assert.equal(first.body.data.skipped, 2);
@@ -83,7 +99,7 @@ describe('the spreadsheet import', () => {
 
     const counts = () => portal.inDb(`return ['users','extensions','devices'].map(t => db.prepare('SELECT count(*) n FROM ' + t).get().n)`);
     const before = counts();
-    const again = await as(ADMIN, '/onboarding/import/apply?tenantId=1', { method: 'POST', body: { csv: CSV } });
+    const again = await runImport(ADMIN, CSV);
     assert.equal(again.status, 200);
     assert.equal(again.body.data.done, 0, JSON.stringify(again.body.data.results));
     assert.deepEqual(counts(), before);
@@ -98,7 +114,7 @@ describe('the spreadsheet import', () => {
       db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('plain.importer@acme.example', 'Plain', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4)); return 1;`);
     const body = { csv: CSV };
     assert.equal((await as('plain.importer@acme.example', '/onboarding/import/preview', { method: 'POST', body })).status, 403);
-    assert.equal((await as(OTHER_RESELLER, '/onboarding/import/apply?tenantId=1', { method: 'POST', body })).status, 404);
+    assert.equal((await runImport(OTHER_RESELLER, CSV)).status, 404);
     // A customer is pinned to its own account whatever it asks for.
     const elsewhere = await as(USER_ADMIN_ELSEWHERE, '/onboarding/import/preview?tenantId=1', { method: 'POST', body });
     assert.equal(elsewhere.status, 200);
@@ -110,6 +126,52 @@ describe('the spreadsheet import', () => {
     const res = await as(ADMIN, '/onboarding/import/preview?tenantId=1', { method: 'POST', body: { csv: 'a,b\n1,2' } });
     assert.equal(res.status, 422);
     assert.match(res.body.error, /template/);
+  });
+});
+
+describe('what the first review found', () => {
+  test('the check catches what the import would refuse, and a broken file is said to be broken', async () => {
+    const csv = [
+      'name,email,role,extension,number,plan,device_label,device_kind,mac_address,phone_model',
+      'No Line,noline@acme.example,user,,,,Desk,desk_phone,,',
+      'Nine One One,nineoneone@acme.example,user,911,+12165559001,,,,,',
+      'Taken,admin@sunrise.demo.com,user,,,,,,,',
+    ].join('\n');
+    const res = await as(ADMIN, '/onboarding/import/preview?tenantId=1', { method: 'POST', body: { csv } });
+    const [noLine, nine, taken] = res.body.data.rows;
+    assert.ok(noLine.errors.some((e) => /needs a line/.test(e)));
+    assert.ok(nine.errors.some((e) => /911/.test(e)));
+    // Says it cannot be used, not which account has it.
+    assert.ok(taken.errors.some((e) => /cannot be used/.test(e)));
+    assert.ok(!JSON.stringify(taken).includes('another account'));
+
+    const broken = await as(ADMIN, '/onboarding/import/preview?tenantId=1', {
+      method: 'POST',
+      body: { csv: 'name,email\n"Never closed,x@acme.example\nNext,y@acme.example' },
+    });
+    assert.equal(broken.status, 422);
+    assert.match(broken.body.error, /line 2/);
+  });
+
+  test("the template's own example phone model is one the Devices page has", async () => {
+    const template = (await as(ADMIN, '/onboarding/import/template.csv?tenantId=1')).text;
+    const res = await as(ADMIN, '/onboarding/import/preview?tenantId=1', { method: 'POST', body: { csv: template } });
+    for (const r of res.body.data.rows) assert.ok(!r.errors.some((e) => /phone_model/.test(e)), r.errors.join());
+  });
+
+  test('a second import on the same account while one runs is refused', async () => {
+    const rows = ['name,email,role', ...Array.from({ length: 40 }, (_, i) => `Bulk ${i},bulk${i}@acme.example,user`)].join('\n');
+    const one = await as(ADMIN, '/onboarding/import/apply?tenantId=1', { method: 'POST', body: { csv: rows } });
+    const two = await as(ADMIN, '/onboarding/import/apply?tenantId=1', { method: 'POST', body: { csv: rows } });
+    assert.equal(one.status, 202);
+    assert.equal(two.status, 409);
+    for (;;) {
+      const job = await as(ADMIN, `/onboarding/import/jobs/${one.body.data.job}`);
+      if (job.body.data.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    // Somebody else cannot read another person's import.
+    assert.equal((await as(SUPER, `/onboarding/import/jobs/${one.body.data.job}`)).status, 404);
   });
 });
 
@@ -186,6 +248,14 @@ describe('self-service sign-up', () => {
   test('makes a trial account that cannot call out until staff verify it, and verifying lifts only that', async () => {
     const made = await portal.call('/signup', { method: 'POST', body: form });
     assert.equal(made.status, 201, made.text);
+    // Not usable until the address is confirmed.
+    assert.equal((await portal.call('/auth/login', { method: 'POST', body: { email: form.email, password: form.password } })).status, 403);
+    await new Promise((r) => setTimeout(r, 300));
+    const letter = allMail(mailDir).find((m) => /Confirm your email/.test(m.subject));
+    assert.ok(letter, 'no confirmation email');
+    const token = /confirm=([A-Za-z0-9_-]+)/.exec(letter.text)[1];
+    assert.equal((await portal.call('/signup/confirm', { method: 'POST', body: { token } })).status, 200);
+    assert.equal((await portal.call('/signup/confirm', { method: 'POST', body: { token } })).status, 404);
     const t = portal.inDb(`return db.prepare("SELECT * FROM tenants WHERE name = 'Brightside Bakery'").get()`);
     assert.equal(t.status, 'trial');
     assert.equal(t.calling_restricted, 1);
@@ -197,6 +267,17 @@ describe('self-service sign-up', () => {
     assert.equal(login.body.user.role, 'customer_admin');
     // A second sign-up with the same address is refused.
     assert.equal((await portal.call('/signup', { method: 'POST', body: form })).status, 409);
+
+    // Until staff check it: no new logins (each would email somebody), no
+    // import, and nothing from the reseller's stock of numbers.
+    const signupToken = login.body.token;
+    const asSignup = (p, opts = {}) => portal.call(p, { ...opts, token: signupToken });
+    assert.equal((await asSignup('/users', { method: 'POST', body: { email: 'stranger@else.example', name: 'Stranger', password: 'whatever-123', role: 'customer_user' } })).status, 403);
+    assert.equal((await asSignup('/onboarding/import/preview', { method: 'POST', body: { csv: CSV } })).status, 403);
+    const stock = portal.inDb(`return db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (NULL, 3, '+12165559333', 'active', 'unrouted')").run().lastInsertRowid`);
+    const me = login.body.user.id;
+    const grab = await asSignup(`/people/${me}/service`, { method: 'POST', body: { extension: '200', did_id: stock } });
+    assert.equal(grab.status, 404, grab.text);
 
     const pending = await as(SUPER, '/trust/signups');
     assert.ok(pending.body.data.some((p) => p.id === t.id));

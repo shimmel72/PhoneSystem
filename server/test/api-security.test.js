@@ -129,6 +129,7 @@ describe('what answers without a session', () => {
     'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
     'GET /api/signup/': 'whether self-service sign-up is open; nothing else',
     'GET /api/status/': 'the public status page: 404 until the operator turns it on; three components and uptime, nothing about how the server is built',
+    'POST /api/signup/confirm': 'the link from the sign-up email: the random token is the credential',
     'POST /api/signup/': 'self-service sign-up: 404 unless the operator opened it, limited per address, and the account it makes cannot call out until staff verify it',
   };
 
