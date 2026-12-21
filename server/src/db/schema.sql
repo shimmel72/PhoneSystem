@@ -2560,6 +2560,220 @@ CREATE TABLE IF NOT EXISTS invoice_surcharges (
 );
 CREATE INDEX IF NOT EXISTS idx_invoice_surcharges ON invoice_surcharges(invoice_id);
 
+-- A one-time charge waiting for an account's next invoice: an installation,
+-- a handset, a quoted set-up fee. Added by whoever bills the account, or
+-- carried from a quote when it becomes the account. `invoice_id` is the
+-- invoice that billed it, and NULL while it waits; one billed on an invoice
+-- that was later voided waits again, because voiding takes that bill back.
+-- A charge is removed (deleted, and the removal audited) only while it waits.
+-- Whole cents, like every other price.
+CREATE TABLE IF NOT EXISTS billing_charges (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  description     TEXT    NOT NULL,
+  quantity        INTEGER NOT NULL DEFAULT 1,
+  unit_cents      INTEGER NOT NULL,
+  -- Whether the account's tax applies to it. A quoted one-time line is not
+  -- taxed on the quote, so one carried from a quote is not either.
+  taxable         INTEGER NOT NULL DEFAULT 1,
+  -- What the whole charge is worth to the platform -- the reseller's cost of
+  -- it -- for the Co-Op margin, the way invoice_items.wholesale_cents is.
+  wholesale_cents INTEGER NOT NULL DEFAULT 0,
+  -- The quote it came from, when it came from one. Not a foreign key: the
+  -- charge outlives a quote nobody needs any more.
+  quote_id        INTEGER,
+  created_by      TEXT    NOT NULL DEFAULT '',
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  invoice_id      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_billing_charges_tenant ON billing_charges(tenant_id, invoice_id);
+
+-- Money given back to an account. It comes off the account's next invoice,
+-- before tax and never below zero, with what is left carried to the one
+-- after; or it is applied to an invoice already issued, as a payment whose
+-- method is 'credit'. What is left of a credit is worked out from where it
+-- was used (invoice_items.credit_id, payments.credit_id), never stored, so
+-- deleting or voiding the invoice it went on gives it back by itself.
+CREATE TABLE IF NOT EXISTS account_credits (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  amount_cents  INTEGER NOT NULL,
+  reason        TEXT    NOT NULL,
+  -- Who gives the money up: 'platform' when the platform issued it, which
+  -- leaves a Co-Op reseller's margin where it was, or 'reseller' when the
+  -- reseller did, which comes out of theirs -- the rule the agreed discount
+  -- follows.
+  funded_by     TEXT    NOT NULL DEFAULT 'platform',
+  -- Set when an invoice made the credit: prorated credits that came to more
+  -- than the bill they were on. It counts only while that invoice does.
+  from_invoice_id INTEGER,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_account_credits_tenant ON account_credits(tenant_id);
+
+-- Every time a person starts or stops being a paid seat on an account, with
+-- the plan's price at that moment. Written by triggers on `users` (see
+-- migrate() in db/index.js), so no path that adds, moves, suspends or
+-- removes somebody can be missed. Read only for proration, which is off
+-- unless BILLING_PRORATION is set; `invoice_id` is the invoice whose snapshot
+-- had already counted the change, so each change is looked at once.
+-- tenant_id is not a foreign key: a row is written while an account's people
+-- are being deleted with it.
+CREATE TABLE IF NOT EXISTS seat_events (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id            INTEGER NOT NULL,
+  user_id              INTEGER,
+  plan_id              INTEGER,
+  plan_name            TEXT    NOT NULL DEFAULT '',
+  change               INTEGER NOT NULL,          -- +1 started, -1 stopped
+  unit_cents           INTEGER NOT NULL DEFAULT 0,
+  wholesale_unit_cents INTEGER NOT NULL DEFAULT 0,
+  occurred_at          TEXT    NOT NULL DEFAULT (datetime('now')),
+  invoice_id           INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_seat_events_tenant ON seat_events(tenant_id, invoice_id);
+
+-- Minutes that cost the platform something besides the carrier, recorded
+-- where they happen: an AI receptionist's conversation (from the call's
+-- record) and a voicemail turned into text. Billed only on an account whose
+-- plan bills usage; recorded for every account so the figure is there the
+-- day somebody turns that on. `ref` names what it was, once.
+CREATE TABLE IF NOT EXISTS usage_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL,
+  kind        TEXT    NOT NULL,                 -- ai_receptionist | transcription
+  seconds     INTEGER NOT NULL DEFAULT 0,
+  ref         TEXT    NOT NULL,                 -- 'cdr:123', 'voicemail:45'
+  occurred_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, ref)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_tenant ON usage_events(tenant_id, occurred_at);
+
+-- What an invoice's usage lines were made of, one row per call or minute
+-- record: the detail its CSV is downloaded from, and how a call is kept from
+-- being billed twice.
+CREATE TABLE IF NOT EXISTS invoice_usage (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id   INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  kind         TEXT    NOT NULL,                -- calls | ai_receptionist | transcription
+  ref          TEXT    NOT NULL,
+  occurred_at  TEXT    NOT NULL DEFAULT '',
+  detail       TEXT    NOT NULL DEFAULT '',
+  seconds      INTEGER NOT NULL DEFAULT 0,
+  amount_cents REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_invoice_usage_invoice ON invoice_usage(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoice_usage_ref ON invoice_usage(kind, ref);
+
+-- ---------------------------------------------------------- tax exemption
+--
+-- An account that does not pay some of the taxes on its bill, and the
+-- certificate that says so (services/tax-exemptions.js). One row per account
+-- that has ever had one; no row is an account taxed as every account always
+-- was. Each kind of charge is exempted on its own, because a certificate
+-- that covers sales tax almost never covers the 911 fee or the universal
+-- service funds:
+--
+--   exempt_sales  the state's tax (or its estimate), and the county and city
+--                 lines, in the certificate's issuing state
+--   exempt_e911   that state's per-line 911 fee
+--   exempt_usf    the federal and state universal service funds
+--
+-- The exemption counts on an invoice made on or before `expires_on` (NULL is
+-- a certificate with no end date) and only with a certificate number and an
+-- issuing state. `warned_for` is the expiry date the provider was last
+-- emailed about, so the warning thirty days ahead goes once per certificate.
+CREATE TABLE IF NOT EXISTS tax_exemptions (
+  tenant_id          INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  exempt_sales       INTEGER NOT NULL DEFAULT 0,
+  exempt_e911        INTEGER NOT NULL DEFAULT 0,
+  exempt_usf         INTEGER NOT NULL DEFAULT 0,
+  certificate_number TEXT    NOT NULL DEFAULT '',
+  issuing_state      TEXT    NOT NULL DEFAULT '',
+  expires_on         TEXT,
+  note               TEXT    NOT NULL DEFAULT '',
+  certificate_id     INTEGER,
+  warned_for         TEXT    NOT NULL DEFAULT '',
+  updated_at         TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_by         TEXT    NOT NULL DEFAULT ''
+);
+
+-- The certificate files themselves: a PDF or a picture of the signed form.
+-- Kept in the database rather than beside the recordings because they are
+-- tax records the account's invoices rest on: the nightly database backup
+-- always carries them, where recordings are copied only when a media
+-- destination is set. Small by rule (the upload is refused over 5 MB), and
+-- never replaced: a new upload is a new row, and the account points at it,
+-- so the certificate an older invoice was exempted under is still here.
+CREATE TABLE IF NOT EXISTS tax_exemption_certificates (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  filename     TEXT    NOT NULL DEFAULT '',
+  content_type TEXT    NOT NULL,
+  size_bytes   INTEGER NOT NULL,
+  sha256       TEXT    NOT NULL,
+  content      BLOB    NOT NULL,
+  uploaded_by  TEXT    NOT NULL DEFAULT '',
+  uploaded_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tax_exemption_certificates_tenant ON tax_exemption_certificates(tenant_id);
+
+-- ------------------------------------------------------------- collections
+--
+-- The platform's own billing switches that are set from the portal rather
+-- than the server's settings file: emailing invoices with a PDF, the words
+-- on how to pay, reminders, a late fee and restricting calling for
+-- non-payment (services/billing-settings.js). One row per setting, its value
+-- as JSON. An empty table is every default, and every default is off: a
+-- server updated to this sends nobody anything and restricts nobody.
+CREATE TABLE IF NOT EXISTS billing_settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by  TEXT NOT NULL DEFAULT ''
+);
+
+-- What collections did about one invoice, once each: a reminder sent N days
+-- after it fell due (`step` is N), the late fee put on the account, the
+-- notice that calling would be restricted, and the restriction itself.
+-- The UNIQUE is what makes each happen once however often the hourly run
+-- comes round. `sent` is whether a message went: a reminder that could not
+-- be delivered for good (no address, refused) is recorded too, so it is not
+-- tried every hour for ever, and a notice that did not go is never the start
+-- of a restriction.
+CREATE TABLE IF NOT EXISTS billing_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  invoice_id  INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL,                -- reminder | late_fee | restrict_notice | restricted
+  step        INTEGER NOT NULL DEFAULT 0,
+  sent        INTEGER NOT NULL DEFAULT 0,
+  sent_to     TEXT    NOT NULL DEFAULT '',
+  detail      TEXT    NOT NULL DEFAULT '',
+  charge_id   INTEGER,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (invoice_id, kind, step)
+);
+CREATE INDEX IF NOT EXISTS idx_billing_notices_tenant ON billing_notices(tenant_id);
+
+-- An address mail could not be delivered to, as the mail server said at the
+-- moment of sending (a 5xx refusal of that recipient). Bounces that arrive
+-- later, by mail or by a provider's notification, are not received here yet:
+-- docs/payments.md says what that would take. `cleared_at` is set when a
+-- later message to the same address is accepted.
+CREATE TABLE IF NOT EXISTS mail_bounces (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  address     TEXT    NOT NULL,                -- lower case
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL DEFAULT 'bounce',   -- bounce | complaint
+  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent
+  detail      TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  cleared_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mail_bounces_address ON mail_bounces(address, cleared_at);
+
 -- ------------------------------------------------------------------ quotes
 --
 -- What a deal would cost before it exists. Sits alongside billing rather than

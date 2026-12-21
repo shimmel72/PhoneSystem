@@ -5,6 +5,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { earningsOn, resellerAgreement } from './billing.js';
+import { carryQuoteOneTime } from './account-billing.js';
 import { isCoop } from './reseller-payouts.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
@@ -1012,11 +1013,23 @@ export function convertQuote(id, { by = '' } = {}) {
     // the new account's acknowledgement.
     carryQuoteAcceptances(quote.id, { id: tenantId, name: quote.prospect_name });
 
-    return tenantId;
+    // What the quote sold once -- installation, handsets -- waits for the
+    // account's first invoice, as quoted; a credit on the quote becomes the
+    // account's credit. Converting used to drop them, so a quoted
+    // installation fee was agreed and never billed.
+    const carried = carryQuoteOneTime(quote, items, tenantId, { by });
+
+    return { tenantId, carried };
   });
 
-  const tenantId = run();
-  return { tenant_id: tenantId, seats: seats.reduce((t, s) => t + s.quantity, 0), by };
+  const { tenantId, carried } = run();
+  return {
+    tenant_id: tenantId,
+    seats: seats.reduce((t, s) => t + s.quantity, 0),
+    by,
+    one_time_charges: carried.charges,
+    credits: carried.credits,
+  };
 }
 
 /** Unique, because the column is. */

@@ -1,0 +1,290 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import Database from 'better-sqlite3';
+import { startServer } from './helpers/server.js';
+
+/**
+ * Charges, credits, usage and payment references over the API: who may put
+ * money on a bill or take it off, and what everybody else is told.
+ *
+ *   adding a charge or a credit   whoever bills the account, with pricing
+ *                                 access -- never the account itself, never
+ *                                 another reseller's customer, and not a
+ *                                 Co-Op reseller, whose customers the
+ *                                 platform bills
+ *   removing a charge             while it waits, and not once it is billed
+ *   reading them                  the account too: it is its bill
+ *   usage                         set on a plan by the platform alone; its
+ *                                 detail is a CSV whoever reads the invoice
+ *                                 can download
+ *   recording a payment           with the cheque number or transfer id the
+ *                                 person typed, and as before without one
+ */
+
+const ROOT = path.join(import.meta.dirname, '..');
+let proc;
+let BASE;
+let dbPath;
+const tokens = {};
+let firstInvoice;
+
+const api = async (p, { token, method = 'GET', body } = {}) => {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let json = {};
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { text };
+  }
+  return { status: res.status, body: json, type: res.headers.get('content-type') ?? '', text };
+};
+const peek = (sql, ...args) => {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db.prepare(sql).all(...args);
+  } finally {
+    db.close();
+  }
+};
+
+describe('charges, credits and usage over the API', () => {
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acctbillapi-'));
+    dbPath = path.join(dir, 'test.db');
+    const env = {
+      ...process.env,
+      DB_PATH: dbPath,
+      JWT_SECRET: 'a'.repeat(48),
+      DEMO_MODE: 'false',
+      SKIP_WEB_BUILD: '1',
+      MFA_REQUIRED: 'false',
+      MAIL_DRIVER: 'file',
+      MAIL_OUTBOX: path.join(dir, 'outbox'),
+      AUDIT_LOG_FILE: 'off',
+      BILLING_AUTO: 'false',
+    };
+    delete env.BILLING_PRORATION;
+    delete env.PAYMENT_PROVIDER;
+
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { db, migrate } = await import('./src/db/index.js');
+         migrate();
+         const bcrypt = (await import('bcryptjs')).default;
+         const hash = bcrypt.hashSync('test-password-1234', 4);
+         const coop = db.prepare("SELECT id FROM reseller_plans WHERE model = 'coop'").get().id;
+         db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R1','r1'),(2,'R2','r2')").run();
+         db.prepare("INSERT INTO resellers (id,name,slug,reseller_plan_id,coop_since) VALUES (3,'R3','r3',?,'2020-01-01')").run(coop);
+         db.prepare("INSERT INTO plans (id,name,monthly_price_cents,wholesale_price_cents,max_extensions) VALUES (1,'Standard',2500,1500,25)").run();
+         db.prepare(\`INSERT INTO tenants (id,reseller_id,plan_id,name,slug,sip_domain,billing_email,service_start,timezone)
+                     VALUES (1,1,1,'Acme','acme','acme.x','billing@acme.example','2027-01-05','UTC'),
+                            (2,2,1,'Other','other','other.x','billing@other.example','2027-01-05','UTC'),
+                            (3,3,1,'Coop Customer','coopc','coopc.x','billing@coopc.example','2027-01-05','UTC'),
+                            (4,1,1,'Gone','gone','gone.x','billing@gone.example','2027-01-05','UTC')\`).run();
+         db.prepare("UPDATE tenants SET status = 'cancelled', cancelled_on = '2027-01-01' WHERE id = 4").run();
+         const user = db.prepare(\`INSERT INTO users (email,name,password_hash,role,reseller_id,tenant_id,plan_id,can_price)
+                                  VALUES (?,?,?,?,?,?,?,?)\`);
+         user.run('super@x.com','S',hash,'super_admin',null,null,null,0);
+         user.run('r1@x.com','R1',hash,'reseller_admin',1,null,null,0);
+         user.run('tech@x.com','T1',hash,'reseller_tech',1,null,null,0);
+         user.run('r2@x.com','R2',hash,'reseller_admin',2,null,null,0);
+         user.run('r3@x.com','R3',hash,'reseller_admin',3,null,null,0);
+         user.run('admin@acme.example','A',hash,'customer_admin',1,1,1,0);
+         user.run('admin@other.example','O',hash,'customer_admin',2,2,1,0);
+         user.run('admin@coopc.example','C',hash,'customer_admin',3,3,1,0);
+         // A call in the period the March invoice bills usage for.
+         db.prepare("INSERT INTO cdrs (tenant_id,uniqueid,calldate,src,dst,direction,billsec,cost_cents) VALUES (1,'c1','2027-02-20 10:00:00','100','12125550100','outbound',120,80)").run();
+         const b = await import('./src/services/billing.js');
+         console.log(JSON.stringify({ first: b.generateInvoice(1, '2027-01-05').id }));`,
+      ],
+      { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    ).toString();
+    firstInvoice = JSON.parse(out.trim().split('\n').at(-1)).first;
+
+    proc = await startServer({ cwd: ROOT, env });
+    BASE = proc.base;
+    for (const [name, email] of Object.entries({
+      super: 'super@x.com', r1: 'r1@x.com', tech: 'tech@x.com', r2: 'r2@x.com', r3: 'r3@x.com',
+      acme: 'admin@acme.example', other: 'admin@other.example', coopc: 'admin@coopc.example',
+    })) {
+      const res = await api('/auth/login', { method: 'POST', body: { email, password: 'test-password-1234' } });
+      tokens[name] = res.body.token;
+      assert.ok(tokens[name], `${email} could not sign in: ${JSON.stringify(res.body)}`);
+    }
+  });
+
+  after(() => proc?.stop());
+
+  const charge = { tenant_id: 1, description: 'Installation', unit_cents: 15000 };
+
+  test('a customer cannot put a charge or a credit on its own bill, and a technician without pricing cannot either', async () => {
+    for (const who of ['acme', 'tech']) {
+      assert.equal((await api('/billing/charges', { token: tokens[who], method: 'POST', body: charge })).status, 403, who);
+      assert.equal((await api('/billing/credits', { token: tokens[who], method: 'POST', body: { tenant_id: 1, amount_cents: 500, reason: 'Please' } })).status, 403, who);
+      assert.equal((await api(`/billing/invoices/${firstInvoice}/apply-credit`, { token: tokens[who], method: 'POST', body: {} })).status, 403, who);
+    }
+    assert.equal(peek('SELECT count(*) AS n FROM billing_charges')[0].n, 0);
+    assert.equal(peek('SELECT count(*) AS n FROM account_credits')[0].n, 0);
+  });
+
+  test('another reseller\u2019s customer is not found, a Co-Op customer is the platform\u2019s to bill, and a cancelled one is not billed again', async () => {
+    assert.equal((await api('/billing/charges', { token: tokens.r2, method: 'POST', body: charge })).status, 404);
+    const coop = await api('/billing/charges', { token: tokens.r3, method: 'POST', body: { ...charge, tenant_id: 3 } });
+    assert.equal(coop.status, 403);
+    assert.match(coop.body.error, /Co-Op/);
+    const gone = await api('/billing/charges', { token: tokens.r1, method: 'POST', body: { ...charge, tenant_id: 4 } });
+    assert.equal(gone.status, 409);
+    assert.match(gone.body.error, /cancelled/);
+    // The platform bills the Co-Op customer, and says what of it is the platform's.
+    const platform = await api('/billing/charges', { token: tokens.super, method: 'POST', body: { ...charge, tenant_id: 3, wholesale_cents: 6000 } });
+    assert.equal(platform.status, 201, JSON.stringify(platform.body));
+    assert.equal(platform.body.data.wholesale_cents, 6000);
+    const tooMuch = await api('/billing/charges', { token: tokens.super, method: 'POST', body: { ...charge, tenant_id: 3, wholesale_cents: 99999 } });
+    assert.equal(tooMuch.status, 422);
+  });
+
+  test('a reseller charges its own customer, keeps all of it, and cannot say otherwise', async () => {
+    const refused = await api('/billing/charges', { token: tokens.r1, method: 'POST', body: { ...charge, wholesale_cents: 100 } });
+    assert.equal(refused.status, 403);
+    const bad = await api('/billing/charges', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, description: '', unit_cents: 0 } });
+    assert.equal(bad.status, 422);
+
+    const made = await api('/billing/charges', { token: tokens.r1, method: 'POST', body: { ...charge, quantity: 1, taxable: false } });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.equal(made.body.data.wholesale_cents, 0);
+    assert.equal(made.body.data.taxable, false);
+    assert.equal(made.body.data.pending, true);
+    const audit = peek("SELECT * FROM audit_log WHERE action = 'charge.added' AND tenant_id = 1");
+    assert.equal(audit.length, 1);
+
+    // The account reads it: it is on its next bill.
+    const mine = await api('/billing/charges', { token: tokens.acme });
+    assert.equal(mine.status, 200);
+    assert.deepEqual(mine.body.data.map((c) => [c.description, c.amount_cents, c.pending]), [['Installation', 15000, true]]);
+    // What it is worth to the platform is the reseller's business, not theirs.
+    assert.equal('wholesale_cents' in mine.body.data[0], false);
+    assert.equal('wholesale_cents' in (await api('/billing/charges?tenantId=1', { token: tokens.r1 })).body.data[0], true);
+    const usage = await api('/billing/usage', { token: tokens.acme });
+    assert.equal(usage.body.data.pending_charges_cents, 15000);
+    assert.equal(usage.body.data.credit_cents, 0);
+    // And another account does not.
+    assert.equal((await api('/billing/charges?tenantId=1', { token: tokens.other })).body.data.length, 0);
+  });
+
+  test('a waiting charge can be removed; once billed it stays', async () => {
+    const extra = await api('/billing/charges', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, description: 'Typed twice', unit_cents: 500 } });
+    assert.equal((await api(`/billing/charges/${extra.body.data.id}`, { token: tokens.r2, method: 'DELETE' })).status, 404);
+    assert.equal((await api(`/billing/charges/${extra.body.data.id}`, { token: tokens.acme, method: 'DELETE' })).status, 403);
+    assert.equal((await api(`/billing/charges/${extra.body.data.id}`, { token: tokens.r1, method: 'DELETE' })).status, 200);
+    assert.equal(peek("SELECT count(*) AS n FROM audit_log WHERE action = 'charge.removed'")[0].n, 1);
+
+    const run = await api('/billing/invoices/generate', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, period_start: '2027-02-05' } });
+    assert.equal(run.status, 200, JSON.stringify(run.body));
+    const [inv] = run.body.data.created;
+    const detail = (await api(`/billing/invoices/${inv.id}`, { token: tokens.acme })).body.data;
+    assert.deepEqual(detail.items.map((i) => [i.kind, i.description]), [['recurring', 'Standard - 1 user, all inclusive'], ['onetime', 'Installation']]);
+
+    const [billed] = (await api('/billing/charges?tenantId=1', { token: tokens.r1 })).body.data;
+    assert.equal(billed.pending, false);
+    assert.equal(billed.invoice_number, inv.number);
+    const refused = await api(`/billing/charges/${billed.id}`, { token: tokens.r1, method: 'DELETE' });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error, /Void that invoice/);
+  });
+
+  test('credit: issued by whoever bills, read by the account, applied to an issued invoice like a payment', async () => {
+    const issued = await api('/billing/credits', { token: tokens.super, method: 'POST', body: { tenant_id: 1, amount_cents: 1000, reason: 'Outage on Feb 2' } });
+    assert.equal(issued.status, 201, JSON.stringify(issued.body));
+    assert.equal(issued.body.data.funded_by, 'platform');
+    const theirs = await api('/billing/credits', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, amount_cents: 250, reason: 'Sorry for the wait' } });
+    assert.equal(theirs.body.data.funded_by, 'reseller');
+    assert.equal((await api('/billing/credits', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, amount_cents: 250, reason: '' } })).status, 422);
+
+    const mine = (await api('/billing/credits', { token: tokens.acme })).body.data;
+    assert.equal(mine.balance_cents, 1250);
+    assert.equal(mine.credits.some((c) => 'funded_by' in c), false);
+    assert.equal((await api('/billing/credits?tenantId=1', { token: tokens.other })).body.data.balance_cents, 0);
+
+    const before = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.r1 })).body.data;
+    assert.equal(before.credit_cents, 1250);
+    const applied = await api(`/billing/invoices/${firstInvoice}/apply-credit`, { token: tokens.r1, method: 'POST', body: {} });
+    assert.equal(applied.status, 200, JSON.stringify(applied.body));
+    const after = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.acme })).body.data;
+    assert.deepEqual(after.payments.map((p) => [p.method, p.amount_cents]), [['credit', 1000], ['credit', 250]]);
+    assert.equal(after.credit_cents, 0);
+    assert.equal(peek("SELECT count(*) AS n FROM audit_log WHERE action = 'credit.applied'")[0].n, 1);
+    assert.equal(peek("SELECT count(*) AS n FROM audit_log WHERE action = 'credit.issued'")[0].n, 2);
+  });
+
+  test('a recorded payment keeps the reference and method typed, and without one is recorded as before', async () => {
+    const typed = await api(`/billing/invoices/${firstInvoice}/pay`, {
+      token: tokens.r1, method: 'POST', body: { amount_cents: 100, method: 'check', reference: 'Cheque 1042' },
+    });
+    assert.equal(typed.status, 200, JSON.stringify(typed.body));
+    const plain = await api(`/billing/invoices/${firstInvoice}/pay`, { token: tokens.r1, method: 'POST', body: { amount_cents: 100 } });
+    assert.equal(plain.status, 200);
+    const rows = peek("SELECT method, reference FROM payments WHERE invoice_id = ? AND method != 'credit' ORDER BY id", firstInvoice);
+    assert.deepEqual(rows[0], { method: 'check', reference: 'Cheque 1042' });
+    assert.equal(rows[1].method, 'card');
+    assert.match(rows[1].reference, /^ch_/);
+    const audit = peek("SELECT detail FROM audit_log WHERE action = 'invoice.paid' ORDER BY id")[0];
+    assert.match(audit.detail, /Cheque 1042/);
+    assert.equal((await api(`/billing/invoices/${firstInvoice}/pay`, { token: tokens.r1, method: 'POST', body: { method: 'bitcoin' } })).status, 422);
+  });
+
+  test('usage is set on a plan by the platform alone; when billed its detail downloads as a CSV', async () => {
+    const reseller = await api('/billing/plans/1', { token: tokens.r1, method: 'PATCH', body: { usage_billed: true } });
+    assert.ok([403, 404].includes(reseller.status), String(reseller.status));
+    const set = await api('/billing/plans/1', { token: tokens.super, method: 'PATCH', body: { usage_billed: true, call_markup_pct: 25 } });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    assert.equal(set.body.data.usage_billed, 1);
+
+    const run = await api('/billing/invoices/generate', { token: tokens.r1, method: 'POST', body: { tenant_id: 1, period_start: '2027-03-05' } });
+    const [inv] = run.body.data.created;
+    const detail = (await api(`/billing/invoices/${inv.id}`, { token: tokens.acme })).body.data;
+    const usage = detail.items.find((i) => i.kind === 'usage');
+    assert.equal(usage.description, 'Calls - 1 call, 2 minutes: Feb 5, 2027 – Mar 5, 2027');
+    assert.equal(usage.amount_cents, 100);
+    assert.equal(detail.usage_records, 1);
+
+    const csv = await api(`/billing/invoices/${inv.id}/usage.csv`, { token: tokens.acme });
+    assert.equal(csv.status, 200);
+    assert.match(csv.type, /text\/csv/);
+    const rows = csv.text.trim().split('\r\n');
+    assert.equal(rows.length, 2);
+    assert.equal(rows[1], `${inv.number},Call,2027-02-20 10:00:00,12125550100,120,1.0000`);
+    assert.equal((await api(`/billing/invoices/${inv.id}/usage.csv`, { token: tokens.other })).status, 404);
+
+    // Turned off again, nothing more is billed.
+    await api('/billing/plans/1', { token: tokens.super, method: 'PATCH', body: { usage_billed: false } });
+    assert.equal(peek('SELECT usage_billed FROM plans WHERE id = 1')[0].usage_billed, 0);
+  });
+
+  test('voiding an invoice gives back the credit applied to it, and keeps the money that was paid', async () => {
+    const before = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data.balance_cents;
+    const voided = await api(`/billing/invoices/${firstInvoice}/void`, { token: tokens.r1, method: 'POST' });
+    assert.equal(voided.status, 200, JSON.stringify(voided.body));
+    assert.equal(voided.body.data.status, 'void');
+    const rows = peek('SELECT method, amount_cents, status FROM payments WHERE invoice_id = ? ORDER BY id', firstInvoice);
+    assert.deepEqual(
+      rows.map((p) => [p.method, p.amount_cents, p.status]),
+      [['credit', 1000, 'reversed'], ['credit', 250, 'reversed'], ['check', 100, 'succeeded'], ['card', 100, 'succeeded']],
+    );
+    const after = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data.balance_cents;
+    assert.equal(after, before + 1250);
+    const audit = peek("SELECT detail FROM audit_log WHERE action = 'invoice.voided' ORDER BY id DESC")[0];
+    assert.match(audit.detail, /"credit_returned_cents":1250/);
+  });
+});

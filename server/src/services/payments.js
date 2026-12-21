@@ -3,9 +3,12 @@ import { HttpError } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { CHECKOUT_PLACEHOLDER, paymentProcessor, processorConfig, ProcessorError } from './payment-processor.js';
 import { localDate, outstandingOnInvoice } from './billing.js';
-import { mailer } from './mailer.js';
+import { mailer, MailError } from './mailer.js';
 import { invoiceEmail, paymentFailedEmail } from './email-templates.js';
 import { brandForTenant } from './branding.js';
+import { billingSettings } from './billing-settings.js';
+import { invoicePdf, remittanceFor } from './invoice-pdf.js';
+import { billingAddressOf, clearBounces, recordBounce } from './mail-bounces.js';
 
 /**
  * Taking money by card.
@@ -71,13 +74,23 @@ export function retryDays() {
  * invoices before, and a portal that starts emailing every customer on an
  * update nobody mentioned it in has surprised the people it most needs not
  * to. INVOICE_EMAILS=true sends them without a processor; =false never.
+ *
+ * The owner can also ask from the portal ("Email invoices with a PDF" in the
+ * collection settings). That asks for invoices issued from the day it was
+ * turned on, not for every bill already out: so this answers with the first
+ * issue date to email, '' for every invoice the run looks at, or null for
+ * none.
  */
-export function invoiceEmailsOn() {
+export function invoiceEmailsFrom() {
   const raw = String(process.env.INVOICE_EMAILS ?? '').trim().toLowerCase();
-  if (/^(true|on|yes|1)$/.test(raw)) return true;
-  if (/^(false|off|no|0)$/.test(raw)) return false;
-  return processorConfig().enabled;
+  if (/^(true|on|yes|1)$/.test(raw)) return '';
+  if (/^(false|off|no|0)$/.test(raw)) return null;
+  if (processorConfig().enabled) return '';
+  const settings = billingSettings();
+  return settings.invoice_emails ? settings.invoice_emails_since : null;
 }
+
+export const invoiceEmailsOn = () => invoiceEmailsFrom() !== null;
 
 export const publicBase = (fallback = '') => String(process.env.PUBLIC_BASE_URL || fallback || '').replace(/\/+$/, '');
 
@@ -380,31 +393,56 @@ export async function chargeInvoice(invoiceId, { now = new Date() } = {}) {
   }
 }
 
-function billingContact(tenant) {
-  if (tenant.billing_email) return tenant.billing_email;
-  return (
-    db
-      .prepare(`SELECT email FROM users WHERE tenant_id = ? AND role = 'customer_admin' AND status = 'active' ORDER BY id LIMIT 1`)
-      .get(tenant.id)?.email ?? ''
-  );
-}
+/** Where an account's billing mail goes: its billing address, or its first administrator's. */
+export const billingContact = (tenant) => billingAddressOf(tenant);
 
-const payUrl = (invoice) => {
+export const payUrl = (invoice) => {
   const base = publicBase();
   return base ? `${base}/billing?invoice=${invoice.id}` : '';
 };
 
-async function send(tenant, message) {
+/**
+ * Sends one billing message to an account's billing contact.
+ *
+ * Never throws: an email that cannot go is an answer for the caller to
+ * record, not an error for whoever pressed a button. `permanent` says the
+ * mail server refused it for good -- a retry would get the same answer --
+ * and when what it refused was the address itself, that is written down as
+ * a bounce on the account (services/mail-bounces.js). A message accepted
+ * clears any bounce recorded for the address.
+ */
+export async function send(tenant, message) {
   const to = billingContact(tenant);
   if (!to) return { sent: false, reason: 'no billing address' };
   const m = mailer();
   if (!m.configured) return { sent: false, reason: 'no mail transport' };
   try {
     await m.send({ to, ...message });
-    return { sent: true };
+    clearBounces(to);
+    return { sent: true, to };
   } catch (err) {
-    return { sent: false, reason: String(err.message ?? err) };
+    const reason = String(err.message ?? err);
+    const bounced = err instanceof MailError && err.permanent && err.rejected.includes(String(to).trim().toLowerCase());
+    if (bounced) recordBounce({ address: to, tenantId: tenant.id, source: 'smtp', detail: reason });
+    return { sent: false, reason, to, permanent: Boolean(err?.permanent), bounced };
   }
+}
+
+/**
+ * The invoice as an attachment and the words on how to pay, when the
+ * collection settings ask for invoices to go out with them; nothing
+ * otherwise, so an invoice email is what it always was until they do.
+ */
+export function invoiceExtrasFor(invoice, brand) {
+  if (!billingSettings().invoice_emails) return {};
+  let attachment = null;
+  try {
+    attachment = invoicePdf(invoice.id);
+  } catch (err) {
+    // The email is worth more than the attachment: it goes without it.
+    console.error(`[billing] could not make the PDF of ${invoice.number}: ${err.message}`);
+  }
+  return { attachment, remittance: remittanceFor(brand) };
 }
 
 /** Emails an account its invoice: as due, or as paid by the card on file. */
@@ -416,11 +454,15 @@ export async function sendInvoice(invoiceId, { paid = false, card = null } = {})
   const { brand } = brandForTenant(tenant.id);
   const result = await send(
     tenant,
-    invoiceEmail({ ...invoice, items }, { tenant, brand, payUrl: payUrl(invoice), paid, card, canPay: processorConfig().enabled }),
+    invoiceEmail(
+      { ...invoice, items },
+      { tenant, brand, payUrl: payUrl(invoice), paid, card, canPay: processorConfig().enabled, ...invoiceExtrasFor(invoice, brand) },
+    ),
   );
-  // Told, or nobody to tell. Not marked when mail is simply not set up yet:
-  // those go out when it is.
-  if (result.sent || result.reason === 'no billing address') {
+  // Told, or nobody to tell -- including an address the mail server has
+  // refused outright, which would only be refused again every hour. Not
+  // marked when mail is simply not set up yet: those go out when it is.
+  if (result.sent || result.reason === 'no billing address' || result.bounced) {
     db.prepare(`UPDATE invoices SET notified_at = datetime('now') WHERE id = ? AND notified_at IS NULL`).run(invoice.id);
   }
   return result;
@@ -447,7 +489,9 @@ async function sendFailure(invoice, { card, reason, retryOn }) {
 export async function runCollections({ now = new Date() } = {}) {
   const out = { charged: [], failed: [], emailed: [], errors: [] };
   const live = processorConfig().enabled;
-  const emails = invoiceEmailsOn();
+  // The first issue date to email ('' for all of them), or null for none.
+  const emailsFrom = invoiceEmailsFrom();
+  const emails = emailsFrom !== null;
   // Nothing to charge with and nobody to email: nothing to do.
   if (!live && !emails) return out;
   const maxAttempts = 1 + retryDays().length;
@@ -491,7 +535,7 @@ export async function runCollections({ now = new Date() } = {}) {
       }
       // Not being charged, and not yet told: here is your invoice. One that
       // autopay is between attempts on has had the failure notice instead.
-      if (emails && !i.notified_at && !(autopay && i.pay_attempts > 0)) {
+      if (emails && !i.notified_at && (i.issued_at ?? '') >= emailsFrom && !(autopay && i.pay_attempts > 0)) {
         const sent = await sendInvoice(i.id);
         if (sent.sent) out.emailed.push({ invoice_id: i.id, number: i.number });
       }

@@ -8,6 +8,7 @@ import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
+import { TaxExemptionPanel } from '../components/tax-exemption';
 import {
   AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
 } from '../components/account-closure';
@@ -36,6 +37,10 @@ type Tenant = AccountRecord & {
   max_subscriptions?: number | null;
   mrr_cents: number;
   balance_due_cents: number;
+  /** Outgoing calls refused for non-payment; emergency numbers still connect. */
+  calling_restricted?: number;
+  /** What the mail server said refusing the billing address, while it still does. */
+  billing_bounce?: string | null;
   billing_email: string;
   phone: string;
   address: string;
@@ -158,6 +163,12 @@ export function Customers() {
             {t.slug}
             {isSuper && ` · ${t.reseller_name}`}
           </p>
+          {(t.calling_restricted || t.billing_bounce) && (
+            <p className="mt-1 flex flex-wrap gap-1">
+              {Boolean(t.calling_restricted) && <Badge tone="critical">calls out restricted</Badge>}
+              {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>billing email is bouncing</Badge>}
+            </p>
+          )}
         </div>
       ),
     },
@@ -592,7 +603,7 @@ function CloseAccountModal({
 }
 
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
-  const { isSuper } = useAuth();
+  const { isSuper, canPrice } = useAuth();
   const viewing = useReseller();
   const [form, setForm] = useState<any>(
     tenant ?? {
@@ -895,6 +906,11 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           city={form.billing_city ?? ''}
           onChange={(p) => set(p)}
         />
+
+        {/* The account's tax exemption, saved on its own button: it changes
+            what the account is charged, so it is never swept along by a
+            save of the address. Only once the account exists. */}
+        {tenant && <TaxExemptionPanel tenantId={tenant.id} states={states} canChange={canPrice} />}
 
         {/* The billing day. An account is billed each month on the day its
             service began; the date sets itself the first time somebody is

@@ -9,6 +9,8 @@ import {
   StatusDot, statusTone,
 } from '../components/ui';
 import { InvoiceDetail, type CardPayments } from './Billing';
+import { AccountCharges } from '../components/account-charges';
+import { AccountCollections, CollectionsSettings } from '../components/collections';
 
 type Invoice = {
   id: number;
@@ -51,7 +53,7 @@ export function Invoices() {
   const [open, setOpen] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const { isSuper, user } = useAuth();
+  const { isSuper, user, canPrice } = useAuth();
   // Under Co-Op the platform bills this reseller's customers. They read the
   // invoices here and are paid from Payouts; the buttons that change an
   // invoice are the platform's, and are not offered.
@@ -213,7 +215,9 @@ export function Invoices() {
         </Card>
       )}
       <CardPaymentStatus />
+      {isSuper && <CollectionsSettings />}
       <BillingSchedule onOpen={setOpen} />
+      <ChargesAndCredit manage={bills && canPrice} />
 
       <Card>
         {/* What to do with the ticked invoices. Deleting is for a run made
@@ -378,6 +382,40 @@ function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
       />
       {shown && <DataTable columns={columns} rows={rows} rowKey={(r) => r.tenant_id} dense empty="No accounts yet" paginate="billing-schedule" />}
     </Card>
+  );
+}
+
+/**
+ * One account's one-time charges and credit, chosen from the book. Adding
+ * and removing is for whoever bills the account with pricing access; a Co-Op
+ * reseller reads them, since the platform bills their customers.
+ */
+function ChargesAndCredit({ manage }: { manage: boolean }) {
+  const [tenantId, setTenantId] = useState('');
+  const { data: tenants = [] } = useQuery({
+    queryKey: ['tenants'],
+    queryFn: () => api<{ id: number; name: string; status?: string }[]>('/tenants'),
+  });
+  return (
+    <>
+      <Card className="mb-3">
+        <CardHeader
+          title="Charges, credit and calling"
+          subtitle="Put a one-time charge on an account's next invoice, give it credit, or restrict its outgoing calls for non-payment"
+          action={
+            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)} className="w-56" aria-label="Account">
+              <option value="">Choose an account…</option>
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </Select>
+          }
+        />
+      </Card>
+      {tenantId && <AccountCharges key={tenantId} tenantId={Number(tenantId)} manage={manage} />}
+      {tenantId && <AccountCollections key={`c${tenantId}`} tenantId={Number(tenantId)} manage={manage} />}
+      {!tenantId && <div className="mb-6" />}
+    </>
   );
 }
 
