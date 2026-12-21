@@ -209,6 +209,16 @@ describe('a plain user’s call history and invoices', () => {
     assert.equal((await api('/billing/invoices/1', { token: tokens.pat })).status, 404);
     assert.equal((await api('/billing/INVOICES/1', { token: tokens.pat })).status, 404);
     assert.equal((await api('/billing/usage', { token: tokens.pat })).status, 403);
+    // Anything else under /billing is refused by default, so a billing
+    // screen added later is closed to a plain user without anybody remembering.
+    for (const p of ['/billing/charges', '/billing/credits']) {
+      assert.deepEqual((await api(p, { token: tokens.pat })).body, { data: [] }, p);
+    }
+    for (const p of ['/billing/collections/account', '/billing/collections/settings', '/billing/card-payments', '/billing/anything-new', '/billing//usage']) {
+      assert.equal((await api(p, { token: tokens.pat })).status, 403, p);
+    }
+    assert.equal((await api('/billing/invoices/1/pdf', { token: tokens.pat })).status, 404);
+    assert.equal((await api('/billing/plans', { token: tokens.pat })).status, 200);
   });
 
   test('the account record keeps its shape and leaves out the bill and the keys', async () => {

@@ -97,19 +97,22 @@ export function ownCallsFilter(req, alias = 'c') {
  * the same answer an id on another account gets. Writes are already refused
  * to anyone who is not an administrator by the routes themselves.
  */
-const EMPTY_LISTS = new Set(['/invoices', '/payments', '/payment-methods']);
+const EMPTY_LISTS = new Set(['/invoices', '/payments', '/payment-methods', '/charges', '/credits']);
+// The plan catalogue is not the account's bill; everything else under
+// /billing is, or is the reseller's, and is refused by default so that a
+// billing screen added later is closed to a plain user without anybody
+// remembering to close it.
+const OPEN_TO_PLAIN_USERS = new Set(['/plans']);
 
 export function plainUserBilling(req, res, next) {
   if (!isPlainUser(req) || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
   // Lower-cased because Express matches routes case-insensitively: /Invoices
   // reaches the same handler as /invoices and must meet the same answer.
-  const p = req.path.toLowerCase().replace(/\/+$/, '') || '/';
+  const p = req.path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+  if (OPEN_TO_PLAIN_USERS.has(p)) return next();
   if (EMPTY_LISTS.has(p)) return res.json({ data: [] });
   if (p.startsWith('/invoices/')) return next(new HttpError(404, 'Invoice not found'));
-  if (p === '/usage' || p === '/card-payments') {
-    return next(new HttpError(403, 'Billing is for your account’s administrators. Ask one of them.'));
-  }
-  return next();
+  return next(new HttpError(403, 'Billing is for your account’s administrators. Ask one of them.'));
 }
 
 /**

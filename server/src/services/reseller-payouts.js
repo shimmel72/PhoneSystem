@@ -147,11 +147,14 @@ export function reconcileEarnings({ resellerId } = {}) {
   for (const reseller of resellers) {
     const invoices = db
       .prepare(
-        `SELECT i.id, i.tenant_id, i.number, i.subtotal_cents, i.total_cents,
+        `SELECT i.id, i.tenant_id, i.number, i.status, i.subtotal_cents, i.total_cents,
                 coalesce(t.name, '') AS tenant_name,
                 coalesce((SELECT sum(x.wholesale_cents) FROM invoice_items x WHERE x.invoice_id = i.id), 0) AS wholesale_cents,
                 coalesce((SELECT sum(p.amount_cents) FROM payments p
                            WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0) AS paid_cents,
+                coalesce((SELECT sum(p.amount_cents) FROM payments p JOIN account_credits c ON c.id = p.credit_id
+                           WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND c.funded_by = 'reseller'), 0)
+                  AS reseller_credit_cents,
                 coalesce((SELECT sum(e.amount_cents) FROM reseller_earnings e
                            WHERE e.invoice_id = i.id AND e.reseller_id = ?), 0) AS booked_cents
            FROM invoices i LEFT JOIN tenants t ON t.id = i.tenant_id
@@ -164,9 +167,21 @@ export function reconcileEarnings({ resellerId } = {}) {
         const wholesale = Math.round(i.wholesale_cents);
         // Never negative: a customer priced below buy price costs the
         // reseller their margin, not money out of their pocket.
-        const margin = Math.max(0, i.subtotal_cents - wholesale);
+        //
+        // Less a credit the reseller gave that was applied to this invoice as
+        // a payment: the reseller's concession, paid for out of their margin
+        // exactly as the same credit taken off as a line on the invoice is.
+        // A credit the platform gave counts as collected, as the platform's
+        // money, and leaves the margin where it was.
+        const margin = Math.max(0, i.subtotal_cents - wholesale - i.reseller_credit_cents);
         const collected = Math.min(Math.max(i.paid_cents, 0), Math.max(i.total_cents, 0));
-        const earned = i.total_cents > 0 ? Math.round((margin * collected) / i.total_cents) : 0;
+        // A bill that credit or proration brought to $0.00 is settled as it
+        // is made, with nothing to collect: it has earned its margin in full.
+        // Left at nothing, a platform credit of the whole bill took away the
+        // reseller's whole margin, where a cent less left it untouched.
+        const settledAtNothing = i.total_cents <= 0 && i.status === 'paid';
+        const earned =
+          i.total_cents > 0 ? Math.round((margin * collected) / i.total_cents) : settledAtNothing ? margin : 0;
         const delta = earned - i.booked_cents;
         if (!delta) continue;
         insert.run(

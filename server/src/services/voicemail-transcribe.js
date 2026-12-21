@@ -5,6 +5,7 @@ import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
 import { mediaExists, withPlaintext } from '../lib/media-vault.js';
 import { resolveFile, mimeFor } from './voicemail.js';
 import { TranscriptionError, transcriptionProvider } from './transcription.js';
+import { recordUsage } from './account-billing.js';
 
 /**
  * Getting the text of a message, and recording what happened when it could
@@ -129,6 +130,9 @@ export async function transcribeMessage(id) {
       seconds: msg.duration,
       callerName: msg.caller_id_name,
     }));
+    // Minutes the platform paid a provider for, noted once per message for
+    // an account whose plan bills usage. Never throws.
+    recordUsage({ tenantId: msg.tenant_id, kind: 'transcription', seconds: msg.duration, ref: `voicemail:${msg.id}` });
     return settleTranscript(msg.id, {
       status: 'done',
       text: out.text,

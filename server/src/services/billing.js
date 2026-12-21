@@ -3,6 +3,10 @@ import { archiveInvoiceLine } from './recording-archive.js';
 import { HttpError } from '../lib/http.js';
 import { taxOn } from './tax.js';
 import { resolveBillingPlace } from './tax-surcharges.js';
+import { activeExemption, applyExemption } from './tax-exemptions.js';
+import {
+  creditBalance, creditLines, invoiceExtras, issueCredit, markTaken, pendingCharges, releaseTaken, usagePlanFor,
+} from './account-billing.js';
 
 /**
  * Fallback rate, for an account whose billing state is unset or unknown.
@@ -104,7 +108,9 @@ const linesTotal = (lines) => lines.reduce((t, l) => t + l.quantity * l.unit_cen
  * Minutes appear here because customers want to see them, not because they
  * are charged: a plan is all-inclusive, with no allowance and no cap. The
  * cost of carrying those minutes is a platform cost, reported for margin --
- * it never reaches a customer's invoice.
+ * it never reaches a customer's invoice unless the platform has set the
+ * account's plan to bill usage (services/account-billing.js), which no plan
+ * does until somebody does that.
  */
 export function usageSummary(tenantId, periodStart, periodEnd) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
@@ -151,8 +157,15 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
   // The county and city as the invoice will work them out, so the estimate
   // carries the same surcharge lines the bill will.
   const place = resolveBillingPlace(tenant);
-  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats });
-  const taxCents = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
+  // Less what a tax exemption on the account covers, as the invoice will
+  // take it off. No exemption hands the same figures straight back.
+  const exempt = applyExemption(
+    taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats }),
+    activeExemption(tenantId, localDate(tenant.timezone)),
+    { fallbackCents: Math.round(subtotal * TAX_RATE) },
+  );
+  const rated = exempt.rated;
+  const taxCents = exempt.taxCents;
 
   return {
     tenant_id: tenantId,
@@ -195,7 +208,27 @@ export function usageSummary(tenantId, periodStart, periodEnd) {
     // that it could not be, and which counties the ZIP code could mean.
     tax_place: place,
     tax_cents: taxCents,
+    // What an exemption keeps off the bill, and the sentence the invoice will
+    // carry about it: 0 and '' for an account with none.
+    tax_exempt_cents: exempt.exemptCents,
+    tax_exemption: exempt.note,
     estimated_total_cents: subtotal + taxCents,
+    // What the next invoice carries besides the service: one-time charges
+    // waiting for it, and credit that will come off it. Beside the estimate
+    // rather than folded into it, so the estimate stays the month's service.
+    pending_charges: pendingCharges(tenantId).map((c) => ({
+      id: c.id,
+      description: c.description,
+      quantity: c.quantity,
+      unit_cents: c.unit_cents,
+      taxable: Boolean(c.taxable),
+    })),
+    pending_charges_cents: pendingCharges(tenantId).reduce((t, c) => t + c.quantity * c.unit_cents, 0),
+    credit_cents: creditBalance(tenantId),
+    // Whether the account's plan bills its calls and minutes, which nothing
+    // does until the platform sets it on the plan. The screen says calling is
+    // included only while this is false.
+    usage_billed: Boolean(usagePlanFor(tenant)?.usage_billed),
   };
 }
 
@@ -348,6 +381,10 @@ const addDays = (isoDate, n) => {
  * Numbers are the one thing outside the seat, because a number is a monthly
  * cost whether or not anyone is on a plan to answer it.
  *
+ * Then what somebody has added for the account, and only that: prorated
+ * seats, one-time charges, usage and account credit (account-billing.js).
+ * An account with none of them gets the invoice it always got.
+ *
  * Idempotent per (tenant, period): a period that already has an invoice
  * gets that invoice back, and so does one that starts inside a period
  * already billed -- the account billed for the calendar month is not billed
@@ -356,7 +393,11 @@ const addDays = (isoDate, n) => {
  * `periodEnd` is given by the caller that knows the account's billing day;
  * without one the period is a month from its start.
  */
-export function generateInvoice(tenantId, periodStart, { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual' } = {}) {
+export function generateInvoice(
+  tenantId,
+  periodStart,
+  { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual', now = new Date() } = {},
+) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
 
@@ -400,11 +441,30 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
   const archive = archiveInvoiceLine(tenantId);
   if (archive) items.push(archive);
 
+  // What the account carries besides the month's service: seats prorated for
+  // changes in the period before (only with BILLING_PRORATION on), one-time
+  // charges waiting for this invoice, usage (only where the plan bills it)
+  // and account credit. Each is empty for an account nobody has added any of
+  // these to, and the invoice is then exactly what it always was.
+  const extras = invoiceExtras(tenant, periodStart);
+  // A seat whose calls are billed beside it is not "all inclusive", and the
+  // invoice should not say so. Only where the plan bills usage; otherwise the
+  // words are what they always were.
+  if (usagePlanFor(tenant)?.usage_billed) {
+    for (const item of items) {
+      if (item.kind === 'recurring') item.description = item.description.replace(/, all inclusive$/, '');
+    }
+  }
+  // Prorated seats are the monthly service, part of a month of it, so they
+  // sit with the seats and the discount applies to them too.
+  items.push(...extras.prorated);
+
   // Nothing to bill is an ordinary state for an account being set up, and the
   // monthly run skips it rather than failing on it. Numbers alone are a bill,
   // though: an account holding numbers with nobody on a plan yet is paying
-  // for the numbers, and used to be skipped as if it held nothing.
-  if (!items.length) {
+  // for the numbers, and used to be skipped as if it held nothing. So is a
+  // charge waiting for it, or usage it has run up.
+  if (!items.length && !extras.charges.length && !extras.usage.length) {
     throw new HttpError(400, `Nothing to bill at ${tenant.name}: nobody is on a plan and it holds no priced number`);
   }
 
@@ -422,7 +482,48 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
       unit_cents: -discount,
     });
   }
-  const subtotal = listTotal - discount;
+  // The service, net of the discount. Everything below is added to it; for an
+  // account with no charges, usage or credit, it is the whole subtotal and
+  // the whole of what is taxed, as it always was.
+  let subtotal = listTotal - discount;
+  let taxable = subtotal;
+
+  // One-time charges and usage, after the discount: a negotiated percentage
+  // is off the monthly service, not off an installation (a quote does not
+  // discount one either) and not off the platform's usage prices. A charge
+  // marked not taxable is billed and left out of what tax is worked out on.
+  for (const line of [...extras.charges, ...extras.usage]) {
+    items.push(line);
+    const amount = line.quantity * line.unit_cents;
+    subtotal += amount;
+    if (line.taxable !== false) taxable += amount;
+  }
+
+  // Prorated credits for seats given up can come to more than the bill they
+  // are on -- everybody removed part way through the month. The bill stops
+  // at zero and what is over becomes account credit for the next one.
+  let carried = 0;
+  if (subtotal < 0) {
+    carried = -subtotal;
+    const wholesale = items.reduce((t, i) => t + (i.wholesale_cents ?? 0), 0);
+    items.push({
+      kind: 'prorated',
+      description: 'Prorated credit beyond this bill, carried to the next one as account credit',
+      quantity: 1,
+      unit_cents: carried,
+      wholesale_cents: wholesale < 0 ? -wholesale : 0,
+    });
+    subtotal = 0;
+  }
+
+  // Account credit comes off before tax, like the discount, and only as far
+  // as zero: what is left of it waits for the next invoice.
+  for (const line of creditLines(extras.credits, subtotal)) {
+    items.push(line);
+    subtotal += line.unit_cents;
+    taxable += line.unit_cents;
+  }
+  taxable = Math.max(0, Math.min(taxable, subtotal));
 
   const seats = plans.reduce((t, p) => t + p.seats, 0);
   // Per-state when the account says where it is billed, so the invoice agrees
@@ -438,8 +539,20 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
   // in invoice_surcharges -- what was charged for which jurisdiction, as it
   // was charged, whatever the rates are changed to afterwards.
   const place = resolveBillingPlace(tenant);
-  const rated = taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: subtotal, seats });
-  const tax = rated.known ? rated.total_cents : Math.round(subtotal * TAX_RATE);
+  // On what is taxable: the whole subtotal, unless a charge was marked not
+  // taxable or a credit came off it.
+  //
+  // Less what the account's tax exemption covers, if it has one in force on
+  // the day the invoice is made (services/tax-exemptions.js): those lines are
+  // left off, and the invoice says under which certificate. An account with
+  // no exemption gets the very figures taxOn worked out.
+  const exempt = applyExemption(
+    taxOn({ state: tenant.billing_state, county: place.county, city: place.city, subtotalCents: taxable, seats }),
+    activeExemption(tenantId, localDate(tenant.timezone, now)),
+    { fallbackCents: Math.round(taxable * TAX_RATE) },
+  );
+  const rated = exempt.rated;
+  const tax = exempt.taxCents;
   // Numbered for the period and the account. A period that has had an invoice
   // voided gets the next number in its sequence -- INV-202609-0001-2 -- so the
   // void stays on record under the number it went out with.
@@ -497,8 +610,8 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
     }
     const line = db.prepare(
       `INSERT INTO invoice_items (invoice_id, kind, description, quantity, unit_cents, amount_cents,
-                                  wholesale_cents)
-       VALUES (?,?,?,?,?,?,?)`,
+                                  wholesale_cents, credit_id)
+       VALUES (?,?,?,?,?,?,?,?)`,
     );
     for (const i of items) {
       line.run(
@@ -509,7 +622,36 @@ export function generateInvoice(tenantId, periodStart, { status = 'open', period
         i.unit_cents,
         i.quantity * i.unit_cents,
         i.wholesale_cents ?? 0,
+        i.credit_id ?? null,
       );
+    }
+    // What an exemption kept off it, and the sentence that says so. Only
+    // written when there was one, so every other invoice is written exactly
+    // as it was.
+    if (exempt.note) {
+      db.prepare('UPDATE invoices SET tax_exempt_cents = ?, tax_exemption = ? WHERE id = ?').run(
+        exempt.exemptCents,
+        exempt.note,
+        info.lastInsertRowid,
+      );
+    }
+    // What this invoice took, so nothing is billed twice: the charges, the
+    // seat changes it has counted, the calls and minutes behind its usage.
+    markTaken(info.lastInsertRowid, extras);
+    if (carried > 0) {
+      issueCredit(tenantId, {
+        amountCents: carried,
+        reason: `Prorated credit carried from ${number}`,
+        fundedBy: 'platform',
+        by: 'billing',
+        fromInvoiceId: info.lastInsertRowid,
+      });
+    }
+    // A bill that credit has brought to nothing is settled as it is made,
+    // rather than sitting open and then overdue for $0.00. Only possible
+    // where credit or proration is on the bill.
+    if (subtotal + tax === 0 && status === 'open' && items.some((i) => i.credit_id || i.kind === 'prorated')) {
+      db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?`).run(info.lastInsertRowid);
     }
     return info.lastInsertRowid;
   });
@@ -651,12 +793,16 @@ export function resellerEarnings(resellerId) {
     )
     .get(resellerId);
 
+  // Money that arrived. Account credit applied to an invoice is recorded as
+  // a payment so the invoice reads as settled, but nobody paid anything: a
+  // revenue share of it would be a share of money the platform never got.
   const collected = db
     .prepare(
       `SELECT coalesce(sum(pay.amount_cents), 0) AS cents
          FROM payments pay
          JOIN tenants t ON t.id = pay.tenant_id
         WHERE t.reseller_id = ? AND pay.status = 'succeeded'
+          AND pay.credit_id IS NULL
           AND date(pay.created_at) >= date(?)`,
     )
     .get(resellerId, monthStart()).cents;
@@ -816,7 +962,7 @@ export function billAccount(tenantId, { periodStart, status = 'open', now = new 
   // billed before cancelling, or the account is reactivated to bill it.
   // An invoice it already has for the period is returned above, untouched.
   if (tenant.status === 'cancelled') throw cancelledRefusal(tenant);
-  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin });
+  const invoice = generateInvoice(tenantId, period.start, { status, periodEnd: period.end, origin, now });
   return { invoice, created: true, period };
 }
 
@@ -888,7 +1034,28 @@ export function issueInvoice(invoiceId) {
   // Issued by a person, whatever made the draft: it is their look at it
   // that makes it a bill, so it waits the day a hand-made invoice waits.
   db.prepare(`UPDATE invoices SET status = 'open', issued_at = date('now'), origin = 'manual' WHERE id = ?`).run(invoiceId);
+  // A draft that credit or proration brought to $0.00 is settled as it is
+  // issued, as generateInvoice settles one made open. Issued as an open bill
+  // it would turn overdue for $0.00, which nothing can pay -- a payment has
+  // to be more than nothing -- and which collections would chase.
+  if (invoice.total_cents === 0 && settledByCredit(invoiceId)) {
+    db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?`).run(invoiceId);
+  }
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+}
+
+/**
+ * Whether an invoice's lines include account credit or proration: the only
+ * way a bill can come to $0.00 because something came off it, rather than
+ * because there was nothing on it. A $0.00 invoice of the second kind is
+ * left exactly as it always was.
+ */
+function settledByCredit(invoiceId) {
+  return Boolean(
+    db
+      .prepare(`SELECT 1 FROM invoice_items WHERE invoice_id = ? AND (credit_id IS NOT NULL OR kind = 'prorated') LIMIT 1`)
+      .get(invoiceId),
+  );
 }
 
 /**
@@ -905,13 +1072,20 @@ export function deleteInvoice(invoiceId) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   if (!invoice) throw new HttpError(404, 'Invoice not found');
   const payments = db.prepare('SELECT count(*) AS n FROM payments WHERE invoice_id = ?').get(invoiceId).n;
-  if (invoice.status === 'paid' || payments) {
+  // Paid with nothing paid is a bill that credit brought to $0.00 as it was
+  // made (see generateInvoice): no money is evidence of it, and it is as much
+  // a mistake to be taken back as any other run made by accident.
+  if ((invoice.status === 'paid' && invoice.total_cents !== 0) || payments) {
     throw new HttpError(
       409,
       `${invoice.number} has ${payments === 1 ? 'a payment' : 'payments'} recorded against it, so it cannot be deleted. Void it instead.`,
     );
   }
   db.transaction(() => {
+    // Charges and seat changes it took wait for the next invoice again, and
+    // the usage records behind it are free to be billed; credit it used is
+    // given back by its lines going.
+    releaseTaken(invoiceId);
     db.prepare('DELETE FROM invoice_surcharges WHERE invoice_id = ?').run(invoiceId);
     db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
     db.prepare('DELETE FROM invoices WHERE id = ?').run(invoiceId);
@@ -920,7 +1094,7 @@ export function deleteInvoice(invoiceId) {
 }
 
 /** Applies a payment and flips the invoice to paid when fully covered. */
-export function payInvoice(invoiceId, { amountCents, method = 'card', reference = '' }) {
+export function payInvoice(invoiceId, { amountCents, method = 'card', reference = '', creditId = null }) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   if (!invoice) throw new HttpError(404, 'Invoice not found');
   if (invoice.status === 'paid') throw new HttpError(409, 'Invoice is already paid');
@@ -938,9 +1112,9 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
 
   const run = db.transaction(() => {
     db.prepare(
-      `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference)
-       VALUES (?,?,?,?,?)`,
-    ).run(invoice.tenant_id, invoiceId, amount, method, reference || `ch_${Date.now().toString(36)}`);
+      `INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference, credit_id)
+       VALUES (?,?,?,?,?,?)`,
+    ).run(invoice.tenant_id, invoiceId, amount, method, reference || `ch_${Date.now().toString(36)}`, creditId);
 
     if (paid + amount >= invoice.total_cents) {
       db.prepare(`UPDATE invoices SET status='paid', paid_at=datetime('now') WHERE id=?`).run(

@@ -42,6 +42,7 @@ import {
 } from '../lib/sip.js';
 import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
+import { recordUsage } from './account-billing.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { contactAddress } from '../lib/known-addresses.js';
@@ -1300,6 +1301,19 @@ export class AmiDriver {
       );
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
+    // A conversation with an AI receptionist is minutes the platform pays its
+    // provider for, whoever's plan they fall under. Noted from the channel
+    // that answered, for an account whose plan bills usage; recordUsage
+    // never throws, so filing the call cannot fail on it.
+    if (billsec > 0 && String(e.DestinationChannel || '').startsWith(`PJSIP/${AI_ENDPOINT}-`)) {
+      recordUsage({
+        tenantId,
+        kind: 'ai_receptionist',
+        seconds: billsec,
+        ref: `cdr:${info.lastInsertRowid}`,
+        at: switchTimeToUtc(e.StartTime),
+      });
+    }
     this.#indexFax(e, { tenantId });
     this.#tellAboutMissed(e, { tenantId, direction, line });
   }
@@ -7745,6 +7759,35 @@ export function mailboxLoginPrompt() {
   return STOCK_LOGIN_PROMPT;
 }
 
+/**
+ * What a caller on a restricted account hears when they dial out.
+ *
+ * The operator's own recording when there is one -- custom/calling-restricted
+ * under the switch's sounds directory, saying whatever they want said ("Outgoing
+ * calls on this account are on hold. Please contact billing. You can still
+ * call 911.") -- found at render time like the voicemail welcome above.
+ * Otherwise a stock prompt that ships with Asterisk: "your call cannot be
+ * completed because of a temporary error", which is true and does not send
+ * the caller to check a number they dialled correctly.
+ */
+export const STOCK_RESTRICTED_PROMPT = 'cannot-complete-temp-error';
+export const CUSTOM_RESTRICTED_PROMPT = 'custom/calling-restricted';
+
+export function restrictedPrompt() {
+  const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
+  const dirs = [path.join(root, 'custom'), path.join(root, 'en', 'custom')];
+  for (const dir of dirs) {
+    try {
+      if (fs.readdirSync(dir).some((f) => /^calling-restricted\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f))) {
+        return CUSTOM_RESTRICTED_PROMPT;
+      }
+    } catch {
+      // No such folder, or not readable from here: the stock prompt.
+    }
+  }
+  return STOCK_RESTRICTED_PROMPT;
+}
+
 function renderVoicemailAccess(tenant) {
   return [
     '; ---- voicemail retrieval',
@@ -8293,7 +8336,7 @@ function renderOutboundForTenant(tenant) {
   // The group is set *before* the count is read and after nothing else, so
   // two calls arriving together cannot both see the pre-increment figure.
   const cap = outboundCeiling(tenant);
-  for (const pattern of DIALLED_PATTERNS) {
+  const dialled = (pattern) => {
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
@@ -8319,6 +8362,34 @@ function renderOutboundForTenant(tenant) {
       ' same => n,NoOp(Outbound ended: ${DIALSTATUS})',
       ' same => n,Hangup()',
     );
+  };
+
+  // Calling restricted for non-payment (services/collections.js). The tenant
+  // context already refuses the numbers a handset dials, but that is not the
+  // only way into this context: an extension pointed at an outside number,
+  // and a menu, group or fallback sent to one, arrive here by Goto without
+  // passing those patterns. Refusing here as well closes every such road at
+  // once, including any added later. 911, 933, 988 and 711 are given entries
+  // of their own that do exactly what the pattern did before, because
+  // Asterisk prefers an exact number to a pattern: whatever route brings one
+  // of them here, restriction does not touch it. The free community lines
+  // below are untouched as they are in the tenant context. An account that
+  // is not restricted gets exactly the lines it always had.
+  if (tenant.calling_restricted) {
+    for (const pattern of DIALLED_PATTERNS) {
+      L.push(
+        `exten => ${pattern},1,NoOp(Outbound \${EXTEN} for ${sanitize(tenant.name)} refused: calling is restricted on this account)`,
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted; outbound \${EXTEN} refused)`,
+        // As in the tenant context: early media, a recording, and 21 "call
+        // rejected", so nothing is connected, billed or invited to redial.
+        ' same => n,Progress()',
+        ` same => n,Playback(${restrictedPrompt()},noanswer)`,
+        ' same => n,Hangup(21)',
+      );
+    }
+    for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
+  } else {
+    for (const pattern of DIALLED_PATTERNS) dialled(pattern);
   }
 
   // 211, 311, 511 and 811, which the tenant context sends here like any other
@@ -8749,7 +8820,16 @@ function renderDialplanUnguarded(tenantId) {
     // line is where the call goes when the forward does not answer, and a
     // Goto would never come back to it. Dialled straight at the account's
     // trunk, since [outbound] is a context and not an endpoint.
-    if (e.call_forward) {
+    //
+    // Not on an account whose calling is restricted for non-payment: a
+    // forward is an outside call the account pays for, and any user can set
+    // one from the app, so leaving it would be a way to dial out past the
+    // restriction (ring your own extension, have it forward). The call rings
+    // the extension instead, and goes to its voicemail as any unanswered call
+    // does, so the person who rang in still reaches somebody.
+    if (e.call_forward && tenant.calling_restricted) {
+      L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
+    } else if (e.call_forward) {
       const trunk = outboundTrunkFor(tenant.id);
       L.push(
         trunk
@@ -9445,7 +9525,35 @@ function renderDialplanUnguarded(tenantId) {
   for (const s of [...passedThrough, ...notOffered].filter((s) => !unclaimed(s))) {
     L.push(`; ${s.number} is left to what this account already has on that number.`);
   }
-  for (const pattern of [...outboundPatterns, ...passedThrough.filter(unclaimed).map((s) => s.number)]) {
+  // Calling restricted for non-payment (services/collections.js): the outside
+  // patterns answer with a short recording and refuse, and nothing else in
+  // this context changes. 911, 933, 988 and 711 are explicit extensions
+  // written above, which Asterisk matches before any pattern, so they connect
+  // exactly as they always do; so do the free community lines (211, 311,
+  // 511, 811), which cost nothing and include the "call before you dig" and
+  // crisis-referral numbers. Calls coming in, and voicemail, are not in
+  // these patterns at all. Only for an account that is restricted: every
+  // other account's context is written exactly as it was.
+  const restricted = Boolean(tenant.calling_restricted);
+  if (restricted) {
+    for (const pattern of outboundPatterns) {
+      L.push(
+        `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)} refused: calling is restricted on this account)`,
+        ' same => n,Set(CDR(direction)=outbound)',
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted; outbound \${EXTEN} refused)`,
+        // Early media rather than an answer: the caller hears the words, and
+        // the call is not recorded as answered -- nothing was connected and
+        // nothing should be rated or billed as if it had been.
+        ' same => n,Progress()',
+        ` same => n,Playback(${restrictedPrompt()},noanswer)`,
+        // 21, "call rejected": a refusal by policy. Not congestion, which
+        // invites a redial that will get the same answer.
+        ' same => n,Hangup(21)',
+        '',
+      );
+    }
+  }
+  for (const pattern of [...(restricted ? [] : outboundPatterns), ...passedThrough.filter(unclaimed).map((s) => s.number)]) {
     L.push(
       `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
       ' same => n,Set(__CALL_DIRECTION=outbound)',

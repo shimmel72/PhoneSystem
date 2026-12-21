@@ -24,7 +24,24 @@ type Plan = {
   max_extensions: number;
   user_count: number;
   status: string;
+  // Whether calls and minutes are billed on top of the seat, and at what.
+  // Off unless the platform turns it on for the plan.
+  usage_billed?: boolean | number;
+  call_markup_pct?: number;
+  ai_minute_cents?: number;
+  transcription_minute_cents?: number;
 };
+
+/** The Calling row on a plan's card: included, or what it costs on top. */
+function callingTerms(p: Plan): string {
+  if (!p.usage_billed) return 'Unlimited — no cap';
+  const parts = [
+    (p.call_markup_pct ?? 0) > 0 ? `calls at cost + ${p.call_markup_pct}%` : 'calls at cost',
+    ...((p.ai_minute_cents ?? 0) > 0 ? [`receptionist ${money(p.ai_minute_cents!)}/min`] : []),
+    ...((p.transcription_minute_cents ?? 0) > 0 ? [`transcription ${money(p.transcription_minute_cents!)}/min`] : []),
+  ];
+  return `Billed: ${parts.join(', ')}`;
+}
 
 /**
  * Subscription plans, from whichever end you sell them.
@@ -116,7 +133,7 @@ export function Plans() {
 
               <dl className="mt-4 space-y-1.5 border-t border-slate-200 pt-3 text-sm dark:border-neutral-800">
                 {[
-                  ['Calling', 'Unlimited — no cap'],
+                  ['Calling', callingTerms(p)],
                   ['Lines per user', number(p.max_extensions)],
                   ...(p.wholesale_price_cents === undefined
                     ? []
@@ -307,6 +324,10 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
       wholesale_price_cents: 1800,
       max_extensions: 3,
       status: 'active',
+      usage_billed: false,
+      call_markup_pct: 0,
+      ai_minute_cents: 0,
+      transcription_minute_cents: 0,
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
@@ -342,8 +363,8 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
       <div className="space-y-4">
         <ErrorNote error={save.error} />
         <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-neutral-900 dark:text-neutral-400">
-          A plan is held by one person and covers everything they use — every line and every minute.
-          There is no allowance to set and no overage to price.
+          A plan is held by one person and covers everything they use — every line and every minute —
+          unless you turn on billing for usage below. There is no allowance to set.
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Plan name">
@@ -367,6 +388,52 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
               <option value="retired">Retired</option>
             </Select>
           </Field>
+        </div>
+
+        {/* Usage is off unless chosen here. When it is on, each invoice
+            carries a line for calls, one for receptionist minutes and one for
+            transcription minutes, each with the detail as a download. */}
+        <div className="space-y-3 rounded-lg border border-slate-200 px-4 py-3 dark:border-neutral-800">
+          <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-neutral-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={!!form.usage_billed}
+              onChange={(e) => set({ usage_billed: e.target.checked })}
+            />
+            <span>
+              Bill usage on top of the seat price
+              <span className="block text-xs text-slate-500 dark:text-neutral-400">
+                Off: calling, the AI receptionist and transcription are included. On: each invoice adds what was used
+                since the last one.
+              </span>
+            </span>
+          </label>
+          {!!form.usage_billed && (
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field label="Calls: markup on cost (%)" hint="0 bills calls at what they cost">
+                <Input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={form.call_markup_pct ?? 0}
+                  onChange={(e) => set({ call_markup_pct: Math.max(0, Number(e.target.value) || 0) })}
+                />
+              </Field>
+              <Field label="AI receptionist ($/minute)" hint="0 leaves it included">
+                <Input type="number" step="0.01" min="0" value={dollars(form.ai_minute_cents)} onChange={setDollars('ai_minute_cents')} />
+              </Field>
+              <Field label="Transcription ($/minute)" hint="0 leaves it included">
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={dollars(form.transcription_minute_cents)}
+                  onChange={setDollars('transcription_minute_cents')}
+                />
+              </Field>
+            </div>
+          )}
         </div>
 
         {/* What the two prices leave a reseller, while they are being decided
