@@ -91,6 +91,8 @@ import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
+import { router as hotdeskRoutes } from './routes/hotdesk.js';
+import { sweepHotDesks } from './services/hotdesk.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
@@ -496,6 +498,7 @@ secured.use('/softphone', softphoneRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);
+secured.use('/hotdesk', hotdeskRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
@@ -911,6 +914,20 @@ cnamTimer.unref?.();
 const FAX_INTERVAL_MS = Number(process.env.FAX_SWEEP_SECONDS || 10) * 1000;
 const faxTimer = setInterval(leaderOnly('runFaxSweep', runFaxSweep), FAX_INTERVAL_MS);
 faxTimer.unref?.();
+
+// Hot desks signed out at the account's sign-out time, or when the line of
+// whoever is signed in goes away. A minute is as close to "at 6pm" as anybody
+// needs, and a pass is one small query when nobody is signed in anywhere.
+async function runHotDeskSweep() {
+  try {
+    const n = sweepHotDesks({ driver: asterisk() });
+    if (n) console.log(`[hotdesk] signed out ${n} hot desk phone(s)`);
+  } catch (err) {
+    console.error(`[hotdesk] sweep failed: ${err.message}`);
+  }
+}
+const hotdeskTimer = setInterval(leaderOnly('runHotDeskSweep', runHotDeskSweep), 60_000);
+hotdeskTimer.unref?.();
 
 // Somewhere between fax and CNAM. A voicemail notification that arrives three
 // minutes late is fine; one that arrives an hour late has been overtaken by

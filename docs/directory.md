@@ -22,5 +22,5 @@ under Emergency (E911), and nowhere else. Removing a site or department
 leaves the people and phones on it on none.
 
 Not done yet: separate opening-hours schedules per site or department (the
-account still has one schedule, under Settings → Calls), and hot desking
-(signing in to a shared desk phone as yourself).
+account still has one schedule, under Settings → Calls). Hot desking (signing
+in to a shared desk phone as yourself) is in `docs/hot-desking.md`.

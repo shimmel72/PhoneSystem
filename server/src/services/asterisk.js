@@ -53,6 +53,7 @@ import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } fr
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
 import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
@@ -241,7 +242,7 @@ class MockDriver {
       .prepare(
         `SELECT d.id, d.status, e.number
            FROM devices d
-           JOIN extensions e ON e.id = d.extension_id
+           JOIN extensions e ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id)
           WHERE d.tenant_id = ?`,
       )
       .all(tenantId);
@@ -433,6 +434,14 @@ class MockDriver {
 
   async setNightMode(tenantId, mode) {
     return { success: true, simulated: true, mode, message: `night mode ${mode} (simulated)` };
+  }
+
+  async setHotDeskLock(tenantId, number, until) {
+    return { success: true, simulated: true, message: `hot desk lock ${tenantId}/${number} until ${until} (simulated)` };
+  }
+
+  async setHotDeskResult(tenantId, endpoint, verdict) {
+    return { success: true, simulated: true, message: `hot desk ${tenantId}/${endpoint}: ${verdict} (simulated)` };
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
@@ -893,6 +902,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
         // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
         else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e);
+        // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
+        else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -1300,7 +1311,7 @@ export class AmiDriver {
       const device = db
         .prepare(
           `SELECT d.id, e.number, u.id AS user_id, u.email, u.role
-             FROM devices d JOIN extensions e ON e.id = d.extension_id
+             FROM devices d JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
              LEFT JOIN users u ON u.id = e.user_id
             WHERE d.sip_username = ? AND d.tenant_id = ?`,
         )
@@ -2134,7 +2145,7 @@ export class AmiDriver {
       .prepare(
         `SELECT d.sip_username, e.number
            FROM devices d
-           JOIN extensions e ON e.id = d.extension_id
+           JOIN extensions e ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id)
           WHERE d.tenant_id = ? AND d.status = 'active'`,
       )
       .all(tenantId);
@@ -2424,6 +2435,33 @@ export class AmiDriver {
    * never been written to behaves correctly, and clearing the override leaves
    * nothing behind to go stale.
    */
+  /**
+   * A hot-desk sign-in lock, where the dialplan checks it before asking for
+   * a PIN (services/hotdesk.js). `until` is a Unix time; 0 lifts the lock.
+   * The switch's own database for the same reason as night mode: a lock that
+   * waited for a config sync would let the guessing go on meanwhile.
+   */
+  async setHotDeskLock(tenantId, number, until) {
+    const family = `hotdesk/${Number(tenantId)}`;
+    const key = `lock-${String(number).replace(/\D/g, '')}`;
+    const res = Number(until) > 0
+      ? await this.client.action({ Action: 'DBPut', Family: family, Key: key, Val: String(Math.floor(until)) })
+      : await this.client.action({ Action: 'DBDel', Family: family, Key: key });
+    const message = String(res.Message || res.Output || '').trim();
+    return { success: /success/i.test(res.Response || '') || /does not exist/i.test(message), message };
+  }
+
+  /** The portal's answer to a hot desk sign-in step, which the call is waiting for (services/hotdesk.js). */
+  async setHotDeskResult(tenantId, endpoint, verdict) {
+    const res = await this.client.action({
+      Action: 'DBPut',
+      Family: `hotdesk/${Number(tenantId)}`,
+      Key: `result-${String(endpoint).replace(/[^A-Za-z0-9._-]/g, '')}`,
+      Val: String(verdict).replace(/[^a-z]/g, ''),
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
+  }
+
   async setNightMode(tenantId, mode) {
     const family = 'nightmode';
     const key = `tenant-${tenantId}`;
@@ -2612,9 +2650,12 @@ function renderPjsipConfUnguarded(tenantId) {
     .prepare(
       `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status,
               (SELECT b.mailbox FROM voicemail_boxes b
-                WHERE b.extension_id = d.extension_id AND b.status = 'active') AS mailbox
+                WHERE b.extension_id = COALESCE(d.hotdesk_extension_id, d.extension_id) AND b.status = 'active') AS mailbox
          FROM devices d
-         LEFT JOIN extensions e ON e.id = d.extension_id
+         -- The line it rings as: the person signed in to it, on a hot desk
+         -- (services/hotdesk.js), else its own. Its 911 identity is not read
+         -- from here and stays the phone's own.
+         LEFT JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
         WHERE d.tenant_id = ?
           -- No endpoint, no REGISTER: a device out of service cannot even
           -- sign in to the switch, which is what "no service" has to mean at
@@ -3585,7 +3626,7 @@ function appLines(tenantId) {
       // ring.
       `SELECT e.id, e.number, d.id AS device_id, ${ringColumns()}
          FROM extensions e
-         JOIN devices d ON d.extension_id = e.id AND d.status = 'active'
+         JOIN devices d ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active'
          LEFT JOIN users u ON u.id = d.user_id
         WHERE e.tenant_id = ? AND e.status = 'active'
           AND (d.user_id IS NULL OR u.status = 'active')
@@ -3945,7 +3986,7 @@ function renderPickup(tenant) {
       `SELECT e.number,
               (SELECT group_concat('PJSIP/' || d.sip_username, '&')
                  FROM devices d
-                WHERE d.extension_id = e.id AND d.status = 'active') AS chans
+                WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active') AS chans
          FROM extensions e
         WHERE e.tenant_id = ? AND e.status = 'active'
         ORDER BY e.number`,
@@ -4472,7 +4513,7 @@ function renderHints(tenant) {
       `SELECT e.number, e.display_name,
               (SELECT group_concat('PJSIP/' || d.sip_username, '&')
                  FROM devices d
-                WHERE d.extension_id = e.id AND d.status = 'active') AS devices
+                WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active') AS devices
          FROM extensions e
         WHERE e.tenant_id = ? AND e.status = 'active'
         ORDER BY e.number`,
@@ -9244,7 +9285,7 @@ function renderDialplanUnguarded(tenantId) {
     // -- that handset's person has no service, wherever the phone sits.
     `SELECT d.id, ${ringColumns()} FROM devices d
        LEFT JOIN users u ON u.id = d.user_id
-      WHERE d.extension_id = ? AND d.status = 'active'
+      WHERE (d.extension_id = ? OR d.hotdesk_extension_id = ?) AND d.status = 'active'
         AND (d.user_id IS NULL OR u.status = 'active')
       ORDER BY d.id`,
   );
@@ -9280,7 +9321,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderVoicemailAccess(tenant));
 
   for (const e of exts) {
-    const onLine = ringable(devicesFor.all(e.id));
+    const onLine = ringable(devicesFor.all(e.id, e.id));
     const targets = onLine.map((d) => `PJSIP/${d.sip_username}`);
     // Whether anything on this line is an app that may be asleep. See
     // renderMobileWake: a suspended app has no registration to send an INVITE
@@ -9887,6 +9928,9 @@ function renderDialplanUnguarded(tenantId) {
   // *72 / *73 / *78 / *79, on an account that has switched them on.
   L.push(...renderStarCodes(tenant));
   L.push(...renderNightSwitch(tenant));
+  // The hot-desk sign-in and sign-out codes; nothing at all for an account
+  // with hot desking off or no hot desk phones. See services/hotdesk.js.
+  L.push(...renderHotDesk(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
   // `[context]` of their own and have moved to the bottom of this function --
@@ -10235,6 +10279,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderParkTimeout(tenant));
   L.push(...agentPlan.contexts, ...supervisorPlan.contexts);
   L.push(...renderForwardOut(tenant, exts));
+  L.push(...renderHotDeskList(tenant));
   return L.join('\n') + '\n';
 }
 

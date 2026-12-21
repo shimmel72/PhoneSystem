@@ -45,6 +45,13 @@ export const FEATURE_CODES = {
   /** A break in every queue you answer, and back. */
   queue_break: '*46',
   /**
+   * Hot desking: sign in to a shared desk phone as yourself, and out again.
+   * Only answered on an account with hot desking on and a hot desk phone
+   * (services/hotdesk.js). *60 and *61 begin no other code here.
+   */
+  hotdesk_in: '*60',
+  hotdesk_out: '*61',
+  /**
    * Forwarding and do-not-disturb from the phone, the codes most phone
    * systems in North America use. Only on an account that has switched them
    * on (tenants.star_codes_enabled). None begins any other code here, and

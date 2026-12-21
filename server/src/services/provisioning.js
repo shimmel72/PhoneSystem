@@ -454,7 +454,8 @@ export function deviceVariables(deviceId) {
               t.provisioning_token,
               u.name AS user_name
          FROM devices d
-         LEFT JOIN extensions e ON e.id = d.extension_id
+         -- Who a hot desk is signed in to shows on its screen; see services/hotdesk.js.
+         LEFT JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
          LEFT JOIN users u      ON u.id = d.user_id
          JOIN tenants t         ON t.id = d.tenant_id
         WHERE d.id = ?`,

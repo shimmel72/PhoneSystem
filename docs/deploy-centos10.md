@@ -2697,6 +2697,38 @@ but were not stored, and why.
 
 ---
 
+## 9.13 Hot desking
+
+**What changed.** A desk phone can be made a **hot desk** that anybody on the
+account signs in to with `*60`, their extension and their voicemail PIN
+(`*61` signs out). It is **off for every account**; nothing changes for an
+account until its administrator turns it on. The whole story is in
+`docs/hot-desking.md`.
+
+**What to type.** Only the usual update:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+No new settings in `server/.env`, and nothing in the Telnyx portal.
+
+**In the portal, for an account that wants it:**
+
+1. **Emergency (E911)** → make sure each phone that will be a hot desk has its
+   own registered address. A phone without one cannot be signed in to.
+2. **Hot desks** → turn hot desking on, switch on **Hot desk** for those
+   phones, and optionally set the automatic sign-out time.
+3. On Yealink and Fanvil phones, add **Hot desk: sign in** and **Hot desk:
+   sign out** keys under **Devices → Keys** if wanted.
+
+**Check it.** On a hot desk, dial `*60`, an extension, `#` and its voicemail
+PIN: you hear "logged in", the Hot desks page shows who is signed in, and
+calls to that extension ring the desk. Dial `*61` to sign out.
+`sudo asterisk -rx "database show hotdesk"` lists any locked extensions.
+
+---
+
 ## 10. Upgrades
 
 ```bash

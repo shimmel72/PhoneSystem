@@ -99,7 +99,7 @@ export function devicesOnLine(tenantId, number) {
   return db
     .prepare(
       `SELECT d.id, ${ringColumns()} FROM devices d
-         JOIN extensions e ON e.id = d.extension_id
+         JOIN extensions e ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id)
          LEFT JOIN users u ON u.id = d.user_id
         WHERE e.tenant_id = ? AND e.number = ? AND e.status = 'active'
           AND d.status = 'active' AND (d.user_id IS NULL OR u.status = 'active')

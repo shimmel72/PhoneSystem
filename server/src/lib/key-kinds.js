@@ -62,7 +62,7 @@ export const TARGETS = {
       db
         .prepare(
           `SELECT e.id, e.number, coalesce(u.name, e.display_name) AS name,
-                  (SELECT count(*) FROM devices d WHERE d.extension_id = e.id AND d.status='active') AS handsets
+                  (SELECT count(*) FROM devices d WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status='active') AS handsets
              FROM extensions e
              LEFT JOIN users u ON u.id = e.user_id
             WHERE e.tenant_id = ? AND e.status = 'active'
@@ -348,6 +348,22 @@ export const KEY_KINDS = [
       'phone that has no button for it.',
     targets: ['page_group'],
     resolve: ({ dial }) => ({ dial }),
+  },
+  {
+    kind: 'hotdesk_sign_in',
+    label: 'Hot desk: sign in',
+    blurb:
+      'On a hot desk phone: asks for your extension and voicemail PIN, then the phone rings and ' +
+      'calls as you. Yealink and Fanvil phones only; on others, dial the code.',
+    targets: [],
+    resolve: () => ({ dial: FEATURE_CODES.hotdesk_in }),
+  },
+  {
+    kind: 'hotdesk_sign_out',
+    label: 'Hot desk: sign out',
+    blurb: 'On a hot desk phone: signs whoever is at it out, and it goes back to being the desk’s own phone.',
+    targets: [],
+    resolve: () => ({ dial: FEATURE_CODES.hotdesk_out }),
   },
   {
     kind: 'night_mode',

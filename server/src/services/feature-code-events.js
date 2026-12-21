@@ -27,7 +27,7 @@ export function featureCodeUsed(e) {
     const line = db
       .prepare(
         `SELECT e.*, u.email AS holder_email, u.role AS holder_role
-           FROM devices d JOIN extensions e ON e.id = d.extension_id
+           FROM devices d JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
            LEFT JOIN users u ON u.id = e.user_id
           WHERE d.sip_username = ? AND d.tenant_id = ? AND e.tenant_id = ?`,
       )

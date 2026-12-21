@@ -1004,6 +1004,16 @@ export const ADDED_COLUMNS = [
   // Set the first time texting is turned on and never cleared: an account
   // that has had it keeps the stricter notice-sender rule (senderFor).
   ['tenants', 'texting_used', 'INTEGER NOT NULL DEFAULT 0'],
+  // Hot desking (services/hotdesk.js). Off until an administrator turns it
+  // on; the sign-out time is "HH:MM" in the account's zone, '' for none.
+  ['tenants', 'hotdesk_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'hotdesk_signout_time', "TEXT NOT NULL DEFAULT ''"],
+  // A phone anybody on the account can sign in to; and who is, since when.
+  // extension_id stays the phone's own line throughout -- its 911 identity
+  // is worked out from it -- and the signed-in line is kept here beside it.
+  ['devices', 'hotdesk', 'INTEGER NOT NULL DEFAULT 0'],
+  ['devices', 'hotdesk_extension_id', 'INTEGER REFERENCES extensions(id) ON DELETE SET NULL'],
+  ['devices', 'hotdesk_signed_in_at', 'TEXT'],
   // Which registered campaign a local number sends under, and -- for a
   // toll-free number, which has no campaign -- its own verification.
   ['dids', 'sms_campaign_id', 'INTEGER'],
@@ -2346,6 +2356,9 @@ export function migrate() {
   }
   // And the request names a MAC, which is how the device is found.
   db.exec("CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address) WHERE mac_address != ''");
+  // Hot desking: the line somebody is signed in to a desk phone with. Every
+  // query that finds a line's phones asks this as well as extension_id.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_devices_hotdesk_ext ON devices(hotdesk_extension_id)');
   // One app install, one device. Partial, because every device that is not an
   // app install has the empty default here and they must not collide with
   // each other -- an ordinary unique index would allow exactly one desk phone

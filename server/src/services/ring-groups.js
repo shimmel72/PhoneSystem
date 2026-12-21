@@ -208,10 +208,17 @@ export function recordGroupCall(e) {
   if (peer) {
     const line = db
       .prepare(
-        `SELECT e.id, e.number FROM devices d JOIN extensions e ON e.id = d.extension_id
-          WHERE d.sip_username = ? AND d.tenant_id = ?`,
+        // A hot desk rings for two lines, its own and whoever is signed in;
+        // the one in this group is the one that answered, the signed-in
+        // person's when both are.
+        `SELECT e.id, e.number FROM devices d
+           JOIN extensions e ON (e.id = d.extension_id OR e.id = d.hotdesk_extension_id)
+          WHERE d.sip_username = ? AND d.tenant_id = ?
+          ORDER BY EXISTS (SELECT 1 FROM ring_groups g, json_each(g.members) j WHERE g.id = ? AND CAST(j.value AS TEXT) = e.number) DESC,
+                   (e.id = d.hotdesk_extension_id) DESC
+          LIMIT 1`,
       )
-      .get(peer, tenantId);
+      .get(peer, tenantId, groupId);
     if (line) {
       extensionId = line.id;
       agentNumber = String(line.number);

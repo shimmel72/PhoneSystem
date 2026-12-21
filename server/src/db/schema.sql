@@ -3645,3 +3645,16 @@ CREATE TABLE IF NOT EXISTS webhook_seen (
   seen_at  TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (source, event_id)
 );
+
+-- Hot-desk sign-in calls that never got the PIN right, per extension, and the
+-- lock that follows too many in a row (services/hotdesk.js). `blocked` marks
+-- a call that arrived while locked, so a right PIN on it signs nobody in.
+CREATE TABLE IF NOT EXISTS hotdesk_attempts (
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number       TEXT    NOT NULL,
+  failures     INTEGER NOT NULL DEFAULT 0,
+  last_at      TEXT,
+  locked_until TEXT,
+  blocked      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, number)
+);

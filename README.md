@@ -1888,6 +1888,17 @@ conversations are kept as long as the account chooses. Registration is
 submitted to Telnyx from the portal or recorded by hand. Steps:
 `docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
 
+### Hot desking
+
+Shared desk phones anybody on the account can sign in to: dial `*60`, your
+extension and your voicemail PIN, and the phone rings and calls as you until
+you dial `*61` (or the account's automatic sign-out time). Off until an
+account administrator turns it on under **Hot desks**. 911 stays with the
+phone: it must have its own registered 911 address before anybody can sign
+in, and its address and callback number never change. Repeated wrong PINs
+lock the extension for 30 minutes. Steps: `docs/deploy-centos10.md` §9.13;
+everything else: [docs/hot-desking.md](docs/hot-desking.md).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

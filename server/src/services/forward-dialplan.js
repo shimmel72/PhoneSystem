@@ -251,6 +251,9 @@ export function accountFeatureCodes(tenant) {
     { code: `${FEATURE_CODES.pickup_direct} + extension`, what: 'Answer the call ringing at that desk', available: true, group: 'pickup' },
     { code: FEATURE_CODES.pickup_company, what: 'Answer any call ringing on the account', available: true, group: 'pickup' },
     { code: FEATURE_CODES.night_mode, what: 'Night mode on or off', available: true, group: 'other' },
+    // Only on a hot desk phone, of an account with hot desking on.
+    { code: FEATURE_CODES.hotdesk_in, what: 'Hot desk: sign in (then your extension and voicemail PIN)', available: Boolean(Number(tenant.hotdesk_enabled)), group: 'other' },
+    { code: FEATURE_CODES.hotdesk_out, what: 'Hot desk: sign out', available: Boolean(Number(tenant.hotdesk_enabled)), group: 'other' },
     { code: FEATURE_CODES.directory, what: 'Company directory', available: true, group: 'other' },
   ];
 }
