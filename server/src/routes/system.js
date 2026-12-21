@@ -108,7 +108,10 @@ router.get(
         settings.on_demand === 'on' &&
         (!extension || onDemandAllowed(extension, settings)) &&
         (req.user.role !== 'customer_user' || mine);
-      return { ...c, mine, can_record: allowed };
+      // Pausing: the account has to allow it, and the person has to be one
+      // who could stop this call's recording.
+      const canPause = Boolean(settings.pause_allowed) && (req.user.role !== 'customer_user' || mine);
+      return { ...c, mine, can_record: allowed, can_pause: canPause };
     });
     res.json({ data });
   }),
@@ -264,6 +267,36 @@ router.post(
     res.json({ data: result });
   }),
 );
+
+/**
+ * Pauses or resumes the recording on a call -- for the minute somebody reads
+ * out a card number. Silence is recorded for the paused stretch, so the file
+ * still runs the length of the call and the gap is plain to anybody playing
+ * it. Allowed only where the account has turned pausing on, and to the same
+ * people who may record the call; every pause and resume is in the activity
+ * log with how far into the call it came.
+ */
+for (const [action, paused] of [['pause', true], ['resume', false]]) {
+  router.post(
+    `/channels/:uniqueid/record/${action}`,
+    wrap(async (req, res) => {
+      const { target, tenant, settings } = await recordable(req, { starting: false });
+      if (!settings.pause_allowed) {
+        throw new HttpError(403, 'This account does not allow recordings to be paused. An administrator can turn it on under Call recordings.');
+      }
+      const result = await asterisk().pauseRecordChannel({ uniqueid: target.uniqueid, channel: target.channel, paused });
+      if (!result.success) throw new HttpError(409, result.message || `Could not ${action} the recording`);
+      audit(req, {
+        action: `recording.${paused ? 'paused' : 'resumed'}`,
+        entity: 'channel',
+        entityId: target.uniqueid,
+        tenantId: tenant.id,
+        detail: { call: `${target.caller} -> ${target.connected}`, seconds_into_call: target.duration },
+      });
+      res.json({ data: { ...result, paused } });
+    }),
+  );
+}
 
 /**
  * The channel this request is about, and whether the caller may record it.

@@ -167,6 +167,10 @@ export const ADDED_COLUMNS = [
   // is recorded automatically -- it only makes the feature code work.
   ['recording_settings', 'on_demand', "TEXT NOT NULL DEFAULT 'on'"],
   ['recording_settings', 'on_demand_code', "TEXT NOT NULL DEFAULT '*3'"],
+  // Whether somebody on a recorded call may pause the recording (G44): for
+  // card numbers and the like. Off until an account turns it on, because an
+  // account that records for compliance may need every second on the file.
+  ['recording_settings', 'pause_allowed', 'INTEGER NOT NULL DEFAULT 0'],
   // How a recording came to exist, and who decided. Existing rows are all
   // automatic -- that was the only way to make one before this.
   ['recordings', 'trigger_type', "TEXT NOT NULL DEFAULT 'automatic'"],

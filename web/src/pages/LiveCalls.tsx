@@ -53,6 +53,14 @@ export function LiveCalls() {
     success: 'Recording stopped',
   });
 
+  // Pausing writes silence for the paused stretch, for a card number read
+  // out. Only offered where the account has turned it on.
+  const pauseRecording = useAction({
+    request: ({ c, paused }: { c: any; paused: boolean }) => post(`/system/channels/${c.uniqueid}/record/${paused ? 'pause' : 'resume'}`),
+    invalidate: [['channels']],
+    success: (_d: any, v: any) => (v.paused ? 'Recording paused' : 'Recording resumed'),
+  });
+
   // Apply the configuration now, gracefully -- every admin's button. The
   // switch takes changes on its own within a minute; this is the same act,
   // now, and calls in progress are not touched. The answer says what was
@@ -135,7 +143,7 @@ export function LiveCalls() {
                         is not a promise that nothing is recording. */}
                     {c.recording && (
                       <span title="Recording started from the portal">
-                        <Badge tone="warning">recording</Badge>
+                        <Badge tone="warning">{c.recording_paused ? 'recording paused' : 'recording'}</Badge>
                       </span>
                     )}
                   </div>
@@ -154,6 +162,17 @@ export function LiveCalls() {
                         account's policy and whose call this is. A plain user
                         sees their colleagues' calls on this page and may
                         record only their own. */}
+                    {c.recording && c.can_pause && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={pauseRecording.isPending}
+                        title={c.recording_paused ? 'Records again from now' : 'Records silence until resumed, for card numbers and the like'}
+                        onClick={() => pauseRecording.mutate({ c, paused: !c.recording_paused })}
+                      >
+                        {c.recording_paused ? 'Resume recording' : 'Pause recording'}
+                      </Button>
+                    )}
                     {c.recording ? (
                       <Button
                         size="sm"

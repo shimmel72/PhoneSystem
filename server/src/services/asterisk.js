@@ -176,9 +176,10 @@ class MockDriver {
   async listChannels(tenantIds = null) {
     // on_demand carries who started the recording, which is nobody's business
     // outside this driver -- the page needs to know only that one is running.
-    const all = [...this.channels.values()].map(({ on_demand, ...c }) => ({
+    const all = [...this.channels.values()].map(({ on_demand, recording_paused, ...c }) => ({
       ...c,
       recording: Boolean(on_demand),
+      recording_paused: Boolean(on_demand && recording_paused),
     }));
     if (!tenantIds) return all;
     const set = new Set(tenantIds);
@@ -394,6 +395,15 @@ class MockDriver {
     if (ch.on_demand) return { success: true, already: true, message: 'This call is already being recorded' };
     ch.on_demand = { started_at: new Date().toISOString(), at_second: ch.duration, started_by: startedBy };
     return { success: true, message: 'Recording started' };
+  }
+
+  /** Pausing writes silence for the paused stretch, as the real switch does. */
+  async pauseRecordChannel({ uniqueid, paused }) {
+    const ch = this.channels.get(uniqueid);
+    if (!ch) return { success: false, message: 'That call has already ended' };
+    if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
+    ch.recording_paused = Boolean(paused);
+    return { success: true, message: paused ? 'Recording paused' : 'Recording resumed' };
   }
 
   async stopRecordChannel({ uniqueid }) {
@@ -1678,6 +1688,26 @@ export class AmiDriver {
     return { success, message: res.Message };
   }
 
+  /**
+   * Pauses or resumes whatever recording is running on the channel -- the
+   * account's own policy or one started part-way. MixMonitorMute writes
+   * silence for the paused stretch rather than cutting it out, so the file
+   * still runs the length of the call and shows plainly where the gap was.
+   */
+  async pauseRecordChannel({ uniqueid, channel, paused }) {
+    const running = await this.client.action({ Action: 'Getvar', Channel: channel, Variable: 'MIXMONITOR_FILENAME' });
+    if (!String(running.Value ?? '').replace(/^\(null\)$/, '')) {
+      return { success: false, message: 'This call is not being recorded' };
+    }
+    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: channel, Direction: 'both', State: paused ? '1' : '0' });
+    const success = /success/i.test(res.Response || '');
+    if (success) {
+      const live = this.live.get(uniqueid);
+      if (live) live.recording_paused = Boolean(paused);
+    }
+    return { success, message: res.Message };
+  }
+
   async stopRecordChannel({ uniqueid, channel }) {
     const res = await this.client.action({ Action: 'StopMixMonitor', Channel: channel });
     const success = /success/i.test(res.Response || '');
@@ -1819,6 +1849,8 @@ export class AmiDriver {
       // means "not known here" rather than "not recording" -- the start action
       // asks the channel itself before doing anything.
       recording: this.live.get(r.Uniqueid)?.recording ?? null,
+      // Paused from this portal; null when it never was.
+      recording_paused: this.live.get(r.Uniqueid)?.recording_paused ?? null,
     }));
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);

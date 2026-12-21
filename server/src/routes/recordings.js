@@ -187,6 +187,7 @@ const settingsSchema = z.object({
   // is nearly always a typo, and "forever" already has its own value.
   retention_days: z.coerce.number().int().min(0).max(3650).optional(),
   allow_provider_playback: z.coerce.boolean().optional(),
+  pause_allowed: z.coerce.boolean().optional(),
   tenant_id: z.coerce.number().optional(),
 });
 
@@ -243,6 +244,9 @@ router.put(
       next.allow_provider_playback ? 1 : 0,
     );
 
+    // Its own statement so the long upsert above is left exactly as it was.
+    db.prepare('UPDATE recording_settings SET pause_allowed = ? WHERE tenant_id = ?').run(next.pause_allowed ? 1 : 0, tenant.id);
+
     // Changing retention has to move the recordings already held, or the
     // setting only applies to calls that have not happened yet -- which is
     // not what anybody means by "keep these for 30 days".
@@ -286,6 +290,7 @@ const pickSettings = (s) => ({
   on_demand_code: s.on_demand_code,
   retention_days: Number(s.retention_days),
   allow_provider_playback: Boolean(s.allow_provider_playback),
+  pause_allowed: Boolean(s.pause_allowed),
 });
 
 // -------------------------------------------------------------- one row ---
