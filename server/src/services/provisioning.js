@@ -677,6 +677,16 @@ export function selfProvisions(device) {
       how: 'The app is given its own credential when somebody signs in, and there is nowhere to type one.',
     };
   }
+  // A browser phone's credential is handed only to the person it belongs to,
+  // signed in to the portal (lib/softphone.js). Shown to an administrator it
+  // would let them register as that person and knock their browser off the
+  // line, which only accepts one registration.
+  if (device.kind === 'webrtc') {
+    return {
+      yes: true,
+      how: 'This is a browser phone. The portal gives its credential only to the person it belongs to, when they connect.',
+    };
+  }
   const model = device.phone_model_id
     ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id)
     : null;

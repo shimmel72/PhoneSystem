@@ -94,8 +94,11 @@ export const useSoftphone = () => useContext(SoftphoneContext);
 
 /** The person's own browser phone, as the server sees it. Shared by the nav, the page and the provider. */
 export function useSoftphoneStatus(enabled = true) {
+  const { user } = useAuth();
   return useQuery({
-    queryKey: ['softphone'],
+    // Keyed by who is signed in, so a credential cached for one person can
+    // never be read back for the next one in the same tab.
+    queryKey: ['softphone', user ? `${user.is_staff ? 's' : 'u'}${user.id}` : ''],
     queryFn: () => api<SoftphoneStatus>('/softphone'),
     enabled,
     // The credential is in it; it is never written anywhere but memory.
@@ -386,10 +389,13 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     setLineError('');
   }, [stop]);
 
-  // Signing out, or the phone being switched off on the server, stops it.
+  // Signing out, or the phone being switched off on the server, stops it --
+  // except during a 911 call, which nothing in the portal ends but the
+  // people on it. The phone stops as soon as that call is over.
+  const onEmergency = Boolean(call?.emergency && call.phase !== 'ended');
   useEffect(() => {
-    if (!status?.config && uaRef.current) disconnect();
-  }, [status?.config, disconnect]);
+    if (!status?.config && uaRef.current && !onEmergency) disconnect();
+  }, [status?.config, disconnect, onEmergency]);
   useEffect(() => () => stop(), [stop]);
   useEffect(() => {
     const leaving = () => stop();

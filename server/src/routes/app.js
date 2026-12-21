@@ -64,6 +64,10 @@ function lineFor(userId) {
         WHERE d.user_id = ?
           AND d.status = 'active'
           AND d.transport = 'transport-wss'
+          -- A browser phone is the portal's own, for one tab, and its line
+          -- takes one registration: shared with the desktop app, each would
+          -- keep knocking the other off it.
+          AND d.kind != 'webrtc'
         ORDER BY CASE d.kind WHEN 'mobile' THEN 0 WHEN 'softphone' THEN 1 ELSE 2 END,
                  d.id
         LIMIT 1`,

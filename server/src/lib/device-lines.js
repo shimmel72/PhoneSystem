@@ -67,6 +67,16 @@ export function syncDeviceLines(tenantId, userIds) {
           WHERE tenant_id = ? AND user_id = ? AND extension_id IS NOT ?`,
       )
       .run(wanted, Number(tenantId), userId, wanted).changes;
+    // A browser phone with no line under it is a registration that can ring
+    // for nothing and call as nobody, so it is switched off until the person
+    // holds a line again -- setting it up then switches it back on
+    // (lib/softphone.js, ensureBrowserPhone).
+    if (!wanted) {
+      db.prepare(
+        `UPDATE devices SET status = 'disabled', disabled_by = 'softphone_off'
+          WHERE tenant_id = ? AND user_id = ? AND kind = 'webrtc' AND status = 'active'`,
+      ).run(Number(tenantId), userId);
+    }
   }
   return moved;
 }

@@ -13,6 +13,7 @@ import { assertTenantServed } from '../lib/service.js';
 import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
 import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
+import { switchOffBrowserPhones } from '../lib/softphone.js';
 
 export const router = Router();
 
@@ -382,6 +383,25 @@ router.patch(
     // own screen.
     if (body.role === 'customer_user' && target.tenant_id) {
       ensureEndpointUser(target.id, target.tenant_id);
+    }
+
+    // A phone account has no portal, so it has no browser phone -- and a
+    // login switched off keeps none either. Switched off rather than left
+    // registered in a browser nobody can manage any more, and the person's
+    // own switch cleared so turning the role back does not quietly restore it.
+    if (target.tenant_id && (body.role === 'customer_user' || body.status === 'disabled')) {
+      if (body.role === 'customer_user') {
+        db.prepare('UPDATE users SET softphone_enabled = 0 WHERE id = ?').run(target.id);
+      }
+      if (switchOffBrowserPhones(target.tenant_id, target.id)) {
+        audit(req, {
+          action: 'softphone.device_switched_off',
+          entity: 'user',
+          entityId: target.id,
+          tenantId: target.tenant_id,
+          detail: { because: body.role === 'customer_user' ? 'became a phone account' : 'login disabled' },
+        });
+      }
     }
 
     // Their lines follow their address.

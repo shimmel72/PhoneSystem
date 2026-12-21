@@ -1,6 +1,6 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { demoPortal, ADMIN } from './helpers/demo.js';
+import { demoPortal, ADMIN, SUPER } from './helpers/demo.js';
 
 // A portal login with a line of its own: on this platform that is an account
 // administrator who holds an extension. A plain user is a phone account, which
@@ -180,6 +180,33 @@ describe('the browser phone', () => {
     assert.ok(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'softphone.notice_accepted'").get().n`) === 1);
   });
 
+  test('its credential is not shown to an administrator, the reseller or the platform', async () => {
+    for (const who of [ADMIN, SUPER]) {
+      const seen = await as(who, `/devices/${deviceId}/credentials`);
+      assert.equal(seen.status, 200, seen.text);
+      assert.equal(seen.body.data.sip_password, undefined, `${who} must not read it`);
+      assert.equal(seen.body.data.password_withheld, true);
+      assert.match(seen.body.data.password_reason, /browser phone/);
+    }
+    const before = (await as(USER, '/softphone')).body.data.config.sip.password;
+    const rotated = await as(ADMIN, `/devices/${deviceId}/regenerate-secret`, { method: 'POST' });
+    assert.equal(rotated.status, 200, rotated.text);
+    assert.equal(rotated.body.data.sip_password, undefined);
+    assert.ok(!JSON.stringify(rotated.body).includes(before));
+    // Its holder is given the new one, and only them.
+    const after = (await as(USER, '/softphone')).body.data.config.sip.password;
+    assert.notEqual(after, before);
+    assert.ok(!JSON.stringify(rotated.body).includes(after));
+  });
+
+  test('the desktop app never takes the browser phone as its line', async () => {
+    const signIn = await portal.call('/auth/app/login', { method: 'POST', body: { email: USER, password: 'demo1234' } });
+    assert.equal(signIn.status, 200, signIn.text);
+    const creds = await portal.call('/app/sip-credentials', { token: signIn.body.token });
+    assert.notEqual(creds.status, 200, 'the browser phone must not be handed to the app');
+    assert.ok(!JSON.stringify(creds.body ?? {}).includes('-web-'));
+  });
+
   test('a browser phone is never made, moved or re-transported on the Devices page', async () => {
     const made = await as(ADMIN, '/devices', { method: 'POST', body: { label: 'x', kind: 'webrtc' } });
     assert.equal(made.status, 422);
@@ -219,6 +246,36 @@ describe('the browser phone', () => {
     const row = portal.inDb(`return db.prepare('SELECT status, disabled_by FROM devices WHERE id = ${deviceId}').get()`);
     assert.deepEqual(row, { status: 'disabled', disabled_by: 'softphone_off' });
     assert.equal((await as(USER, '/softphone/start', { method: 'POST' })).status, 403);
+  });
+
+  test('losing the line, or becoming a phone account, switches the browser phone off', async () => {
+    await as(ADMIN, '/softphone/settings', { method: 'PUT', body: { enabled: true } });
+    await as(ADMIN, `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: true } });
+    assert.equal((await as(USER, '/softphone/start', { method: 'POST' })).status, 200);
+    const state = () => portal.inDb(`return db.prepare('SELECT status, disabled_by FROM devices WHERE id = ${deviceId}').get()`);
+    assert.equal(state().status, 'active');
+
+    // The line taken away: a registration that would ring for nothing.
+    portal.inDb(`db.prepare("UPDATE extensions SET user_id = NULL WHERE number = '2999' AND tenant_id = 1").run();
+      const l = await import('./src/lib/device-lines.js'); l.syncDeviceLines(1, [${userId()}]);`);
+    assert.deepEqual(state(), { status: 'disabled', disabled_by: 'softphone_off' });
+    // Given back, setting it up again brings the same phone back.
+    portal.inDb(`db.prepare("UPDATE extensions SET user_id = ${userId()} WHERE number = '2999' AND tenant_id = 1").run();
+      const l = await import('./src/lib/device-lines.js'); l.syncDeviceLines(1, [${userId()}]);`);
+    const again = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(again.status, 200, again.text);
+    assert.equal(again.body.data.device.id, deviceId);
+    assert.equal(state().status, 'active');
+
+    // Made a phone account: no portal, so no browser phone, and their own
+    // switch is cleared so changing the role back does not restore it.
+    const made = await as(ADMIN, `/users/${userId()}`, { method: 'PATCH', body: { role: 'customer_user' } });
+    assert.equal(made.status, 200, made.text);
+    assert.deepEqual(state(), { status: 'disabled', disabled_by: 'softphone_off' });
+    assert.equal(portal.inDb(`return db.prepare('SELECT softphone_enabled FROM users WHERE id = ${userId()}').get().softphone_enabled`), 0);
+    const audited = portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'softphone.device_switched_off'").get().n`);
+    assert.ok(audited >= 1);
+    await as(ADMIN, `/users/${userId()}`, { method: 'PATCH', body: { role: 'customer_admin' } });
   });
 
   test('the portal lets itself use the microphone and connect to the switch, and nothing more', async () => {

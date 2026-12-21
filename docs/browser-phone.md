@@ -66,6 +66,9 @@ phone or the office.
   must be changed when they work somewhere else, and that a browser phone
   needs power, internet and the page open. Which wording they accepted, and
   when, is recorded on the device and in the activity log.
+- **Nothing in the portal hangs up a 911 call.** If the browser phone is
+  switched off by an administrator during one, the call carries on and the
+  phone disconnects when it ends.
 
 ## On the server (platform operator, once)
 
@@ -98,14 +101,21 @@ without saying why on the page.
 - **Device:** a row in `devices` of kind `webrtc` on `transport-wss`, one per
   person per account, made by `lib/softphone.js`. Its SIP password is random,
   stored encrypted, and is only ever sent to that person, signed in to the
-  portal (`GET /api/softphone`). Nobody else's request can name it.
+  portal (`GET /api/softphone`). Nobody else's request can name it: the
+  Devices page's "show credentials" and "new password" do not show it (as for
+  the app's own phone), and the desktop app never picks it up as its line.
+  Signing out empties the portal's cached data, so the next person to sign in
+  in the same tab cannot be handed it. Turning somebody into a phone account,
+  disabling their login, or taking away their last line switches their browser
+  phone off.
 - **Switch:** rendered like any other WebSocket device: `webrtc=yes`
   (DTLS-SRTP, ICE, AVPF, rtcp-mux) and `dtls_auto_generate_cert=yes`. An
   account that has no browser phone renders exactly the configuration it did
   before; this was checked by rendering the whole switch configuration from the
   same database with the old code and the new code (no difference), and with
   and without browser phones on one account (only that account's two files
-  differ).
+  differ, plus that person's member line in `queues.conf` when they are in a
+  call queue).
 - **Browser:** JsSIP 3.13.9, pinned in `web/package.json` and loaded only when
   somebody presses Connect. The portal's security headers allow the microphone
   for the portal's own pages and a WebSocket to `wss://SIP_REGISTRAR_HOST:8089`

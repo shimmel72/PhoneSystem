@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   api, isTransient, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
@@ -104,7 +105,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * setting. Three of the four doing it is how somebody changes their zone,
    * sees it take effect, and finds the old one back after a refresh.
    */
+  const qc = useQueryClient();
+  const signedInAs = useRef<string | null>(null);
   const arrive = (next: User | null) => {
+    // A different person (or nobody) starts from an empty cache. Data fetched
+    // for the last person -- a browser phone's credential among it -- must
+    // not be shown to, or used by, whoever signs in next in the same tab.
+    const id = next ? `${next.is_staff ? 's' : 'u'}${next.id}` : null;
+    if (id !== signedInAs.current) {
+      if (signedInAs.current !== null) qc.clear();
+      signedInAs.current = id;
+    }
     setUser(next);
     setViewerZone(next?.timezone);
   };
