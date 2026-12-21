@@ -1948,6 +1948,24 @@ crypto rather than two. Set `VOICEMAIL_DIR` to Asterisk's spool; the portal
 reads the same `msgNNNN.wav` / `.txt` pairs the handset does, so both show one
 inbox rather than two that disagree.
 
+### Call history: export and emailed summaries
+
+**Export CSV** on the Call history page downloads every call the page's
+filters match (dates, direction, result, number search, account) — all of
+them, not just the page on screen, up to 100,000 rows. A plain user's export,
+like their list, holds only the calls on their own lines. Each download is
+recorded in the activity log as `cdrs.exported`.
+
+**Scheduled reports** (same page, for account administrators and the staff
+who look after the account) email a call summary — calls in, out and missed,
+answer rate, talk time and the busiest lines — daily, weekly or monthly, to
+the account administrators you tick. Nothing is sent until somebody adds a
+report. Days and weeks run on the account's own time zone; weeks are Monday to
+Sunday. Each period is sent once, whatever restarts in between. **Send now**
+mails the last finished period so you can see one. If email is not set up on
+the server, reports simply wait (the page says so) and nothing else is
+affected. The email can be previewed on the Email templates page.
+
 ### Closing an account
 
 **Cancel, don't delete.** Deleting an account takes its invoices, payments and

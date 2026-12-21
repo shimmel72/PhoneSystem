@@ -2091,6 +2091,26 @@ CREATE TABLE IF NOT EXISTS cdrs (
 );
 CREATE INDEX IF NOT EXISTS idx_cdr_tenant_date ON cdrs(tenant_id, calldate);
 
+-- A call summary emailed on a schedule, set up by an account's administrator.
+-- None exists until somebody makes one. `recipients` is a JSON list of user
+-- ids; only those still active administrators of the account are mailed.
+-- `last_period` names the last period sent (e.g. weekly:2026-12-07), so a
+-- period is never sent twice whatever restarts in between.
+CREATE TABLE IF NOT EXISTS call_reports (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  frequency       TEXT    NOT NULL DEFAULT 'weekly',  -- daily | weekly | monthly
+  recipients      TEXT    NOT NULL DEFAULT '[]',
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  last_period     TEXT    NOT NULL DEFAULT '',
+  last_sent_at    TEXT,
+  last_attempt_at TEXT,
+  last_error      TEXT    NOT NULL DEFAULT '',
+  created_by      TEXT    NOT NULL DEFAULT '',
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_call_reports_tenant ON call_reports(tenant_id);
+
 -- ------------------------------------------------------------- voicemail
 -- A mailbox. Normally one per extension, but not always: a DID can drop
 -- straight into a general mailbox nobody's handset rings on, and a ring
