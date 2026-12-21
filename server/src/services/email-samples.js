@@ -11,6 +11,7 @@ import {
   quoteReminderEmail,
   quoteDecisionEmail,
   ceilingAlertEmail,
+  callReportEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -142,6 +143,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outbound ceiling hit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'call-report',
+    title: 'Scheduled call summary',
+    audience: 'The account administrators chosen on the report',
+    when: 'A daily, weekly or monthly call summary an administrator set up on the Call history page. None is sent until somebody adds one.',
   },
   {
     slug: 'e911-notice',
@@ -414,6 +421,26 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           },
           cap: { ceiling: 20, reason: '24 users, so 20 simultaneous outbound calls' },
           cooldownMinutes: 60,
+        }),
+      };
+    case 'call-report':
+      return {
+        to: 'owner@acme.example',
+        ...callReportEmail({
+          account: 'Acme Manufacturing',
+          frequency: 'weekly',
+          period: { key: 'weekly:2026-10-05', start: '2026-10-05', end: '2026-10-12', label: '2026-10-05 to 2026-10-11' },
+          summary: {
+            calls: 412, inbound: 268, outbound: 131, internal: 13, answered: 371, missed: 41, missed_inbound: 37,
+            talk_seconds: 81_240,
+            busiest: [
+              { line: '101', name: 'Front desk', calls: 154, talk_seconds: 25_800, missed: 19 },
+              { line: '204', name: 'Dana Reyes', calls: 88, talk_seconds: 21_300, missed: 6 },
+              { line: '207', name: 'Sam Ortiz', calls: 61, talk_seconds: 14_020, missed: 4 },
+            ],
+          },
+          timezone: 'America/New_York',
+          brand: customerBrand,
         }),
       };
     case 'e911-notice':
