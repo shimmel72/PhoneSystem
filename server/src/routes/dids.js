@@ -608,6 +608,21 @@ router.patch(
       sets.push('destination_type = ?', 'destination_id = ?');
       params.push('unrouted', null);
     }
+    // Its texting goes the same way. A toll-free verification and a 10DLC
+    // campaign were the old account's paperwork, filed in its name; the new
+    // owner starts unregistered and switched off, and has its own to do.
+    // (sms_enabled is only cleared where texting set it: before texting it
+    // was the operator's, and an operator moving a notice sender moves it.)
+    if (movingTenant) {
+      const texted = db
+        .prepare('SELECT texting_used FROM tenants WHERE id = ?')
+        .get(Number(did.tenant_id));
+      if (texted?.texting_used) sets.push('sms_enabled = 0');
+      sets.push(
+        'sms_campaign_id = NULL', "sms_assignment_status = ''", "tollfree_status = 'not_started'",
+        "tollfree_reason = ''", "tollfree_request_id = ''", "tollfree_mode = 'manual'", 'tollfree_checked_at = NULL',
+      );
+    }
 
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
 
@@ -634,6 +649,8 @@ router.patch(
 
     params.push(did.id);
     db.prepare(`UPDATE dids SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    // Who could text from it were the old account's people.
+    if (movingTenant) db.prepare('DELETE FROM sms_number_people WHERE did_id = ?').run(did.id);
 
     // Moving a number between accounts, or suspending it, changes what each
     // side can present outbound -- so both sides are re-checked, not just the

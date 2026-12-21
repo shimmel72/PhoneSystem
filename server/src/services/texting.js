@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import https from 'node:https';
+import net from 'node:net';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { sendSms, toE164, segments, internationalSmsAllowed } from './sms.js';
@@ -8,6 +10,7 @@ import { smsProvider } from './sms-provider.js';
 import { storageRoot } from './recording.js';
 import { sealIfWanted, readMedia, removeMedia } from '../lib/media-vault.js';
 import { mediaToken } from '../lib/media-token.js';
+import { privateAddress, publicLookup } from '../lib/public-address.js';
 
 /**
  * Business texting: an account's people texting customers from the
@@ -137,6 +140,19 @@ export function sendability(did) {
       { kind },
     );
   }
+  // A campaign registered through Telnyx is only half the job: the carrier
+  // also has to be told which numbers send under it, and until it confirms
+  // that, texts from the number are filtered as unregistered -- silently.
+  // A campaign recorded by hand was attached by whoever recorded it, so
+  // there is nothing here to wait for.
+  if (campaign.mode === 'telnyx' && did.sms_assignment_status !== 'assigned') {
+    return no(
+      did.sms_assignment_status === 'pending'
+        ? 'The carrier is still attaching this number to its 10DLC campaign. Texts are filtered until it is attached, so nothing is sent until then.'
+        : 'This number has not been attached to its 10DLC campaign at the carrier yet. Your provider has to attach it before it can text.',
+      { kind },
+    );
+  }
   return { ok: true, kind };
 }
 
@@ -200,7 +216,7 @@ export function numbersFor(user) {
     .filter((d) => mayUseNumber(user, d));
   const unread = db.prepare(
     `SELECT count(*) AS n FROM sms_messages
-      WHERE did_id = ? AND purpose = 'texting' AND direction = 'in' AND read_at IS NULL`,
+      WHERE did_id = ? AND tenant_id = ? AND purpose = 'texting' AND direction = 'in' AND read_at IS NULL`,
   );
   return rows.map((d) => {
     const can = sendability(d);
@@ -211,7 +227,7 @@ export function numbersFor(user) {
       kind: can.kind ?? (isTollFree(d.e164) ? 'toll_free' : 'local'),
       can_send: can.ok,
       reason: can.ok ? '' : can.reason,
-      unread: unread.get(d.id).n,
+      unread: unread.get(d.id, d.tenant_id).n,
     };
   });
 }
@@ -260,6 +276,7 @@ export function sentTodayBy(tenantId) {
     .prepare(
       `SELECT count(*) AS n FROM sms_messages
         WHERE tenant_id = ? AND purpose = 'texting' AND direction = 'out'
+          AND status NOT IN ('failed', 'unconfigured')
           AND created_at >= datetime('now','-1 day')`,
     )
     .get(Number(tenantId)).n;
@@ -343,6 +360,24 @@ export function mediaOf(messageIds) {
     byMessage.set(r.message_id, list);
   }
   return byMessage;
+}
+
+/**
+ * A picture this person may see, or null: texting on for their account, the
+ * picture and its message still the account's, and the number one they may
+ * use. The account is checked on the rows, not only on the number, because
+ * a number can move to another account and its old conversations must not
+ * go with it.
+ */
+export function pictureFor(user, mediaId) {
+  if (!user || user.is_staff) return null;
+  const media = db.prepare('SELECT * FROM sms_media WHERE id = ? AND tenant_id = ?').get(Number(mediaId), Number(user.tenant_id));
+  const message = media && db.prepare('SELECT did_id, tenant_id FROM sms_messages WHERE id = ?').get(media.message_id);
+  if (!message || Number(message.tenant_id) !== Number(user.tenant_id)) return null;
+  const did = db.prepare('SELECT * FROM dids WHERE id = ? AND tenant_id = ?').get(message.did_id, Number(user.tenant_id));
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(Number(user.tenant_id));
+  if (!did || !textingOn(tenant) || !mayUseNumber(user, did)) return null;
+  return media;
 }
 
 /** One stored attachment's bytes, or null. */
@@ -433,6 +468,7 @@ export async function sendText({ tenant, did, user, to, text = '', media = null 
     // here -- so it is written down and the person told plainly.
     if (err?.providerCodes?.includes('40300')) {
       recordOptOut(did.tenant_id, parsed.number, { keyword: 'STOP', source: 'carrier', didId: did.id });
+      systemAudit(did.tenant_id, 'texting.opted_out', did, { number: parsed.number, by: 'carrier' });
       throw new HttpError(
         422,
         `${parsed.number} has replied STOP to this account, so the carrier will not deliver texts to them until they text START.`,
@@ -469,10 +505,26 @@ export function receiveText(record) {
   const did = db.prepare(`SELECT * FROM dids WHERE e164 = ? AND tenant_id IS NOT NULL AND status = 'active'`).get(to.number);
   if (!did) return { stored: false, why: 'not one of our numbers' };
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(did.tenant_id);
-  if (!textingOn(tenant)) return { stored: false, why: 'texting is off for the account' };
-  if (!Number(did.sms_enabled)) return { stored: false, why: 'texting is off for the number' };
-
   const text = String(record?.text ?? '').slice(0, 10_000);
+  const keyword = keywordOf(text);
+
+  // STOP and START are the customer's word on the whole account, and count
+  // whether or not this number -- or the account -- has texting on: a STOP
+  // sent to a number that was switched off afterwards, or before texting was
+  // turned on, must still stop the account texting them from any number.
+  // (Replays never reach here: the webhook drops an event id seen before.)
+  if (keyword === 'stop') {
+    recordOptOut(did.tenant_id, from.number, { keyword: text.trim().toUpperCase().slice(0, 20), source: 'text', didId: did.id });
+    systemAudit(did.tenant_id, 'texting.opted_out', did, { number: from.number });
+  } else if (keyword === 'start') {
+    if (clearOptOut(did.tenant_id, from.number)) {
+      systemAudit(did.tenant_id, 'texting.opted_in', did, { number: from.number });
+    }
+  }
+
+  if (!textingOn(tenant)) return { stored: false, why: 'texting is off for the account', keyword };
+  if (!Number(did.sms_enabled)) return { stored: false, why: 'texting is off for the number', keyword };
+
   const media = (Array.isArray(record?.media) ? record.media : []).slice(0, 10);
   const providerId = String(record?.id ?? '');
 
@@ -486,15 +538,7 @@ export function receiveText(record) {
     .get(did.tenant_id, did.e164, from.number, text, segments(text), smsProvider().name, providerId, did.id, from.number, media.length);
   if (!inserted) return { stored: false, why: 'already received' };
 
-  const keyword = keywordOf(text);
-  if (keyword === 'stop') {
-    recordOptOut(did.tenant_id, from.number, { keyword: text.trim().toUpperCase().slice(0, 20), source: 'text', didId: did.id });
-    systemAudit(did.tenant_id, 'texting.opted_out', did, { number: from.number });
-  } else if (keyword === 'start') {
-    if (clearOptOut(did.tenant_id, from.number)) {
-      systemAudit(did.tenant_id, 'texting.opted_in', did, { number: from.number });
-    }
-  } else if (keyword === 'help') {
+  if (keyword === 'help') {
     // The carrier answers STOP and START on its own; HELP it leaves to the
     // business, and a registered campaign promised an answer.
     sendHelpReply(tenant, did, from.number).catch((err) =>
@@ -521,6 +565,19 @@ async function sendHelpReply(tenant, did, to) {
   const can = sendability(did);
   if (!can.ok) return;
   if (sentTodayBy(tenant.id) >= dailyLimit(tenant)) return;
+  // Once a day per person per number. Every reply is billed and counts
+  // toward the account's limit, and a stranger texting HELP in a loop must
+  // not be able to spend the business's texts for the day. An outbound
+  // texting row with no person behind it is only ever this reply.
+  const answered = db
+    .prepare(
+      `SELECT 1 FROM sms_messages
+        WHERE did_id = ? AND tenant_id = ? AND peer_number = ? AND purpose = 'texting' AND direction = 'out'
+          AND user_id IS NULL AND created_at >= datetime('now','-1 day') LIMIT 1`,
+    )
+    .get(did.id, tenant.id, to);
+  if (answered) return;
+  systemAudit(tenant.id, 'texting.help_answered', did, { number: to });
   await sendSms({
     tenantId: tenant.id,
     to,
@@ -549,10 +606,7 @@ async function fetchInboundMedia(message, media) {
       continue;
     }
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(15_000), redirect: 'follow' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > MAX_INBOUND_MEDIA_BYTES) throw new Error('too large to keep');
+      const buf = await fetchPicture(url);
       const type = sniff(buf);
       if (!type) {
         record('remote');
@@ -564,6 +618,65 @@ async function fetchInboundMedia(message, media) {
       record('remote');
     }
   }
+}
+
+/**
+ * The bytes at a carrier's picture link: https only, no redirects, a public
+ * address only (checked on the address actually connected to, not only on
+ * the name), at most MAX_INBOUND_MEDIA_BYTES and fifteen seconds. The link
+ * comes from a signed carrier payload, but the server should never be
+ * something a link can point at its own network.
+ */
+function fetchPicture(url) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') return reject(new Error('not https'));
+    if (net.isIP(u.hostname.replace(/^\[|\]$/g, '')) && privateAddress(u.hostname)) {
+      return reject(new Error('not a public address'));
+    }
+    let settled = false;
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(v);
+    };
+    const req = https.get(u, { lookup: publicLookup }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        req.destroy();
+        return done(reject, new Error(`HTTP ${res.statusCode}`));
+      }
+      if (Number(res.headers['content-length']) > MAX_INBOUND_MEDIA_BYTES) {
+        req.destroy();
+        return done(reject, new Error('too large to keep'));
+      }
+      const chunks = [];
+      let size = 0;
+      res.on('data', (c) => {
+        size += c.length;
+        if (size > MAX_INBOUND_MEDIA_BYTES) {
+          req.destroy();
+          done(reject, new Error('too large to keep'));
+        } else chunks.push(c);
+      });
+      res.on('end', () => done(resolve, Buffer.concat(chunks)));
+      res.on('error', (err) => done(reject, err));
+    });
+    const timer = setTimeout(() => {
+      req.destroy();
+      done(reject, new Error('no answer within 15 seconds'));
+    }, 15_000);
+    req.on('socket', (socket) => {
+      socket.once('connect', () => {
+        if (privateAddress(socket.remoteAddress)) {
+          req.destroy();
+          done(reject, new Error('not a public address'));
+        }
+      });
+    });
+    req.on('error', (err) => done(reject, new Error(err.code === 'EPRIVATEADDRESS' ? 'not a public address' : err.code || err.message)));
+  });
 }
 
 function systemAudit(tenantId, action, did, detail) {
@@ -586,10 +699,10 @@ export function conversationsOf(did, { limit = 200 } = {}) {
       `SELECT peer_number, max(id) AS last_id, count(*) AS messages,
               sum(CASE WHEN direction = 'in' AND read_at IS NULL THEN 1 ELSE 0 END) AS unread
          FROM sms_messages
-        WHERE did_id = ? AND purpose = 'texting' AND peer_number != ''
+        WHERE did_id = ? AND tenant_id = ? AND purpose = 'texting' AND peer_number != ''
         GROUP BY peer_number ORDER BY last_id DESC LIMIT ?`,
     )
-    .all(did.id, Math.min(500, Math.max(1, Number(limit) || 200)));
+    .all(did.id, did.tenant_id, Math.min(500, Math.max(1, Number(limit) || 200)));
   const last = db.prepare('SELECT body, direction, status, created_at, media_count FROM sms_messages WHERE id = ?');
   return rows.map((r) => {
     const m = last.get(r.last_id);
@@ -611,16 +724,16 @@ export function threadOf(did, peer, { before = null, limit = 100, markRead = tru
     .prepare(
       `SELECT id, direction, body, status, error, segments, media_count, user_id, created_at, sent_at, settled_at, read_at
          FROM sms_messages
-        WHERE did_id = ? AND purpose = 'texting' AND peer_number = ? ${before ? 'AND id < ?' : ''}
+        WHERE did_id = ? AND tenant_id = ? AND purpose = 'texting' AND peer_number = ? ${before ? 'AND id < ?' : ''}
         ORDER BY id DESC LIMIT ?`,
     )
-    .all(...[did.id, parsed.number, ...(before ? [Number(before)] : []), Math.min(500, Math.max(1, Number(limit) || 100))])
+    .all(...[did.id, did.tenant_id, parsed.number, ...(before ? [Number(before)] : []), Math.min(500, Math.max(1, Number(limit) || 100))])
     .reverse();
   if (markRead) {
     db.prepare(
       `UPDATE sms_messages SET read_at = datetime('now')
-        WHERE did_id = ? AND peer_number = ? AND direction = 'in' AND read_at IS NULL`,
-    ).run(did.id, parsed.number);
+        WHERE did_id = ? AND tenant_id = ? AND peer_number = ? AND direction = 'in' AND read_at IS NULL`,
+    ).run(did.id, did.tenant_id, parsed.number);
   }
   const media = mediaOf(rows.map((r) => r.id));
   const names = new Map();

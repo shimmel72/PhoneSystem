@@ -1001,6 +1001,9 @@ export const ADDED_COLUMNS = [
   ['tenants', 'texting_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['tenants', 'texting_daily_limit', 'INTEGER NOT NULL DEFAULT 200'],
   ['tenants', 'texting_retention_days', 'INTEGER NOT NULL DEFAULT 365'],
+  // Set the first time texting is turned on and never cleared: an account
+  // that has had it keeps the stricter notice-sender rule (senderFor).
+  ['tenants', 'texting_used', 'INTEGER NOT NULL DEFAULT 0'],
   // Which registered campaign a local number sends under, and -- for a
   // toll-free number, which has no campaign -- its own verification.
   ['dids', 'sms_campaign_id', 'INTEGER'],

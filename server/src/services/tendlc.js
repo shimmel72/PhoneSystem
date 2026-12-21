@@ -170,7 +170,13 @@ export async function submitBrand(tenantId) {
       : {}),
     ...(webhookUrl() ? { webhookURL: webhookUrl() } : {}),
   };
-  const res = await call('POST', '/10dlc/brand', body);
+  // A brand the registry already has -- one that was rejected and has been
+  // corrected -- is updated where it is, not registered a second time: each
+  // registration is billed, and a second brand for the same business is one
+  // more thing for the registry to refuse.
+  const res = b.provider_id
+    ? await call('PUT', `/10dlc/brand/${encodeURIComponent(b.provider_id)}`, body)
+    : await call('POST', '/10dlc/brand', body);
   const verdict = brandVerdict(res);
   return db
     .prepare(
@@ -179,7 +185,7 @@ export async function submitBrand(tenantId) {
               decided_at = CASE WHEN ? IN ('approved','rejected') THEN datetime('now') ELSE NULL END
         WHERE id = ? RETURNING *`,
     )
-    .get(String(res?.brandId ?? ''), providerWord(res?.status, res?.identityStatus), verdict.status, verdict.reason, verdict.status, b.id);
+    .get(String(res?.brandId || b.provider_id || ''), providerWord(res?.status, res?.identityStatus), verdict.status, verdict.reason, verdict.status, b.id);
 }
 
 export async function refreshBrand(tenantId) {
@@ -192,6 +198,7 @@ export async function refreshBrand(tenantId) {
 
 function applyBrand(b, res) {
   const verdict = brandVerdict(res);
+  noteChange(b.tenant_id, 'sms_brand', b.id, b.status, verdict, 'texting.brand_status');
   return db
     .prepare(
       `UPDATE sms_brands SET provider_status = ?, status = ?, reason = ?, checked_at = datetime('now'),
@@ -283,6 +290,7 @@ export async function refreshCampaign(campaign) {
   if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask the registry.');
   const res = await call('GET', `/10dlc/campaign/${encodeURIComponent(campaign.provider_id)}`);
   const verdict = campaignVerdict(res);
+  noteChange(campaign.tenant_id, 'sms_campaign', campaign.id, campaign.status, verdict, 'texting.campaign_status');
   return db
     .prepare(
       `UPDATE sms_campaigns SET provider_status = ?, status = ?, reason = ?, checked_at = datetime('now'),
@@ -331,6 +339,7 @@ export async function refreshAssignment(did) {
   if (!telnyxReady() || isTollFree(did.e164)) return did.sms_assignment_status;
   const res = await call('GET', `/10dlc/phone_number_campaigns/${encodeURIComponent(did.e164)}`);
   const state = assignmentVerdict(res);
+  noteChange(did.tenant_id, 'did', did.id, did.sms_assignment_status, { status: state }, 'texting.assignment_status', { number: did.e164 });
   db.prepare('UPDATE dids SET sms_assignment_status = ? WHERE id = ?').run(state, did.id);
   return state;
 }
@@ -341,6 +350,7 @@ export async function refreshTollFree(did) {
   if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask Telnyx.');
   const res = await call('GET', `/messaging_tollfree/verification/requests/${encodeURIComponent(did.tollfree_request_id)}`);
   const verdict = tollFreeVerdict(res);
+  noteChange(did.tenant_id, 'did', did.id, did.tollfree_status, verdict, 'texting.tollfree_status', { number: did.e164 });
   return db
     .prepare(
       `UPDATE dids SET tollfree_status = ?, tollfree_reason = ?, tollfree_mode = 'telnyx', tollfree_checked_at = datetime('now')
@@ -384,6 +394,13 @@ export async function sweepRegistrations() {
     await refreshCampaign(c).catch((err) => console.warn(`[10dlc] campaign ${c.id}: ${err.message}`));
     checked++;
   }
+  // A number the carrier is still attaching to its campaign cannot send
+  // until it is attached (sendability), so a missed notice must not leave it
+  // waiting for ever.
+  for (const d of db.prepare(`SELECT * FROM dids WHERE sms_assignment_status = 'pending' AND tenant_id IS NOT NULL`).all()) {
+    await refreshAssignment(d).catch((err) => console.warn(`[10dlc] assignment ${d.e164}: ${err.message}`));
+    checked++;
+  }
   for (const d of db
     .prepare(
       `SELECT * FROM dids WHERE tollfree_mode = 'telnyx' AND tollfree_status = 'pending' AND tollfree_request_id != ''
@@ -394,6 +411,24 @@ export async function sweepRegistrations() {
     checked++;
   }
   return checked;
+}
+
+/**
+ * An activity-log line when the registry moves something on its own -- a
+ * notice, the catch-up sweep, a check somebody pressed for -- so the history
+ * of a registration can be read without asking Telnyx. Only a change is
+ * written, not every check that found the same answer.
+ */
+function noteChange(tenantId, entity, entityId, before, verdict, action, extra = {}) {
+  if (!verdict || String(before ?? '') === String(verdict.status ?? '')) return;
+  try {
+    db.prepare(
+      `INSERT INTO audit_log (actor_id, actor_email, actor_role, reseller_id, tenant_id, action, entity, entity_id, detail, ip)
+       VALUES (NULL, 'registry', 'system', NULL, ?, ?, ?, ?, ?, '')`,
+    ).run(Number(tenantId), action, entity, String(entityId), JSON.stringify({ from: before ?? '', to: verdict.status, reason: verdict.reason ?? '', ...extra }));
+  } catch (err) {
+    console.error(`[10dlc] could not record ${action}: ${err.message}`);
+  }
 }
 
 function providerWord(status, identity) {

@@ -152,12 +152,18 @@ export function senderFor(tenantId) {
   // An account that uses business texting turns numbers on for texting
   // before the carriers have approved them, and a voicemail notice sent from
   // one of those would be filtered -- so there, only a number cleared to send
-  // is used (the same rule as services/texting.js, sendability). Every other
-  // account is read exactly as it always was.
-  const texting = db.prepare('SELECT texting_enabled FROM tenants WHERE id = ?').get(Number(tenantId));
+  // is used (the same rule as services/texting.js, sendability). That holds
+  // after the platform turns texting off again, too: the numbers turned on
+  // while it was on are still not cleared, so an account that has ever had
+  // texting keeps the stricter rule (texting_used is set when it is turned
+  // on and never cleared). Every other account is read exactly as it always
+  // was.
+  const texting = db
+    .prepare('SELECT texting_enabled OR texting_used AS strict FROM tenants WHERE id = ?')
+    .get(Number(tenantId));
   const own = db
     .prepare(
-      texting?.texting_enabled
+      texting?.strict
         ? `SELECT d.e164 FROM dids d
              LEFT JOIN sms_campaigns c ON c.id = d.sms_campaign_id AND c.tenant_id = d.tenant_id
              LEFT JOIN sms_brands b ON b.tenant_id = d.tenant_id
@@ -165,7 +171,8 @@ export function senderFor(tenantId) {
               AND CASE WHEN substr(d.e164, 1, 5) IN ('+1800','+1833','+1844','+1855','+1866','+1877','+1888')
                        THEN d.tollfree_status = 'approved'
                        ELSE c.status = 'approved' AND b.status = 'approved'
-                            AND d.sms_assignment_status != 'failed' END
+                            AND CASE WHEN c.mode = 'telnyx' THEN d.sms_assignment_status = 'assigned'
+                                     ELSE d.sms_assignment_status != 'failed' END END
             ORDER BY d.id LIMIT 1`
         : `SELECT e164 FROM dids
             WHERE tenant_id = ? AND status = 'active' AND sms_enabled = 1

@@ -8,7 +8,7 @@ import { verifyMediaToken } from '../lib/media-token.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   STATES, carrier, textingOn, assertTextingOn, numbersFor, numberForUser, sendText, conversationsOf, threadOf,
-  sendability, isTollFree, brandFor, sentTodayBy, dailyLimit, recordOptOut, optOutOf, readStoredMedia, mayUseNumber,
+  sendability, isTollFree, brandFor, sentTodayBy, dailyLimit, recordOptOut, optOutOf, readStoredMedia, pictureFor,
 } from '../services/texting.js';
 import { toE164 } from '../services/sms.js';
 import {
@@ -135,10 +135,8 @@ router.post(
 router.get(
   '/media/:id',
   wrap(async (req, res) => {
-    const media = db.prepare('SELECT * FROM sms_media WHERE id = ?').get(Number(req.params.id));
-    const message = media && db.prepare('SELECT * FROM sms_messages WHERE id = ?').get(media.message_id);
-    const did = message?.did_id && db.prepare('SELECT * FROM dids WHERE id = ?').get(message.did_id);
-    if (!did || req.user.is_staff || !mayUseNumber(req.user, did)) throw new HttpError(404, 'Not found');
+    const media = pictureFor(req.user, req.params.id);
+    if (!media) throw new HttpError(404, 'Not found');
     sendMedia(res, media);
   }),
 );
@@ -389,7 +387,10 @@ router.put(
     const did = db.prepare(`SELECT * FROM dids WHERE id = ? AND tenant_id = ? AND status = 'active'`).get(Number(req.params.id), tenant.id);
     if (!did) throw new HttpError(404, 'Number not found');
     const body = parse(numberSchema, req.body);
-    if (body.texting && !textingOn(tenant)) {
+    // Either way: before texting, `sms_enabled` was the operator's alone and
+    // chose which number sends voicemail notices, so while texting is off
+    // this screen leaves it exactly where the operator put it.
+    if (body.texting !== undefined && !textingOn(tenant)) {
       throw new HttpError(403, 'Texting is not turned on for this account yet. Your provider turns it on.');
     }
     if (body.campaign_id) {
@@ -457,7 +458,7 @@ router.put(
       z.object({ enabled: z.coerce.boolean().optional(), daily_limit: z.coerce.number().int().min(0).max(100000).optional() }),
       req.body,
     );
-    if (body.enabled !== undefined) db.prepare('UPDATE tenants SET texting_enabled = ? WHERE id = ?').run(body.enabled ? 1 : 0, tenant.id);
+    if (body.enabled !== undefined) db.prepare('UPDATE tenants SET texting_enabled = ?, texting_used = MAX(texting_used, ?) WHERE id = ?').run(body.enabled ? 1 : 0, body.enabled ? 1 : 0, tenant.id);
     if (body.daily_limit !== undefined) db.prepare('UPDATE tenants SET texting_daily_limit = ? WHERE id = ?').run(body.daily_limit, tenant.id);
     audit(req, {
       action: body.enabled === undefined ? 'texting.limit_changed' : body.enabled ? 'texting.enabled' : 'texting.disabled',

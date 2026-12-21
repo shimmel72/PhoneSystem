@@ -15,7 +15,7 @@ import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   carrier, textingOn, assertTextingOn, numbersFor, numberForUser, sendText, conversationsOf, threadOf, sendability,
-  dailyLimit, sentTodayBy, mayUseNumber, readStoredMedia,
+  dailyLimit, sentTodayBy, pictureFor, readStoredMedia,
 } from '../services/texting.js';
 
 export const router = Router();
@@ -663,10 +663,8 @@ router.get(
   '/texting/media/:id',
   wrap(async (req, res) => {
     mobileTexter(req);
-    const media = db.prepare('SELECT * FROM sms_media WHERE id = ?').get(Number(req.params.id));
-    const message = media && db.prepare('SELECT did_id FROM sms_messages WHERE id = ?').get(media.message_id);
-    const did = message?.did_id && db.prepare('SELECT * FROM dids WHERE id = ?').get(message.did_id);
-    const bytes = did && mayUseNumber(req.user, did) ? readStoredMedia(media) : null;
+    const media = pictureFor(req.user, req.params.id);
+    const bytes = media ? readStoredMedia(media) : null;
     if (!bytes) throw new HttpError(404, 'Not found');
     res.set('content-type', media.content_type || 'application/octet-stream');
     res.set('x-content-type-options', 'nosniff');

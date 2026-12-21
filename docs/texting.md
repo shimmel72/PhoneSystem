@@ -31,8 +31,10 @@ Every send is checked, in this order, and refused with the reason:
    - texting is off for the number;
    - **local number:** the account's brand is not started / pending / rejected
      (with the registry's reason), the number has no campaign, or the campaign is
-     not started / pending / rejected (with the reason), or the carrier failed to
-     attach the number to it;
+     not started / pending / rejected (with the reason), or the number is not
+     attached to the campaign at the carrier yet (for a campaign registered
+     through Telnyx from the portal: until Telnyx confirms the attachment; a
+     campaign recorded by hand is taken as attached);
    - **toll-free number:** its verification is not started / pending / rejected
      (with the reason).
 4. The person texted **STOP** → "…replied STOP on (date)… They can text START…"
@@ -41,8 +43,10 @@ Every send is checked, in this order, and refused with the reason:
 US carriers accept a send from an unregistered number and then quietly drop
 it, so refusing here is the only way the person sending finds out.
 
-The **voicemail text notifications** of an account with texting on only use a
-number that passes these checks; an account without texting is unchanged.
+The **voicemail text notifications** of an account that has ever had texting
+turned on only use a number that passes these checks (this stays so if the
+platform turns texting off again, because numbers turned on for texting are
+not cleared to send). An account that never had texting is unchanged.
 
 ## STOP, START and HELP
 
@@ -52,7 +56,13 @@ ignored ("Stop by tomorrow" is a text, not an opt-out).
 - **STOP**, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT → the person
   is on the account's opt-out list. Nobody on the account can text them.
 - **START**, UNSTOP → taken off the list.
-- **HELP**, INFO → answered with the campaign's HELP reply (or a plain one).
+- **HELP**, INFO → answered with the campaign's HELP reply (or a plain one),
+  at most once a day to the same person on the same number, so nobody can
+  spend the account's texts by sending HELP over and over.
+
+STOP and START count even when the number they were sent to, or the whole
+account, has texting off: the person's word is recorded either way, though
+the message itself is only kept where texting is on.
 
 Telnyx itself answers STOP and START and blocks sends to an opted-out number;
 the portal does not send a second answer to those. If Telnyx refuses a send
@@ -71,7 +81,11 @@ for an hour, so **`PUBLIC_BASE_URL` must be set** for pictures (texts without
 pictures do not need it). Inbound pictures are fetched and kept, under
 `TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings),
 encrypted at rest where the account's media is. A picture that could not be
-fetched shows as "an attachment that could not be kept here".
+fetched shows as "an attachment that could not be kept here". The portal only
+fetches over https, follows no redirects, refuses private and local network
+addresses, and stops reading at 5 MB.
+
+Pictures are only shown while texting is on for the account.
 
 ## The simulated carrier
 
@@ -92,7 +106,16 @@ receipts. A delivery is acted on only when:
 - it is to an active number of an account with texting on, and texting is on
   for that number.
 
-Anything else is not stored.
+Anything else is not stored (STOP and START are still recorded: see above).
+
+## A number that moves to another account
+
+Its texting stays behind. Moving a number under *Phone numbers* turns texting
+off on it (where texting had turned it on), clears its campaign, its
+attachment and its toll-free verification, and removes who could text from
+it. The new account sees none of the old conversations or pictures — they
+stay the old account's, and are deleted by its retention — and registers the
+number for itself.
 
 ## 10DLC registration
 
@@ -121,11 +144,14 @@ Each local number sends under one approved campaign.
 **Two ways to register:**
 
 - **Through Telnyx from the portal.** The platform presses *Submit to Telnyx*
-  (brand, then each campaign), then *Attach to campaign at Telnyx* per number.
+  (brand, then each campaign), then *Attach to campaign at Telnyx* per number
+  (and again after moving a number to a different campaign). A rejected brand
+  that has been corrected is updated at Telnyx, not registered a second time.
   The verdict is read back on *Check status now*, when Telnyx sends a
   `10dlc.*` notice to the webhook (the notice is only a prompt; the portal asks
   Telnyx for the real state), and by an hourly sweep that rechecks anything
-  pending for more than six hours. Submitting costs money at the registry.
+  pending for more than six hours (number attachments still pending are
+  rechecked every sweep). Submitting costs money at the registry.
 - **By hand.** Register in the Telnyx portal and press *Record by hand*: type
   the id Telnyx shows and the status (and the reason, if rejected).
 
@@ -147,8 +173,13 @@ submitted again.
   `limit_changed`, `texting.sent` (from, to, parts, pictures — not the text),
   `texting.number_changed`, `texting.brand_edited` / `submitted` / `checked` /
   `recorded`, the same for campaigns, `texting.opted_out` / `opted_in`
-  (STOP and START are recorded with the carrier as the actor),
+  (STOP and START are recorded with the carrier as the actor, as is a STOP
+  learnt from a refused send), `texting.help_answered`, status changes read
+  back from Telnyx (`texting.brand_status`, `campaign_status`,
+  `assignment_status`, `tollfree_status`, with the registry as the actor),
   `texting.retention_changed`.
+- The daily limit counts texts that were sent or are on their way, not ones
+  that failed.
 
 ## API
 
@@ -187,7 +218,7 @@ Staff pass `?tenantId=` for the set-up and platform routes.
 - New tables: `sms_brands`, `sms_campaigns`, `sms_opt_outs`,
   `sms_number_people`, `sms_media`, `webhook_seen`.
 - New columns: `tenants.texting_enabled` (0), `texting_daily_limit` (200),
-  `texting_retention_days` (365); `dids.sms_campaign_id`,
+  `texting_retention_days` (365), `texting_used` (0, set once texting is first turned on); `dids.sms_campaign_id`,
   `sms_assignment_status`, `tollfree_status`, `tollfree_reason`,
   `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`.
 - Code: `server/src/services/texting.js` (the rules), `services/tendlc.js`

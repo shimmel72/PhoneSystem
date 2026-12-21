@@ -34,6 +34,7 @@ const replies = {
   'GET /10dlc/campaign/CAMP-1': { campaignId: 'CAMP-1', campaignStatus: 'MNO_PROVISIONED' },
   'POST /10dlc/phone_number_campaigns': { assignmentStatus: 'PENDING_ASSIGNMENT' },
   'GET /messaging_tollfree/verification/requests/TFV-9': { verificationStatus: 'Rejected', reason: 'Opt-in is not described' },
+  'PUT /10dlc/brand/BRAND-1': { brandId: 'BRAND-1', status: 'REGISTRATION_PENDING' },
 };
 
 const PNG = Buffer.from(
@@ -456,5 +457,133 @@ describe('business texting', () => {
 
   test('none of it touches the switch configuration', () => {
     assert.equal(switchAfter, switchBefore);
+  });
+});
+
+describe('what review of business texting found', () => {
+  const SUNRISE = 'admin@sunrise.demo.com';
+  const t2 = (p, method, body) => as(SUPER, `/texting${p}?tenantId=2`, { method, body });
+  const sender = (t) => portal.inDb(`const p = await import('./src/services/sms-provider.js'); return p.senderFor(${t});`);
+  const optedOut = (t, n) => portal.inDb(`return Boolean(db.prepare('SELECT 1 FROM sms_opt_outs WHERE tenant_id = ${t} AND number = ?').get('${n}'))`);
+  let otherE164;
+
+  before(() => {
+    otherE164 = portal.inDb(`return db.prepare('SELECT e164 FROM dids WHERE id = ${otherNumber}').get().e164`);
+  });
+
+  test('a number on a Telnyx campaign sends only once the carrier has attached it', async () => {
+    // Tenant 2's number is on an approved campaign, but still being attached.
+    let r = await send(SUNRISE, otherNumber, { to: CUSTOMER, text: 'Bread is out' });
+    assert.equal(r.status, 422);
+    assert.match(r.body.error, /still attaching this number/);
+    assert.notEqual(sender(2), otherE164, 'nor does it send voicemail notices');
+
+    replies[`GET /10dlc/phone_number_campaigns/${encodeURIComponent(otherE164)}`] = { assignmentStatus: 'ASSIGNED' };
+    const checked = await t2(`/platform/numbers/${otherNumber}/assignment`, 'POST');
+    assert.equal(checked.status, 200, checked.text);
+    r = await send(SUNRISE, otherNumber, { to: CUSTOMER, text: 'Bread is out' });
+    assert.equal(r.status, 201, r.text);
+    const noted = portal.inDb(`return db.prepare("SELECT detail FROM audit_log WHERE action = 'texting.assignment_status' AND tenant_id = 2").get()`);
+    assert.match(noted.detail, /"to":"assigned"/);
+
+    // Moving it to another campaign starts the attaching again.
+    const second = await t2('/campaigns', 'POST', { name: 'Second' });
+    const cid = second.body.data.campaigns.at(-1).id;
+    portal.inDb(`db.prepare("UPDATE sms_campaigns SET status = 'approved', mode = 'telnyx', provider_id = 'CAMP-2' WHERE id = ${cid}").run()`);
+    await t2(`/numbers/${otherNumber}`, 'PUT', { campaign_id: cid });
+    r = await send(SUNRISE, otherNumber, { to: CUSTOMER, text: 'x' });
+    assert.match(r.body.error, /not been attached to its 10DLC campaign/);
+  });
+
+  test('a corrected brand is updated at the registry, not registered a second time', async () => {
+    portal.inDb(`db.prepare("UPDATE sms_brands SET status = 'rejected', reason = 'Address mismatch' WHERE tenant_id = 2").run()`);
+    const r = await t2('/platform/brand/submit', 'POST');
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.data.brand.provider_id, 'BRAND-1');
+    assert.equal(asked.filter((a) => a.key === 'POST /10dlc/brand').length, 1);
+    assert.equal(asked.filter((a) => a.key === 'PUT /10dlc/brand/BRAND-1').length, 1);
+    assert.equal(asked.find((a) => a.key === 'PUT /10dlc/brand/BRAND-1').body.displayName, 'Sunrise Bakery');
+  });
+
+  test('STOP counts even on a number, or an account, with texting off', async () => {
+    // A number of an account with texting on, that is not itself texting.
+    assert.equal((await inbound('STOP', { from: '+14155550126', to: LOCAL2 })).status, 200);
+    assert.equal(optedOut(1, '+14155550126'), true);
+    assert.match((await send(ADMIN, local, { to: '+14155550126', text: 'x' })).body.error, /replied STOP/);
+
+    // An account with texting off altogether.
+    await t2('/platform', 'PUT', { enabled: false });
+    assert.equal((await inbound('Stop', { from: '+14155550127', to: otherE164 })).status, 200);
+    assert.equal(optedOut(2, '+14155550127'), true);
+    // The message itself is not kept, and START counts the same way.
+    assert.equal(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM sms_messages WHERE from_number = '+14155550127'").get().n`), 0);
+    await inbound('start', { from: '+14155550127', to: otherE164 });
+    assert.equal(optedOut(2, '+14155550127'), false);
+  });
+
+  test('an administrator cannot change the notice sender while texting is off', async () => {
+    const before = sender(2);
+    const r = await as(SUNRISE, `/texting/numbers/${otherNumber}`, { method: 'PUT', body: { texting: false } });
+    assert.equal(r.status, 403);
+    assert.equal(sender(2), before);
+    await t2('/platform', 'PUT', { enabled: true });
+  });
+
+  test('HELP is answered once a day per person, whatever they send', async () => {
+    const helped = () =>
+      portal.inDb(`return db.prepare("SELECT count(*) AS n FROM sms_messages WHERE direction = 'out' AND user_id IS NULL AND peer_number = '+14155550124'").get().n`);
+    const was = helped();
+    assert.ok(was >= 1);
+    await inbound('HELP', { from: '+14155550124' });
+    await inbound('info', { from: '+14155550124' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(helped(), was);
+    assert.ok(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'texting.help_answered'").get().n`) >= 1);
+  });
+
+  test('a picture link that points at a private address is not fetched', async () => {
+    await inbound('look', { from: '+14155550128', media: [{ url: 'https://127.0.0.1:9/x.png', content_type: 'image/png', size: 10 }, { url: 'http://example.com/y.png', content_type: 'image/png' }] });
+    await new Promise((r) => setTimeout(r, 300));
+    const rows = portal.inDb(`return db.prepare("SELECT m.status FROM sms_media m JOIN sms_messages s ON s.id = m.message_id WHERE s.from_number = '+14155550128' ORDER BY m.id").all().map((r) => r.status)`);
+    assert.deepEqual(rows, ['remote', 'failed']);
+  });
+
+  test('after the platform turns texting off, notices keep to a cleared number and pictures are not served', async () => {
+    await setup(ADMIN, `/numbers/${local2}`, 'PUT', { texting: true });
+    assert.equal(sender(1), LOCAL);
+    const pic = portal.inDb(`return db.prepare("SELECT m.id FROM sms_media m WHERE m.tenant_id = 1 AND m.status = 'stored' ORDER BY m.id").get().id`);
+    assert.equal((await as(ADMIN, `/texting/media/${pic}`)).status, 200);
+    await setup(SUPER, '/platform', 'PUT', { enabled: false });
+    assert.equal(sender(1), LOCAL, 'not the uncleared number turned on while texting was on');
+    assert.equal((await as(ADMIN, `/texting/media/${pic}`)).status, 404);
+    assert.equal((await as(ADMIN, `/mobile/texting/media/${pic}`)).status, 404);
+    await setup(SUPER, '/platform', 'PUT', { enabled: true });
+    assert.equal((await as(ADMIN, `/texting/media/${pic}`)).status, 200);
+  });
+
+  test('a number moved to another account takes none of its texting with it', async () => {
+    const pic = portal.inDb(`return db.prepare("SELECT m.id FROM sms_media m WHERE m.tenant_id = 1 AND m.status = 'stored' ORDER BY m.id").get().id`);
+    // The toll-free number, verified and texting, holding a conversation.
+    await setup(SUPER, `/platform/numbers/${tollFree}/tollfree`, 'POST', { status: 'approved' });
+    assert.equal((await send(ADMIN, tollFree, { to: CUSTOMER, text: 'Acme private' })).status, 201);
+    await setup(ADMIN, `/numbers/${tollFree}`, 'PUT', { people: [] });
+
+    const moved = await as(SUPER, `/dids/${tollFree}`, { method: 'PATCH', body: { tenant_id: 2 } });
+    assert.equal(moved.status, 200, moved.text);
+    const row = portal.inDb(`return db.prepare('SELECT sms_enabled, tollfree_status, tollfree_request_id, sms_campaign_id FROM dids WHERE id = ${tollFree}').get()`);
+    assert.deepEqual(row, { sms_enabled: 0, tollfree_status: 'not_started', tollfree_request_id: '', sms_campaign_id: null });
+
+    // Even turned on by its new account, the old conversations are not there.
+    assert.equal((await t2(`/numbers/${tollFree}`, 'PUT', { texting: true })).status, 200);
+    const list = await as(SUNRISE, `/texting/numbers/${tollFree}/conversations`);
+    assert.equal(list.status, 200, list.text);
+    assert.deepEqual(list.body.data, []);
+    const thread = await as(SUNRISE, `/texting/numbers/${tollFree}/conversations/${encodeURIComponent(CUSTOMER)}`);
+    assert.deepEqual(thread.body.data.messages, []);
+    const mine = (await as(SUNRISE, '/texting')).body.data.numbers.find((n) => n.id === tollFree);
+    assert.equal(mine.unread, 0);
+    assert.equal(mine.can_send, false, 'it is not verified for its new account');
+    assert.equal((await as(SUNRISE, `/texting/media/${pic}`)).status, 404);
+    assert.equal((await as(SUNRISE, `/mobile/texting/media/${pic}`)).status, 404);
   });
 });

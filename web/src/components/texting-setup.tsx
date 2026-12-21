@@ -97,8 +97,23 @@ export function TextingSetup() {
   const scoped = user?.is_staff && tenantId ? `tenantId=${tenantId}` : '';
   const q = (p: string) => `/texting${p}${scoped ? `${p.includes('?') ? '&' : '?'}${scoped}` : ''}`;
   const key = ['texting', 'setup', scoped];
-  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api<Setup>(q('/setup')) });
+  const { data, isLoading, error } = useQuery({
+    queryKey: key,
+    queryFn: () => api<Setup>(q('/setup')),
+    enabled: !user?.is_staff || Boolean(tenantId),
+  });
 
+  // Staff outside any account have nothing to set up yet: say so plainly
+  // rather than showing the server's refusal as an error.
+  if (user?.is_staff && !tenantId) {
+    return (
+      <Card>
+        <p className="px-5 py-4 text-sm text-slate-600 dark:text-neutral-300">
+          Choose a customer account first to see and change its texting set-up.
+        </p>
+      </Card>
+    );
+  }
   if (isLoading) return <LoadingBlock label="Loading texting set-up" />;
   if (error) return <ErrorNote error={error} />;
   if (!data) return null;
@@ -459,7 +474,7 @@ function Numbers({ data, q, keyOf }: Props) {
                 <Toggle
                   checked={n.texting}
                   label={n.texting ? 'Texting on' : 'Texting off'}
-                  disabled={change.isPending || (!data.enabled && !n.texting)}
+                  disabled={change.isPending || !data.enabled}
                   onChange={(v) => change.mutate({ id: n.id, body: { texting: v } })}
                 />
                 {n.texting && (
