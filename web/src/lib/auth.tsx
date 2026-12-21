@@ -37,6 +37,7 @@ export type User = {
     name: string;
     brand_name: string;
     brand_color: string;
+    logo_updated_at?: string | null;
     code: string;
   } | null;
   tenant?: { id: number; name: string; slug: string; status: string; timezone?: string } | null;

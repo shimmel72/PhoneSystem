@@ -124,6 +124,9 @@ describe('what answers without a session', () => {
     'POST /api/webhooks/payments': "the card processor's signature on the exact bytes; 404 when no processor is connected, which is how the portal ships",
     'GET /prov/_check': "echoes the caller's own request headers, for setting up a proxy",
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
+    'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
+    'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
+    'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
   };
 
   test('every open route is on the reviewed list, and nothing else is open', async () => {
@@ -137,6 +140,7 @@ describe('what answers without a session', () => {
       '/api/mobile': (await import('../src/routes/wake-receipt.js')).router,
       '/api/webhooks': (await import('../src/routes/webhooks.js')).router,
       '/prov': (await import('../src/routes/provisioning-public.js')).router,
+      '/api/brand': (await import('../src/routes/brand.js')).publicRouter,
     };
     const open = [];
     for (const [prefix, router] of Object.entries(routers)) {

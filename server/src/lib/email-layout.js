@@ -72,7 +72,25 @@ export const escapeMultiline = (s) => escapeHtml(s).replace(/\r?\n/g, '<br>');
  * server/.env changes it. Read when asked for, not once at start, so it
  * does not matter whether this module loads before the environment does.
  */
-export const platformName = () => String(process.env.PLATFORM_NAME ?? '').trim().slice(0, 60) || 'Cloud Pathway';
+export const platformName = () =>
+  chosenPlatformName() || String(process.env.PLATFORM_NAME ?? '').trim().slice(0, 60) || 'Cloud Pathway';
+
+/**
+ * The name the operator chose under Settings → Branding, which outranks
+ * PLATFORM_NAME. Supplied by lib/brand.js when the server loads it, rather
+ * than imported here, so that this module stays free of the database and
+ * the email preview script can render without one.
+ */
+let chosenPlatformName = () => '';
+export function useChosenPlatformName(source) {
+  chosenPlatformName = () => {
+    try {
+      return String(source() ?? '').trim().slice(0, 60);
+    } catch {
+      return '';
+    }
+  };
+}
 
 /** The platform speaking as itself. */
 export const PLATFORM_BRAND = Object.freeze({

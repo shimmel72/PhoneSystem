@@ -655,6 +655,13 @@ export const ADDED_COLUMNS = [
   // assistant an address of its own (Telnyx: ai@<subdomain>.sip.telnyx.com).
   // Arranged by the sync and recorded here so the dialplan is a plain string.
   ['ai_receptionists', 'agent_sip_uri', "TEXT NOT NULL DEFAULT ''"],
+  // A reseller's own brand beyond name and colour (lib/brand.js): the logo
+  // they uploaded (its type; the file is in brand/ beside the database) and
+  // the web address their customers sign in at. Empty on every reseller
+  // until somebody sets them, which leaves every page as it was.
+  ['resellers', 'logo_type', "TEXT NOT NULL DEFAULT ''"],
+  ['resellers', 'logo_updated_at', 'TEXT'],
+  ['resellers', 'custom_domain', "TEXT NOT NULL DEFAULT ''"],
   // The rest of what the agent at Telnyx can be told -- model, voice,
   // transcription, tools and the rest -- as JSON in Telnyx's shape.
   ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],

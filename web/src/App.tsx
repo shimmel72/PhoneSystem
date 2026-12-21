@@ -5,6 +5,7 @@ import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 import { AcknowledgementGate } from './components/Acknowledgement';
+import { useDocumentBrand } from './components/Brand';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
@@ -51,6 +52,8 @@ import { Settings } from './pages/Settings';
 
 export function App() {
   const { user, loading } = useAuth();
+  // The tab's title and icon follow the brand the operator chose, if any.
+  useDocumentBrand();
 
   if (loading) {
     return (
