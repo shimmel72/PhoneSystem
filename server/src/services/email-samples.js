@@ -12,6 +12,7 @@ import {
   quoteDecisionEmail,
   ceilingAlertEmail,
   callReportEmail,
+  tollAlertEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -143,6 +144,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outbound ceiling hit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'toll-alert',
+    title: 'International calling limit',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account reaches its alert threshold or passes its daily limit on international and premium calls, and if automatic blocking is on, when its international calling is switched off.',
   },
   {
     slug: 'call-report',
@@ -421,6 +428,18 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           },
           cap: { ceiling: 20, reason: '24 users, so 20 simultaneous outbound calls' },
           cooldownMinutes: 60,
+        }),
+      };
+    case 'toll-alert':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...tollAlertEmail({
+          name: 'Acme Manufacturing',
+          tenantId: 12,
+          usage: { day: '2026-10-05', calls: 37, minutes: 131.5, seconds: 7890, cost_cents: 5212 },
+          limits: { limit_cents: 5000, limit_minutes: 120, alert_percent: 80, auto_block: true },
+          level: 'limit',
+          blocked: true,
         }),
       };
     case 'call-report':

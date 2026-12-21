@@ -568,6 +568,16 @@ export const ADDED_COLUMNS = [
   // interface or out of the switch's local file (services/cdr-backfill.js).
   // Empty on rows written before it existed.
   ['cdrs', 'cdr_key', "TEXT NOT NULL DEFAULT ''"],
+  // The daily international and premium limit (services/toll-guard.js). Each
+  // NULL follows the platform's setting; a block is the account's
+  // international and premium calling switched off until somebody unblocks it.
+  ['tenants', 'toll_limit_cents', 'INTEGER'],
+  ['tenants', 'toll_limit_minutes', 'INTEGER'],
+  ['tenants', 'toll_auto_block', 'INTEGER'],
+  ['tenants', 'toll_blocked_at', 'TEXT'],
+  ['tenants', 'toll_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
+  // The account's day somebody unblocked it: not blocked again that day.
+  ['tenants', 'toll_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed

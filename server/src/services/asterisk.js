@@ -21,6 +21,7 @@ import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spa
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
+import { checkTollUsage, tollKind } from './toll-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
@@ -1505,6 +1506,10 @@ export class AmiDriver {
     // event arrives, which then finds it filed and says nothing -- so it is
     // told about here instead.
     if (!backfill || recentlyEnded(e)) this.#tellAboutMissed(e, { tenantId, direction, line });
+    // An international or premium call adds to the account's day: alert at
+    // the threshold, and block where blocking is on (services/toll-guard.js).
+    // Fired and forgotten; it never throws.
+    if (direction === 'outbound' && billsec > 0 && tollKind(e.Destination)) void checkTollUsage(tenantId);
     return 'filed';
   }
 

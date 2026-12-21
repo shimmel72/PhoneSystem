@@ -2111,6 +2111,19 @@ CREATE TABLE IF NOT EXISTS call_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_call_reports_tenant ON call_reports(tenant_id);
 
+-- One email per account, per day, per level (threshold | limit) about its
+-- international and premium calling (services/toll-guard.js). The row is the
+-- claim, written before the mail goes, so two calls ending together send one.
+CREATE TABLE IF NOT EXISTS toll_alerts (
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day        TEXT    NOT NULL,
+  level      TEXT    NOT NULL,
+  sent_at    TEXT,
+  error      TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, day, level)
+);
+
 -- ------------------------------------------------------------- voicemail
 -- A mailbox. Normally one per extension, but not always: a DID can drop
 -- straight into a general mailbox nobody's handset rings on, and a ring

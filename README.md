@@ -1961,6 +1961,18 @@ Call records are kept for as long as the account's records unless
 `ACCOUNT_RECORD_RETENTION_YEARS`. Details and the monthly comparison with
 Telnyx's records: `docs/deploy-centos10.md`, *Call records through an outage*.
 
+### Toll fraud: a daily international limit
+
+Each account has a daily limit on international and premium calling ($50 or
+120 minutes by default). At 80% and past it, the reseller and the platform
+alert address are emailed. Automatic blocking of international calling past
+the limit is **off** unless you turn it on (`TOLL_AUTO_BLOCK=on`, or per
+account on its edit screen); domestic calling and 911/933/988/711 are never
+blocked. A reseller administrator or the platform unblocks it from the
+account's edit screen. Asterisk's voicemail cannot lock a mailbox after
+repeated wrong PINs across calls; it allows three per call. Details:
+`docs/outbound-ceiling.md`.
+
 ### Your customers' data: copies, retention and erasure
 
 **Data protection → Download account data** gives an account's

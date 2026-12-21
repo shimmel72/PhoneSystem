@@ -255,6 +255,62 @@ something to find out from a bill.
 
 ---
 
+## A daily limit on international and premium calling
+
+The ceiling caps how many calls run at once. Toll fraud usually stays under
+it: a stolen password dialling expensive countries a few calls at a time, all
+night. What catches that is the day's total, so each account also has a daily
+limit on **international and premium** calling, counted from finished calls
+in the account's own time zone.
+
+**On by default: the alert.** At **80%** of the limit, and again when it is
+passed, the reseller's support address and the platform's alert address
+(`ALERT_EMAIL`) are emailed — once each per account per day. The default
+limit is **$50 or 120 minutes a day**, whichever comes first.
+
+**Off by default: the block.** Turned on — for the whole platform with
+`TOLL_AUTO_BLOCK=on` in `server/.env`, or for one account on its edit screen
+(*International calling limit*) — an account past its limit has its
+international and premium calling switched off. Nothing else changes:
+domestic calls and **911, 933, 988 and 711 are never limited or blocked**;
+they are routed before the dial permissions are looked at, and the block only
+closes those two gates. The configuration of an account that is not blocked
+is exactly what it was.
+
+**Unblocking** is for a reseller administrator or the platform: open the
+account in **Accounts**, *Edit*, *International calling limit*, **Unblock**.
+It is recorded in the activity log (`international.unblocked`, as the block
+itself is as `international.blocked`), and the account is not blocked again
+for the rest of that day — somebody looked and decided.
+
+The same section sets an account's own limits (blank means the platform's;
+0 means none of that kind) and whether it blocks. Platform-wide settings,
+all optional:
+
+```
+TOLL_DAILY_LIMIT_DOLLARS=50
+TOLL_DAILY_LIMIT_MINUTES=120
+TOLL_ALERT_PERCENT=80
+TOLL_AUTO_BLOCK=off
+```
+
+It counts calls when they end, from their call records, so it stops the
+*next* call, not one already in progress. With `OUTBOUND_DIAL_FORMAT=raw`
+the gates are not enforced at all (above), and neither is the block.
+
+### Voicemail PIN guessing
+
+There is no lockout after repeated wrong voicemail PINs, and the portal
+cannot add one without changing every account's dialplan. Asterisk's
+voicemail allows **3 wrong PINs per call** (`maxlogins=3`, set here) and then
+hangs up; it keeps no count across calls, and tells nothing outside itself
+when a PIN is wrong (no manager event, no security event — only a line in the
+switch's verbose console log). What protects mailboxes today: that per-call
+limit, PINs set in the portal, fail2ban on the SIP side, and the call records
+— many short calls to `*98` or a mailbox number from one caller is the sign.
+
+---
+
 ## Not yet done
 
 Nothing alerts on a *near miss*. An account running at 80% of its ceiling for

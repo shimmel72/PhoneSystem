@@ -129,10 +129,22 @@ export const PREMIUM_AREA_CODES = ['900', '976'];
  * before that hold was turned on are never held.
  */
 export const internationalAllowed = (tenant) =>
-  Boolean(tenant?.international_enabled) && !internationalHeld(tenant);
+  Boolean(tenant?.international_enabled) && !internationalHeld(tenant) && !tollBlocked(tenant);
 
-/** Whether this account may dial premium ranges. Separate, and off by default. */
-export const premiumAllowed = (tenant) => Boolean(tenant?.premium_enabled);
+/**
+ * Whether this account may dial premium ranges. Separate, and off by default.
+ * Held back, like international, while the account is blocked for passing
+ * its daily limit.
+ */
+export const premiumAllowed = (tenant) => Boolean(tenant?.premium_enabled) && !tollBlocked(tenant);
+
+/**
+ * Blocked for passing its daily international and premium limit
+ * (services/toll-guard.js) until somebody unblocks it. It switches these two
+ * gates off and nothing else; an account that is not blocked answers exactly
+ * as before, so its configuration renders unchanged.
+ */
+export const tollBlocked = (tenant) => Boolean(tenant?.toll_blocked_at);
 
 /**
  * An Asterisk REGEX() body matching the NANP codes that are *not* allowed.

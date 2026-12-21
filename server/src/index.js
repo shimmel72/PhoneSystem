@@ -65,6 +65,7 @@ import { plainUserBilling } from './lib/own-lines.js';
 import { runCallReportSweep } from './services/call-reports.js';
 import { pruneCallRecords } from './services/cdr-retention.js';
 import { router as accountExportRoutes } from './routes/account-export.js';
+import { router as tollGuardRoutes } from './routes/toll-guard.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -431,6 +432,8 @@ secured.use('/dashboard', dashboardRoutes);
 secured.use('/resellers', resellerRoutes);
 // An account's data as a zip, for its administrators: routes/account-export.js.
 secured.use('/tenants', accountExportRoutes);
+// The daily international limit and its unblock: routes/toll-guard.js.
+secured.use('/tenants', tollGuardRoutes);
 secured.use('/tenants', tenantRoutes);
 secured.use('/users', userRoutes);
 secured.use('/staff', staffRoutes);

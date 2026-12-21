@@ -989,6 +989,76 @@ export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes
   };
 }
 
+// ------------------------------------------------------------- toll alert ---
+
+/**
+ * An account's international and premium calling has reached its warning
+ * threshold, or passed its daily limit (services/toll-guard.js). To the people
+ * who run the switch -- the reseller's support address and the platform's
+ * alert address -- like the ceiling alert, and for the same reason: the
+ * customer cannot act on it and may be the one whose phone is compromised.
+ */
+export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked = false }) {
+  const base = baseUrl();
+  const money = `$${(usage.cost_cents / 100).toFixed(2)}`;
+  const limitMoney = limits.limit_cents > 0 ? `$${(limits.limit_cents / 100).toFixed(2)}` : 'no limit';
+  const limitMinutes = limits.limit_minutes > 0 ? `${limits.limit_minutes} minutes` : 'no limit';
+  const over = level === 'limit';
+  const subject = blocked
+    ? `${name}: international calling blocked after passing its daily limit`
+    : over
+      ? `${name}: past its daily international calling limit`
+      : `${name}: ${limits.alert_percent}% of its daily international calling limit`;
+  const what = blocked
+    ? 'International and premium calling on this account has been switched off until somebody unblocks it. Domestic calls and 911, 933, 988 and 711 are not affected.'
+    : over
+      ? 'Nothing has been blocked: automatic blocking is off for this account. Calls to international and premium numbers continue.'
+      : 'Nothing has been blocked. You will be emailed again if it passes the limit today.';
+  const lines = [
+    `${name} has made ${usage.calls} international or premium call(s) today (${usage.day}).`,
+    '',
+    `Talk time:  ${usage.minutes} minutes (limit ${limitMinutes})`,
+    `Cost:       ${money} (limit ${limitMoney})`,
+    '',
+    what,
+    '',
+    'Fraud looks like calls at night or at weekends, to countries nobody at the account calls,',
+    'from one phone. If that is what this is, suspend the account or the phone first.',
+    ...(blocked ? ['', 'To unblock: open the account, Settings, International calling, Unblock.'] : []),
+  ];
+  if (base) lines.push('', `Account: ${base}/customers/${tenantId}`);
+  const body = [
+    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} international or premium call${usage.calls === 1 ? '' : 's'} today (${escapeHtml(usage.day)}).`),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Talk time', `${usage.minutes} min`)}</td>
+      <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Cost', money)}</td>
+    </tr></table>`,
+    facts([
+      ['Daily limit, time', limitMinutes],
+      ['Daily limit, cost', limitMoney],
+      ['Blocked', blocked ? 'Yes' : 'No'],
+    ]),
+    callout(blocked ? 'critical' : 'warning', escapeHtml(what)),
+    p('Fraud looks like calls at night or at weekends, to countries nobody at the account calls, from one phone. If that is what this is, suspend the account or the phone first.', { size: 14 }),
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+  ].join('');
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: `${usage.minutes} minutes, ${money} of international and premium calling today.`,
+      eyebrow: 'International calling',
+      tone: blocked || over ? 'critical' : 'warning',
+      title: blocked ? 'International calling blocked' : over ? 'Daily limit passed' : 'Approaching the daily limit',
+      context: name,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
 // ------------------------------------------------------------ call report ---
 
 /** Seconds as "3 h 12 min", "4 min", "0 min": talk time in a summary, not a stopwatch. */
