@@ -1854,8 +1854,17 @@ administrator turns them on there: `*72` + number forwards every call to an
 outside number, `*73` stops it, `*78` / `*79` turn do-not-disturb on and off.
 The phone tells the portal, which checks the number like the screen does,
 saves it on the line, writes it in the activity log and applies it to the
-switch within seconds. The existing "Forward every call" setting still dials
-its number first; an outside number goes through the same checked path now.
+switch within seconds. "Forward every call" (the older setting) is checked the
+same way when saved, from the portal or the mobile app, and an outside number
+goes through the same path; a stored value that is neither a number on the
+account nor one it may dial (it used to be sent straight to the carrier) is
+no longer followed. Outside legs are checked again every time the
+configuration is written, so switching international calling off drops a
+forward to another country rather than answering callers with a refusal. A
+phone that answers busy (486) or declines sends the caller to the line's busy
+forward, or else on to find-me and the no-answer forward, before voicemail.
+Ringing a colleague alongside or after a line skips them while they are on
+do-not-disturb or out of service.
 
 ### Hold music and prompts
 

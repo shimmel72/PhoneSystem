@@ -22,6 +22,8 @@ export function featureCodeUsed(e) {
     const tenantId = Number(e.FTenant) || 0;
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
     if (!tenant || !Number(tenant.star_codes_enabled)) return { ok: false, reason: 'codes are off' };
+    // An account without service changes nothing from a phone, as it can change nothing on a screen.
+    if (['suspended', 'cancelled'].includes(String(tenant.status))) return { ok: false, reason: 'account not in service' };
     const line = db
       .prepare(
         `SELECT e.*, u.email AS holder_email, u.role AS holder_role

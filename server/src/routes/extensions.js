@@ -482,8 +482,9 @@ router.patch(
       forward_unavailable: 'Forward when no phone is connected',
       followme_to: 'Find-me number',
       simring_to: 'Ring at the same time',
+      call_forward: 'Forward every call',
     };
-    for (const field of FORWARD_FIELDS) {
+    for (const field of [...FORWARD_FIELDS, 'call_forward']) {
       // The edit form sends the whole row back: a value already saved is
       // left as it is, even if what it named has changed since.
       if (body[field] === undefined || body[field] === ext[field]) continue;

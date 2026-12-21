@@ -134,6 +134,53 @@ describe('conditional forwarding, find-me, simultaneous ring and star codes', ()
     db.prepare("UPDATE extensions SET simring_to = '', forward_noanswer = '' WHERE id = 11").run();
   });
 
+  test('a phone that answers busy or declines sends the caller to the busy forward, not voicemail', () => {
+    db.prepare("UPDATE extensions SET forward_busy = '1002' WHERE id = 11").run();
+    const b = block(render(1), '1001');
+    assert.match(b, /n\(declined\),NoOp\([^\n]*\n same => n,Goto\(fwdbusy\)/);
+    assert.doesNotMatch(b, /n\(declined\),VoiceMail/);
+    db.prepare("UPDATE extensions SET forward_busy = '', forward_noanswer = '1002' WHERE id = 11").run();
+    assert.match(block(render(1), '1001'), /n\(declined\),NoOp\([^\n]*\n same => n,Goto\(fwdnoans\)/);
+    db.prepare("UPDATE extensions SET forward_noanswer = '' WHERE id = 11").run();
+    // A line without forwarding keeps the label on its voicemail.
+    assert.match(block(render(1), '1002'), /n\(declined\),(VoiceMail|Hangup)/);
+  });
+
+  test('a forward the account may no longer dial is left out, not refused to the caller with a recording', () => {
+    db.prepare('UPDATE tenants SET international_enabled = 1 WHERE id = 1').run();
+    db.prepare("UPDATE extensions SET simring_to = '+442071234567' WHERE id = 11").run();
+    assert.match(block(render(1), '1001'), /Local\/\+442071234567@fwdout-1/);
+    db.prepare('UPDATE tenants SET international_enabled = 0 WHERE id = 1').run();
+    const conf = render(1);
+    assert.doesNotMatch(block(conf, '1001'), /\+442071234567@/);
+    assert.equal(ctx(conf, 'fwdout-1'), '');
+    db.prepare("UPDATE extensions SET simring_to = '' WHERE id = 11").run();
+  });
+
+  test('forward every call never reaches the trunk with whatever was stored', () => {
+    for (const bad of ['911', '9011442071234567', '442071234567']) {
+      db.prepare('UPDATE extensions SET call_forward = ? WHERE id = 12').run(bad);
+      const b = block(render(1), '1002');
+      assert.doesNotMatch(b, /@trunk|PJSIP\/9|PJSIP\/4/, bad);
+      assert.match(b, /not followed/, bad);
+    }
+    db.prepare("UPDATE extensions SET call_forward = '1001' WHERE id = 12").run();
+    assert.match(block(render(1), '1002'), /Gosub\(hops-1,s,1\)\n same => n,Goto\(tenant-1,1001,1\)/);
+    db.prepare("UPDATE extensions SET call_forward = '' WHERE id = 12").run();
+  });
+
+  test('a colleague on do-not-disturb, or out of service, is not rung alongside', () => {
+    db.prepare("UPDATE extensions SET simring_to = '1002', followme_to = '1002' WHERE id = 11").run();
+    db.prepare('UPDATE extensions SET dnd = 1 WHERE id = 12').run();
+    let b = block(render(1), '1001');
+    assert.doesNotMatch(b, /acme-1001&PJSIP\/acme-1002/);
+    assert.doesNotMatch(b, /find-me/);
+    db.prepare('UPDATE extensions SET dnd = 0 WHERE id = 12').run();
+    b = block(render(1), '1001');
+    assert.match(b, /Dial\(PJSIP\/acme-1001&PJSIP\/acme-1002,/);
+    db.prepare("UPDATE extensions SET simring_to = '', followme_to = '' WHERE id = 11").run();
+  });
+
   test('a destination is refused when saved if it would reach 911, another country, or come straight back', () => {
     const bad = (v, re) => assert.throws(() => fwd.checkForwardTarget(1, v), (err) => err.status === 422 && re.test(err.message));
     bad('911', /cannot be 911/);
@@ -149,6 +196,11 @@ describe('conditional forwarding, find-me, simultaneous ring and star codes', ()
     assert.deepEqual(fwd.checkForwardTarget(1, '1002'), { kind: 'internal', value: '1002' });
     assert.equal(fwd.checkForwardTarget(1, ''), null);
     assert.throws(() => fwd.checkForwardTarget(1, '600', { internalExtensionsOnly: true }), /person's extension/);
+    db.prepare("INSERT INTO paging_groups (tenant_id,name,number) VALUES (1,'Floor','800')").run();
+    assert.throws(() => fwd.checkForwardTarget(1, '800'), /paging group/);
+    db.prepare("UPDATE extensions SET status = 'disabled' WHERE id = 13").run();
+    assert.throws(() => fwd.checkForwardTarget(1, '1003'), /out of service/);
+    db.prepare("UPDATE extensions SET status = 'active' WHERE id = 13").run();
     db.prepare('UPDATE tenants SET international_enabled = 1 WHERE id = 1').run();
     assert.equal(fwd.checkForwardTarget(1, '+442071234567').value, '+442071234567');
     db.prepare('UPDATE tenants SET international_enabled = 0 WHERE id = 1').run();
