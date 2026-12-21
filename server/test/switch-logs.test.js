@@ -190,7 +190,22 @@ describe('whether anything trims a log', () => {
     assert.match(ours, /^ {4}# su OWNER GROUP$/m);
     assert.match(update, /# su OWNER GROUP/);
     // And it leaves alone a server where somebody already set rotation up.
-    assert.match(update, /grep -rlqs "\$LOG_DIR" \/etc\/logrotate\.d/);
+    // Not counting the call-record copy's own rotation (phonesystem-cdr),
+    // which is ours and covers one file of its own.
+    assert.match(update, /grep -rlqs --exclude=phonesystem-cdr "\$LOG_DIR" \/etc\/logrotate\.d/);
+  });
+
+  test('the local copy of call records is rotated too, by a file of its own', () => {
+    const update = read('scripts', 'update.sh');
+    const cdr = read('deploy', 'logrotate.d', 'phonesystem-cdr');
+    assert.match(update, /\/etc\/logrotate\.d\/phonesystem-cdr/);
+    assert.match(settings(cdr), /^\/var\/log\/asterisk\/cdr-custom\/phonesystem\.csv$/m);
+    assert.match(settings(cdr), /^\s*maxsize 100M$/m);
+    assert.match(settings(cdr), /^\s*rotate 14$/m);
+    assert.match(settings(cdr), /^\s*copytruncate$/m);
+    assert.match(cdr, /^ {4}# su OWNER GROUP$/m);
+    // And it does not rotate anything the main file rotates.
+    assert.doesNotMatch(settings(cdr), /messages|security|full|queue_log/);
   });
 
   test('the jail that makes a third ban permanent is found by its own name', () => {
