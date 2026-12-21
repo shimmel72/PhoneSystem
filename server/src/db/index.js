@@ -923,6 +923,18 @@ export const ADDED_COLUMNS = [
   ['tenants', 'monitoring_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   // A person who may monitor calls without being an account administrator.
   ['users', 'can_monitor', 'INTEGER NOT NULL DEFAULT 0'],
+  // Conditional forwarding, find-me and simultaneous ring, per line (see
+  // lib/forwarding.js). Empty is off, and a line with all of them empty is
+  // rendered for the switch exactly as before.
+  ['extensions', 'forward_busy', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'forward_noanswer', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'forward_unavailable', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'followme_to', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'followme_seconds', 'INTEGER NOT NULL DEFAULT 20'],
+  ['extensions', 'simring_to', "TEXT NOT NULL DEFAULT ''"],
+  // *72 / *73 / *78 / *79 from the phone. Off until the account switches
+  // them on.
+  ['tenants', 'star_codes_enabled', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

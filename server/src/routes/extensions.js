@@ -11,6 +11,9 @@ import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
+import { FORWARD_FIELDS, checkForwardTarget } from '../lib/forwarding.js';
+import { accountFeatureCodes } from '../services/forward-dialplan.js';
+import { configurationTouched } from '../services/auto-apply.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
 import { deleteLine } from '../lib/line-teardown.js';
 import { assertTenantServed, lineHasService } from '../lib/service.js';
@@ -163,6 +166,15 @@ const extensionSchema = z.object({
   vm_to_email: z.coerce.boolean().optional(),
   call_forward: z.string().optional(),
   dnd: z.coerce.boolean().optional(),
+  // Conditional forwarding, find-me and simultaneous ring. Each is an
+  // extension on the account or an outside number, or empty for off; checked
+  // below by lib/forwarding.js.
+  forward_busy: z.string().max(32).optional(),
+  forward_noanswer: z.string().max(32).optional(),
+  forward_unavailable: z.string().max(32).optional(),
+  followme_to: z.string().max(32).optional(),
+  followme_seconds: z.coerce.number().int().min(5).max(120).optional(),
+  simring_to: z.string().max(32).optional(),
   call_recording: z.enum(EXTENSION_MODES).optional(),
   // How long the handsets ring before the caller reaches voicemail. Bounded
   // here as well as in the generator: five seconds is about one ring, and
@@ -186,6 +198,50 @@ const extensionSchema = z.object({
   assigned_id: optionalId(),
   assigned_value: z.string().optional(),
 });
+
+/**
+ * The codes the account's people can dial from a phone, and whether the
+ * forwarding and do-not-disturb ones are switched on. Anyone on the account
+ * may read the list; switching the codes on or off is an administrator's.
+ */
+router.get(
+  '/feature-codes',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({ data: { star_codes_enabled: Boolean(tenant.star_codes_enabled), codes: accountFeatureCodes(tenant) } });
+  }),
+);
+
+router.put(
+  '/feature-codes',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'change phone codes');
+    requireCustomerAdmin(req);
+    const body = parse(
+      z.object({
+        // Strict: z.coerce.boolean() reads the string "false" as true.
+        star_codes_enabled: z.preprocess(
+          (v) => (v === 'true' || v === '1' || v === 1 ? true : v === 'false' || v === '0' || v === 0 ? false : v),
+          z.boolean({ message: 'Use true or false' }),
+        ),
+        tenant_id: z.coerce.number().optional(),
+      }),
+      req.body,
+    );
+    db.prepare('UPDATE tenants SET star_codes_enabled = ? WHERE id = ?').run(body.star_codes_enabled ? 1 : 0, tenant.id);
+    audit(req, {
+      action: body.star_codes_enabled ? 'tenant.star_codes_enabled' : 'tenant.star_codes_disabled',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: {},
+    });
+    configurationTouched();
+    const after = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    res.json({ data: { star_codes_enabled: Boolean(after.star_codes_enabled), codes: accountFeatureCodes(after) } });
+  }),
+);
 
 /**
  * What a call on this account can land on, and what each of those is called.
@@ -416,6 +472,32 @@ router.patch(
     // (47 U.S.C. s.227(e)) and costs the call its STIR/SHAKEN attestation, so
     // it is checked here rather than trusted from a form. Blank means "follow
     // the account default", which is a real choice and not a gap.
+    // Each forwarding destination checked and normalised where it is typed:
+    // an extension on this account, or a full outside number this account may
+    // dial. A mistyped one is refused here with the reason, rather than saved
+    // and found out by a caller.
+    const FORWARD_LABEL = {
+      forward_busy: 'Forward when busy',
+      forward_noanswer: 'Forward when there is no answer',
+      forward_unavailable: 'Forward when no phone is connected',
+      followme_to: 'Find-me number',
+      simring_to: 'Ring at the same time',
+    };
+    for (const field of FORWARD_FIELDS) {
+      // The edit form sends the whole row back: a value already saved is
+      // left as it is, even if what it named has changed since.
+      if (body[field] === undefined || body[field] === ext[field]) continue;
+      const target = checkForwardTarget(ext.tenant_id, body[field], {
+        label: FORWARD_LABEL[field],
+        // Its phones ring with this line's, so it has to be a person's line.
+        internalExtensionsOnly: field === 'simring_to' || field === 'followme_to',
+      });
+      if (target?.kind === 'internal' && target.value === ext.number) {
+        throw new HttpError(422, `${FORWARD_LABEL[field]} cannot be this line itself.`);
+      }
+      body[field] = target?.value ?? '';
+    }
+
     if (body.outbound_cid !== undefined && String(body.outbound_cid).trim()) {
       const wanted = normalizeE164(body.outbound_cid);
       if (!isE164(wanted)) {
@@ -439,6 +521,7 @@ router.patch(
     // to be set here -- see below.
     const selfService = [
       'call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'outbound_cid',
+      ...FORWARD_FIELDS, 'followme_seconds',
     ];
     const allowed =
       req.user.role === 'customer_user'
@@ -449,7 +532,7 @@ router.patch(
             // column in the SET clause twice.
             'display_name', 'outbound_cid', 'voicemail_enabled',
             'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'ring_timeout', 'timezone',
+            'ring_timeout', 'timezone', ...FORWARD_FIELDS, 'followme_seconds',
             'recording_retention_days', 'recording_notify_email', 'recording_notify_sms',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];

@@ -26,10 +26,11 @@ import {
  * their line.
  */
 
-type Tab = 'general' | 'voicemail' | 'recordings' | 'devices';
+type Tab = 'general' | 'forwarding' | 'voicemail' | 'recordings' | 'devices';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'general', label: 'General' },
+  { id: 'forwarding', label: 'Forwarding' },
   { id: 'voicemail', label: 'Voicemail' },
   { id: 'recordings', label: 'Recordings' },
   { id: 'devices', label: 'Devices' },
@@ -37,7 +38,7 @@ const TABS: { id: Tab; label: string }[] = [
 
 export function Profile() {
   const { id } = useParams();
-  const { canEdit } = useAuth();
+  const { canEdit, user } = useAuth();
   const [tab, setTab] = useState<Tab>('general');
 
   const { data, isLoading } = useQuery({
@@ -88,6 +89,10 @@ export function Profile() {
           </div>
 
           {tab === 'general' && <General person={data} canEdit={canEdit} />}
+          {tab === 'forwarding' && (
+            // A person sets their own forwarding; an administrator anybody's.
+            <Forwarding person={data} canEdit={canEdit || (user?.role === 'customer_user' && user?.id === data.id)} />
+          )}
           {tab === 'voicemail' && <Voicemail person={data} canEdit={canEdit} />}
           {tab === 'recordings' && <Recordings person={data} canEdit={canEdit} />}
           {tab === 'devices' && <Devices person={data} canEdit={canEdit} />}
@@ -448,6 +453,73 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               onChange={(e) => set({ ring_timeout: e.target.value })} />
           </Field>
         </div>
+        {canEdit && (
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+            Save
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Where calls go when this line does not answer them, and what else rings.
+ * Each is an extension on the account or a full outside number; empty is off.
+ * The server checks every one when it is saved and says why one cannot be
+ * used.
+ */
+function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
+  const line = person.line;
+  const [form, setForm] = useState<any>({
+    call_forward: line.call_forward ?? '',
+    forward_busy: line.forward_busy ?? '',
+    forward_noanswer: line.forward_noanswer ?? '',
+    forward_unavailable: line.forward_unavailable ?? '',
+    followme_to: line.followme_to ?? '',
+    followme_seconds: line.followme_seconds ?? 20,
+    simring_to: line.simring_to ?? '',
+  });
+  const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  const save = useAction({
+    request: () => patch(`/extensions/${line.id}`, { ...form, followme_seconds: Number(form.followme_seconds) || 20 }),
+    invalidate: [['person'], ['extensions'], ['users']],
+    success: 'Forwarding saved',
+  });
+  const field = (key: string, label: string, hint: string) => (
+    <Field label={label} hint={hint}>
+      <Input
+        value={form[key]}
+        disabled={!canEdit}
+        onChange={(e) => set({ [key]: e.target.value })}
+        placeholder="Off — or an extension, or e.g. +12165550143"
+      />
+    </Field>
+  );
+  return (
+    <Card>
+      <CardHeader
+        title="Forwarding"
+        subtitle={`What happens to calls for ${line.number} that are not answered on its phones. Outside numbers are dialled with this line's caller ID and count as outside calls.`}
+      />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          {field('call_forward', 'Forward every call', 'Rings this number first, then the phones if it is not answered')}
+          {field('simring_to', 'Ring at the same time', 'A mobile, or a colleague, rung together with these phones')}
+          {field('forward_busy', 'When every phone is busy', 'Sent there instead of voicemail')}
+          {field('forward_noanswer', 'When nobody answers', `After the ring time on the General tab (${line.ring_timeout ?? 20} seconds)`)}
+          {field('forward_unavailable', 'When no phone is connected', 'No phone on this line is switched on and registered')}
+          {field('followme_to', 'Find me: then try', 'Rung after the phones ring out, before voicemail')}
+          <Field label="Find me: ring for" hint="Seconds">
+            <Input type="number" min={5} max={120} value={form.followme_seconds} disabled={!canEdit}
+              onChange={(e) => set({ followme_seconds: e.target.value })} />
+          </Field>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          A mobile that answers with its own voicemail at once will take every call when it rings at the same time —
+          turn its voicemail delay up, or use Find me instead. 911 and other emergency numbers cannot be forwarded to.
+        </p>
         {canEdit && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
             Save

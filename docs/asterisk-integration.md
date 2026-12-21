@@ -605,6 +605,8 @@ answered on it).
 | `*46` | Start or end a break in every queue the caller answers: pauses with reason `break`, and unpauses on the second press. |
 | `*51<ext>` / `*52<ext>` / `*53<ext>` | Supervisor listen / whisper / barge on that extension's call. Only on accounts that have switched monitoring on, and only from a device of an account administrator or a supervisor (checked by `CHANNEL(endpoint)` in `spyauth-<tenant>`). `ChanSpy` on one exact channel found with `CHANNELS()`; options `qESb` plus `w` or `B`. |
 | `*28` | Night mode on or off for the account, with a lamp. |
+| `*72<number>` / `*73` | Forward every call to an outside number / stop. Only where the account has switched phone codes on (`tenants.star_codes_enabled`). Raises a `FeatureCode` UserEvent; the portal checks the number, writes `extensions.call_forward`, logs it and re-syncs. |
+| `*78` / `*79` | Do-not-disturb on / off, the same way (`extensions.dnd`). |
 | `*411` | Dial by name. |
 | record code | On-demand recording, per account (`recording_settings.on_demand_code`, default `*3`). |
 

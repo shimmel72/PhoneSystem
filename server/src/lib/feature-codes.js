@@ -42,6 +42,19 @@ export const FEATURE_CODES = {
   night_mode: '*28',
   /** The company directory. */
   directory: '*411',
+  /** A break in every queue you answer, and back. */
+  queue_break: '*46',
+  /**
+   * Forwarding and do-not-disturb from the phone, the codes most phone
+   * systems in North America use. Only on an account that has switched them
+   * on (tenants.star_codes_enabled). None begins any other code here, and
+   * none is a number anybody dials for help: 911, 933, 988 and 711 are
+   * matched before any code.
+   */
+  forward_on: '*72',
+  forward_off: '*73',
+  dnd_on: '*78',
+  dnd_off: '*79',
 };
 
 /**

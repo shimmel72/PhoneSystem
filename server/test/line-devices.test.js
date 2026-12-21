@@ -199,8 +199,10 @@ describe('what rings for a line', () => {
     db.prepare("UPDATE extensions SET call_forward = '+15551230000' WHERE id = 2").run();
     try {
       const plan = render(1);
-      const line = plan.split('\n').find((l) => l.includes('Dial(PJSIP/+15551230000@'));
-      assert.ok(line, 'the forward is dialled over the trunk');
+      // Through fwdout: the line's caller ID and the account's outbound
+      // limits, rather than straight at the trunk.
+      const line = plan.split('\n').find((l) => l.includes('Dial(Local/+15551230000@fwdout-1/n'));
+      assert.ok(line, 'the forward is dialled through the account outbound path');
       assert.match(line, /,30,r\)$/, 'the caller hears ringing while the forward rings');
     } finally {
       db.prepare("UPDATE extensions SET call_forward = '' WHERE id = 2").run();

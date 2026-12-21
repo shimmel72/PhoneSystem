@@ -2442,6 +2442,30 @@ both say so.
   appears. Which one you may use, and whether your resellers' revenue counts
   as carrier's carrier, is for whoever files to decide.
 
+## 9.9 Forwarding on busy / no answer, find-me, ring-at-the-same-time and phone codes
+
+**What changed.** Each person's page has a new **Forwarding** tab: forward
+when busy, when nobody answers, when no phone is connected, "find me" (try
+another number after the phones ring out) and "ring at the same time". All are
+empty (off) until somebody fills them in, and nothing changes for a line that
+does not use them. A number typed there is checked when it is saved; 911 and
+other emergency numbers, numbers outside the US that your account is not
+allowed to call, and your own phone numbers are refused with the reason.
+
+Calls forwarded to an outside number show the line's own caller ID and count
+toward the account's outbound limits like any other outside call.
+
+**Phone codes** (Settings → Calls → Phone codes) shows every code your people
+can dial. The forwarding and do-not-disturb codes — `*72` plus a number,
+`*73`, `*78`, `*79` — are **off** until you press **Turn them on** for an
+account.
+
+**What to type.** Nothing beyond the usual update:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
 ---
 
 ## 10. Upgrades

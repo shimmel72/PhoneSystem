@@ -49,6 +49,8 @@ import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
 import { promptPathFor } from './media-refs.js';
+import { forwardPlan, renderForwardOut, renderStarCodes, FWD_OUT } from './forward-dialplan.js';
+import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
 /**
@@ -868,6 +870,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'QueueResult') recordQueueEvent(e);
         // A supervisor started listening, whispering or barging from a phone.
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
+        // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
+        else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -9016,6 +9020,16 @@ function renderDialplanUnguarded(tenantId) {
     // does, so the person who rang in still reaches somebody.
     if (e.call_forward && tenant.calling_restricted) {
       L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
+    } else if (e.call_forward && toE164(e.call_forward).startsWith('+')) {
+      // An outside number: through fwdout, like every other forwarded leg --
+      // the line's caller ID, the account's outbound ceiling and its
+      // international and premium-rate permissions. It was dialled straight
+      // at the trunk, past all three, and a forward is set from a phone code
+      // or the app by anybody holding the line.
+      L.push(
+        ` same => n,Set(__FWD_LINE=${e.number})`,
+        ` same => n,Dial(Local/${toE164(e.call_forward)}@${FWD_OUT(tenant.id)}/n,30,r)`,
+      );
     } else if (e.call_forward) {
       const trunk = outboundTrunkFor(tenant.id);
       L.push(
@@ -9052,6 +9066,12 @@ function renderDialplanUnguarded(tenantId) {
     // not going to ring it is a notification somebody has to dismiss for
     // nothing.
     if (hasApp && targets.length && wakingApps()) L.push(wakeMobile(tenant));
+    // Forwarding on busy, no answer or unavailable, find-me and simultaneous
+    // ring (services/forward-dialplan.js). Null for a line that uses none of
+    // them, whose block is then exactly what it always was.
+    const fwd = forwardPlan(tenant, e);
+    if (fwd) L.push(...fwd.setup);
+    const dialTargets = [...ringTargets, ...(fwd?.extraTargets ?? [])].join('&');
     if (targets.length) {
       // Who may transfer this call, decided per call rather than baked in.
       //
@@ -9091,14 +9111,14 @@ function renderDialplanUnguarded(tenantId) {
         // dead line. On an unanswered channel it changes nothing audible.
         L.push(
           ` same => n,Set(DIALOPTS=r${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},\${DIALOPTS})`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
         // b() runs on the *called* channel before it is answered, which is
         // the only hook that reaches the handset's own leg -- and that leg is
         // the one that answers "which phone is bad".
         L.push(
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
         );
       }
     } else {
@@ -9113,7 +9133,9 @@ function renderDialplanUnguarded(tenantId) {
           ? ` same => n,NoOp(virtual line ${e.number} -- no handset by design)`
           : ` same => n,NoOp(no device registered for ${e.number})`,
       );
+      if (fwd) L.push(...fwd.noDevices);
     }
+    if (fwd && targets.length) L.push(...fwd.after);
     // `u` is the unavailable greeting -- the phone rang and nobody picked
     // up, which is what "unavailable" means. A line with voicemail enabled
     // but no mailbox row would have sent the caller to a mailbox that does
@@ -9510,6 +9532,8 @@ function renderDialplanUnguarded(tenantId) {
   const agentPlan = renderQueueAgents(tenant, queues);
   const supervisorPlan = renderSupervisor(tenant);
   L.push(...agentPlan.tenantLines, ...supervisorPlan.tenantLines);
+  // *72 / *73 / *78 / *79, on an account that has switched them on.
+  L.push(...renderStarCodes(tenant));
   L.push(...renderNightSwitch(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
@@ -9854,6 +9878,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));
   L.push(...agentPlan.contexts, ...supervisorPlan.contexts);
+  L.push(...renderForwardOut(tenant, exts));
   return L.join('\n') + '\n';
 }
 
