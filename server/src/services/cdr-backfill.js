@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 
@@ -88,8 +87,11 @@ export function parseCdrLine(line) {
   const cells = splitCsv(line);
   if (!cells || cells[0] !== 'ps1' || cells.length !== FIELDS.length + 1) return null;
   const e = { Event: 'Cdr' };
+  // Control characters out: a line break kept inside a quoted field is the
+  // field's own text, and is no more wanted in a number or a path than it is
+  // on the manager interface, where it would have ended the header.
   FIELDS.forEach((name, k) => {
-    e[name] = cells[k + 1];
+    e[name] = String(cells[k + 1] ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ');
   });
   if (!e.UniqueID || !e.StartTime) return null;
   return e;
@@ -136,16 +138,85 @@ export function candidateFiles(file, days, now = Date.now()) {
   return { files: files.sort((a, b) => a.mtime - b.mtime).map((f) => f.full), error: null };
 }
 
-/** Each line of a file, plain or gzipped, without holding the file in memory. */
-async function* linesOf(full) {
+/** The longest record believed. Real ones are a few hundred bytes. */
+const MAX_RECORD = 64 * 1024;
+
+/**
+ * Each record of a file, plain or gzipped, without holding the file in memory.
+ *
+ * A record, not a line. CSV_QUOTE doubles a quote inside a field but leaves a
+ * line break alone, so a caller name or a dialled string carrying one would
+ * split its record in two -- and a reader taking a line as a record could be
+ * handed a second, made-up record by whoever chose that caller name, filed
+ * against any account it liked. A line break inside quotes is part of the
+ * field, as CSV has it, so lines are joined until the quotes balance. Only a
+ * line feed ends a line (a lone carriage return is text), and anything longer
+ * than a record could be is dropped rather than buffered without end.
+ *
+ * Every error -- a rotation renamed or removed between being listed and being
+ * opened, a file that cannot be read, a broken compressed one -- ends the
+ * file, never the process.
+ */
+async function* recordsOf(full) {
   const raw = fs.createReadStream(full);
-  const stream = full.endsWith('.gz') ? raw.pipe(zlib.createGunzip()) : raw;
-  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  let stream = raw;
+  if (full.endsWith('.gz')) {
+    const gunzip = zlib.createGunzip();
+    raw.on('error', (err) => gunzip.destroy(err));
+    stream = raw.pipe(gunzip);
+  }
+  stream.setEncoding('utf8');
+  let buffer = '';
+  let pending = null;
+  let joined = 0;
+  let discarding = false;
+  // A record spanning more lines than this is not one: a line cut short (a
+  // crash mid-write) leaves its quotes unbalanced, and without a limit it
+  // would swallow every record after it.
+  const MAX_LINES = 4;
+  const take = (line) => {
+    const text = pending === null ? line : `${pending}\n${line}`;
+    joined = pending === null ? 1 : joined + 1;
+    if (text.length > MAX_RECORD || joined > MAX_LINES) {
+      pending = null;
+      return { bad: true };
+    }
+    if ((text.match(/"/g)?.length ?? 0) % 2 === 1) {
+      pending = text;
+      return null;
+    }
+    pending = null;
+    return { text: text.replace(/\r$/, '') };
+  };
   try {
-    for await (const line of rl) yield line;
+    for await (const chunk of stream) {
+      buffer += chunk;
+      let at;
+      while ((at = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        if (discarding) {
+          discarding = false;
+          yield { bad: true };
+          continue;
+        }
+        const got = take(line);
+        if (got) yield got;
+      }
+      if (buffer.length > MAX_RECORD) {
+        buffer = '';
+        pending = null;
+        discarding = true;
+      }
+    }
+    if (pending !== null || discarding) yield { bad: true };
+    else if (buffer) {
+      const got = take(buffer);
+      if (got) yield got;
+    }
   } finally {
-    rl.close();
     raw.destroy();
+    stream.destroy?.();
   }
 }
 
@@ -167,9 +238,13 @@ export async function reconcileCdrs({ file = cdrFilePath(), days = backfillDays(
   for (const full of files) {
     result.files += 1;
     try {
-      for await (const line of linesOf(full)) {
-        if (!line.trim()) continue;
-        const e = parseCdrLine(line);
+      for await (const record of recordsOf(full)) {
+        if (record.bad) {
+          result.bad_lines += 1;
+          continue;
+        }
+        if (!record.text.trim()) continue;
+        const e = parseCdrLine(record.text);
         if (!e) {
           result.bad_lines += 1;
           continue;

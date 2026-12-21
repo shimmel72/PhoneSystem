@@ -1245,7 +1245,9 @@ LOG_DIR=/var/log/asterisk
 ROTATE_SRC="$APP/deploy/logrotate.d/phonesystem-asterisk"
 ROTATE_DST=/etc/logrotate.d/phonesystem-asterisk
 if [ -d "$LOG_DIR" ] && [ -d /etc/logrotate.d ] && [ -f "$ROTATE_SRC" ] && command -v logrotate >/dev/null 2>&1; then
-  if [ ! -f "$ROTATE_DST" ] && grep -rlqs "$LOG_DIR" /etc/logrotate.d; then
+  # phonesystem-cdr is ours and rotates one file of its own, so it is not
+  # "another file covering these logs".
+  if [ ! -f "$ROTATE_DST" ] && grep -rlqs --exclude=phonesystem-cdr "$LOG_DIR" /etc/logrotate.d; then
     say "Log rotation for $LOG_DIR is already set up by another file in /etc/logrotate.d; left as it is."
     say "  sudo node $APP/scripts/asterisk-doctor.mjs says whether it covers every log."
   else
@@ -1292,8 +1294,12 @@ if [ -d /etc/asterisk ] && [ -d /var/log/asterisk ] && [ -f "$CDR_CONF_SRC" ]; t
     CDR_OURS=1
   elif grep -q '^; phonesystem-managed' "$CDR_CONF_DST"; then
     CDR_OURS=1
-  elif ! grep -Ev '^[[:space:]]*(;.*)?$' "$CDR_CONF_DST" | grep -Evq '^[[:space:]]*\[[^]]*\][[:space:]]*(;.*)?$'; then
-    CDR_OURS=1
+  else
+    # Read to the end rather than with grep -q: under pipefail an early exit
+    # makes the first grep die of SIGPIPE, and a long file of somebody's own
+    # mappings then reads as empty and is replaced.
+    CDR_ACTIVE="$(grep -Ev '^[[:space:]]*(;.*)?$' "$CDR_CONF_DST" | grep -Ev '^[[:space:]]*\[[^]]*\][[:space:]]*(;.*)?$' || true)"
+    if [ -z "$CDR_ACTIVE" ]; then CDR_OURS=1; fi
   fi
   CDR_CHANGED=0
   if [ "$CDR_OURS" -eq 1 ]; then
@@ -1305,7 +1311,7 @@ if [ -d /etc/asterisk ] && [ -d /var/log/asterisk ] && [ -f "$CDR_CONF_SRC" ]; t
         # Into the file that is there, so it keeps its owner, mode and SELinux label.
         cat "$CDR_CONF_SRC" > "$CDR_CONF_DST"
       else
-        install -m 0644 -o "$(stat -c %U /etc/asterisk)" -g "$(stat -c %G /etc/asterisk)" "$CDR_CONF_SRC" "$CDR_CONF_DST"
+        install -m 0644 -o "$(stat -c %u /etc/asterisk)" -g "$(stat -c %g /etc/asterisk)" "$CDR_CONF_SRC" "$CDR_CONF_DST"
         command -v restorecon >/dev/null 2>&1 && restorecon -F "$CDR_CONF_DST" 2>/dev/null || true
       fi
       CDR_CHANGED=1
@@ -1321,8 +1327,9 @@ if [ -d /etc/asterisk ] && [ -d /var/log/asterisk ] && [ -f "$CDR_CONF_SRC" ]; t
   # copy is silently not kept. The switch's log owner, and its group can read:
   # that is the group the portal is in (docs/deploy-centos10.md §6).
   if [ ! -d "$CDR_DIR" ]; then
-    CDR_OWNER="$(stat -c '%U' /var/log/asterisk 2>/dev/null || echo root)"
-    CDR_GROUP="$(stat -c '%G' /var/log/asterisk 2>/dev/null || echo root)"
+    # By number: a directory owned by an id with no name is still owned.
+    CDR_OWNER="$(stat -c '%u' /var/log/asterisk 2>/dev/null || echo 0)"
+    CDR_GROUP="$(stat -c '%g' /var/log/asterisk 2>/dev/null || echo 0)"
     install -d -m 2750 -o "$CDR_OWNER" -g "$CDR_GROUP" "$CDR_DIR"
     command -v restorecon >/dev/null 2>&1 && restorecon -R "$CDR_DIR" 2>/dev/null || true
     CDR_CHANGED=1
@@ -1349,7 +1356,8 @@ if [ -d /etc/asterisk ] && [ -d /var/log/asterisk ] && [ -f "$CDR_CONF_SRC" ]; t
     else
       CDR_ROTATE_TMP="$(mktemp)"
       CDR_LOG_OWNER="$(stat -c '%U %G' /var/log/asterisk 2>/dev/null || true)"
-      if printf '%s' "$CDR_LOG_OWNER" | grep -Eq '^[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+$' && [ "$CDR_LOG_OWNER" != "root root" ]; then
+      if printf '%s' "$CDR_LOG_OWNER" | grep -Eq '^[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+$' && [ "$CDR_LOG_OWNER" != "root root" ] \
+         && [ "$CDR_LOG_OWNER" != "UNKNOWN UNKNOWN" ]; then
         sed "s|^    # su OWNER GROUP\$|    su $CDR_LOG_OWNER|" "$CDR_ROTATE_SRC" > "$CDR_ROTATE_TMP"
       else
         cp "$CDR_ROTATE_SRC" "$CDR_ROTATE_TMP"

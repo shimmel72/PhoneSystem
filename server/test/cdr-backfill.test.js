@@ -8,7 +8,7 @@ import net from 'node:net';
 import zlib from 'node:zlib';
 
 import { startServer } from './helpers/server.js';
-import { parseCdrLine, splitCsv, cdrKey, candidateFiles, FIELDS } from '../src/services/cdr-backfill.js';
+import { parseCdrLine, splitCsv, cdrKey, candidateFiles, reconcileCdrs, FIELDS } from '../src/services/cdr-backfill.js';
 
 /**
  * Call records survive the portal not listening.
@@ -88,6 +88,71 @@ describe('reading a record back', () => {
     const { files } = candidateFiles(file, 7);
     assert.deepEqual(files.map((f) => path.basename(f)), ['phonesystem.csv.2.gz', 'phonesystem.csv.1', 'phonesystem.csv']);
     assert.deepEqual(candidateFiles(path.join(dir, 'nope', 'x.csv'), 7), { files: [], error: null });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('a file nobody should trust', () => {
+  const scratch = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdr-hostile-'));
+    return { dir, file: path.join(dir, 'phonesystem.csv') };
+  };
+  const collect = async (file) => {
+    const got = [];
+    const r = await reconcileCdrs({ file, days: 7, store: (e) => (got.push(e), 'filed') });
+    return { r, got };
+  };
+
+  test('a line break in a field cannot make a second record for another account', async () => {
+    const { dir, file } = scratch();
+    // What cdr_custom writes when the dialled string carries a line feed:
+    // CSV_QUOTE doubles quotes and leaves line breaks alone.
+    const forged = `1\n"ps1","tenant-2","x","y","","","","","Dial","${ago(5)}","","${ago(5)}","36000","36000","ANSWERED","forged-1","rec:../../../etc/shadow","outbound",""`;
+    const lines = [
+      line({ UniqueID: 'real-1', StartTime: ago(10), Destination: forged }),
+      line({ UniqueID: 'real-2', StartTime: ago(9), Destination: 'a\rb' }),
+      line({ UniqueID: 'real-3', StartTime: ago(8) }),
+    ];
+    fs.writeFileSync(file, `${lines.join('\n')}\n`);
+    const { got } = await collect(file);
+    assert.deepEqual(got.map((e) => e.UniqueID), ['real-1', 'real-2', 'real-3']);
+    assert.ok(got.every((e) => e.AccountCode === 'tenant-1'), 'a record was filed for another account');
+    assert.ok(!/[\r\n]/.test(got[0].Destination), 'a line break survived into a field');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a line cut short costs a few records, not the rest of the file', async () => {
+    const { dir, file } = scratch();
+    const good = (n) => line({ UniqueID: `g-${n}`, StartTime: ago(n + 1) });
+    fs.writeFileSync(file, `${good(1)}\n"ps1","tenant-1","cut short\n${[2, 3, 4, 5, 6, 7, 8].map(good).join('\n')}\n`);
+    const { got, r } = await collect(file);
+    assert.ok(got.length >= 4, `only ${got.length} of 8 good records survived one broken line`);
+    assert.ok(r.bad_lines >= 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a huge file with no line breaks is skipped, not loaded', async () => {
+    const { dir, file } = scratch();
+    const fd = fs.openSync(file, 'w');
+    const block = Buffer.alloc(1024 * 1024, 0x41);
+    for (let i = 0; i < 40; i++) fs.writeSync(fd, block);
+    fs.writeSync(fd, `\n${line({ UniqueID: 'after', StartTime: ago(3) })}\n`);
+    fs.closeSync(fd);
+    const { got, r } = await collect(file);
+    assert.deepEqual(got.map((e) => e.UniqueID), ['after']);
+    assert.ok(r.bad_lines >= 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a rotation that cannot be opened ends that file, not the process', async () => {
+    const { dir, file } = scratch();
+    fs.writeFileSync(file, `${line({ UniqueID: 'ok', StartTime: ago(3) })}\n`);
+    // A directory where a rotation should be: listed, then cannot be read.
+    fs.mkdirSync(`${file}.1.gz`);
+    fs.writeFileSync(`${file}.2.gz`, 'not gzip at all');
+    const { got, r } = await collect(file);
+    assert.deepEqual(got.map((e) => e.UniqueID), ['ok']);
+    assert.ok(r.error === null || typeof r.error === 'string');
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
@@ -222,6 +287,12 @@ describe('records that ended while the portal was not listening', () => {
     assert.equal(a.direction, 'inbound');
     assert.equal(a.dst, '+13035550100', 'the dialled number did not come across from the file');
     assert.match(output.join(''), /filed 3 call record\(s\) that ended while the portal was not listening/);
+  });
+
+  test('the duplicate check uses the index rather than reading every call', () => {
+    const plan = inDb(`say(db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM cdrs WHERE cdr_key = ? AND cdr_key != ''").all('x').map((r) => r.detail).join(' '));`);
+    assert.match(plan, /idx_cdrs_key/);
+    assert.doesNotMatch(plan, /SCAN cdrs/);
   });
 
   test('a record filed before the key existed is not filed again', () => {

@@ -1338,6 +1338,9 @@ export class AmiDriver {
       tenantIdFromAccount(e.AccountCode) ||
       tenantIdFromContext(e.DestinationContext || e.Context);
     if (!tenantId) {
+      // Counted once, live: the same record read back on every reconnect is
+      // not another call that could not be placed.
+      if (backfill) return 'no account';
       this.cdrsUnattributed = (this.cdrsUnattributed ?? 0) + 1;
       // Named once. A CDR the portal cannot place is a call somebody made
       // that will never appear in their history or on their invoice, and
@@ -1355,7 +1358,10 @@ export class AmiDriver {
     // every call, and whichever arrives second is the same record. See
     // cdrKey for why the unique id alone is not enough to say so.
     const key = cdrKey(e);
-    if (key && db.prepare('SELECT 1 FROM cdrs WHERE cdr_key = ?').get(key)) return 'duplicate';
+    // `!= ''` as well, which says nothing new and is what lets SQLite use the
+    // partial index: without it this read every row of the table, for every
+    // call.
+    if (key && db.prepare("SELECT 1 FROM cdrs WHERE cdr_key = ? AND cdr_key != ''").get(key)) return 'duplicate';
     // A record filed before the key existed has none, so one read back from
     // the file is matched on what that row does have.
     if (
@@ -1475,7 +1481,12 @@ export class AmiDriver {
       });
     }
     this.#indexFax(e, { tenantId });
-    if (!backfill) this.#tellAboutMissed(e, { tenantId, direction, line });
+    // A record read back is days old as often as not, and a missed-call push
+    // for it would be news about nothing. One that ended in the last couple of
+    // minutes is the exception: it can be read back an instant before its live
+    // event arrives, which then finds it filed and says nothing -- so it is
+    // told about here instead.
+    if (!backfill || recentlyEnded(e)) this.#tellAboutMissed(e, { tenantId, direction, line });
     return 'filed';
   }
 
@@ -2500,6 +2511,12 @@ function uptimeFrom(date, time) {
  * `core show channel` sees something they can act on rather than a bare
  * number.
  */
+/** Whether a call record ended within the last two minutes, by the switch's clock. */
+const recentlyEnded = (e, now = Date.now()) => {
+  const ended = Date.parse(`${switchTimeToUtc(e.EndTime || e.StartTime).replace(' ', 'T')}Z`);
+  return Number.isFinite(ended) && now - ended < 120_000;
+};
+
 const tenantIdFromAccount = (code) => {
   const m = /^tenant-(\d+)$/.exec(String(code || '').trim());
   return m ? Number(m[1]) : null;
