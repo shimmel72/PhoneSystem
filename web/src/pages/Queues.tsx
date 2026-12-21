@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
@@ -175,9 +176,17 @@ export function QueuesPanel({
       header: '',
       align: 'right',
       render: (q) => (
-        <Button size="sm" onClick={() => setOpen(q.id)}>
-          Open
-        </Button>
+        <div className="flex justify-end gap-1.5">
+          <Link
+            to={`/queues/${q.id}/wallboard`}
+            className="inline-flex items-center rounded-md px-2.5 py-1 text-xs font-medium text-brand-600 hover:underline dark:text-brand-400"
+          >
+            Wallboard
+          </Link>
+          <Button size="sm" onClick={() => setOpen(q.id)}>
+            Open
+          </Button>
+        </div>
       ),
     },
   ];
@@ -393,10 +402,18 @@ function AgentsTab({ queue }: { queue: any }) {
     success: 'Agent removed',
   });
   const pause = useAction({
-    request: ({ extensionId, paused, reason }: any) =>
-      put(`/queues/${queue.id}/members/${extensionId}/pause`, { paused, reason }),
+    request: ({ extensionId, paused, reason, state }: any) =>
+      put(`/queues/${queue.id}/members/${extensionId}/pause`, { paused, reason, state }),
     invalidate,
-    success: (_d, v: any) => (v.paused ? 'Agent paused' : 'Agent back on calls'),
+    success: (d: any, v: any) =>
+      d?.switch_applied === false
+        ? `Saved, but the switch did not take it yet: ${d.switch_message || 'not connected'}`
+        : !v.paused
+          ? 'Agent logged in'
+          : v.state === 'logged_out'
+            ? 'Agent logged out'
+            : 'Agent on a break',
+    tone: (d: any) => (d?.switch_applied === false ? 'warning' : 'good'),
   });
 
   const inQueue = new Set(queue.members.map((m: Member) => m.extension_id));
@@ -446,19 +463,32 @@ function AgentsTab({ queue }: { queue: any }) {
                   {m.paused ? (
                     <Badge tone="warning">paused {m.paused_at ? relative(m.paused_at) : ''}</Badge>
                   ) : null}
-                  <Button
-                    size="sm"
-                    disabled={pause.isPending}
-                    onClick={() =>
-                      pause.mutate({
-                        extensionId: m.extension_id,
-                        paused: !m.paused,
-                        reason: m.paused ? '' : 'Paused from the portal',
-                      })
-                    }
-                  >
-                    {m.paused ? 'Resume' : 'Pause'}
-                  </Button>
+                  {m.paused ? (
+                    <Button
+                      size="sm"
+                      disabled={pause.isPending}
+                      onClick={() => pause.mutate({ extensionId: m.extension_id, paused: false })}
+                    >
+                      Log in
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={pause.isPending}
+                        onClick={() => pause.mutate({ extensionId: m.extension_id, paused: true, state: 'break', reason: 'break' })}
+                      >
+                        Break
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={pause.isPending}
+                        onClick={() => pause.mutate({ extensionId: m.extension_id, paused: true, state: 'logged_out', reason: 'logged-out' })}
+                      >
+                        Log out
+                      </Button>
+                    </>
+                  )}
                   {canEdit && (
                     <Button size="sm" onClick={() => remove.mutate(m.extension_id)}>
                       Remove

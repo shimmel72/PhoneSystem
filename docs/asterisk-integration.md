@@ -601,7 +601,9 @@ answered on it).
 | `*88` | Answer any call ringing on the account. Built from every endpoint the account owns — that is the tenancy boundary, and it cannot reach past it. |
 | `*47<grp>` | Sign in or out of ring group *grp*; asks which extension. |
 | `*47<grp>*<ext>` | Sign that extension in or out. Toggles `DB(hunt/<tenant>/<grp>/<ext>)`, which the group's dial step filters on, and sets a Custom device state so the key lights. |
-| `*48<queue>*<ext>` | The same for a queue, via `PauseQueueMember`. |
+| `*48<queue>*<ext>` | Log in to or out of a queue, via `PauseQueueMember(<slug>-<queue>,…,,logged-out)` on each of the line's devices. (These named the bare queue number until the queue fix, which named no queue.) |
+| `*46` | Start or end a break in every queue the caller answers: pauses with reason `break`, and unpauses on the second press. |
+| `*51<ext>` / `*52<ext>` / `*53<ext>` | Supervisor listen / whisper / barge on that extension's call. Only on accounts that have switched monitoring on, and only from a device of an account administrator or a supervisor (checked by `CHANNEL(endpoint)` in `spyauth-<tenant>`). `ChanSpy` on one exact channel found with `CHANNELS()`; options `qESb` plus `w` or `B`. |
 | `*28` | Night mode on or off for the account, with a lamp. |
 | `*411` | Dial by name. |
 | record code | On-demand recording, per account (`recording_settings.on_demand_code`, default `*3`). |

@@ -2258,6 +2258,59 @@ settings in the Telnyx portal for an emergency address set on a *number*
 carries a device's calls it can put the wrong address on a 911 call. Remove
 any you find there.
 
+## 9.8 Call queues: the wallboard, agents and supervisors
+
+**What changed.** Call queues now actually exist on the switch. Before, a
+queue saved in the portal was never given to Asterisk, so callers went straight
+to the queue's overflow and no agent ever rang. The sync now writes
+`/etc/asterisk/queues.conf` and reloads the queue module whenever a queue or
+its agents change. **After this update, a queue that has agents will ring them**
+— which is what it was set up to do. Look at your queues once (Call routing →
+Queues) and check the agents listed are the people who should be answering.
+
+Also new: queue reports fill in as calls happen, each queue has a live
+**Wallboard**, agents can log in, log out and take breaks from the portal or
+their phone, and an account can switch on supervisor listen / whisper / barge.
+
+**What to type.** Nothing beyond the usual update:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+Then check the switch has the queues:
+
+```bash
+sudo asterisk -rx "queue show"
+```
+
+You should see each queue as `<account>-<number>` with its agents. If the sync
+log says `WARNING ... queues.conf has queues in it that were not written by the
+portal`, somebody wrote that file by hand; move it aside and the next sync
+(within a minute) writes it:
+
+```bash
+sudo mv /etc/asterisk/queues.conf /etc/asterisk/queues.conf.by-hand
+```
+
+The reports need the switch to send queue events to the portal, which it does
+under the `agent` class on the portal's line in `/etc/asterisk/manager.conf`.
+The sync adds it there if it is missing and tells the switch to re-read the
+file; you do not need to do anything.
+
+**Codes on the phone.** `*48` and the queue number logs in or out of a queue;
+`*46` starts or ends a break in every queue you answer.
+
+**Supervisor monitoring is off** on every account. An account's own
+administrator switches it on at the bottom of any queue's wallboard, after
+ticking that callers are told calls may be monitored. Before you switch it on
+for your own account, put a "this call may be monitored or recorded" message
+at the start of your calls if any of your phones are in an all-party state
+(the card lists them). Once on, administrators — and people marked
+**Supervisor** on the Users page — get **Listen / Whisper / Barge** buttons on
+the wallboard (their own phone rings first), or dial `*51` / `*52` / `*53`
+followed by an extension. Every use is in the activity log.
+
 ---
 
 ## 9.8 Invoice emails, reminders and restricting calls for non-payment

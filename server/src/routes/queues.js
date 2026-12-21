@@ -7,6 +7,10 @@ import { assertTenantServed } from '../lib/service.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { numbersPointingAt } from '../lib/did-destination.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { asterisk } from '../services/asterisk.js';
+import { configurationTouched } from '../services/auto-apply.js';
+import { SPY_MODES, PAUSE_REASONS } from '../services/queue-dialplan.js';
+import { wallboard, monitoringAdvice, mayMonitor } from '../services/queue-live.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
   OVERFLOW_TYPES, configWarnings, membersOf, tiersOf, readiness, stats, agentStats, hourlyVolume,
@@ -92,6 +96,79 @@ router.get(
   }),
 );
 
+/**
+ * Supervisor monitoring for the account: whether it is on, and what the law
+ * may ask of it where the account's phones are. Anyone on the account may
+ * read it -- the wallboard shows the buttons from it -- and only an account
+ * administrator may change it.
+ */
+router.get(
+  '/monitoring',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    res.json({
+      data: {
+        enabled: Boolean(tenant.monitoring_enabled),
+        can_monitor: mayMonitor(req, tenant.id),
+        codes: Object.fromEntries(Object.entries(SPY_MODES).map(([k, m]) => [k, m.code])),
+        advice: monitoringAdvice(tenant.id),
+      },
+    });
+  }),
+);
+
+/**
+ * A yes or no that means what it says. z.coerce.boolean() turns the string
+ * "false" into true, so an API client switching monitoring *off* that way
+ * switched it on.
+ */
+const strictBool = z.preprocess(
+  (v) => (v === 'true' || v === '1' || v === 1 ? true : v === 'false' || v === '0' || v === 0 ? false : v),
+  z.boolean({ message: 'Use true or false' }),
+);
+
+const monitoringSchema = z.object({
+  enabled: strictBool,
+  // Switching it on is a statement that the account has dealt with notice and
+  // consent; the screen asks for it in so many words.
+  acknowledge_consent: strictBool.optional(),
+  tenant_id: z.coerce.number().optional(),
+});
+
+router.put(
+  '/monitoring',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    assertTenantServed(tenant, 'change call monitoring');
+    requireAccountAdmin(req, tenant.id);
+    const body = parse(monitoringSchema, req.body);
+    if (body.enabled && !body.acknowledge_consent) {
+      throw new HttpError(
+        422,
+        'Tick the box to confirm the people on these calls are told they may be monitored, where the law asks for it, then save again.',
+      );
+    }
+    db.prepare('UPDATE tenants SET monitoring_enabled = ? WHERE id = ?').run(body.enabled ? 1 : 0, tenant.id);
+    audit(req, {
+      action: body.enabled ? 'queue.monitoring_enabled' : 'queue.monitoring_disabled',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { consent_acknowledged: Boolean(body.acknowledge_consent) },
+    });
+    configurationTouched();
+    const after = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    res.json({
+      data: {
+        enabled: Boolean(after.monitoring_enabled),
+        can_monitor: mayMonitor(req, tenant.id),
+        codes: Object.fromEntries(Object.entries(SPY_MODES).map(([k, m]) => [k, m.code])),
+        advice: monitoringAdvice(tenant.id),
+      },
+    });
+  }),
+);
+
 router.get(
   '/',
   wrap(async (req, res) => {
@@ -152,6 +229,86 @@ router.get(
         hourly: hourlyVolume(queue.id, { days }),
       },
     });
+  }),
+);
+
+/**
+ * The wallboard: who is waiting and for how long, what each agent is doing,
+ * and today's figures. Live from the switch when it is connected; from the
+ * portal's own record of the queue when it is not, and said so.
+ */
+router.get(
+  '/:id/live',
+  wrap(async (req, res) => {
+    const queue = loadQueue(req);
+    res.json({ data: await wallboard(req, queue) });
+  }),
+);
+
+/**
+ * Listen to, whisper to, or barge into an agent's call. The supervisor's own
+ * phone rings first; answering it connects them.
+ *
+ * Only an account administrator, or somebody given the supervisor permission,
+ * of *this* account -- never staff of the reseller or the platform, and never
+ * across accounts -- and only while the account has monitoring switched on.
+ * Every request is in the activity log, whether or not the phone is answered.
+ */
+const monitorSchema = z.object({
+  extension_id: z.coerce.number().int().positive(),
+  mode: z.enum(Object.keys(SPY_MODES)),
+  // Which of the supervisor's own lines should ring; their first if not said.
+  from_extension_id: z.coerce.number().int().positive().optional(),
+});
+
+router.post(
+  '/:id/monitor',
+  wrap(async (req, res) => {
+    const queue = loadQueue(req);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(queue.tenant_id);
+    assertTenantServed(tenant, 'monitor a call');
+    if (!mayMonitor(req, tenant.id)) {
+      throw new HttpError(403, 'Only an account administrator or a supervisor of this account can monitor calls.');
+    }
+    if (!tenant.monitoring_enabled) {
+      throw new HttpError(409, 'Call monitoring is switched off for this account. An account administrator can switch it on above the wallboard.');
+    }
+    const body = parse(monitorSchema, req.body);
+    const target = db
+      .prepare("SELECT * FROM extensions WHERE id = ? AND tenant_id = ? AND status = 'active'")
+      .get(body.extension_id, tenant.id);
+    if (!target) throw new HttpError(404, 'Extension not found');
+    const own = db
+      .prepare("SELECT * FROM extensions WHERE tenant_id = ? AND user_id = ? AND status = 'active' ORDER BY number")
+      .all(tenant.id, req.user.id);
+    const from = body.from_extension_id ? own.find((e) => e.id === body.from_extension_id) : own[0];
+    if (!from) {
+      throw new HttpError(422, 'You need a phone line on this account to monitor from: the call rings your phone first.');
+    }
+    const mode = SPY_MODES[body.mode];
+    let result;
+    try {
+      result = await asterisk().monitorCall({
+        tenantId: tenant.id,
+        supervisorNumber: from.number,
+        targetNumber: target.number,
+        mode: mode.label,
+        letter: mode.letter,
+      });
+    } catch (err) {
+      result = { success: false, message: err.message };
+    }
+    audit(req, {
+      action: 'queue.monitoring_started',
+      entity: 'extension',
+      entityId: target.id,
+      tenantId: tenant.id,
+      detail: { mode: body.mode, target: target.number, from: from.number, queue: queue.number, via: 'portal', placed: Boolean(result?.success) },
+    });
+    if (!result?.success) {
+      throw new HttpError(502, `The switch did not ring your phone: ${result?.message || 'no answer from the switch'}. Check that your phone is registered, then try again.`);
+    }
+    res.json({ data: { ringing: from.number, target: target.number, mode: body.mode } });
   }),
 );
 
@@ -345,6 +502,9 @@ router.delete(
 const pauseSchema = z.object({
   paused: z.coerce.boolean(),
   reason: z.string().max(120).optional(),
+  // What kind of pause, for the switch: logged out of the queue, or on a
+  // break. A pause without one is a break, as it always was.
+  state: z.enum(['logged_out', 'break']).optional(),
 });
 
 router.put(
@@ -372,14 +532,40 @@ router.put(
       .run(body.paused ? 1 : 0, body.paused ? (body.reason ?? '') : '', body.paused ? 1 : 0, queue.id, extensionId);
     if (!changes) throw new HttpError(404, 'That agent is not in this queue');
 
+    // And on the switch, where the pause actually decides who rings. Without
+    // this the row changed and the phone kept ringing until the next time
+    // app_queue happened to re-read its members -- which, with a queues.conf,
+    // is never. Best effort: the agent's own key and the wallboard still
+    // show the switch's answer if this does not land.
+    const op = !body.paused ? 'available' : body.state ?? (body.reason === PAUSE_REASONS.logged_out ? 'logged_out' : 'break');
+    let switched = null;
+    try {
+      switched = await asterisk().agentControl?.({
+        tenantId: queue.tenant_id,
+        queueNumber: queue.number,
+        extNumber: extension.number,
+        op,
+      });
+    } catch (err) {
+      switched = { success: false, message: err.message };
+    }
+
     audit(req, {
       action: body.paused ? 'queue.agent_paused' : 'queue.agent_resumed',
       entity: 'queue',
       entityId: queue.id,
       tenantId: queue.tenant_id,
-      detail: { queue: queue.name, extension: extension.number, reason: body.reason ?? '' },
+      detail: { queue: queue.name, extension: extension.number, reason: body.reason ?? '', state: op },
     });
-    res.json({ data: { members: membersOf(queue.id), ...readiness(queue.id) } });
+    res.json({
+      data: {
+        members: membersOf(queue.id),
+        ...readiness(queue.id),
+        // Additive: whether the switch took it. The page says so when not.
+        switch_applied: Boolean(switched?.success),
+        switch_message: switched?.success ? '' : String(switched?.message ?? ''),
+      },
+    });
   }),
 );
 
@@ -403,6 +589,17 @@ function overflowLabel(queue) {
   // dialplan will fall through and the caller will be dropped.
   if (!row) return `${queue.overflow_type} that no longer exists`;
   return `${queue.overflow_type.replace('_', ' ')} ${row[table[1]]}${row.name ? ` (${row.name})` : ''}`;
+}
+
+/**
+ * An administrator of this very account: a customer_admin whose own account
+ * it is. Staff of the reseller or the platform administer accounts but are
+ * not part of them, and switching monitoring on is the account's decision.
+ */
+function requireAccountAdmin(req, tenantId) {
+  if (req.user.role !== 'customer_admin' || Number(req.user.tenant_id) !== Number(tenantId)) {
+    throw new HttpError(403, "Only this account's own administrators can switch call monitoring on or off.");
+  }
 }
 
 function loadQueue(req) {
