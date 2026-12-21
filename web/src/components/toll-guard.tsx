@@ -42,11 +42,13 @@ export function TollGuardSection({ tenantId }: { tenantId: number }) {
     }
   }, [record.data, form]);
 
+  const bad = (v: string) => v.trim() !== '' && !/^\d+(\.\d{1,2})?$/.test(v.trim());
+  const invalid = form ? bad(form.dollars) || (form.minutes.trim() !== '' && !/^\d+$/.test(form.minutes.trim())) : false;
   const save = useAction({
     request: () =>
       patch(`/tenants/${tenantId}/toll-guard`, {
-        limit_dollars: form?.dollars === '' ? null : Number(form?.dollars),
-        limit_minutes: form?.minutes === '' ? null : Number(form?.minutes),
+        limit_dollars: form?.dollars.trim() === '' ? null : Number(form?.dollars),
+        limit_minutes: form?.minutes.trim() === '' ? null : Number(form?.minutes),
         auto_block: form?.block === '' ? null : form?.block === 'on',
       }),
     invalidate: [key],
@@ -106,7 +108,8 @@ export function TollGuardSection({ tenantId }: { tenantId: number }) {
             </Select>
           </Field>
           <div className="sm:col-span-3">
-            <Button size="sm" disabled={save.isPending} onClick={() => save.mutate(undefined)}>Save limit</Button>
+            <Button size="sm" disabled={save.isPending || invalid} onClick={() => save.mutate(undefined)}>Save limit</Button>
+            {invalid && <span className="ml-3 text-xs text-red-600 dark:text-red-400">Dollars and whole minutes only, or blank.</span>}
           </div>
         </div>
       )}

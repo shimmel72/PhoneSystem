@@ -215,9 +215,25 @@ describe('an account past its limit', () => {
     const ctx = 'extensions.d/outbound.conf:outbound-tenant-1';
     const gone = was[ctx].filter((l) => !now[ctx].includes(l));
     const added = now[ctx].filter((l) => !was[ctx].includes(l));
-    for (const l of [...gone, ...added]) {
+    // Each emergency and relay number gets an entry of its own that goes
+    // straight to the carrier: whatever brings it here, the gates are not in
+    // its way.
+    const entry = (number) => {
+      const at = now[ctx].findIndex((l) => l.startsWith(`exten => ${number},1,`));
+      assert.ok(at >= 0, `no entry for ${number}`);
+      const body = [];
+      for (let i = at; i < now[ctx].length && (i === at || now[ctx][i].startsWith(' same')); i++) body.push(now[ctx][i]);
+      return body;
+    };
+    for (const number of ['911', '933', '988', '711']) {
+      const body = entry(number);
+      assert.ok(body.some((l) => /Dial\(PJSIP\/\$\{DIALNUM\}@/.test(l)), `${number} does not dial`);
+      assert.ok(!body.some((l) => /intl|premium|GROUP_COUNT|REGEX/.test(l)), `${number} passes a gate: ${body.join(' | ')}`);
+    }
+    const emergencyLines = new Set(['911', '933', '988', '711'].flatMap(entry));
+    for (const l of gone) assert.match(l, /intl|premium|International|Premium|ss-noservice|Hangup\(21\)|DIALNUM|^$/, `unexpected removal: ${l}`);
+    for (const l of added.filter((x) => !emergencyLines.has(x))) {
       assert.match(l, /intl|premium|International|Premium|ss-noservice|Hangup\(21\)|DIALNUM|^$/, `unexpected change: ${l}`);
-      assert.doesNotMatch(l, /\b(911|933|988|711)\b/, `an emergency line changed: ${l}`);
     }
     assert.ok(added.some((l) => /intl,1/.test(l)), 'the international gate was not rendered');
     assert.ok(added.some((l) => /premium,1/.test(l)), 'the premium gate was not rendered');
@@ -244,12 +260,49 @@ describe('an account past its limit', () => {
     assert.equal((await api('/tenants/1/toll-guard/unblock', { method: 'POST', token: tokens.r1 })).status, 409);
   });
 
+  test('a restricted account’s 911, 933, 988 and 711 go straight to the carrier', () => {
+    inDb(`db.prepare("UPDATE tenants SET calling_restricted = 1, international_enabled = 0 WHERE id = 2").run();`);
+    sync();
+    const lines = fs.readFileSync(path.join(etc, 'extensions.d', 'outbound.conf'), 'utf8').split('\n');
+    const start = lines.findIndex((l) => l.startsWith('[outbound-tenant-2]'));
+    const ctx = lines.slice(start, lines.findIndex((l, i) => i > start && l.startsWith('[')));
+    for (const number of ['911', '933', '988', '711']) {
+      const at = ctx.findIndex((l) => l.startsWith(`exten => ${number},1,`));
+      assert.ok(at >= 0, `no entry for ${number}`);
+      const body = [ctx[at]];
+      for (let i = at + 1; ctx[i]?.startsWith(' same'); i++) body.push(ctx[i]);
+      assert.ok(body.some((l) => /Dial\(/.test(l)), `${number} does not dial`);
+      assert.ok(!body.some((l) => /intl|premium|GROUP_COUNT/.test(l)), `${number} passes a gate on a restricted account: ${body.join(' | ')}`);
+    }
+    inDb(`db.prepare("UPDATE tenants SET calling_restricted = 0, international_enabled = 1 WHERE id = 2").run();`);
+  });
+
+  test('toll-free numbers never count', () => {
+    for (const n of ['+18005551234', '18885551234', '8445551234']) assert.equal(tollKind(n), null, n);
+  });
+
+  test('after an unblock, passing the limit again that day is emailed again', async () => {
+    inDb(`db.prepare("UPDATE tenants SET toll_auto_block = 0, toll_blocked_at = datetime('now'), toll_blocked_reason = 'test' WHERE id = 1").run();`);
+    const claimed = () => inDb(`say(db.prepare("SELECT count(*) AS n FROM toll_alerts WHERE tenant_id = 1").get().n);`);
+    assert.ok(claimed() > 0, 'today’s alerts should already be claimed');
+    assert.equal((await api('/tenants/1/toll-guard/unblock', { method: 'POST', token: tokens.ops })).status, 200);
+    assert.equal(claimed(), 0, 'the unblock did not let the day’s alerts go again');
+    const before = mails().length;
+    call('+33123456789', 5, 100);
+    const r = check();
+    assert.equal(r.level, 'limit');
+    assert.equal(r.alerted, true);
+    assert.equal(mails().length, before + 1);
+  });
+
   test('limits are set per account, and a negative one is refused', async () => {
     const res = await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.r1, body: { limit_dollars: 10, limit_minutes: 0, auto_block: true } });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.data.limits.limit_cents, 1000);
     assert.equal(res.body.data.limits.auto_block, true);
-    assert.equal((await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.r1, body: { limit_dollars: -1 } })).status, 422);
+    for (const body of [{ limit_dollars: -1 }, { limit_dollars: '' }, { limit_dollars: 'lots' }, { limit_minutes: 1.5 }, { limit_dollars: 0.004 }, { limit_minutes: [7] }]) {
+      assert.equal((await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.r1, body })).status, 422, JSON.stringify(body));
+    }
     assert.equal((await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.tech, body: { limit_dollars: 5 } })).status, 403);
   });
 });

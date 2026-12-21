@@ -38,9 +38,15 @@ router.get(
 );
 
 // Dollars and minutes as a person types them; null puts the platform's back.
+// Numbers as numbers: a blank or a stray word must not quietly become 0,
+// which means no limit at all.
 const limitsSchema = z.object({
-  limit_dollars: z.coerce.number().min(0, 'Use 0 for no limit').max(100_000).nullable().optional(),
-  limit_minutes: z.coerce.number().int().min(0, 'Use 0 for no limit').max(100_000).nullable().optional(),
+  limit_dollars: z.number({ message: 'Enter an amount in dollars, or leave it blank for the platform’s' })
+    .finite().min(0, 'Use 0 for no limit').max(100_000)
+    .refine((v) => v === 0 || v >= 0.01, 'Use at least one cent, or 0 for no limit')
+    .nullable().optional(),
+  limit_minutes: z.number({ message: 'Enter a number of minutes, or leave it blank for the platform’s' })
+    .int('Whole minutes').min(0, 'Use 0 for no limit').max(100_000).nullable().optional(),
   auto_block: z.boolean().nullable().optional(),
 });
 
@@ -81,6 +87,9 @@ router.post(
     db.prepare(
       `UPDATE tenants SET toll_blocked_at = NULL, toll_blocked_reason = '', toll_unblocked_on = ? WHERE id = ?`,
     ).run(localDate(tenant.timezone), tenant.id);
+    // The day's emails start again: if it goes on past the limit after this,
+    // that is news, and the alert already sent today must not swallow it.
+    db.prepare('DELETE FROM toll_alerts WHERE tenant_id = ? AND day = ?').run(tenant.id, localDate(tenant.timezone));
     audit(req, {
       action: 'international.unblocked', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id,
       detail: { was_blocked_at: tenant.toll_blocked_at, was_reason: tenant.toll_blocked_reason, reason: reason ?? '' },

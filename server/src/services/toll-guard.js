@@ -5,6 +5,7 @@ import { alertRecipients } from './ceiling-alerts.js';
 import { tollAlertEmail } from './email-templates.js';
 import { configurationTouched } from './auto-apply.js';
 import { NANP_ALLOWED, PREMIUM_AREA_CODES } from '../lib/dial-permissions.js';
+import { switchTimeToUtc } from '../lib/switch-time.js';
 
 /**
  * A daily limit on an account's international and premium calling.
@@ -75,6 +76,9 @@ export function limitsFor(tenant, env = process.env) {
 
 const ALLOWED = new Set(NANP_ALLOWED);
 const PREMIUM = new Set(PREMIUM_AREA_CODES);
+// Toll-free is free to the caller and domestic by any reading, whatever the
+// dial permissions make of it; it is never counted towards this limit.
+const TOLL_FREE = new Set(['800', '833', '844', '855', '866', '877', '888']);
 
 /**
  * 'international', 'premium', or null for anything else -- a domestic number,
@@ -92,24 +96,39 @@ export function tollKind(dialled) {
   if (digits.length !== 11 || !digits.startsWith('1')) return null;
   const area = digits.slice(1, 4);
   if (PREMIUM.has(area)) return 'premium';
+  if (TOLL_FREE.has(area)) return null;
   return ALLOWED.has(area) ? null : 'international';
 }
 
-/** The day's international and premium calling on an account, in its own day. */
+/** The UTC stamps an account's local day starts and ends at. */
+function dayWindow(day, timezone) {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  try {
+    return [switchTimeToUtc(`${day} 00:00:00`, { zone: timezone || 'UTC' }), switchTimeToUtc(`${next} 00:00:00`, { zone: timezone || 'UTC' })];
+  } catch {
+    return [`${day} 00:00:00`, `${next} 00:00:00`];
+  }
+}
+
+/**
+ * The day's international and premium calling on an account, in its own day.
+ * Only the rows that could be such a call are read: outbound, in the day's
+ * window, to a number long enough or with a prefix that could leave the
+ * country.
+ */
 export function usageToday(tenant, now = new Date()) {
   const day = localDate(tenant?.timezone, now);
-  const from = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().replace('T', ' ').slice(0, 19);
+  const [from, to] = dayWindow(day, tenant?.timezone);
   const rows = db
     .prepare(
-      `SELECT calldate, dst, billsec, cost_cents FROM cdrs
-        WHERE tenant_id = ? AND direction = 'outbound' AND calldate >= ?`,
+      `SELECT dst, billsec, cost_cents FROM cdrs
+        WHERE tenant_id = ? AND calldate >= ? AND calldate < ? AND direction = 'outbound'
+          AND (dst LIKE '+%' OR dst LIKE '011%' OR length(dst) >= 10)`,
     )
-    .all(Number(tenant.id), from);
+    .all(Number(tenant.id), from, to);
   const out = { day, calls: 0, seconds: 0, cost_cents: 0 };
   for (const r of rows) {
     if (!tollKind(r.dst)) continue;
-    const at = new Date(`${String(r.calldate).replace(' ', 'T')}Z`);
-    if (Number.isNaN(at.getTime()) || localDate(tenant?.timezone, at) !== day) continue;
     out.calls += 1;
     out.seconds += Number(r.billsec) || 0;
     out.cost_cents += Number(r.cost_cents) || 0;
@@ -117,6 +136,25 @@ export function usageToday(tenant, now = new Date()) {
   out.cost_cents = Math.round(out.cost_cents * 100) / 100;
   out.minutes = Math.round((out.seconds / 60) * 10) / 10;
   return out;
+}
+
+const pending = new Map();
+
+/**
+ * Checks an account a moment after its call record is filed, once however
+ * many arrive together. Called from the switch's event handler, so nothing is
+ * done there: a burst of calls -- which is what fraud looks like -- becomes
+ * one check, run on its own turn.
+ */
+export function scheduleTollCheck(tenantId, delayMs = 1500) {
+  const id = Number(tenantId);
+  if (!Number.isInteger(id) || id <= 0 || pending.has(id)) return;
+  const timer = setTimeout(() => {
+    pending.delete(id);
+    void checkTollUsage(id);
+  }, delayMs);
+  timer.unref?.();
+  pending.set(id, timer);
 }
 
 /** How far through each limit the day is, 0..; null for a limit that is off. */

@@ -9,7 +9,7 @@ import { holderOf, parkedNumbers } from '../lib/numbering.js';
 import { SERVICE_NUMBERS } from '../lib/service-numbers.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import {
-  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex,
+  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
 import {
@@ -21,7 +21,7 @@ import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spa
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
-import { checkTollUsage, tollKind } from './toll-guard.js';
+import { scheduleTollCheck, tollKind } from './toll-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
@@ -1509,7 +1509,7 @@ export class AmiDriver {
     // An international or premium call adds to the account's day: alert at
     // the threshold, and block where blocking is on (services/toll-guard.js).
     // Fired and forgotten; it never throws.
-    if (direction === 'outbound' && billsec > 0 && tollKind(e.Destination)) void checkTollUsage(tenantId);
+    if (direction === 'outbound' && billsec > 0 && tollKind(e.Destination)) scheduleTollCheck(tenantId);
     return 'filed';
   }
 
@@ -8860,6 +8860,21 @@ function renderOutboundForTenant(tenant) {
   const cap = outboundCeiling(tenant);
   const dno = dnoNumbers().length > 0;
   const dialled = (pattern) => {
+    // 911, 933, 988 and 711 given entries of their own (below): straight to
+    // the carrier. They used to run the whole body, and its permission gate
+    // sends anything not starting +1 to `intl` -- so with international off,
+    // the default, "911" arriving here was refused. Nothing may stand between
+    // these and the carrier: not the gate, not the ceiling.
+    if (!DIALLED_PATTERNS.includes(pattern)) {
+      L.push(
+        `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
+        ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+        ` same => n,Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
+        ' same => n,NoOp(Outbound ended: ${DIALSTATUS})',
+        ' same => n,Hangup()',
+      );
+      return;
+    }
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
@@ -8916,6 +8931,14 @@ function renderOutboundForTenant(tenant) {
     }
     for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
   } else {
+    // An account blocked for passing its daily international limit has its
+    // gates closed (lib/dial-permissions.js), so it is given the same exact
+    // entries a restricted account has: whatever route brings 911, 933, 988
+    // or 711 here, the block does not touch it. An account that is not
+    // blocked gets exactly the lines it always had.
+    if (tollBlocked(tenant)) {
+      for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
+    }
     for (const pattern of DIALLED_PATTERNS) dialled(pattern);
   }
 

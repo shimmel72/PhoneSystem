@@ -294,9 +294,23 @@ TOLL_ALERT_PERCENT=80
 TOLL_AUTO_BLOCK=off
 ```
 
-It counts calls when they end, from their call records, so it stops the
-*next* call, not one already in progress. With `OUTBOUND_DIAL_FORMAT=raw`
-the gates are not enforced at all (above), and neither is the block.
+What counts: outbound calls to numbers outside the priced North American
+list (which includes Canada and the Caribbean, as the dial permissions do)
+and to 900/976. Toll-free numbers never count. It counts calls when they end,
+from their call records, on the day they started, so it stops the *next*
+call, not one already in progress. A menu or receptionist option that sends
+callers to an outside number is recorded as an inbound call and is not
+counted; a blocked account cannot place those either. The dollar figure is
+only as good as the rate deck — a destination with no rate costs $0, and only
+the minutes limit applies to it. With `OUTBOUND_DIAL_FORMAT=raw` the gates are
+not enforced at all (above), and neither is the block.
+
+A blocked account, like an account with calling restricted for non-payment,
+has entries of its own for 911, 933, 988 and 711 in its outbound context that
+go straight to the carrier, so a forward or a menu option that sends one of
+those numbers there is never caught by the dial permissions or the ceiling.
+(A restricted account's entries used to run through both, which refused them
+when international calling was off.)
 
 ### Voicemail PIN guessing
 
