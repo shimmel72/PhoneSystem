@@ -3488,3 +3488,22 @@ CREATE TABLE IF NOT EXISTS departments (
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, name)
 );
+
+-- Conference rooms (G32): a number people dial to talk together. The PINs
+-- are stored encrypted (they are written into the switch's dialplan, so they
+-- cannot be hashed). An optional host PIN marks the host; "wait for host"
+-- holds everybody else on music until one joins.
+CREATE TABLE IF NOT EXISTS conference_rooms (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number        TEXT    NOT NULL,
+  name          TEXT    NOT NULL,
+  pin           TEXT    NOT NULL DEFAULT '',
+  host_pin      TEXT    NOT NULL DEFAULT '',
+  wait_for_host INTEGER NOT NULL DEFAULT 0,
+  max_members   INTEGER NOT NULL DEFAULT 20,
+  announce_count INTEGER NOT NULL DEFAULT 1,
+  status        TEXT    NOT NULL DEFAULT 'active',  -- active | disabled
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, number)
+);

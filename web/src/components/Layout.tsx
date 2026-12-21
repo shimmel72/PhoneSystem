@@ -136,6 +136,7 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Beside routing because it is the decision taken just before it, and
       // separate because it is a list of exceptions rather than a flow.
       { to: '/call-blocking', label: 'Call blocking', icon: 'ban' },
+      { to: '/conferences', label: 'Conference rooms', icon: 'users' },
       { to: '/resources', label: 'Resources', icon: 'layers' },
       { to: '/emergency', label: 'Emergency (E911)', icon: 'shield' },
       { to: '/live', label: 'Live calls', icon: 'activity' },

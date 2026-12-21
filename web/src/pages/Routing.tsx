@@ -1231,6 +1231,7 @@ const DEST_TYPES = [
   { value: 'voicemail', label: 'Voicemail' },
   { value: 'ivr', label: 'Another menu' },
   { value: 'ai_receptionist', label: 'AI receptionist' },
+  { value: 'conference', label: 'Conference room' },
   { value: 'directory', label: 'Dial by name' },
   { value: 'external', label: 'Outside number' },
   { value: 'hangup', label: 'Hang up' },
@@ -1247,7 +1248,7 @@ function DestinationPicker({
   const type = value?.dest_type ?? '';
   // Only these two need a second field, and they need different ones -- a row
   // to point at, or a number to dial.
-  const wantsTarget = ['extension', 'ring_group', 'queue', 'voicemail', 'ivr', 'ai_receptionist'].includes(type);
+  const wantsTarget = ['extension', 'ring_group', 'queue', 'voicemail', 'ivr', 'ai_receptionist', 'conference'].includes(type);
   const wantsNumber = type === 'external';
 
   return (
@@ -1319,6 +1320,10 @@ function useTargets(params: any, extensions: any[]) {
     queryKey: ['ai-receptionists', params],
     queryFn: () => api<any[]>(`/routing/ai-receptionists${qs(params)}`),
   });
+  const { data: rooms = [] } = useQuery({
+    queryKey: ['conferences', params],
+    queryFn: () => api<any[]>(`/conferences${qs(params)}`),
+  });
 
   const targets = (type: string) =>
     type === 'extension'
@@ -1337,7 +1342,9 @@ function useTargets(params: any, extensions: any[]) {
               ? menus.map((m: any) => ({ id: m.id, label: `${m.number} ${m.name}` }))
               : type === 'ai_receptionist'
                 ? bots.map((b: any) => ({ id: b.id, label: `${b.number} ${b.name}` }))
-                : [];
+                : type === 'conference'
+                  ? rooms.map((r: any) => ({ id: r.id, label: `${r.number} ${r.name}` }))
+                  : [];
 
   return targets;
 }

@@ -16,6 +16,7 @@ const SPACES = [
   ['ivrs', 'an IVR menu'],
   ['ai_receptionists', 'an AI receptionist'],
   ['paging_groups', 'a paging group'],
+  ['conference_rooms', 'a conference room'],
 ];
 
 export function assertNumberFree(tenantId, number, { ignore } = {}) {

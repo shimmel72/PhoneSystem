@@ -84,6 +84,7 @@ import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/s
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as integrationRoutes } from './routes/integrations.js';
 import { router as organisationRoutes } from './routes/organisation.js';
+import { router as conferenceRoutes } from './routes/conferences.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
@@ -472,6 +473,7 @@ secured.use('/reseller-programme', resellerProgrammeRoutes);
 secured.use('/support', supportRoutes);
 secured.use('/integrations', integrationRoutes);
 secured.use('/organisation', organisationRoutes);
+secured.use('/conferences', conferenceRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

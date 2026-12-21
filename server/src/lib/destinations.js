@@ -39,6 +39,7 @@ const KINDS = {
   ivr: { table: 'ivrs', label: 'Menu' },
   ai_receptionist: { table: 'ai_receptionists', label: 'AI receptionist', status: true },
   voicemail: { table: 'voicemail_boxes', label: 'Voicemail', status: true },
+  conference: { table: 'conference_rooms', label: 'Conference room', status: true },
   directory: { label: 'Dial by name' },
   external: { value: true, label: 'Outside number' },
   hangup: { label: 'Hang up' },

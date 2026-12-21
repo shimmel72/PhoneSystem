@@ -44,6 +44,7 @@ import { Trust } from './pages/Trust';
 import { Signup } from './pages/Signup';
 import { Support } from './pages/Support';
 import { DirectoryPage } from './pages/Directory';
+import { ConferencesPage } from './pages/Conferences';
 import { StatusPage } from './pages/Status';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
@@ -159,6 +160,7 @@ export function App() {
         {/* Customers write in here; staff answer from the same page. */}
         <Route path="support" element={<Support />} />
         <Route path="directory" element={<DirectoryPage />} />
+        <Route path="conferences" element={<ConferencesPage />} />
 
         {/* Customer-only billing self-service */}
         {!isAdmin && <Route path="billing" element={<Billing />} />}
