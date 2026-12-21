@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction } from '../lib/hooks';
@@ -134,15 +134,9 @@ export function DirectoryPage() {
 }
 
 /** The spreadsheet needs the session, which a plain link would not send. */
-async function downloadCsv(e: React.MouseEvent, params: Record<string, any>) {
+function downloadCsv(e: React.MouseEvent, params: Record<string, any>) {
   e.preventDefault();
-  const text = await api<string>(`/organisation/directory.csv${qs(params)}`, { raw: true });
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'directory.csv';
-  a.click();
-  URL.revokeObjectURL(url);
+  download(`/organisation/directory.csv${qs(params)}`, 'directory.csv').catch((err) => alert(err?.message ?? 'The download did not work'));
 }
 
 function PersonModal({ person, data, params, queryKey, onClose }: { person: Person; data: Directory; params: Record<string, any>; queryKey: any[]; onClose: () => void }) {

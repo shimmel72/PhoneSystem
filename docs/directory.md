@@ -11,8 +11,10 @@ Account administrators (and your staff, inside the account) can also:
   the bottom of the Directory page;
 - press **Edit** beside a person to set their job title, site and department.
 
-A phone can be placed on a site too (API: `PUT /api/organisation/devices/:id`
-with `{ "site_id": 3 }`), so phones can be found by office.
+A phone can be placed on a site too, for now through the API only
+(`PUT /api/organisation/devices/:id` with `{ "site_id": 3 }`); the site's
+phone count and the device list's `site_id` show it. A site picker on the
+Devices page is not done yet.
 
 These are labels for finding people. They do not change how calls are
 routed. **A site's address is not a 911 address**: 911 is set on each phone,

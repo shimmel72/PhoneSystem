@@ -80,7 +80,9 @@ describe('sites and departments', () => {
     const userId = portal.inDb(`return db.prepare("SELECT id FROM users WHERE email = '${ADMIN}'").get().id`);
     await as(ADMIN, `/organisation/people/${userId}`, { method: 'PUT', body: { department_id: d } });
     const csv = await as(ADMIN, '/organisation/directory.csv');
-    assert.ok(csv.text.includes(`"'=HYPERLINK(""x"")"`), csv.text);
+    // The platform's one CSV writer: a tab and an apostrophe in front.
+    assert.ok(csv.text.includes(`"\t'=HYPERLINK(""x"")"`), csv.text);
+    assert.ok(!/(^|,)"?=HYPERLINK/m.test(csv.text), csv.text);
   });
 
   test('removing a site leaves its people and phones on none', async () => {
@@ -89,10 +91,16 @@ describe('sites and departments', () => {
     assert.equal(portal.inDb(`return db.prepare('SELECT COUNT(*) AS n FROM devices WHERE site_id = ${site.id}').get().n`), 0);
   });
 
+  // A portal-kind plain user stands in for the people who read it: phone
+  // accounts reach the API through the app, with the same role.
   test('a plain user can read the directory but change nothing', async () => {
     portal.inDb(`const b = (await import('bcryptjs')).default;
       db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('plain.org@acme.demo.com', 'Plain', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4)); return 1;`);
-    assert.equal((await as('plain.org@acme.demo.com', '/organisation/directory')).status, 200);
+    await as(ADMIN, '/organisation/sites', { method: 'POST', body: { name: 'Back office', notes: 'alarm code 1234' } });
+    const dir = await as('plain.org@acme.demo.com', '/organisation/directory');
+    assert.equal(dir.status, 200);
+    assert.ok(!dir.text.includes('alarm code'), 'an administrator\'s notes reached a plain user');
+    assert.ok((await as(ADMIN, '/organisation/sites')).text.includes('alarm code'));
     assert.equal((await as('plain.org@acme.demo.com', '/organisation/sites', { method: 'POST', body: { name: 'X' } })).status, 403);
   });
 });

@@ -4,6 +4,9 @@ import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { csvRow } from '../lib/csv.js';
+import { lineHasService } from '../lib/service.js';
+import { isPlainUser } from '../lib/own-lines.js';
 
 /**
  * An account's sites (offices) and departments (teams), and the company
@@ -42,15 +45,17 @@ const KINDS = {
   },
 };
 
-function list(table, tenantId) {
+/** A plain user sees what the directory needs, not an administrator's notes. */
+function list(table, tenantId, { plain = false } = {}) {
   const k = KINDS[table];
-  return db
+  const rows = db
     .prepare(
-      `SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.tenant_id AND u.${k.users} = t.id) AS people
+      `SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.tenant_id AND u.${k.users} = t.id AND u.status = 'active') AS people
          ${table === 'sites' ? ', (SELECT COUNT(*) FROM devices d WHERE d.tenant_id = t.tenant_id AND d.site_id = t.id) AS phones' : ''}
        FROM ${table} t WHERE t.tenant_id = ? ORDER BY t.name COLLATE NOCASE`,
     )
     .all(tenantId);
+  return plain ? rows.map(({ notes, ...r }) => r) : rows;
 }
 
 function one(table, tenantId, id) {
@@ -69,7 +74,7 @@ for (const table of Object.keys(KINDS)) {
 
   router.get(
     `/${table}`,
-    wrap(async (req, res) => res.json({ data: list(table, tenantOf(req).id) })),
+    wrap(async (req, res) => res.json({ data: list(table, tenantOf(req).id, { plain: isPlainUser(req) }) })),
   );
 
   router.post(
@@ -182,11 +187,18 @@ function directory(tenantId, onlyUserId = null) {
        ORDER BY u.name COLLATE NOCASE`,
     )
     .all(...(onlyUserId ? [tenantId, onlyUserId] : [tenantId]));
+  // The same rule as the app's directory: a line that rings nothing is not
+  // a way to reach anybody.
   const lines = db
-    .prepare("SELECT id, user_id, number FROM extensions WHERE tenant_id = ? AND status = 'active' AND user_id IS NOT NULL ORDER BY number")
-    .all(tenantId);
+    .prepare(
+      `SELECT e.id, e.user_id, e.number, e.status, e.assigned_type, u.status AS user_status
+       FROM extensions e LEFT JOIN users u ON u.id = e.user_id
+       WHERE e.tenant_id = ? AND e.user_id IS NOT NULL ORDER BY e.number`,
+    )
+    .all(tenantId)
+    .filter(lineHasService);
   const direct = db
-    .prepare("SELECT e164, destination_id FROM dids WHERE tenant_id = ? AND destination_type = 'extension' AND destination_id IS NOT NULL")
+    .prepare("SELECT e164, destination_id FROM dids WHERE tenant_id = ? AND status = 'active' AND destination_type = 'extension' AND destination_id IS NOT NULL")
     .all(tenantId);
   return people.map((p) => {
     const mine = lines.filter((l) => l.user_id === p.id);
@@ -204,16 +216,10 @@ router.get(
   '/directory',
   wrap(async (req, res) => {
     const tenant = tenantOf(req);
-    res.json({ data: { people: directory(tenant.id), sites: list('sites', tenant.id), departments: list('departments', tenant.id) } });
+    const plain = isPlainUser(req);
+    res.json({ data: { people: directory(tenant.id), sites: list('sites', tenant.id, { plain }), departments: list('departments', tenant.id, { plain }) } });
   }),
 );
-
-const csvCell = (v) => {
-  let s = String(v ?? '');
-  // A leading = + - @ is a formula to a spreadsheet; written as text instead.
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 router.get(
   '/directory.csv',
@@ -225,6 +231,6 @@ router.get(
     }
     res.setHeader('content-type', 'text/csv; charset=utf-8');
     res.setHeader('content-disposition', 'attachment; filename="directory.csv"');
-    res.send(`${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`);
+    res.send(`${rows.map(csvRow).join('\r\n')}\r\n`);
   }),
 );
