@@ -446,12 +446,12 @@ router.post(
     if (!settings.transcription_allowed) {
       throw new HttpError(403, 'This account has not turned on transcripts of call recordings. An administrator can, under Call recordings → Settings.');
     }
-    // Once is enough: a second run would pay the provider again for the same words.
-    if (rec.transcript_status === 'done' && rec.transcript) throw new HttpError(409, 'This recording already has a transcript.');
     const driver = transcriptionProvider();
     if (!driver.configured) throw new HttpError(422, 'No transcription provider is set up on this platform.');
     const speech = speechAllowed(rec.tenant_id, driver.name);
     if (!speech.allowed) throw new HttpError(403, PHI_REFUSALS.transcription);
+    // Once is enough: a second run would pay the provider again for the same words.
+    if (rec.transcript_status === 'done' && rec.transcript) throw new HttpError(409, 'This recording already has a transcript.');
     if (rec.duration > TRANSCRIBE_MAX_SECONDS) throw new HttpError(422, 'Recordings longer than two hours are not transcribed.');
     const full = resolveFile(rec.path);
     if (!full || !mediaExists(full)) throw new HttpError(410, 'The audio file is no longer on disk');
