@@ -169,6 +169,27 @@ describe('an account’s data', () => {
     assert.doesNotMatch(files['numbers.csv'], /wholesale|\b77\b/);
     assert.doesNotMatch(files['invoice-items.csv'], /wholesale|1234/);
     assert.ok(!('provisioning_token' in JSON.parse(files['account.json'])));
+    assert.ok(!('processor_customer_id' in JSON.parse(files['account.json'])));
+  });
+
+  test('provider-only figures and processor ids are taken out of the activity log and payments', async () => {
+    inDb(`
+      db.prepare("INSERT INTO audit_log (actor_email, tenant_id, action, detail) VALUES ('ops@x.com', 1, 'did.updated', ?)")
+        .run(JSON.stringify({ label: 'Main line', wholesale_price_cents: 31337, nested: { processor_id: 'pi_ZZZ' } }));
+      db.prepare("INSERT INTO payments (tenant_id,amount_cents,method,reference,processor_id) VALUES (1,500,'card','pi_SECRETPROC','pi_SECRETPROC'),(1,700,'check','Cheque 1042','')").run();
+    `);
+    const files = unzip((await api('/tenants/1/export.zip', { token: tokens.admin, raw: true })).buf);
+    assert.doesNotMatch(files['activity-log.csv'], /31337|wholesale|pi_ZZZ/);
+    assert.match(files['activity-log.csv'], /Main line/);
+    assert.doesNotMatch(files['payments.csv'], /pi_SECRETPROC/);
+    assert.match(files['payments.csv'], /Cheque 1042/);
+  });
+
+  test('a HEAD request builds nothing and records nothing', async () => {
+    const before = inDb(`say(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'account.exported'").get().n);`);
+    const res = await fetch(`${BASE}/tenants/1/export.zip`, { method: 'HEAD', headers: { authorization: `Bearer ${tokens.admin}` } });
+    assert.equal(res.status, 405);
+    assert.equal(inDb(`say(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'account.exported'").get().n);`), before);
   });
 
   test('the download is recorded', () => {
@@ -200,6 +221,10 @@ describe('an account’s data', () => {
     });
     assert.equal(short.status, 422, JSON.stringify(short.body));
     assert.match(JSON.stringify(short.body), /at least 12 characters/);
+    // A new account's first login is not given a password nobody chose.
+    const noPassword = await api('/tenants', { method: 'POST', token: tokens.r1, body: { name: 'Fresh Co', admin_email: 'owner@fresh.example' } });
+    assert.equal(noPassword.status, 422, JSON.stringify(noPassword.body));
+    assert.match(JSON.stringify(noPassword.body), /12 characters/);
     const change = await api('/auth/change-password', {
       method: 'POST', token: tokens.admin, body: { current_password: PASSWORD, new_password: 'only-11-chr' },
     });
@@ -238,7 +263,7 @@ describe('an account’s data', () => {
       ];
       fs.writeFileSync(file, lines.join('\\n') + '\\n' + fs.readFileSync(file, 'utf8'));
       const { expireAuditLog } = await import('./src/lib/audit.js');
-      const r = expireAuditLog({ now: new Date('2026-12-21T00:00:00Z'), force: true });
+      const r = await expireAuditLog({ now: new Date('2026-12-21T00:00:00Z'), force: true });
       say({ r,
         left: db.prepare("SELECT created_at FROM audit_log WHERE actor_email = 'old@x' ORDER BY created_at").all().map((x) => x.created_at),
         noted: db.prepare("SELECT detail FROM audit_log WHERE action = 'audit.expired'").all().length,
@@ -249,6 +274,26 @@ describe('an account’s data', () => {
     assert.equal(out.noted, 1);
     assert.ok(!out.file.includes('2010-01-01'), 'the old line is still in the file');
     assert.ok(out.file.includes('kept.thing'));
+  });
+
+  test('a file entry is judged by when it was written, and one that does not say is kept', () => {
+    const out = inDb(`
+      const fs = (await import('node:fs')).default;
+      const file = process.env.AUDIT_LOG_FILE;
+      fs.writeFileSync(file, [
+        JSON.stringify({ at: '2011-01-01T00:00:00.000Z', action: 'old' }),
+        JSON.stringify({ at: '2019-12-21 13:00:00', action: 'inside, written with a space' }),
+        JSON.stringify({ action: 'no time', detail: { at: '2001-01-01T00:00:00Z' } }),
+        'not json at all',
+        JSON.stringify({ at: '2026-01-01T00:00:00.000Z', action: 'recent' }),
+      ].join('\\n') + '\\n');
+      const { expireAuditLog } = await import('./src/lib/audit.js');
+      const r = await expireAuditLog({ now: new Date('2026-12-21T00:00:00Z'), force: true });
+      say({ r, file: fs.readFileSync(file, 'utf8') });
+    `);
+    assert.equal(out.r.fileLines, 1);
+    for (const kept of ['inside, written with a space', 'no time', 'not json at all', 'recent']) assert.ok(out.file.includes(kept), kept);
+    assert.ok(!out.file.includes('"old"'));
   });
 
   test('the size limit says when it costs history inside the retention', () => {

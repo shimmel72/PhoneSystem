@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { platformSetting } from '../lib/platform-settings.js';
@@ -76,7 +77,7 @@ const signupSchema = z.object({
   name: z.string().trim().min(2, 'Enter your name').max(120),
   email: z.string().trim().email('Enter a valid email address').max(200),
   phone: z.string().trim().min(7, 'Enter a phone number we can reach you on').max(40),
-  password: z.string().min(10, 'Use at least 10 characters').max(200),
+  password: newPassword().max(200),
 });
 
 router.post(

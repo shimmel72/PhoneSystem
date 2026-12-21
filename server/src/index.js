@@ -847,10 +847,13 @@ retentionTimer.unref?.();
 const trimAudit = () => {
   // By age first (AUDIT_LOG_RETENTION_YEARS, seven by default, never under
   // six): entries kept long enough go, once a day.
-  const aged = expireAuditLog();
-  if (aged.tableRows || aged.fileLines) {
-    console.log(`[audit] removed ${aged.tableRows} entries older than ${aged.cutoff}, kept for the retention period`);
-  }
+  expireAuditLog()
+    .then((aged) => {
+      if (aged.tableRows || aged.fileLines) {
+        console.log(`[audit] removed ${aged.tableRows} entries older than ${aged.cutoff}, kept for the retention period`);
+      }
+    })
+    .catch((err) => console.error(`[audit] expiry failed: ${err.message}`));
   const r = trimAuditLog();
   if (r.tableRows || r.fileBytes) {
     console.log(`[audit] trimmed to the ${Math.round(Number(process.env.AUDIT_LOG_MAX_MB) || 100)} MB limit: ${r.tableRows} entries, ${r.fileBytes} bytes of file`);

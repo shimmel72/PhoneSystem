@@ -83,7 +83,7 @@ export function Signup() {
             <Field label="Phone" error={errs.phone}>
               <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} autoComplete="tel" />
             </Field>
-            <Field label="Password" hint="At least 10 characters" error={errs.password}>
+            <Field label="Password" hint="At least 12 characters" error={errs.password}>
               <Input
                 type="password"
                 value={form.password}

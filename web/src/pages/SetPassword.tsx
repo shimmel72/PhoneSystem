@@ -58,7 +58,7 @@ export function SetPassword() {
   // trip rather than after it.
   const tooShort = password.length > 0 && password.length < 12;
   const mismatch = confirm.length > 0 && confirm !== password;
-  const ready = password.length >= 8 && confirm === password;
+  const ready = password.length >= 12 && confirm === password;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

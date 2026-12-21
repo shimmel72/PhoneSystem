@@ -326,7 +326,7 @@ let lastAgeDay = '';
  * Removes entries older than the retention, from the table and from the file,
  * once a day at most, and records that it did. Nothing younger is touched.
  */
-export function expireAuditLog({ env = process.env, now = new Date(), force = false } = {}) {
+export async function expireAuditLog({ env = process.env, now = new Date(), force = false } = {}) {
   const result = { tableRows: 0, fileLines: 0, cutoff: auditCutoff(env, now) };
   const today = now.toISOString().slice(0, 10);
   if (!force && lastAgeDay === today) return { ...result, skipped: true };
@@ -343,31 +343,7 @@ export function expireAuditLog({ env = process.env, now = new Date(), force = fa
   }
   const file = auditFilePath();
   try {
-    if (file && fs.existsSync(file)) {
-      const cutoffIso = `${result.cutoff.replace(' ', 'T')}Z`;
-      const fd = fs.openSync(file, 'r');
-      let head = '';
-      try {
-        const buf = Buffer.alloc(4096);
-        head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString('utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-      const firstAt = /"at":"([^"]+)"/.exec(head)?.[1];
-      // Only rewritten when its oldest line is past the retention: the file is
-      // in time order, so otherwise there is nothing to remove.
-      if (firstAt && firstAt < cutoffIso) {
-        const lines = fs.readFileSync(file, 'utf8').split('\n');
-        const kept = lines.filter((l) => {
-          const at = /"at":"([^"]+)"/.exec(l)?.[1];
-          return l && (!at || at >= cutoffIso);
-        });
-        result.fileLines = lines.filter(Boolean).length - kept.length;
-        const tmp = `${file}.expire-${process.pid}`;
-        fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', { mode: 0o600 });
-        fs.renameSync(tmp, file);
-      }
-    }
+    if (file && fs.existsSync(file)) result.fileLines = await expireFile(file, Date.parse(`${result.cutoff.replace(' ', 'T')}Z`));
   } catch (err) {
     console.error(`[audit] could not remove expired entries from ${file}:`, err.message);
   }
@@ -387,6 +363,71 @@ export function expireAuditLog({ env = process.env, now = new Date(), force = fa
     appendFile(row);
   }
   return result;
+}
+
+/** When a line of the file was written, in milliseconds, or null when it does not say. */
+function lineTime(line) {
+  try {
+    const at = JSON.parse(line)?.at;
+    const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+    return Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The file without its lines from before `cutoffMs`, a line at a time so a
+ * large file is never held in memory. Only rewritten when its first line is
+ * that old -- the file is in time order, so otherwise there is nothing to do.
+ * A line that does not say when it was written is kept.
+ */
+async function expireFile(file, cutoffMs) {
+  const head = Buffer.alloc(64 * 1024);
+  const fd = fs.openSync(file, 'r');
+  let read;
+  try {
+    read = fs.readSync(fd, head, 0, head.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const first = head.subarray(0, read).toString('utf8').split('\n')[0];
+  const firstAt = lineTime(first);
+  if (firstAt === null || firstAt >= cutoffMs) return 0;
+
+  const { createInterface } = await import('node:readline');
+  const tmp = `${file}.expire-${process.pid}`;
+  const out = fs.createWriteStream(tmp, { mode: 0o600 });
+  let removed = 0;
+  // Read only what is there now. Entries go on being appended while this
+  // runs; they are copied across, unread, just before the swap.
+  const size = fs.statSync(file).size;
+  const rl = createInterface({ input: fs.createReadStream(file, { end: Math.max(0, size - 1) }), crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line) continue;
+    const at = lineTime(line);
+    if (at !== null && at < cutoffMs) {
+      removed += 1;
+      continue;
+    }
+    if (!out.write(`${line}\n`)) await new Promise((r) => out.once('drain', r));
+  }
+  await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+  // From here to the rename nothing yields, so nothing can be appended in
+  // between: whatever arrived during the read is carried over, then the swap.
+  const now = fs.statSync(file).size;
+  if (now > size) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const tail = Buffer.alloc(now - size);
+      fs.readSync(fd, tail, 0, tail.length, size);
+      fs.appendFileSync(tmp, tail);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  fs.renameSync(tmp, file);
+  return removed;
 }
 
 /** For the Activity log page: how big the log is against its limit. */

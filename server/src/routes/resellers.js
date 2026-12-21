@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, NEW_PASSWORD_MIN } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
@@ -109,8 +109,8 @@ const resellerBase = z.object({
 // Kept apart from the base object because .refine() returns something without
 // .partial(), and the PATCH below needs the plain shape.
 const resellerSchema = resellerBase.refine(
-  (v) => !v.admin_email || (v.admin_password && v.admin_password.length >= 8),
-  { message: 'A login needs a password of at least 8 characters', path: ['admin_password'] },
+  (v) => !v.admin_email || (v.admin_password && v.admin_password.length >= NEW_PASSWORD_MIN),
+  { message: `A login needs a password of at least ${NEW_PASSWORD_MIN} characters`, path: ['admin_password'] },
 );
 
 router.post(

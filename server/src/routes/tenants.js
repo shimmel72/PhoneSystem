@@ -399,6 +399,13 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const body = parse(tenantSchema, req.body, signInPassword);
+    // A login is made with the password somebody typed, or not at all. It
+    // used to fall back to "changeme123" -- the same for every account, short,
+    // and never told to anybody -- which is a door anyone who read this code
+    // could walk through. The reseller form had the same fallback removed.
+    if (body.admin_email && !body.admin_password) {
+      throw new HttpError(422, 'Validation failed', { admin_password: 'Give the first login a password of at least 12 characters' });
+    }
     if (body.status === 'cancelled') {
       throw new HttpError(422, 'A new account cannot start out cancelled. Create it as active, trial or suspended.');
     }
@@ -454,7 +461,7 @@ router.post(
         ).run(
           body.admin_email,
           body.admin_name || `${body.name} Admin`,
-          bcrypt.hashSync(body.admin_password || 'changeme123', 10),
+          bcrypt.hashSync(body.admin_password, 10),
           resellerId,
           id,
           body.plan_id ?? null,

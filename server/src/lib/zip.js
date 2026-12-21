@@ -22,7 +22,7 @@ function dosTime(date) {
 }
 
 /**
- * @param {{ name: string, data: string | Buffer }[]} files
+ * @param {{ name: string, data: string | Buffer, packed?: Buffer }[]} files
  * @returns {Buffer}
  */
 export function zipFiles(files, { now = new Date() } = {}) {
@@ -33,7 +33,9 @@ export function zipFiles(files, { now = new Date() } = {}) {
   for (const file of files) {
     const name = Buffer.from(String(file.name).replace(/^\/+/, ''), 'utf8');
     const raw = Buffer.isBuffer(file.data) ? file.data : Buffer.from(String(file.data), 'utf8');
-    const packed = zlib.deflateRawSync(raw);
+    // Already compressed by the caller where it had the chance to do it off
+    // the main thread; done here otherwise.
+    const packed = file.packed ?? zlib.deflateRawSync(raw);
     const crc = zlib.crc32(raw) >>> 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);

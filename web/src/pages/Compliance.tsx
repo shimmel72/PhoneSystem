@@ -80,12 +80,14 @@ export function Compliance() {
   // and, below, a blank page. It never worked for them, including from inside
   // a customer's phone system.
   const { params, ready } = useTenantScope();
-  const { user } = useAuth();
+  const { user, canPrice } = useAuth();
   const [exportError, setExportError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   // The account's administrators, platform staff and reseller administrators;
   // the server decides, this only hides a button that would be refused.
-  const mayExport = ['customer_admin', 'super_admin', 'reseller_admin', 'reseller_tech'].includes(user?.role ?? '');
+  // A technician without the pricing permission is refused: it has the invoices in it.
+  const mayExport = ['customer_admin', 'super_admin', 'reseller_admin'].includes(user?.role ?? '')
+    || (user?.role === 'reseller_tech' && canPrice);
 
   const report = useQuery({
     queryKey: ['compliance', params],

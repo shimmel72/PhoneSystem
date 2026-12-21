@@ -5,6 +5,8 @@ import { audit } from '../lib/audit.js';
 import { can } from '../middleware/auth.js';
 import { csvRow } from '../lib/csv.js';
 import { zipFiles } from '../lib/zip.js';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 
 export const router = Router();
 
@@ -60,11 +62,45 @@ const PICK = {
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
-/** The account's own record, without its secrets. */
-const ACCOUNT_HIDDEN = new Set([
-  'provisioning_token', 'provisioning_user', 'provisioning_password', 'processor_customer_id', 'processor_customer_of',
-  'telnyx_connection_id', 'cancelled_by', 'restricted_by',
-]);
+/**
+ * The account's own record: the columns listed here and no others, so a
+ * column added to the table later -- a new key, a new provider id -- stays
+ * out until somebody decides it belongs in a customer's hands.
+ */
+const ACCOUNT_FIELDS = [
+  'id', 'name', 'slug', 'sip_domain', 'billing_email', 'phone', 'address', 'timezone', 'status', 'created_at',
+  'emergency_notify', 'default_outbound_cid', 'international_enabled', 'premium_enabled', 'max_channels',
+  'phi_mode', 'fax_retention_days', 'voicemail_retention_days', 'billing_state', 'billing_county', 'billing_city',
+  'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'trial_ends',
+];
+
+/**
+ * Keys in an activity-log entry that are the provider's business, not the
+ * customer's: what a number or a plan costs wholesale, the payment
+ * processor's own ids, margins. A route records what it was sent, and staff
+ * send these about the account; they are taken out of the copy handed over.
+ */
+const PROVIDER_ONLY = /wholesale|margin|processor|telnyx_connection|provisioning_(token|password|user)|cost_basis/i;
+
+function scrubDetail(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const clean = (v, depth = 0) => {
+    if (depth > 6 || v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) return v.map((x) => clean(x, depth + 1));
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !PROVIDER_ONLY.test(k)).map(([k, x]) => [k, clean(x, depth + 1)]));
+  };
+  return JSON.stringify(clean(value));
+}
+
+/** A payment reference, unless it is the processor's own id for the charge. */
+const PROCESSOR_ID = /^(pi|ch|re|cs|py|in|pm|seti|evt|txn|po)_[A-Za-z0-9]/;
+const customerReference = (p) =>
+  !p.reference || p.reference === p.processor_id || PROCESSOR_ID.test(p.reference) ? '' : p.reference;
 
 /** One query, capped; answers the rows and whether there were more. */
 function capped(sql, params) {
@@ -72,91 +108,122 @@ function capped(sql, params) {
   return { rows: rows.slice(0, ROW_CAP), cut: rows.length > ROW_CAP };
 }
 
+/** Lets the server answer everybody else between the slow parts. */
+const breathe = () => new Promise((resolve) => setImmediate(resolve));
+const deflate = promisify(zlib.deflateRaw);
+
+/** Accounts with an export being built, so one account cannot run ten at once. */
+const building = new Set();
+
 router.get(
   '/:id/export.zip',
   wrap(async (req, res) => {
+    // A HEAD would build the whole archive and record a download nobody got.
+    if (req.method === 'HEAD') throw new HttpError(405, 'Download it with GET.');
     if (!mayExport(req)) {
       throw new HttpError(403, 'Only an administrator of this account can download its data.');
     }
     const tenant = req.scope.assertTenant(req.params.id);
     const t = tenant.id;
-    const now = new Date();
-
-    const account = Object.fromEntries(Object.entries(tenant).filter(([k]) => !ACCOUNT_HIDDEN.has(k)));
-    const users = capped(`SELECT ${PICK.users.join(', ')} FROM users WHERE tenant_id = ? ORDER BY id`, [t]);
-    const extensions = capped(
-      `SELECT e.*, u.email AS holder_email FROM extensions e LEFT JOIN users u ON u.id = e.user_id
-        WHERE e.tenant_id = ? ORDER BY CAST(e.number AS INTEGER), e.id`,
-      [t],
-    );
-    const devices = capped(
-      `SELECT d.*, e.number AS extension_number, u.email AS holder_email FROM devices d
-         LEFT JOIN extensions e ON e.id = d.extension_id LEFT JOIN users u ON u.id = d.user_id
-        WHERE d.tenant_id = ? ORDER BY d.id`,
-      [t],
-    );
-    const numbers = capped('SELECT * FROM dids WHERE tenant_id = ? ORDER BY e164', [t]);
-    const calls = capped('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC, id DESC', [t]);
-    const invoices = capped('SELECT * FROM invoices WHERE tenant_id = ? ORDER BY period_start DESC, id DESC', [t]);
-    const items = capped(
-      `SELECT ii.*, i.number AS invoice_number FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
-        WHERE i.tenant_id = ? ORDER BY i.id, ii.id`,
-      [t],
-    );
-    const payments = capped(
-      `SELECT p.*, i.number AS invoice_number FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
-        WHERE p.tenant_id = ? ORDER BY p.created_at DESC, p.id DESC`,
-      [t],
-    );
-    const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
-
-    const files = [
-      ['users.csv', PICK.users, users, 'Everybody who can sign in to the account.'],
-      ['extensions.csv', PICK.extensions, extensions, 'The lines, and who holds each one.'],
-      ['devices.csv', PICK.devices, devices, 'Phones, apps and adapters, and the line each rings as.'],
-      ['numbers.csv', PICK.numbers, numbers, 'The telephone numbers on the account and where each one goes.'],
-      ['call-records.csv', PICK.calls, calls, 'Every call, newest first. Times are UTC; cost_cents is in cents.'],
-      ['invoices.csv', PICK.invoices, invoices, 'Invoices. Amounts are in cents.'],
-      ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
-      ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents.'],
-      ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
-    ];
-    const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);
-    const readme = [
-      `Data held for ${tenant.name}, downloaded ${now.toISOString().replace('T', ' ').slice(0, 19)} UTC by ${req.user.email}.`,
-      '',
-      'account.json        The account itself: name, address, time zone, settings.',
-      ...files.map(([name, , set, what]) => `${name.padEnd(20)}${what} (${set.rows.length} rows)`),
-      '',
-      ...(cut.length
-        ? [`Cut short at ${ROW_CAP} rows: ${cut.join(', ')}. Ask your provider for the rest.`, '']
-        : []),
-      'Not included: passwords, sign-in secrets, phone and provisioning credentials, voicemail PINs,',
-      'card details, and the content of calls (recordings, voicemail and faxes are downloaded from',
-      'their own pages in the portal).',
-      '',
-    ].join('\r\n');
-
-    const zip = zipFiles(
-      [
-        { name: 'README.txt', data: readme },
-        { name: 'account.json', data: `${JSON.stringify(account, null, 2)}\n` },
-        ...files.map(([name, columns, set]) => ({ name, data: csvOf(columns, set.rows) })),
-      ],
-      { now },
-    );
-
-    audit(req, {
-      action: 'account.exported',
-      entity: 'tenant',
-      entityId: t,
-      tenantId: t,
-      detail: { files: files.length + 2, bytes: zip.length, calls: calls.rows.length, cut },
-    });
-    const slug = String(tenant.slug || `account-${t}`).replace(/[^A-Za-z0-9_-]/g, '');
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${slug}-data-${now.toISOString().slice(0, 10)}.zip"`);
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(zip);
+    if (building.has(t)) {
+      throw new HttpError(429, 'This account’s data is already being prepared. Wait for that download to finish.');
+    }
+    building.add(t);
+    try {
+      await sendExport(req, res, tenant);
+    } finally {
+      building.delete(t);
+    }
   }),
 );
+
+async function sendExport(req, res, tenant) {
+  const t = tenant.id;
+  const now = new Date();
+
+  const account = Object.fromEntries(ACCOUNT_FIELDS.filter((k) => k in tenant).map((k) => [k, tenant[k]]));
+  const users = capped(`SELECT ${PICK.users.join(', ')} FROM users WHERE tenant_id = ? ORDER BY id`, [t]);
+  const extensions = capped(
+    `SELECT e.*, u.email AS holder_email FROM extensions e LEFT JOIN users u ON u.id = e.user_id
+      WHERE e.tenant_id = ? ORDER BY CAST(e.number AS INTEGER), e.id`,
+    [t],
+  );
+  const devices = capped(
+    `SELECT d.*, e.number AS extension_number, u.email AS holder_email FROM devices d
+       LEFT JOIN extensions e ON e.id = d.extension_id LEFT JOIN users u ON u.id = d.user_id
+      WHERE d.tenant_id = ? ORDER BY d.id`,
+    [t],
+  );
+  const numbers = capped('SELECT * FROM dids WHERE tenant_id = ? ORDER BY e164', [t]);
+  const calls = capped('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC, id DESC', [t]);
+  const invoices = capped('SELECT * FROM invoices WHERE tenant_id = ? ORDER BY period_start DESC, id DESC', [t]);
+  const items = capped(
+    `SELECT ii.*, i.number AS invoice_number FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
+      WHERE i.tenant_id = ? ORDER BY i.id, ii.id`,
+    [t],
+  );
+  const payments = capped(
+    `SELECT p.*, i.number AS invoice_number FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
+      WHERE p.tenant_id = ? ORDER BY p.created_at DESC, p.id DESC`,
+    [t],
+  );
+  await breathe();
+  const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
+  for (const r of activity.rows) r.detail = scrubDetail(r.detail);
+  for (const p of payments.rows) p.reference = customerReference(p);
+
+  const files = [
+    ['users.csv', PICK.users, users, 'Everybody who can sign in to the account.'],
+    ['extensions.csv', PICK.extensions, extensions, 'The lines, and who holds each one.'],
+    ['devices.csv', PICK.devices, devices, 'Phones, apps and adapters, and the line each rings as.'],
+    ['numbers.csv', PICK.numbers, numbers, 'The telephone numbers on the account and where each one goes.'],
+    ['call-records.csv', PICK.calls, calls, 'Every call, newest first. Times are UTC; cost_cents is in cents.'],
+    ['invoices.csv', PICK.invoices, invoices, 'Invoices. Amounts are in cents.'],
+    ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
+    ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents.'],
+    ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
+  ];
+  const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);
+  const callCount = calls.rows.length;
+  const readme = [
+    `Data held for ${tenant.name}, downloaded ${now.toISOString().replace('T', ' ').slice(0, 19)} UTC by ${req.user.email}.`,
+    '',
+    'account.json        The account itself: name, address, time zone, settings.',
+    ...files.map(([name, , set, what]) => `${name.padEnd(20)}${what} (${set.rows.length} rows)`),
+    '',
+    ...(cut.length
+      ? [`Cut short at ${ROW_CAP} rows: ${cut.join(', ')}. Ask your provider for the rest.`, '']
+      : []),
+    'Not included: passwords, sign-in secrets, phone and provisioning credentials, voicemail PINs,',
+    'card details, and the content of calls (recordings, voicemail and faxes are downloaded from',
+    'their own pages in the portal).',
+    '',
+  ].join('\r\n');
+
+  // Each file written out and compressed off the main thread in turn, with
+  // a pause between, so a large account does not hold every other request.
+  const entries = [
+    { name: 'README.txt', data: readme },
+    { name: 'account.json', data: `${JSON.stringify(account, null, 2)}\n` },
+  ];
+  for (const [name, columns, set] of files) {
+    await breathe();
+    const data = Buffer.from(csvOf(columns, set.rows), 'utf8');
+    set.rows = null;
+    entries.push({ name, data, packed: await deflate(data) });
+  }
+  const zip = zipFiles(entries, { now });
+
+  audit(req, {
+    action: 'account.exported',
+    entity: 'tenant',
+    entityId: t,
+    tenantId: t,
+    detail: { files: files.length + 2, bytes: zip.length, calls: callCount, cut },
+  });
+  const slug = String(tenant.slug || `account-${t}`).replace(/[^A-Za-z0-9_-]/g, '');
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${slug}-data-${now.toISOString().slice(0, 10)}.zip"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(zip);
+}
