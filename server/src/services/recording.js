@@ -415,7 +415,7 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
       // reporting that the audio is gone.
       if (full) removeMedia(full);
       db.prepare(
-        `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by=?, bytes=0 WHERE id=?`,
+        `UPDATE recordings SET status='deleted', transcript='', transcript_status='', transcript_error='', transcript_provider='',  deleted_at=?, deleted_by=?, bytes=0 WHERE id=?`,
       ).run(now, reason, rec.id);
       removed++;
     } catch (err) {
@@ -491,7 +491,7 @@ export function sweepExpired({ now = new Date().toISOString(), reason = 'retenti
       // reporting that the audio is gone.
       if (full) removeMedia(full);
       db.prepare(
-        `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by='retention', bytes=0 WHERE id=?`,
+        `UPDATE recordings SET status='deleted', transcript='', transcript_status='', transcript_error='', transcript_provider='',  deleted_at=?, deleted_by='retention', bytes=0 WHERE id=?`,
       ).run(now, rec.id);
       removed++;
     } catch (err) {

@@ -205,6 +205,16 @@ router.put(
     const before = settingsFor(tenant.id);
     const next = { ...before, ...body };
 
+    // Sending the account's audio to a transcription service is the
+    // account's decision too, for the same reason as provider playback.
+    if (
+      body.transcription_allowed !== undefined &&
+      Boolean(body.transcription_allowed) !== Boolean(before.transcription_allowed) &&
+      !req.scope.isCustomer
+    ) {
+      throw new HttpError(403, 'Only the account itself can turn transcripts of its recordings on or off');
+    }
+
     // Only the account may open its own audio to its provider. A reseller
     // granting itself access to its customer's calls is precisely the thing
     // this flag exists to prevent.
@@ -310,8 +320,7 @@ router.get(
     const rec = load(req);
     const settings = settingsFor(rec.tenant_id);
     const denial = playbackDenial(req, rec, settings);
-    // A transcript is the call's words: whoever may not hear it may not read it.
-    const shown = denial ? { ...rec, transcript: '' } : rec;
+    const shown = shownRecording(req, rec);
     res.json({ data: { ...shown, playable: !denial, denial_reason: denial } });
   }),
 );
@@ -437,6 +446,8 @@ router.post(
     if (!settings.transcription_allowed) {
       throw new HttpError(403, 'This account has not turned on transcripts of call recordings. An administrator can, under Call recordings → Settings.');
     }
+    // Once is enough: a second run would pay the provider again for the same words.
+    if (rec.transcript_status === 'done' && rec.transcript) throw new HttpError(409, 'This recording already has a transcript.');
     const driver = transcriptionProvider();
     if (!driver.configured) throw new HttpError(422, 'No transcription provider is set up on this platform.');
     const speech = speechAllowed(rec.tenant_id, driver.name);
@@ -454,13 +465,18 @@ router.post(
     try {
       const out = await withPlaintext(full, (readable) => driver.transcribe({ path: readable, mime: mimeFor(rec.format), seconds: rec.duration }));
       db.prepare(
-        "UPDATE recordings SET transcript = ?, transcript_status = 'done', transcript_error = '', transcript_provider = ?, transcribed_at = datetime('now'), transcribed_by = ? WHERE id = ?",
+        // Not onto a recording deleted while this ran: its words go with it.
+        "UPDATE recordings SET transcript = ?, transcript_status = 'done', transcript_error = '', transcript_provider = ?, transcribed_at = datetime('now'), transcribed_by = ? WHERE id = ? AND status NOT IN ('deleted', 'missing')",
       ).run(String(out.text ?? ''), out.provider ?? driver.name ?? '', req.user.email, rec.id);
       recordUsage({ tenantId: rec.tenant_id, kind: 'transcription', seconds: rec.duration, ref: `recording:${rec.id}` });
     } catch (err) {
-      db.prepare("UPDATE recordings SET transcript_status = 'failed', transcript_error = ? WHERE id = ?").run(String(err.message).slice(0, 300), rec.id);
+      // What the provider said stays in the server's log: it can carry
+      // account details or a self-hosted server's internals.
+      console.error(`[transcription] recording ${rec.id}: ${err.message}`);
+      const said = 'The transcription service could not transcribe this recording. The platform operator can see why in the server log.';
+      db.prepare("UPDATE recordings SET transcript_status = 'failed', transcript_error = ? WHERE id = ?").run(said, rec.id);
       audit(req, { action: 'recording.transcription_failed', entity: 'recording', entityId: rec.id, tenantId: rec.tenant_id });
-      throw new HttpError(502, `The recording could not be transcribed: ${String(err.message).slice(0, 200)}`);
+      throw new HttpError(502, said);
     }
     audit(req, { action: 'recording.transcribed', entity: 'recording', entityId: rec.id, tenantId: rec.tenant_id, detail: { seconds: rec.duration } });
     const row = db.prepare('SELECT transcript, transcript_status, transcript_provider, transcribed_at, transcribed_by FROM recordings WHERE id = ?').get(rec.id);
@@ -559,7 +575,7 @@ router.put(
       tenantId: rec.tenant_id,
       detail: { reason: body.reason ?? '', call: `${rec.src} -> ${rec.dst}` },
     });
-    res.json({ data: db.prepare('SELECT * FROM recordings WHERE id=?').get(rec.id) });
+    res.json({ data: shownRecording(req, db.prepare('SELECT * FROM recordings WHERE id=?').get(rec.id)) });
   }),
 );
 
@@ -586,7 +602,7 @@ router.delete(
     // plaintext is a file that is not deleted at all.
     if (full) removeMedia(full);
     db.prepare(
-      `UPDATE recordings SET status='deleted', deleted_at=datetime('now'), deleted_by=?, bytes=0 WHERE id=?`,
+      `UPDATE recordings SET status='deleted', transcript='', transcript_status='', transcript_error='', transcript_provider='',  deleted_at=datetime('now'), deleted_by=?, bytes=0 WHERE id=?`,
     ).run(req.user.email, rec.id);
 
     audit(req, {
@@ -675,6 +691,17 @@ function listFilter(req, { byUser = true } = {}) {
  * API never confirms which recording ids are real. A plain user asking for a
  * colleague's recording gets the same 404 -- the id is not theirs to probe.
  */
+/**
+ * A recording row as it may leave the server. A transcript is the call's
+ * words: whoever may not hear the call may not read them, nor the error a
+ * transcription left.
+ */
+function shownRecording(req, rec) {
+  if (!rec) return rec;
+  const denial = playbackDenial(req, rec, settingsFor(rec.tenant_id));
+  return denial ? { ...rec, transcript: '', transcript_error: '' } : rec;
+}
+
 function load(req) {
   const rec = db.prepare('SELECT * FROM recordings WHERE id = ?').get(Number(req.params.id));
   const missing = new HttpError(404, 'Recording not found');
@@ -772,6 +799,6 @@ router.post(
       tenantId: rec.tenant_id,
       detail: { path: rec.path },
     });
-    res.json({ data: restored });
+    res.json({ data: shownRecording(req, restored) });
   }),
 );

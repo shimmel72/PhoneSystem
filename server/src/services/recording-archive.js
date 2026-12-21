@@ -187,7 +187,7 @@ export function sweepArchive({ now = new Date().toISOString() } = {}) {
     try {
       if (full) removeMedia(full);
       db.prepare(
-        `UPDATE recordings SET status='deleted', deleted_at=?, deleted_by='archive retention',
+        `UPDATE recordings SET status='deleted', transcript='', transcript_status='', transcript_error='', transcript_provider='',  deleted_at=?, deleted_by='archive retention',
                 bytes=0, archive_path='' WHERE id=?`,
       ).run(now, rec.id);
       removed++;

@@ -61,6 +61,14 @@ describe('recording transcripts', () => {
     assert.equal((await as('admin@sunrise.demo.com', `/recordings/${recId}/transcribe`, { method: 'POST' })).status, 404);
   });
 
+  test('once is enough, and staff cannot read it through the hold route or turn transcripts on', async () => {
+    assert.equal((await as(ADMIN, `/recordings/${recId}/transcribe`, { method: 'POST' })).status, 409);
+    const held = await as('super@platform.demo.com', `/recordings/${recId}/hold?tenantId=1`, { method: 'PUT', body: { legal_hold: false } });
+    assert.equal(held.status, 200, held.text);
+    assert.equal(held.body.data.transcript, '');
+    assert.equal((await as('super@platform.demo.com', '/recordings/settings?tenantId=1', { method: 'PUT', body: { transcription_allowed: false } })).status, 403);
+  });
+
   test('an account carrying health information is refused without an agreement', async () => {
     portal.inDb(`db.prepare('UPDATE tenants SET phi_mode = 1 WHERE id = 1').run(); return 1`);
     try {
@@ -71,4 +79,11 @@ describe('recording transcripts', () => {
       portal.inDb(`db.prepare('UPDATE tenants SET phi_mode = 0 WHERE id = 1').run(); return 1`);
     }
   });
+  test('deleting the recording deletes its words', async () => {
+    assert.equal((await as(ADMIN, `/recordings/${recId}`, { method: 'DELETE' })).status, 200);
+    const row = portal.inDb(`return db.prepare('SELECT status, transcript FROM recordings WHERE id = ${recId}').get()`);
+    assert.equal(row.status, 'deleted');
+    assert.equal(row.transcript, '');
+  });
+
 });
