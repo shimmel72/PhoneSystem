@@ -228,4 +228,109 @@ describe('rotating the encryption key', () => {
       d.done();
     }
   });
+
+  test('refuses a key the data is not on, however server/.env spells it, and changes nothing', () => {
+    const d = deployment();
+    try {
+      const real = fs.readFileSync(d.p('data/secret.key'), 'utf8').trim();
+      // The portal (dotenv) reads this as the key; a parser keeping the
+      // comment would read a different one.
+      fs.appendFileSync(d.envFile, `SECRET_KEY=${real} # set in March\n`);
+      fs.rmSync(d.p('data/secret.key'));
+      const ok = d.run('--yes');
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+
+      // Now a genuinely wrong key: nothing opens, so nothing happens.
+      const d2 = deployment();
+      try {
+        fs.writeFileSync(d2.p('data/secret.key'), crypto.randomBytes(32).toString('hex'));
+        const before = d2.secrets();
+        const r = d2.run('--yes');
+        assert.equal(r.status, 1);
+        assert.match(r.stdout, /opens none of what it should/);
+        assert.deepEqual(d2.secrets(), before);
+        assert.ok(!fs.existsSync(d2.p('backups')));
+      } finally {
+        d2.done();
+      }
+    } finally {
+      d.done();
+    }
+  });
+
+  test('a second run while one is going is refused', () => {
+    const d = deployment();
+    try {
+      // A live process holds the lock: this test runner.
+      fs.writeFileSync(d.p('data/key-rotation.lock'), String(process.pid));
+      const r = d.run('--yes');
+      assert.equal(r.status, 1);
+      assert.match(r.stdout, /Another key rotation is running/);
+      // A lock left by a process that is gone is taken over.
+      fs.writeFileSync(d.p('data/key-rotation.lock'), '999999');
+      const again = d.run('--yes');
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      assert.ok(!fs.existsSync(d.p('data/key-rotation.lock')));
+    } finally {
+      d.done();
+    }
+  });
+
+  test('sealed files keep their owner and mode, and files behind a linked directory are moved too', () => {
+    const d = deployment();
+    try {
+      // Move December to another directory and link it back.
+      const elsewhere = d.p('other-disk/12');
+      fs.mkdirSync(path.dirname(elsewhere), { recursive: true });
+      fs.renameSync(d.p('data/recordings/2026/12'), elsewhere);
+      fs.symlinkSync(elsewhere, d.p('data/recordings/2026/12'));
+      const file = d.p('other-disk/12/call.wav.enc');
+      fs.chownSync(file, 65534, 65534);
+      fs.chmodSync(file, 0o640);
+      const audio = openFile(file, d.key());
+      const r = d.run('--yes');
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(openFile(file, d.key()), audio);
+      const st = fs.statSync(file);
+      assert.equal(st.uid, 65534);
+      assert.equal(st.mode & 0o777, 0o640);
+    } finally {
+      d.done();
+    }
+  });
+
+  test('--use-key moves everything back onto an earlier key, recordings included', () => {
+    const d = deployment();
+    try {
+      const oldKey = d.key();
+      const plain = d.secrets().map((r) => [r.id, openValue(r.sip_password, oldKey)]);
+      const audio = openFile(d.p('data/recordings/2026/12/call.wav.enc'), oldKey);
+      assert.equal(d.run('--yes').status, 0);
+      fs.writeFileSync(d.p('old.key'), oldKey.toString('hex'));
+      const back = d.run('--yes', '--use-key', d.p('old.key'));
+      assert.equal(back.status, 0, back.stdout + back.stderr);
+      assert.ok(d.key().equals(oldKey));
+      assert.deepEqual(d.secrets().map((x) => [x.id, openValue(x.sip_password, oldKey)]), plain);
+      assert.equal(openFile(d.p('data/recordings/2026/12/call.wav.enc'), oldKey), audio);
+    } finally {
+      d.done();
+    }
+  });
+
+  test('--to-env keeps CRLF line endings and the file mode, and a key file is never left readable by others', () => {
+    const d = deployment();
+    try {
+      const text = fs.readFileSync(d.envFile, 'utf8').replace(/\n/g, '\r\n');
+      fs.writeFileSync(d.envFile, text);
+      fs.chmodSync(d.envFile, 0o640);
+      const r = d.run('--yes', '--to-env');
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const after = fs.readFileSync(d.envFile, 'utf8');
+      assert.ok(!/[^\r]\n/.test(after), 'a bare LF was written');
+      assert.equal(fs.statSync(d.envFile).mode & 0o777, 0o640);
+    } finally {
+      d.done();
+    }
+  });
 });
+

@@ -78,8 +78,27 @@ whole time; nothing new can be saved in the portal until it is started again.
 again: it finishes from where it stopped. A value it cannot open with either
 key is left exactly as it was and listed.
 
-**To go back**, restore the backup it took first
-([backup-restore.md](backup-restore.md)).
+Before it changes anything it checks that the key in use really opens the
+stored passwords and the sealed files. If it does not (the wrong `secret.key`,
+or a `SECRET_KEY` line the portal reads differently), it stops and changes
+nothing. If a few values open with no key at all (damaged before now), it lists
+them and stops; `--accept-unreadable` goes ahead and leaves them as they are.
+Only one rotation can run at a time.
+
+**To go back**, take the old key out of the key bundle of the backup the
+rotation took first ([backup-restore.md](backup-restore.md) says where it is),
+put it in a file only root can read, and move everything back onto it:
+
+```bash
+sudo systemctl stop phonesystem phonesystem-sync.timer phonesystem-apply.path phonesystem-backup.timer
+sudo node scripts/rotate-key.mjs --yes --use-key /root/old-secret.key
+sudo systemctl start phonesystem phonesystem-sync.timer phonesystem-apply.path phonesystem-backup.timer
+sudo rm /root/old-secret.key
+```
+
+Do not restore the whole backup to undo a rotation: it puts the old key and
+the old database back, but recordings, voicemail and faxes on disk stay on the
+new key unless `BACKUP_MEDIA_DIR` was set.
 
 The script never prints a key.
 

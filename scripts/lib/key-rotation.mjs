@@ -89,10 +89,19 @@ export function rekeyFile(file, oldKey, newKey) {
   if (raw.length < HEADER_LEN || !raw.subarray(0, MAGIC.length).equals(MAGIC)) return 'not-sealed';
   const plain = openMedia(raw, oldKey);
   if (!plain) return openMedia(raw, newKey) ? 'already' : 'unreadable';
+  // The same owner and mode as the file it replaces: this runs as root, and a
+  // recording left owned by root at 0600 is one the portal cannot play.
+  const st = fs.statSync(file);
   const temp = `${file}.rekey.tmp`;
-  const fd = fs.openSync(temp, 'w', 0o600);
+  const fd = fs.openSync(temp, 'w', st.mode & 0o777);
   try {
     fs.writeSync(fd, sealMedia(plain, newKey));
+    try {
+      fs.fchownSync(fd, st.uid, st.gid);
+    } catch {
+      // Not root: the file is already owned by whoever runs this.
+    }
+    fs.fchmodSync(fd, st.mode & 0o777);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
@@ -101,10 +110,35 @@ export function rekeyFile(file, oldKey, newKey) {
   return 'moved';
 }
 
-/** Every sealed file under these directories. */
+/** What a sealed file opens with: 'old', 'new', 'neither', or 'not-sealed'. */
+export function fileOpensWith(file, oldKey, newKey = null) {
+  const raw = fs.readFileSync(file);
+  if (raw.length < HEADER_LEN || !raw.subarray(0, MAGIC.length).equals(MAGIC)) return 'not-sealed';
+  if (openMedia(raw, oldKey)) return 'old';
+  if (newKey && openMedia(raw, newKey)) return 'new';
+  return 'neither';
+}
+
+/**
+ * Every sealed file under these directories.
+ *
+ * Symbolic links to directories are followed, as the portal follows them
+ * when it plays a file -- a year of recordings moved to another disk and
+ * linked back is still a year of recordings to move to the new key. Each
+ * real directory is walked once, so a link pointing back up cannot loop.
+ */
 export function sealedFiles(dirs) {
   const out = [];
+  const visited = new Set();
   const walk = (dir) => {
+    let real;
+    try {
+      real = fs.realpathSync(dir);
+    } catch {
+      return;
+    }
+    if (visited.has(real)) return;
+    visited.add(real);
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -113,8 +147,14 @@ export function sealedFiles(dirs) {
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && entry.name.endsWith('.enc')) out.push(full);
+      let st;
+      try {
+        st = entry.isSymbolicLink() ? fs.statSync(full) : null;
+      } catch {
+        continue;
+      }
+      if (entry.isDirectory() || st?.isDirectory()) walk(full);
+      else if ((entry.isFile() || st?.isFile()) && entry.name.endsWith('.enc')) out.push(full);
     }
   };
   for (const dir of dirs) walk(dir);
@@ -161,8 +201,42 @@ export function rekeyDatabase(db, oldKey, newKey) {
   return totals;
 }
 
+/**
+ * How many encrypted values in the database open with this key, and where
+ * the ones that do not are. Changes nothing: the check before a rotation
+ * starts, so a key that opens nothing is never rotated away.
+ */
+export function scanDatabase(db, key) {
+  const out = { opens: 0, unreadable: 0, where: [] };
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all()
+    .map((r) => r.name);
+  const q = (name) => `"${name.replace(/"/g, '""')}"`;
+  for (const table of tables) {
+    for (const { name: column } of db.prepare(`PRAGMA table_info(${q(table)})`).all()) {
+      let rows;
+      try {
+        rows = db.prepare(`SELECT rowid AS _rid, ${q(column)} AS v FROM ${q(table)} WHERE ${q(column)} LIKE 'enc:v1:%'`).all();
+      } catch {
+        continue;
+      }
+      for (const row of rows) {
+        if (opens(() => openValue(row.v, key))) out.opens++;
+        else {
+          out.unreadable++;
+          if (out.where.length < 20) out.where.push(`${table}.${column} row ${row._rid}`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** Replaces or adds NAME=value in a .env text, keeping everything else. */
 export function setEnvLine(text, name, value) {
+  // Written back with the line ending it was read with.
+  const eol = /\r\n/.test(String(text)) ? '\r\n' : '\n';
   const lines = String(text).split(/\r?\n/);
   let found = false;
   const out = lines.map((line) => {
@@ -176,7 +250,7 @@ export function setEnvLine(text, name, value) {
     if (out.length && out[out.length - 1] === '') out.splice(out.length - 1, 0, `${name}=${value}`);
     else out.push(`${name}=${value}`);
   }
-  return out.join('\n');
+  return out.join(eol);
 }
 
 /**
@@ -187,28 +261,54 @@ export function setEnvLine(text, name, value) {
  * file left owned by root at 0600 is a key the portal cannot read, and a
  * portal that cannot read its key refuses to start.
  */
-export function writeSecretFile(file, text, like = file) {
+export function writeSecretFile(file, text, { like = file, mode = null, exclusive = false } = {}) {
+  // A link is written through, not replaced: a key kept on another volume
+  // and linked here must stay on that volume.
+  let target = file;
+  try {
+    target = fs.realpathSync(file);
+  } catch {}
   let owner = null;
   try {
     const st = fs.statSync(like);
     owner = { uid: st.uid, gid: st.gid, mode: st.mode & 0o777 };
   } catch {}
-  const temp = `${file}.tmp-${process.pid}`;
-  const fd = fs.openSync(temp, 'w', owner?.mode ?? 0o600);
+  // Never more open than 0600 unless the file being replaced already was (a
+  // server/.env shared with the service's group): a key does not inherit the
+  // looser mode of some other file it was told to look like.
+  const finalMode = mode ?? (owner && like === file ? owner.mode : 0o600);
+  if (exclusive) {
+    const fd = fs.openSync(target, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, text);
+      if (owner) {
+        try {
+          fs.fchownSync(fd, owner.uid, owner.gid);
+        } catch {}
+      }
+      fs.fchmodSync(fd, finalMode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
+  const temp = `${target}.tmp-${process.pid}`;
+  const fd = fs.openSync(temp, 'w', 0o600);
   try {
     fs.writeSync(fd, text);
+    if (owner) {
+      try {
+        fs.fchownSync(fd, owner.uid, owner.gid);
+      } catch {
+        // Not root, and so not able to give it away -- in which case it is
+        // already owned by whoever runs the portal from this account.
+      }
+    }
+    fs.fchmodSync(fd, finalMode);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
-  if (owner) {
-    fs.chmodSync(temp, owner.mode);
-    try {
-      fs.chownSync(temp, owner.uid, owner.gid);
-    } catch {
-      // Not root, and so not able to give it away -- in which case it is
-      // already owned by whoever runs the portal from this account.
-    }
-  }
-  fs.renameSync(temp, file);
+  fs.renameSync(temp, target);
 }
