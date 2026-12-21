@@ -621,6 +621,8 @@ router.patch(
       sets.push(
         'sms_campaign_id = NULL', "sms_assignment_status = ''", "tollfree_status = 'not_started'",
         "tollfree_reason = ''", "tollfree_request_id = ''", "tollfree_mode = 'manual'", 'tollfree_checked_at = NULL',
+        // An opening-hours schedule belongs to the account the number leaves.
+        'schedule_id = NULL',
       );
     }
 

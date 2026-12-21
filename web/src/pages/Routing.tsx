@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ScheduleLine } from './OpeningHours';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
@@ -691,6 +692,7 @@ function RoutingForm({
       <div className="space-y-4">
         <ErrorNote error={save.error} />
         <ErrorNote error={numberError} />
+        {tab === 'ivrs' && row?.id && <ScheduleLine type="ivr" id={row.id} />}
 
         {tab === 'ring-groups' && (
           <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">

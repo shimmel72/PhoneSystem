@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ScheduleLine } from './OpeningHours';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, qs } from '../lib/api';
@@ -323,6 +324,8 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
     >
       <div className="space-y-4">
         <ErrorNote error={save.error || remove.error} />
+
+        <ScheduleLine type="queue" id={queue.id} />
 
         <MediaProblems problems={queue.media_problems} />
         {queue.warnings?.length > 0 && (

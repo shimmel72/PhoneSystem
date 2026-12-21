@@ -1795,7 +1795,8 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
           Open hours <span className="font-normal text-slate-500 dark:text-neutral-400">({data.timezone})</span>
         </p>
         <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
-          Times are local to the account. A day switched off is closed all day.
+          Times are local to the account. A day switched off is closed all day. An office, team, number,
+          menu or queue that keeps different hours can have a schedule of its own under Opening hours.
         </p>
         <div className="mt-2 space-y-1.5">
           {WEEKDAYS.map((d) => (

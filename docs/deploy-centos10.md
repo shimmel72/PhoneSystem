@@ -2729,6 +2729,31 @@ calls to that extension ring the desk. Dial `*61` to sign out.
 
 ---
 
+## 9.14 Opening-hours schedules
+
+**What changed.** **Opening hours** in the menu: separate weekly hours,
+holidays and special days for an office, team, number, menu or queue, each in
+its own time zone, plus a "who is open now" view. The account's own hours
+(Settings → Calls) stay the default; nothing changes for an account until it
+makes a schedule and gives it to something. The whole story is in
+`docs/opening-hours.md`.
+
+**What to type.** Only the usual update:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+No new settings in `server/.env`, and nothing in the Telnyx portal.
+
+**Check it.** Make a schedule, give it to a number (Phone numbers → the
+number → Opening hours), and press **Close now** on the schedule: a call to
+that number goes where the schedule (or the account) sends callers while
+closed. `sudo asterisk -rx "database show nightmode"` shows the buttons that
+are pressed.
+
+---
+
 ## 10. Upgrades
 
 ```bash

@@ -58,6 +58,7 @@ import { Settings } from './pages/Settings';
 import { Phone } from './pages/Phone';
 import { Texting } from './pages/Texting';
 import { HotDesks } from './pages/HotDesks';
+import { OpeningHours } from './pages/OpeningHours';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -161,6 +162,7 @@ export function App() {
         <Route path="phone" element={<Phone />} />
         <Route path="texting" element={<Texting />} />
         <Route path="hot-desks" element={<HotDesks />} />
+        <Route path="opening-hours" element={<OpeningHours />} />
         <Route path="provisioning" element={<Provisioning />} />
         {canEdit && <Route path="audit" element={<AuditLog />} />}
         <Route path="settings" element={<Settings />} />

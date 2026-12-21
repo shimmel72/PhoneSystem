@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ScheduleLine } from './OpeningHours';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -890,6 +891,8 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
             ? 'This number rings nothing yet. Give it to a ring group, menu, queue or receptionist under Call routing.'
             : `Rings ${DEST_LABELS[did.destination_type] ?? did.destination_type} — change that under Call routing.`}
         </p>
+
+        {did.tenant_id && <ScheduleLine type="did" id={did.id} />}
 
         <p className="text-xs text-slate-500 dark:text-neutral-400">
           Emergency addresses are kept per device, not per number or per person: a 911 call carries the

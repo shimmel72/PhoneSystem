@@ -1014,6 +1014,15 @@ export const ADDED_COLUMNS = [
   ['devices', 'hotdesk', 'INTEGER NOT NULL DEFAULT 0'],
   ['devices', 'hotdesk_extension_id', 'INTEGER REFERENCES extensions(id) ON DELETE SET NULL'],
   ['devices', 'hotdesk_signed_in_at', 'TEXT'],
+  // Opening-hours schedules (services/schedules.js): which named schedule a
+  // site, department, number, menu or queue follows. NULL is "none of its
+  // own", which is what every existing row has, so nothing changes until a
+  // schedule is given to something.
+  ['sites', 'schedule_id', 'INTEGER REFERENCES schedules(id) ON DELETE SET NULL'],
+  ['departments', 'schedule_id', 'INTEGER REFERENCES schedules(id) ON DELETE SET NULL'],
+  ['dids', 'schedule_id', 'INTEGER REFERENCES schedules(id) ON DELETE SET NULL'],
+  ['ivrs', 'schedule_id', 'INTEGER REFERENCES schedules(id) ON DELETE SET NULL'],
+  ['queues', 'schedule_id', 'INTEGER REFERENCES schedules(id) ON DELETE SET NULL'],
   // Which registered campaign a local number sends under, and -- for a
   // toll-free number, which has no campaign -- its own verification.
   ['dids', 'sms_campaign_id', 'INTEGER'],

@@ -845,6 +845,7 @@ const POINTERS = [
   { table: 'ring_groups', type: 'fallback_type', id: 'fallback_id', say: (r) => `ring group ${r.name || r.number} when nobody answers` },
   { table: 'queues', type: 'overflow_type', id: 'overflow_id', say: (r) => `queue ${r.name || r.number} when it overflows` },
   { table: 'holidays', type: 'dest_type', id: 'dest_id', say: (r) => `the holiday ${r.name || ''}`.trim() },
+  { table: 'schedules', type: 'closed_type', id: 'closed_id', say: (r) => `the opening-hours schedule ${r.name} while closed` },
   { table: 'park_groups', type: 'no_answer_type', id: 'no_answer_id', say: (r) => `parking lot ${r.name || ''} when nobody collects a call`.replace('  ', ' ') },
 ];
 const ACCOUNT_POINTERS = [
@@ -904,6 +905,16 @@ export function mailboxUse(box) {
       .prepare(`SELECT * FROM ${p.table} WHERE tenant_id = ? AND ${p.type} = 'voicemail' AND ${p.id} = ?`)
       .all(box.tenant_id, box.id);
     for (const r of rows) usedBy.push(p.say(r));
+  }
+  // A schedule's holidays carry no account of their own; theirs is the schedule's.
+  if (hasColumns('schedule_holidays', 'schedule_id', 'dest_type', 'dest_id')) {
+    const rows = db
+      .prepare(
+        `SELECT h.name, s.name AS schedule FROM schedule_holidays h JOIN schedules s ON s.id = h.schedule_id
+          WHERE s.tenant_id = ? AND h.dest_type = 'voicemail' AND h.dest_id = ?`,
+      )
+      .all(box.tenant_id, box.id);
+    for (const r of rows) usedBy.push(`the day ${r.name} on the schedule ${r.schedule}`);
   }
   const account = db.prepare('SELECT * FROM tenants WHERE id = ?').get(box.tenant_id) ?? {};
   for (const p of ACCOUNT_POINTERS) {

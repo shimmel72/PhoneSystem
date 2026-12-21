@@ -21,6 +21,6 @@ routed. **A site's address is not a 911 address**: 911 is set on each phone,
 under Emergency (E911), and nowhere else. Removing a site or department
 leaves the people and phones on it on none.
 
-Not done yet: separate opening-hours schedules per site or department (the
-account still has one schedule, under Settings → Calls). Hot desking (signing
-in to a shared desk phone as yourself) is in `docs/hot-desking.md`.
+A site or department can follow an opening-hours schedule of its own; see
+`docs/opening-hours.md`. Hot desking (signing in to a shared desk phone as
+yourself) is in `docs/hot-desking.md`.

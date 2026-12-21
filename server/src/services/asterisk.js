@@ -54,6 +54,7 @@ import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS }
 import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
+import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
@@ -432,8 +433,8 @@ class MockDriver {
     return { success: true, message: `module reload ${name} issued (simulated)` };
   }
 
-  async setNightMode(tenantId, mode) {
-    return { success: true, simulated: true, mode, message: `night mode ${mode} (simulated)` };
+  async setNightMode(tenantId, mode, scheduleId = null) {
+    return { success: true, simulated: true, mode, message: `night mode ${mode}${scheduleId ? ` for schedule ${scheduleId}` : ''} (simulated)` };
   }
 
   async setHotDeskLock(tenantId, number, until) {
@@ -2462,9 +2463,10 @@ export class AmiDriver {
     return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
   }
 
-  async setNightMode(tenantId, mode) {
+  async setNightMode(tenantId, mode, scheduleId = null) {
     const family = 'nightmode';
-    const key = `tenant-${tenantId}`;
+    // A named schedule's own button (services/schedules.js) has a key of its own.
+    const key = scheduleId ? `schedule-${Number(scheduleId)}` : `tenant-${tenantId}`;
     const res =
       mode === 'auto'
         ? await this.client.action({ Action: 'DBDel', Family: family, Key: key })
@@ -3301,6 +3303,7 @@ const declineAware = (tenant, number) => [
 ];
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 /**
@@ -3350,14 +3353,51 @@ function renderHours(tenant) {
 
   const tz = tenant.timezone || 'America/New_York';
   L.push(`exten => s,1,NoOp(business hours for ${sanitize(tenant.name)} -- ${tz})`);
+  return hoursBody(L, { overrides: [`nightmode/tenant-${tenant.id}`], days, holidays, tz, tenant });
+}
 
+/**
+ * A named schedule's hours (services/schedules.js), as [hours-<t>-s<id>].
+ * The same rules as the account's, in the same order, with the schedule's
+ * own button checked before the account's -- so "Close now" on the account
+ * still closes everything, and a schedule can be held open or closed on its
+ * own. A schedule with no hours at all is always open, as the account is.
+ */
+function renderScheduleHours(tenant, schedule) {
+  // Times are checked again here, whatever wrote them: they go into the
+  // dialplan as they are.
+  const ok = (t) => TIME_OF_DAY.test(String(t ?? ''));
+  const days = hoursOf(schedule.id).filter((d) => ok(d.open_time) && ok(d.close_time));
+  const holidays = holidaysOf(schedule.id).filter((h) => h.closed || (ok(h.open_time) && ok(h.close_time)));
+  const tz = zoneOf(tenant, schedule);
+  const L = [`; ---- opening hours: ${sanitize(schedule.name)} ----`, `[hours-${tenant.id}-s${schedule.id}]`];
+  L.push(`exten => s,1,NoOp(opening hours ${sanitize(schedule.name)} -- ${tz})`);
+  const overrides = [`nightmode/schedule-${schedule.id}`, `nightmode/tenant-${tenant.id}`];
+  if (!days.some((d) => !d.closed) && !holidays.length) {
+    for (const key of overrides) {
+      L.push(
+        ` same => n,Set(OVERRIDE=\${DB(${key})})`,
+        ' same => n,GotoIf($["${OVERRIDE}" = "open"]?open,1)',
+        ' same => n,GotoIf($["${OVERRIDE}" = "closed"]?closed,1)',
+      );
+    }
+    L.push(' same => n,Goto(open,1)', '');
+    return hoursTail(L, { holidays: [], tenant });
+  }
+  return hoursBody(L, { overrides, days, holidays, tz, tenant });
+}
+
+/** The override lookups, holidays, week and the open/closed/holiday exits of an hours context. */
+function hoursBody(L, { overrides, days, holidays, tz, tenant }) {
   // The override. Read live, so it is not in the generated file at all beyond
   // the lookup itself.
-  L.push(
-    ` same => n,Set(OVERRIDE=\${DB(nightmode/tenant-${tenant.id})})`,
-    ' same => n,GotoIf($["${OVERRIDE}" = "open"]?open,1)',
-    ' same => n,GotoIf($["${OVERRIDE}" = "closed"]?closed,1)',
-  );
+  for (const key of overrides) {
+    L.push(
+      ` same => n,Set(OVERRIDE=\${DB(${key})})`,
+      ' same => n,GotoIf($["${OVERRIDE}" = "open"]?open,1)',
+      ' same => n,GotoIf($["${OVERRIDE}" = "closed"]?closed,1)',
+    );
+  }
 
   for (const h of holidays) {
     const when = holidayWhen(h);
@@ -3388,7 +3428,10 @@ function renderHours(tenant) {
   // all lands here, which is why a half-filled table means closed at weekends
   // rather than open around the clock.
   L.push(' same => n,Goto(closed,1)', '');
+  return hoursTail(L, { holidays, tenant });
+}
 
+function hoursTail(L, { holidays, tenant }) {
   L.push(
     'exten => open,1,Set(__NIGHT=0)',
     ' same => n,Set(__NIGHT_DEST=)',
@@ -3440,29 +3483,54 @@ function holidayWhen(h) {
  */
 function renderAfterHours(tenant) {
   if (!nightRoutingActive(tenant)) return [];
+  return closedContext(tenant, {
+    header: '; ---- after hours ----',
+    context: `afterhours-${tenant.id}`,
+    type: tenant.after_hours_type,
+    id: tenant.after_hours_id,
+    prompt: tenant.after_hours_prompt,
+  });
+}
 
+/**
+ * Where a named schedule sends callers while closed, as
+ * [afterhours-<t>-s<id>]: its own destination, or the account's after-hours
+ * setting (and announcement) when it has none of its own.
+ */
+function renderScheduleAfterHours(tenant, schedule) {
+  const own = Boolean(schedule.closed_type);
+  return closedContext(tenant, {
+    header: `; ---- closed: ${sanitize(schedule.name)} ----`,
+    context: `afterhours-${tenant.id}-s${schedule.id}`,
+    type: own ? schedule.closed_type : tenant.after_hours_type,
+    id: own ? schedule.closed_id : tenant.after_hours_id,
+    prompt: own ? '' : tenant.after_hours_prompt,
+  });
+}
+
+function closedContext(tenant, { header, context, type, id, prompt }) {
   const target =
-    tenant.after_hours_type && !['hangup', 'voicemail'].includes(tenant.after_hours_type)
-      ? destinationNumber(tenant.id, tenant.after_hours_type, tenant.after_hours_id)
+    type && !['hangup', 'voicemail'].includes(type)
+      ? destinationNumber(tenant.id, type, id)
       : null;
 
-  const L = ['; ---- after hours ----', `[afterhours-${tenant.id}]`];
+  const L = [header, `[${context}]`];
   L.push(
     `exten => s,1,NoOp(closed -- \${NIGHT_DEST})`,
     // The account's after-hours announcement, when it has uploaded one: said
     // once, before the call goes wherever it goes. Nothing at all otherwise.
-    ...(promptPathFor(tenant.id, tenant.after_hours_prompt) && String(tenant.after_hours_prompt).startsWith('prompt:')
-      ? [' same => n,Answer()', ` same => n,Playback(${promptPathFor(tenant.id, tenant.after_hours_prompt)})`]
+    ...(promptPathFor(tenant.id, prompt) && String(prompt).startsWith('prompt:')
+      ? [' same => n,Answer()', ` same => n,Playback(${promptPathFor(tenant.id, prompt)})`]
       : []),
     // A holiday's own destination beats the account default.
     ` same => n,GotoIf($["\${NIGHT_DEST}" != ""]?tenant-${tenant.id},\${NIGHT_DEST},1)`,
   );
 
-  if (tenant.after_hours_type === 'voicemail' && tenant.after_hours_id) {
-    L.push(' same => n,Answer()', didVoicemail(tenant, tenant.after_hours_id, 'after hours'), ' same => n,Hangup()');
+  if (type === 'voicemail' && id) {
+    L.push(' same => n,Answer()', didVoicemail(tenant, id, 'after hours'), ' same => n,Hangup()');
   } else if (target) {
     L.push(` same => n,Goto(tenant-${tenant.id},${target},1)`);
-  } else if (tenant.after_hours_type === 'hangup') {
+  } else if (type === 'hangup') {
     L.push(' same => n,Answer()', ' same => n,Playback(vm-goodbye)', ' same => n,Hangup()');
   } else {
     // Reachable only via a holiday's own destination, and that Goto already
@@ -3472,6 +3540,42 @@ function renderAfterHours(tenant) {
   }
   L.push('');
   return L;
+}
+
+/**
+ * The opening-hours check at the top of an inbound number: the account's
+ * hours, or the most specific named schedule that applies to the number
+ * (services/schedules.js, scheduleFor). An account with no schedules takes
+ * the first branch for every number, which is exactly what it rendered
+ * before schedules existed.
+ */
+function hoursCheck(tenant, did) {
+  const { schedule } = scheduleFor(tenant, 'did', did.id);
+  // A schedule that sends nobody anywhere while closed changes nothing: the
+  // number goes on following the account's hours, holidays and all.
+  if (schedule && scheduleRoutingActive(tenant, schedule)) {
+    return [
+      ` same => n,Gosub(hours-${tenant.id}-s${schedule.id},s,1)`,
+      ` same => n,GotoIf($["\${NIGHT}" = "1"]?afterhours-${tenant.id}-s${schedule.id},s,1)`,
+    ];
+  }
+  return nightRoutingActive(tenant)
+    ? [
+        ` same => n,Gosub(hours-${tenant.id},s,1)`,
+        ` same => n,GotoIf($["\${NIGHT}" = "1"]?afterhours-${tenant.id},s,1)`,
+      ]
+    : [];
+}
+
+/**
+ * The same question for a named schedule: its own closed destination, the
+ * account's, or one of its holidays with a destination. A schedule that
+ * sends nobody anywhere while closed changes nothing, as the account's
+ * hours without a destination change nothing.
+ */
+function scheduleRoutingActive(tenant, schedule) {
+  if (schedule.closed_type || tenant.after_hours_type) return true;
+  return holidaysOf(schedule.id).some((h) => h.dest_type);
 }
 
 /**
@@ -10089,12 +10193,7 @@ function renderDialplanUnguarded(tenantId) {
         // because after hours the answer replaces it rather than following
         // it. Only emitted when closed hours actually route somewhere -- see
         // nightRoutingActive.
-        ...(nightRoutingActive(tenant)
-          ? [
-              ` same => n,Gosub(hours-${tenant.id},s,1)`,
-              ` same => n,GotoIf($["\${NIGHT}" = "1"]?afterhours-${tenant.id},s,1)`,
-            ]
-          : []),
+        ...hoursCheck(tenant, d),
         d.destination_type === 'unrouted'
           ? ' same => n,Playback(ss-noservice)'
           : d.destination_type === 'fax'
@@ -10267,6 +10366,13 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderQos(tenant));
   L.push(...renderHours(tenant));
   L.push(...renderAfterHours(tenant));
+  // Named schedules (services/schedules.js): nothing at all for an account
+  // that has none.
+  for (const schedule of schedulesOf(tenant.id)) {
+    if (!scheduleRoutingActive(tenant, schedule)) continue;
+    L.push(...renderScheduleHours(tenant, schedule));
+    L.push(...renderScheduleAfterHours(tenant, schedule));
+  }
   L.push(...renderIvrs(tenant, ivrs, exts));
   L.push(...renderRingGroupContexts(tenant, groups));
   L.push(...renderAiReceptionists(tenant, bots));

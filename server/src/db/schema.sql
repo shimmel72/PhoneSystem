@@ -3658,3 +3658,49 @@ CREATE TABLE IF NOT EXISTS hotdesk_attempts (
   blocked      INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, number)
 );
+
+-- Named opening-hours schedules (services/schedules.js): "Boston office",
+-- "Support line". Each has its own week, holidays and special days, time
+-- zone ('' = the account's), open/closed button (written to the switch's
+-- database as nightmode/schedule-<id>, like the account's), and optionally
+-- its own place for callers while closed ('' = the account's after-hours
+-- setting). Given to sites, departments, numbers, menus and queues through
+-- their schedule_id columns; the account's own hours (business_hours,
+-- holidays) stay the default for everything else.
+CREATE TABLE IF NOT EXISTS schedules (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  timezone    TEXT    NOT NULL DEFAULT '',
+  override    TEXT    NOT NULL DEFAULT 'auto',
+  closed_type TEXT    NOT NULL DEFAULT '',
+  closed_id   INTEGER,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);
+-- A schedule's week: as business_hours, one row per open day.
+CREATE TABLE IF NOT EXISTS schedule_hours (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+  weekday     INTEGER NOT NULL,
+  open_time   TEXT    NOT NULL DEFAULT '09:00',
+  close_time  TEXT    NOT NULL DEFAULT '17:00',
+  closed      INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (schedule_id, weekday)
+);
+-- A schedule's holidays and special days: as holidays, closed all day or
+-- open different hours on that date, optionally with their own destination.
+CREATE TABLE IF NOT EXISTS schedule_holidays (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  on_date     TEXT    NOT NULL,
+  recurring   INTEGER NOT NULL DEFAULT 0,
+  closed      INTEGER NOT NULL DEFAULT 1,
+  open_time   TEXT    NOT NULL DEFAULT '',
+  close_time  TEXT    NOT NULL DEFAULT '',
+  dest_type   TEXT    NOT NULL DEFAULT '',
+  dest_id     INTEGER,
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (schedule_id, on_date)
+);

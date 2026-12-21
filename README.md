@@ -1888,6 +1888,17 @@ conversations are kept as long as the account chooses. Registration is
 submitted to Telnyx from the portal or recorded by hand. Steps:
 `docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
 
+### Opening-hours schedules
+
+Besides the account's own hours (Settings → Calls), named schedules — their
+own week, holidays, special days, time zone, open/closed button and closed
+destination — for sites, departments, numbers, menus and queues. A call to a
+number follows the most specific one (number, then menu or queue, then
+department, then site, then the account). **Opening hours** in the menu shows
+who is open now. Nothing changes until a schedule is given to something.
+Steps: `docs/deploy-centos10.md` §9.14; everything else:
+[docs/opening-hours.md](docs/opening-hours.md).
+
 ### Hot desking
 
 Shared desk phones anybody on the account can sign in to: dial `*60`, your

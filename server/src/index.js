@@ -92,6 +92,7 @@ import { router as softphoneRoutes } from './routes/softphone.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
+import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
@@ -499,6 +500,7 @@ secured.use('/softphone', softphoneRoutes);
 // it on for an account.
 secured.use('/texting', textingRoutes);
 secured.use('/hotdesk', hotdeskRoutes);
+secured.use('/schedules', scheduleRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

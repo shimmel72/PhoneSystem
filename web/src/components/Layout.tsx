@@ -134,6 +134,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Business texting: administrators and staff always (to set it up),
       // everybody else once it is on and they have a number to text from.
       { to: '/texting', label: 'Texting', icon: 'message', needs: 'texting' },
+      // Separate hours for offices, teams and lines, and who is open now; everyone may read it.
+      { to: '/opening-hours', label: 'Opening hours', icon: 'clock' },
       // Shared desk phones people sign in to; the account's administrators set them up.
       { to: '/hot-desks', label: 'Hot desks', icon: 'device', roles: ['super_admin', 'reseller_admin', 'reseller_tech', 'customer_admin'] },
       // Phone provisioning is not here: the templates belong to the platform
