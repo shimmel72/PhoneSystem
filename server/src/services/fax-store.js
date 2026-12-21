@@ -551,11 +551,16 @@ export async function sweepDeliveries({ limit = 25 } = {}) {
 
 // --------------------------------------------------------------- listing ---
 
-export function listMessages(tenantId, { direction, faxLineId, limit = 100, offset = 0 } = {}) {
+export function listMessages(tenantId, { direction, faxLineId, limit = 100, offset = 0, onlyLines = null } = {}) {
   const where = ['m.tenant_id = ?'];
   const params = [Number(tenantId)];
   if (direction) (where.push('m.direction = ?'), params.push(direction));
   if (faxLineId) (where.push('m.fax_line_id = ?'), params.push(Number(faxLineId)));
+  // A plain user's own fax lines (lib/own-lines.js); none is none, not all.
+  if (Array.isArray(onlyLines)) {
+    where.push(onlyLines.length ? `m.fax_line_id IN (${onlyLines.map(() => '?').join(',')})` : '0=1');
+    params.push(...onlyLines.map(Number));
+  }
 
   const rows = db
     .prepare(

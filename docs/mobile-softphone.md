@@ -466,7 +466,10 @@ endpoints the portal uses, scoped to whoever is signed in. There are no
 parallel mobile copies of them, because two implementations of one thing drift
 apart.
 
-- `GET /api/cdrs` — call history
+- `GET /api/cdrs` — call history. A plain user (`customer_user`) gets only the
+  calls on their own lines, whatever they ask for; `?extension=` for one of
+  their lines answers as it always did, and for anybody else's line answers
+  with an empty list
 - `GET /api/voicemail/messages` — the inbox, with audio
 - `GET /api/contacts` — the account's contacts
 
