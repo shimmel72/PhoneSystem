@@ -23,6 +23,8 @@ import { asterisk, driverKind, switchLink } from './services/asterisk.js';
 import { sweepExpired } from './services/recording.js';
 import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js';
 import { runCollections } from './services/payments.js';
+import { runExemptionWarnings } from './services/tax-exemptions.js';
+import { runDunning } from './services/collections.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
@@ -158,6 +160,10 @@ app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRout
 // the route's job is to explain.
 app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
 app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
+// A tax exemption certificate: 5 MB at most, said by the route, with room
+// for the base64 around it -- and for a file somewhat over the limit, so its
+// sender reads the route's sentence rather than the parser's.
+app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -930,7 +936,31 @@ function runBillingSweep() {
       if (emailed.length) console.log(`[billing] emailed ${emailed.length} invoice(s)`);
       for (const e of errors) console.error(`[payments] ${e.number}: ${e.error}`);
     })
-    .catch((err) => console.error(`[payments] collection run failed: ${err.message}`));
+    .catch((err) => console.error(`[payments] collection run failed: ${err.message}`))
+    // Then chase what is still owed: reminders, a late fee, restricting
+    // calling -- each only if the owner has turned it on -- and lifting a
+    // restriction from an account that has paid, which always runs. After
+    // collecting, so a card charged this hour is not reminded this hour.
+    .then(() => runDunning())
+    .then(({ reminded, fees, notices, restricted, lifted, errors }) => {
+      if (reminded.length) console.log(`[billing] sent ${reminded.length} payment reminder(s)`);
+      for (const f of fees) console.log(`[billing] late fee of $${(f.amount_cents / 100).toFixed(2)} added for ${f.number}`);
+      for (const n of notices) console.log(`[billing] restriction notice sent for ${n.number}: calling restricted on ${n.restrict_on} unless paid`);
+      for (const r of restricted) console.log(`[billing] outgoing calls restricted on ${r.name} (${r.invoice} unpaid); emergency calls unaffected`);
+      for (const l of lifted) console.log(`[billing] calling restriction lifted on ${l.name}: paid`);
+      for (const e of errors) console.error(`[billing] collections: ${e.number ?? `account ${e.tenant_id}`}: ${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] collections run failed: ${err.message}`));
+  // Tax exemption certificates running out within thirty days: the reseller
+  // who sold the account and the platform are told, once per certificate.
+  // Its own chain, so a mail server that is down for collections does not
+  // hold this up, nor the other way round.
+  runExemptionWarnings()
+    .then(({ warned, errors }) => {
+      for (const w of warned) console.log(`[billing] told ${w.to.join(', ')} that the tax exemption certificate for ${w.name} expires ${w.expires_on}`);
+      for (const e of errors) console.log(`[billing] tax exemption warning for account ${e.tenant_id} not sent: ${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] tax exemption warnings failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"

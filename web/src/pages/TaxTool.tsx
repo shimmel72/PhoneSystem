@@ -4,6 +4,7 @@ import { api, download } from '../lib/api';
 import { useToast } from '../components/ui';
 import { money, number } from '../lib/format';
 import { StatTile } from '../components/charts';
+import { Form499 } from '../components/form-499';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, LoadingBlock, PageHeader, Select,
 } from '../components/ui';
@@ -229,6 +230,13 @@ export function TaxTool() {
           <Notes report={data} />
         </div>
       )}
+
+      {/* Its own range of dates, starting on the year chosen above: Form
+          499-A is filed for a calendar year, but an accountant checking a
+          quarter should not have to download the year to do it. */}
+      <div className="mt-6">
+        <Form499 key={year} year={year} />
+      </div>
     </>
   );
 }

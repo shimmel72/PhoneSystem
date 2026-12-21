@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
-import { requireRole } from '../middleware/auth.js';
+import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
@@ -13,6 +13,9 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { ensureTenantTrunk } from '../services/trunk-provider.js';
 import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
+import {
+  CATEGORIES as EXEMPT_CATEGORIES, currentCertificate, describeExemption, saveExemption, storeCertificate,
+} from '../services/tax-exemptions.js';
 import { noteServiceStarted, localDate } from '../services/billing.js';
 import {
   carrierRegistrations, closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
@@ -45,11 +48,15 @@ export const router = Router();
  *
  * Why an account was cancelled, and who recorded it, are the provider's
  * notes, written for whoever closes the file -- not something to show the
- * customer the note is about. Everything else on the row reads as before.
+ * customer the note is about. So are why its calling was restricted and who
+ * restricted it; that it is restricted, and since when, they see. Everything
+ * else on the row reads as before.
  */
 function asSeenBy(req, row) {
   if (!row || !req.scope.isCustomer) return row;
-  const { cancel_reason: _reason, cancelled_by: _by, ...rest } = row;
+  const {
+    cancel_reason: _reason, cancelled_by: _by, restricted_reason: _why, restricted_by: _who, ...rest
+  } = row;
   return rest;
 }
 
@@ -90,7 +97,17 @@ router.get(
                 + (SELECT coalesce(sum(d.monthly_price_cents),0) FROM dids d
                     WHERE d.tenant_id = t.id AND d.status='active')          AS mrr_cents,
                 (SELECT coalesce(sum(i.total_cents),0) FROM invoices i
-                   WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents
+                   WHERE i.tenant_id = t.id AND i.status IN ('open','overdue')) AS balance_due_cents,
+                -- What the mail server said when it refused the account's
+                -- billing address, while that is still the address and
+                -- nothing sent to it since has been accepted; NULL otherwise.
+                (SELECT b.detail FROM mail_bounces b
+                  WHERE b.cleared_at IS NULL
+                    AND b.address = lower(coalesce(nullif(t.billing_email, ''),
+                          (SELECT u3.email FROM users u3
+                            WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
+                            ORDER BY u3.id LIMIT 1)))
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce
            FROM tenants t
            JOIN resellers r ON r.id = t.reseller_id
            LEFT JOIN plans p ON p.id = t.plan_id
@@ -1585,3 +1602,132 @@ function assertHolidayShape(tenantId, body) {
     if (why) throw new HttpError(422, `Where callers go on ${body.name}: ${why}`);
   }
 }
+
+// ---------------------------------------------------------- tax exemption ---
+//
+// An account that does not pay some of its taxes, and the certificate that
+// says so (services/tax-exemptions.js).
+//
+// Set by whoever sets the account's billing state -- the platform, and the
+// reseller for its own customers -- with pricing access, because it decides
+// what the account is charged. Never by the account: the party being taxed
+// does not decide its own tax. Read by the same people and by the account's
+// own administrators, who are owed the sight of what their bill rests on;
+// not by the account's other users, for whom a certificate full of the
+// company's tax numbers is none of their business.
+
+const mayChangeExemption = [requireRole('reseller_admin'), requireCapability('pricing')];
+
+/** The account, if this caller may see its exemption: never a plain user of it. */
+function exemptionAccount(req) {
+  const tenant = req.scope.assertTenant(req.params.id);
+  if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
+    throw new HttpError(403, 'Only account administrators can see the account’s tax exemption');
+  }
+  return tenant;
+}
+
+router.get(
+  '/:id/tax-exemption',
+  wrap(async (req, res) => {
+    const tenant = exemptionAccount(req);
+    const data = describeExemption(tenant);
+    // The provider's own note, who last changed it and the warnings worded
+    // for the provider ("ask the customer for...") stay with the provider.
+    if (req.scope.isCustomer) {
+      const { note: _note, updated_by: _by, warnings: _warnings, ...rest } = data;
+      return res.json({ data: rest });
+    }
+    res.json({ data });
+  }),
+);
+
+const exemptionSchema = z.object({
+  exempt_sales: z.boolean().optional(),
+  exempt_e911: z.boolean().optional(),
+  exempt_usf: z.boolean().optional(),
+  certificate_number: z.string().trim().max(80, 'Keep the certificate number under 80 characters').optional(),
+  issuing_state: z.string().trim().regex(/^([A-Za-z]{2})?$/, 'Choose the state that issued it').optional(),
+  expires_on: calendarDate().or(z.literal('')).nullable().optional(),
+  note: z.string().max(500, 'Keep the note under 500 characters').optional(),
+});
+
+router.put(
+  '/:id/tax-exemption',
+  ...mayChangeExemption,
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const body = parse(exemptionSchema, req.body ?? {});
+    const before = describeExemption(tenant);
+    saveExemption(tenant.id, body, { by: req.user.email });
+    const after = describeExemption(tenant);
+    audit(req, {
+      action: 'tenant.tax_exemption_saved',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: {
+        exempt: EXEMPT_CATEGORIES.filter((c) => after[c.column]).map((c) => c.key),
+        was_exempt: EXEMPT_CATEGORIES.filter((c) => before[c.column]).map((c) => c.key),
+        certificate_number: after.certificate_number,
+        issuing_state: after.issuing_state,
+        expires_on: after.expires_on,
+        was_expires_on: before.expires_on,
+      },
+    });
+    res.json({ data: after });
+  }),
+);
+
+const certificateSchema = z.object({
+  // The file, base64, as a fax is sent: one request rather than a second
+  // upload endpoint with its own way of being authorised.
+  document: z.string().min(1, 'Choose the certificate file'),
+  filename: z.string().max(200).optional(),
+});
+
+router.post(
+  '/:id/tax-exemption/certificate',
+  ...mayChangeExemption,
+  wrap(async (req, res) => {
+    const tenant = req.scope.assertTenant(req.params.id);
+    const body = parse(certificateSchema, req.body ?? {});
+    const buffer = Buffer.from(body.document.replace(/^data:[^,]*,/, ''), 'base64');
+    const stored = storeCertificate(tenant.id, { buffer, filename: body.filename ?? '', by: req.user.email });
+    audit(req, {
+      action: 'tenant.tax_certificate_uploaded',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { certificate_id: stored.id, filename: stored.filename, bytes: stored.size_bytes, sha256: stored.sha256 },
+    });
+    res.status(201).json({ data: describeExemption(tenant) });
+  }),
+);
+
+/**
+ * The certificate itself, as a download. Always as an attachment with its
+ * stored type and nosniff, so a file is saved rather than rendered as a page
+ * in the portal's own origin.
+ */
+router.get(
+  '/:id/tax-exemption/certificate',
+  wrap(async (req, res) => {
+    const tenant = exemptionAccount(req);
+    const file = currentCertificate(tenant.id);
+    if (!file) throw new HttpError(404, 'No certificate has been uploaded for this account');
+    audit(req, {
+      action: 'tenant.tax_certificate_opened',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { certificate_id: file.id, filename: file.filename },
+    });
+    res
+      .type(file.content_type)
+      .set('content-disposition', `attachment; filename="${file.filename.replace(/"/g, '')}"`)
+      .set('x-content-type-options', 'nosniff')
+      .set('cache-control', 'private, no-store')
+      .send(file.content);
+  }),
+);

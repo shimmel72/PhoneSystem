@@ -888,6 +888,35 @@ export const ADDED_COLUMNS = [
   ['tenants', 'contract_start', 'TEXT'],
   ['tenants', 'contract_term_months', 'INTEGER'],
   ['tenants', 'trial_ends', 'TEXT'],
+  // One-time charges, credits, proration and usage on an invoice (see
+  // services/account-billing.js). Which account credit an invoice line or a
+  // payment used, so what is left of the credit can be worked out; and what
+  // a plan charges for usage, which is nothing until the platform sets it:
+  // a plan has always been all-inclusive, and an update must not start
+  // billing anybody's calls.
+  ['invoice_items', 'credit_id', 'INTEGER'],
+  ['payments', 'credit_id', 'INTEGER'],
+  ['plans', 'usage_billed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['plans', 'call_markup_pct', 'REAL NOT NULL DEFAULT 0'],
+  ['plans', 'ai_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  ['plans', 'transcription_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  // Calling restricted for non-payment: outside calls refused, emergency and
+  // relay calls and everything inbound untouched (services/collections.js).
+  // A flag beside the status rather than a new status, so 'suspended' and
+  // everything that reads the status mean what they meant. 0 on every
+  // account, and an account at 0 is rendered for the switch exactly as it
+  // was. Who set it ('auto' for the collections run, else the login's
+  // address), when, and why.
+  ['tenants', 'calling_restricted', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'restricted_at', 'TEXT'],
+  ['tenants', 'restricted_by', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'restricted_reason', "TEXT NOT NULL DEFAULT ''"],
+  // What a tax exemption kept off an invoice (services/tax-exemptions.js):
+  // the tax not charged, and the sentence the invoice carries saying under
+  // which certificate. 0 and '' on every invoice made without one, which is
+  // every invoice there is until somebody records an exemption.
+  ['invoices', 'tax_exempt_cents', 'INTEGER NOT NULL DEFAULT 0'],
+  ['invoices', 'tax_exemption', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
@@ -1798,6 +1827,45 @@ function recordLineLocations() {
   return pointers.length;
 }
 
+/**
+ * Writes a seat_events row whenever somebody starts or stops being a paid
+ * seat: an active login on a plan, on an account.
+ *
+ * Triggers rather than a call in each route, because a seat changes in a
+ * dozen places -- a user added, moved to another plan, suspended, deleted,
+ * an account's people removed with it -- and proration that missed one would
+ * bill a seat nobody had or forget one that somebody did. Created here, after
+ * the columns they read are certain to exist, and only if they are not there
+ * already. Each one only adds a row to a table nothing else writes, so the
+ * user change that fires it is never refused or altered by it.
+ */
+function createSeatTriggers() {
+  const seat = (row) => `(${row}.tenant_id IS NOT NULL AND ${row}.plan_id IS NOT NULL AND ${row}.status = 'active')`;
+  const same = `(OLD.tenant_id IS NEW.tenant_id AND OLD.plan_id IS NEW.plan_id)`;
+  const insert = (row, change) => `
+    INSERT INTO seat_events (tenant_id, user_id, plan_id, plan_name, change, unit_cents, wholesale_unit_cents)
+    SELECT ${row}.tenant_id, ${row}.id, ${row}.plan_id, coalesce(p.name, ''), ${change},
+           coalesce(p.monthly_price_cents, 0), coalesce(p.wholesale_price_cents, 0)
+      FROM (SELECT 1) LEFT JOIN plans p ON p.id = ${row}.plan_id;`;
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS seat_started_on_insert AFTER INSERT ON users
+    WHEN ${seat('NEW')}
+    BEGIN ${insert('NEW', 1)} END;
+
+    CREATE TRIGGER IF NOT EXISTS seat_stopped_on_update AFTER UPDATE OF tenant_id, plan_id, status ON users
+    WHEN ${seat('OLD')} AND NOT (${seat('NEW')} AND ${same})
+    BEGIN ${insert('OLD', -1)} END;
+
+    CREATE TRIGGER IF NOT EXISTS seat_started_on_update AFTER UPDATE OF tenant_id, plan_id, status ON users
+    WHEN ${seat('NEW')} AND NOT (${seat('OLD')} AND ${same})
+    BEGIN ${insert('NEW', 1)} END;
+
+    CREATE TRIGGER IF NOT EXISTS seat_stopped_on_delete AFTER DELETE ON users
+    WHEN ${seat('OLD')}
+    BEGIN ${insert('OLD', -1)} END;
+  `);
+}
+
 /** Apply schema.sql, then any post-hoc column changes. Idempotent. */
 export function migrate() {
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
@@ -1830,6 +1898,8 @@ export function migrate() {
   // customer returned to and the processor's own notice reports it first.
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_processor
              ON payments(processor_id) WHERE processor_id IS NOT NULL`);
+
+  createSeatTriggers();
 
   // Cards, payments and customer records from before each remembered its
   // processor are all from the one processor the portal ever had. The portal

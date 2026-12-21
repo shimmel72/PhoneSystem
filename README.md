@@ -1932,11 +1932,75 @@ platform staff, or a customer who has not been given a seat) is not billed.
 The account's own `plan_id` is only a default: what a newly added user is put
 on.
 
-**Subscriptions are all-inclusive.** One monthly price covers the person,
-every line they hold and their calling. There is no minute allowance, no
-overage rate and no minute cap — an invoice never carries a usage line. Calls
-are still rated, because carrying those minutes costs the platform money, but
-that number is reported as margin and never billed on to a customer.
+**Subscriptions are all-inclusive unless a plan says otherwise.** One monthly
+price covers the person, every line they hold and their calling. There is no
+minute allowance, no overage rate and no minute cap, and by default an invoice
+never carries a usage line. Calls are still rated, because carrying those
+minutes costs the platform money, and that number is reported as margin. The
+platform can turn usage billing on for one of its plans (below); nothing else
+changes until it does.
+
+#### One-time charges, credit, part months and usage
+
+Everything here is off, or empty, until somebody uses it: an account nobody
+adds a charge or credit to, on a plan that does not bill usage, with proration
+left off, is billed exactly as before.
+
+- **A one-time charge** — an installation fee, a handset, a site visit. On
+  **Invoices**, under *One-time charges and credit*, choose the account and
+  press **Add a charge**: a description, the price each, how many, and whether
+  sales tax applies. It waits on the account and goes on its next invoice, once.
+  Until then **Remove** takes it off; once it is on an invoice it cannot be
+  removed — void that invoice and the charge waits for the next one again. The
+  platform and a reseller (for its own customers, with the pricing permission)
+  can add one; a customer sees theirs on the **Billing** page but cannot add
+  or remove one. A Co-Op reseller's accounts are billed by the platform, so
+  only the platform adds charges there. Converting a quote turns the quote's
+  one-time lines into waiting charges on the new account (untaxed, as quoted),
+  and its credit lines into account credit. API: `POST /api/billing/charges`
+  `{tenant_id, description, unit_cents, quantity?, taxable?}`, `DELETE
+  /api/billing/charges/:id`.
+- **Account credit** — a goodwill credit, an outage refund that is not a card
+  refund. **Give credit** in the same place: an amount and a reason. It comes
+  off the account's next invoice, never taking it below zero; what is left
+  carries to the one after. Or, on an invoice already issued, **Apply credit**
+  pays it from the credit the way a payment would (it is recorded as a payment
+  with method `credit`; it is not money received, so revenue-share earnings
+  and the tax report's payments leave it out, and voiding the invoice gives
+  it back). Both are in the audit log, and the credit shows on the
+  invoice and on the customer's Billing page. API: `POST /api/billing/credits`
+  `{tenant_id, amount_cents, reason}`, `POST
+  /api/billing/invoices/:id/apply-credit`.
+- **Part months (proration)** — **off by default.** Set
+  `BILLING_PRORATION=true` in `server/.env` and restart. Then a person put on a
+  plan, or taken off one, part way through a billed month adds a line to the
+  next invoice for the days left in the month already billed: a charge for an
+  addition, a credit for a removal, with the dates and the number of days on
+  the line. Turning it on also counts the changes made since each account's
+  last invoice, which show on that account's next one; nothing from before
+  the last invoice is ever charged. A removal worth more than the whole next
+  bill leaves a $0.00 invoice, settled as it is issued, and the rest as credit.
+- **Usage** — **off by default, per plan.** On **Plans**, the platform edits
+  one of its plans and ticks *Bill usage on top of the seat price*: calls at
+  their rated cost plus a markup you choose, and AI receptionist and voicemail
+  transcription minutes at a price per minute (0 leaves that one included).
+  Each invoice then carries one line per kind, with the count, minutes and
+  amount, and **Download the detail (CSV)** on the invoice lists every call and
+  minute behind them. Whether an account bills usage follows the plan set on
+  the account (the one new users are put on), and a reseller's priced version
+  of a plan follows the platform plan. The first invoice after turning it on
+  bills what was used since the previous invoice.
+
+On a Co-Op account each new line has a buy price like a seat does: a charge's
+is what the platform sets for it (the whole charge, unless it says otherwise;
+a reseller's own charge has none, so it is all theirs), usage is the
+platform's, a part month uses the plan's buy price for the days, and a
+platform-funded credit comes off the platform's share.
+
+**Recording a payment** asks how the money came (cheque, bank transfer, ACH,
+card taken elsewhere, cash, other) and a reference — the cheque number or the
+transfer's id — which is what the invoice and receipts then show. Leave the
+reference empty and it is made up as before.
 
 **Phone numbers are billed monthly, beside the seats.** Each number carries
 its own price (`dids.monthly_price_cents`, set when it is bought or handed to
@@ -1973,6 +2037,149 @@ sub-cent pricing survives arithmetic and is rounded exactly once. Rating does
 longest-prefix matching and applies carrier-style billing increments. Invoice
 generation is idempotent per `(tenant, period)`.
 
+#### Invoice emails, reminders, late fees and restricted calling
+
+**All of it is off until the platform turns it on.** A server updated to
+this code sends nobody anything new, adds no fee and restricts nobody. The
+switches are on **Invoices → Collections → Settings** (the platform's
+administrators only), and each one acts only on invoices issued from the day
+it was turned on — turning reminders on does not chase last year's bills, and
+turning one off and on again starts the clock again from that day. Invoices
+made before this update have no record of how they were made and are never
+chased automatically.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Email each new invoice with a PDF | off | Each new invoice is emailed to the account's billing email (or its first administrator) with the invoice attached as a PDF. `INVOICE_EMAILS=true/false` in `server/.env`, when set, overrides this switch either way |
+| How to pay | empty | Free text — bank details, a cheque address — printed on the PDF, the invoice email and reminders. Shown only on accounts the platform bills: a wholesale (markup or discount) reseller's customers pay the reseller, so theirs say to contact that reseller instead. Never put a password here |
+| Remind accounts of past-due invoices | off, at 3, 10 and 20 days | One email per listed day past the due date, each sent once and recorded. A server that was down past a day sends the latest one due, not every one it missed |
+| Add a late fee | off | A fixed amount or a percentage of what is still owed, added once per invoice that many days past due, as an untaxed one-time charge on the account's next invoice. It can be removed from *Charges and credit* before then, and is not put back |
+| Restrict outgoing calls | off, notice at 30 days, restrict 7 days later | A final-notice email, then — only if that notice was delivered — the account's outgoing calls are restricted that many days later. Lifted on its own once the account has paid |
+
+Reminders and notices stop as soon as the invoice is paid, when the account's
+credit would cover what is left, and when the account is cancelled. They use
+the email templates (*Email templates* shows each one), carry the invoice as a
+PDF, and go out from the hourly billing sweep. With no mail configured nothing
+is sent, nothing is recorded as sent, and no account is restricted — a
+restriction always follows a notice that reached somebody.
+
+**Anyone who can see an invoice can download it as a PDF** — the *Download
+PDF* button on the invoice, for the account's own people as well as staff
+(`GET /api/billing/invoices/:id/pdf`). The PDF is drawn by the portal itself:
+no browser, no extra package. Its totals are the invoice's own.
+
+**What a restricted account experiences.** Restricted calling is a flag on
+the account, separate from *suspended*, which keeps meaning exactly what it
+did. On a restricted account:
+
+- a call to an outside number (10 or 11 digits, international, or `+…`) is
+  answered by a short recording — Asterisk's stock *"your call cannot be
+  completed because of a temporary error"*, or your own if you put one at
+  `custom/calling-restricted` in the sounds directory — and hung up;
+- **911, 933, 988 and 711 connect exactly as before**, as do 211, 311, 511
+  and 811, and calls between the account's own extensions;
+- calls in and voicemail keep working. What does **not** go out is any
+  other road to an outside number: a line's call forwarding is not followed
+  (the call rings the line and then its voicemail instead), and an
+  extension, menu option, ring group or fallback pointed at an outside
+  number plays the same recording — otherwise anybody could dial out by
+  ringing their own forwarded extension. 911, 933, 988 and 711 are never
+  refused, whichever way a call reaches them. Signing in to the portal and
+  the mobile app is unaffected;
+- the Billing page says that calls out are restricted, that emergency numbers
+  still work, and that paying lifts it.
+
+Staff with billing access (the platform, or the reseller that bills the
+account, with the pricing permission — not a Co-Op reseller) can restrict or
+lift an account by hand under *Invoices → Charges, credit and calling*,
+optionally emailing the account. A restriction made by hand is lifted when a
+payment is recorded that leaves nothing past due; one made by the collections
+run is lifted as soon as nothing is past due, however that happened. The
+switch has the change within a minute. Each restriction and lift is in the
+audit log. An account that is not restricted gets exactly the configuration
+it had before this feature existed.
+
+**Bounces.** When the mail server refuses an address while the message is
+being sent (a 5xx answer to the recipient — "no such user"), the refusal is
+recorded on that address and the account shows *billing email is bouncing*,
+on the Accounts list and with its billing. The next message the address
+accepts clears it. A bounce that arrives later as an email, or through Amazon
+SES or Telnyx notifications, is **not** received by the portal: watch the
+`MAIL_FROM` mailbox for those (docs/deploy-centos10.md §9.8).
+
+API: `GET|PUT /api/billing/collections/settings` (platform only),
+`GET /api/billing/collections/account?tenantId=`,
+`PUT /api/billing/collections/account/:tenantId/restriction`
+`{restricted, reason?, notify?}`.
+
+#### Tax-exempt accounts
+
+An account can be exempt from tax under a certificate its state issued. The
+platform, and the account's reseller with pricing access, record it on the
+account (Customers → *Edit* → *Tax exemption*); the account's administrators
+see it on their Billing page and cannot change it. Each kind of tax is
+exempted on its own:
+
+| Kind | Starts | What it takes off |
+|---|---|---|
+| Sales and communications tax | off | the state's tax lines and its county and city lines, in the issuing state only; for a state with no rates on file, the flat fallback rate |
+| 911 fees | off | the state's per-line 911 fee. Almost no state exempts it; the panel says so |
+| Universal service funds | off | the federal (and state) USF lines. Only for a buyer that contributes to the fund itself; a state certificate does not cover it |
+
+An exemption needs the certificate's number and issuing state, and counts on
+invoices made while the certificate is in date in the account's own time
+zone: the day after it expires, the next invoice is taxed in full, and an
+invoice already made is never changed. The invoice records what was left off
+(`tax_exempt_cents`) and says why on a line of its own (`tax_exemption`),
+which the invoice page, its PDF and the billing estimate print. An account
+with no exemption gets exactly the invoice it got before this existed; the
+two new columns are 0 and empty on it.
+
+The certificate itself (PDF, PNG or JPEG, checked by its first bytes, at most
+5 MB) is stored in the database, so the database backup carries it. Every
+upload is kept; the newest is the one in force. It can be read by platform
+staff, the account's reseller and the account's administrators, and by
+nobody else; every upload and download is in the audit log. Thirty days before
+a certificate expires, the hourly billing sweep emails the reseller's support
+address and `ALERT_EMAIL`, once per certificate.
+
+API: `GET|PUT /api/tenants/:id/tax-exemption`
+`{exempt_sales, exempt_e911, exempt_usf, certificate_number, issuing_state, expires_on, note}`,
+`POST /api/tenants/:id/tax-exemption/certificate` `{document (base64), filename}`,
+`GET /api/tenants/:id/tax-exemption/certificate`.
+
+#### Form 499 revenue worksheet
+
+The tax tool (platform operator only) has a **Form 499 revenue worksheet**:
+the platform's revenue for any range of dates up to three years, split the way
+the FCC's Form 499-A asks for it. It is **for your accountant; not a filing**,
+and says so on the page and on the first line of its CSV.
+
+- **What counts.** Every invoice issued in the range that is not void or a
+  draft, at its figure before tax. Taxes, surcharges and 911 fees are not
+  revenue; they are given beside the table, so service plus tax adds up to
+  what was invoiced, to the cent.
+- **By service.** Monthly service (seats, numbers, storage, part months and
+  discounts), calls billed by use, one-time charges, AI receptionist and
+  transcription minutes (shown apart and never placed: they are most likely
+  not telecommunications), and account credit.
+- **End users and resellers.** Customers of the platform and of Co-Op and
+  revenue-share resellers are end users. A wholesale reseller's customer is
+  revenue from that reseller (carrier's carrier) at what the reseller owes the
+  platform; what the reseller keeps is shown so the totals reconcile and
+  counted in neither column.
+- **Interstate, intrastate, international.** *From the call records*: each
+  account's calls in the range, by the far end's area code against the
+  account's billing state (else its 911 address, else its typed address);
+  usage lines by the very calls behind them; everything else by the account's
+  minutes. Revenue with nothing to weigh it by is shown as *not placed*.
+  *Safe harbor*: 64.9% of every figure interstate, the rest intrastate, as the
+  FCC's safe harbor for interconnected VoIP allows, labelled wherever it shows.
+
+API: `GET /api/platform/form-499?from=&to=&method=records|safe_harbor`
+(defaults: last calendar year, from the records) and
+`GET /api/platform/form-499.csv` with the same query.
+
 #### One wholesale deck, plus tax by state
 
 There is exactly one rate deck. Every account on the platform is costed from
@@ -2005,7 +2212,8 @@ per-minute rate for the same call and cost different amounts to carry, and one
 column leaves nothing on the row to say which part is which.
 
 Both are platform cost, reported for margin. Neither reaches a customer's
-invoice: a plan is all-inclusive, with no allowance and no cap.
+invoice unless their plan bills usage (above); by default a plan is
+all-inclusive, with no allowance and no cap.
 
 Accounts that predate this carry no state at all.
 `sudo node scripts/billing-states.mjs` resolves every one of them the same way
@@ -2459,7 +2667,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Quotes | `GET/POST /quotes`, `/quotes/options`, `GET/PATCH/DELETE /quotes/:id`, `GET /quotes/:id/proposal`, `POST /quotes/:id/{status,email,link,convert}`, `POST /quotes/reminders/run` |
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}`, `GET /platform/providers` (which carrier features are simulated; platform staff only) |
-| Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes) |
+| Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes), `GET /platform/form-499{,.csv}` (platform only), `GET/PUT /tenants/:id/tax-exemption`, `GET/POST /tenants/:id/tax-exemption/certificate` |
 | Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---

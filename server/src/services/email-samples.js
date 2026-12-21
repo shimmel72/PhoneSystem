@@ -16,6 +16,9 @@ import {
   emergencyCallFailedEmail,
   invoiceEmail,
   paymentFailedEmail,
+  invoiceReminderEmail,
+  callingRestrictedEmail,
+  taxCertificateExpiringEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -181,6 +184,36 @@ export const SAMPLE_TEMPLATES = [
     title: 'Card payment failed',
     audience: 'The account’s billing contact',
     when: 'Autopay tried the card on file and the bank refused it. Sent for each attempt; the last one says there will be no more.',
+  },
+  {
+    slug: 'invoice-pdf',
+    title: 'Invoice issued, with PDF',
+    audience: 'The account’s billing contact',
+    when: 'The same invoice email when "Email invoices with a PDF" is on in the collection settings: the invoice attached as a PDF, and the platform’s words on how to pay where the platform bills the account.',
+  },
+  {
+    slug: 'invoice-reminder',
+    title: 'Payment reminder',
+    audience: 'The account’s billing contact',
+    when: 'An invoice is still owed so many days after its due date (3, 10 and 20 by default), when reminders are on. Each is sent once; none once it is paid, credited or the account is cancelled.',
+  },
+  {
+    slug: 'restriction-notice',
+    title: 'Final notice before calling is restricted',
+    audience: 'The account’s billing contact',
+    when: 'Automatic restriction is on and an invoice is still owed so many days after its due date (30 by default). Says the day outgoing calls will be restricted, and that 911 and calls in are not affected.',
+  },
+  {
+    slug: 'calling-restricted',
+    title: 'Outgoing calls restricted',
+    audience: 'The account’s billing contact',
+    when: 'Outgoing calls were restricted for non-payment, by the automatic run after its notice, or by staff who chose to tell the customer.',
+  },
+  {
+    slug: 'tax-certificate-expiring',
+    title: 'Tax exemption certificate expiring',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account’s tax exemption certificate expires within 30 days. Sent once per certificate; recording a renewed one with a new expiry date starts it again.',
   },
   {
     slug: 'mail-test',
@@ -454,6 +487,60 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       }
       return { to: 'billing@lakeshore.example', ...invoiceEmail(invoice, { ...opts, paid: slug === 'invoice-paid', card: slug === 'invoice-paid' ? opts.card : null }) };
     }
+    case 'invoice-pdf':
+    case 'invoice-reminder':
+    case 'restriction-notice':
+    case 'calling-restricted': {
+      const invoice = {
+        number: 'INV-202611-0014',
+        period_start: '2026-11-14',
+        period_end: '2026-12-14',
+        due_date: '2026-12-14',
+        tax_cents: 5184,
+        total_cents: 20159,
+        items: [{ description: 'Business - 5 users, all inclusive', amount_cents: 14975 }],
+      };
+      const remittance =
+        'Pay by bank transfer to Example Communications LLC, First Example Bank, routing 000000000, account 0000000000.\n' +
+        'Or post a cheque to 1400 Example Ave, Cleveland OH 44115.';
+      const attachment = { filename: `${invoice.number}.pdf`, content: Buffer.from('%PDF-1.4 sample'), contentType: 'application/pdf' };
+      const opts = { tenant, brand: customerBrand, payUrl: `${base()}/billing?invoice=214` };
+      if (slug === 'invoice-pdf') {
+        return { to: 'billing@lakeshore.example', ...invoiceEmail(invoice, { ...opts, canPay: false, remittance, attachment }) };
+      }
+      if (slug === 'calling-restricted') {
+        return {
+          to: 'billing@lakeshore.example',
+          ...callingRestrictedEmail({ ...opts, balanceCents: 20159, invoices: [{ ...invoice, balance_cents: 20159 }], remittance }),
+        };
+      }
+      return {
+        to: 'billing@lakeshore.example',
+        ...invoiceReminderEmail(invoice, {
+          ...opts,
+          daysLate: slug === 'restriction-notice' ? 30 : 10,
+          balanceCents: 20159,
+          remittance,
+          attachment,
+          ...(slug === 'restriction-notice'
+            ? { restrictOn: '2027-01-20' }
+            : { lateFee: { amount_cents: 1500, on: '2026-12-29' } }),
+        }),
+      };
+    }
+    case 'tax-certificate-expiring':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...taxCertificateExpiringEmail({
+          account: tenant.name,
+          certificateNumber: 'STEC-B 0042917',
+          state: 'OH',
+          expiresOn: '2027-01-31',
+          daysLeft: 30,
+          covers: ['sales and communications tax'],
+          link: `${base()}/customers`,
+        }),
+      };
     case 'mail-test':
       return { to: 'you@example.com', ...testEmail({ describe: 'SES us-east-1', sentAt: '2026-10-05T14:30:00.000Z', driver: 'ses' }) };
     default:
