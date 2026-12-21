@@ -109,4 +109,13 @@ describe('conference rooms', () => {
     assert.ok(!other.body.data.some((r) => r.id === roomId));
     assert.equal((await as('admin@sunrise.demo.com', `/conferences/${roomId}`, { method: 'PUT', body: { name: 'Mine' } })).status, 404);
   });
+
+  // Last: it drops the table.
+  test('the switch configuration is written from a database not yet migrated to have rooms', () => {
+    const out = portal.inDb(`db.prepare("UPDATE dids SET destination_type = 'unrouted', destination_id = NULL WHERE destination_type = 'conference'").run();
+      db.exec('DROP TABLE conference_rooms');
+      const a = await import('./src/services/asterisk.js');
+      return String(a.renderDialplan()).length;`);
+    assert.ok(out > 1000);
+  });
 });

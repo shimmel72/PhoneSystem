@@ -4169,7 +4169,14 @@ const PAGE_CALL = (tenantId) => `page-call-${tenantId}`;
  * other lets anybody in. A room with neither is open to whoever dials it.
  */
 export function renderConferences(tenant) {
-  const rooms = db.prepare('SELECT * FROM conference_rooms WHERE tenant_id = ? ORDER BY number').all(tenant.id);
+  let rooms;
+  try {
+    rooms = db.prepare('SELECT * FROM conference_rooms WHERE tenant_id = ? ORDER BY number').all(tenant.id);
+  } catch (err) {
+    // A database the portal has not migrated yet: no rooms to write.
+    if (/no such table/.test(err.message)) return [];
+    throw err;
+  }
   const L = [];
   for (const r of rooms) {
     const number = sanitize(r.number);
@@ -7893,9 +7900,13 @@ const DESTINATION_TABLES = {
 function destinationNumber(tenantId, type, id) {
   const table = DESTINATION_TABLES[type];
   if (!table || !id) return null;
-  const row = db
-    .prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`)
-    .get(Number(id), Number(tenantId));
+  let row;
+  try {
+    row = db.prepare(`SELECT number FROM ${table} WHERE id = ? AND tenant_id = ?`).get(Number(id), Number(tenantId));
+  } catch (err) {
+    if (/no such table/.test(err.message)) return null;
+    throw err;
+  }
   return row?.number ?? null;
 }
 

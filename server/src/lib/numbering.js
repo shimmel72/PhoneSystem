@@ -9,6 +9,22 @@ import { SERVICE_NUMBERS, serviceNumber, serviceNumberRefusal } from './service-
  * Every creation path must go through here or the dialplan silently shadows
  * one.
  */
+/**
+ * A row in `table` on this number, or null -- and null as well where the
+ * table does not exist yet: the switch's configuration can be written from a
+ * database the portal has not migrated since an upgrade added a table (a
+ * conference room, say), and nothing can be numbered in a table that is not
+ * there.
+ */
+function rowOn(table, tenantId, number) {
+  try {
+    return db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`).get(tenantId, String(number));
+  } catch (err) {
+    if (/no such table/.test(err.message)) return null;
+    throw err;
+  }
+}
+
 const SPACES = [
   ['extensions', 'an extension'],
   ['ring_groups', 'a ring group'],
@@ -55,9 +71,7 @@ export function assertNotServiceNumber(number) {
 
 function assertNotInUse(tenantId, number, ignore) {
   for (const [table, description] of SPACES) {
-    const row = db
-      .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`)
-      .get(tenantId, String(number));
+    const row = rowOn(table, tenantId, number);
     if (!row) continue;
     // Allow a row to keep its own number when being edited.
     if (ignore && ignore.table === table && ignore.id === row.id) continue;
@@ -313,9 +327,7 @@ export function serviceNumberHolders() {
  */
 export function holderOf(tenantId, number) {
   for (const [table, description] of SPACES) {
-    const row = db
-      .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`)
-      .get(Number(tenantId), String(number));
+    const row = rowOn(table, Number(tenantId), number);
     if (row) return { table, id: row.id, description };
   }
   return null;
