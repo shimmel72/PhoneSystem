@@ -60,6 +60,7 @@ type Settings = {
   retention_days: number;
   allow_provider_playback: 0 | 1;
   pause_allowed?: 0 | 1;
+  transcription_allowed?: 0 | 1;
   consent: {
     recording: boolean;
     announcing: boolean;
@@ -527,6 +528,16 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
 
   const [reason, setReason] = useState(recording.hold_reason ?? '');
 
+  // The transcript, if one has been made: the list rows do not carry it, so
+  // it is read from the recording itself. Empty for anybody who may not play
+  // the recording -- the server leaves it out.
+  const detail = useQuery({ queryKey: ['recording', recording.id], queryFn: () => api<any>(`/recordings/${recording.id}`) });
+  const transcribe = useAction({
+    request: () => post(`/recordings/${recording.id}/transcribe`),
+    invalidate: [['recording', recording.id]],
+    success: 'Transcript made',
+  });
+
   // Downloading needs the same short-lived credential; the browser navigates
   // to it, so it cannot carry a header either.
   const download = async () => {
@@ -576,6 +587,31 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
           <audio ref={audioRef} src={src} controls preload="metadata" className="w-full" />
         ) : (
           <LoadingBlock label="Preparing playback" />
+        )}
+
+        {recording.playable !== false && (
+          <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+            <p className="mb-2 text-sm font-medium text-slate-800 dark:text-neutral-200">Transcript</p>
+            {detail.data?.transcript ? (
+              <>
+                <p className="whitespace-pre-wrap text-sm text-slate-700 dark:text-neutral-300">{detail.data.transcript}</p>
+                <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+                  Made by {detail.data.transcribed_by || 'the platform'} · machine transcription, check anything that matters against the audio
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
+                  Sends this recording to the platform's transcription service and keeps the text here. Only where your
+                  account has turned transcripts on.
+                </p>
+                <Button size="sm" disabled={transcribe.isPending} onClick={() => transcribe.mutate(undefined)}>
+                  {transcribe.isPending ? 'Transcribing…' : 'Make a transcript'}
+                </Button>
+                {transcribe.error && <ErrorNote error={transcribe.error} />}
+              </>
+            )}
+          </div>
         )}
 
         {confirmDelete && (
@@ -669,6 +705,7 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
     retention_days: settings.retention_days,
     allow_provider_playback: Boolean(settings.allow_provider_playback),
     pause_allowed: Boolean(settings.pause_allowed),
+    transcription_allowed: Boolean(settings.transcription_allowed),
   });
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
 
@@ -836,6 +873,20 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
             For a card number or anything else that should not be kept. Pause and Resume appear on Live calls for a call
             being recorded; silence is recorded while paused, so the file still runs the length of the call. Every pause
             is in the activity log. Leave it off if you record calls because a regulator requires every second.
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <p className="mb-2 text-sm font-medium text-slate-800 dark:text-neutral-200">Transcripts</p>
+          <Toggle
+            checked={form.transcription_allowed}
+            onChange={(v) => set({ transcription_allowed: v })}
+            label="Let people make a transcript of a recording"
+          />
+          <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+            Off by default. A transcript is made only when somebody who may play the recording asks for one, by sending
+            the audio to the platform's transcription service. Not available on an account holding health information
+            unless the platform has an agreement with that service.
           </p>
         </div>
 
