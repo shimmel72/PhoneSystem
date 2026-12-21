@@ -12,6 +12,7 @@ import { asterisk } from '../services/asterisk.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { SPY_MODES, PAUSE_REASONS } from '../services/queue-dialplan.js';
 import { wallboard, monitoringAdvice, mayMonitor } from '../services/queue-live.js';
+import { QUEUE_MEDIA, assertMediaRefs, brokenRefs } from '../services/media.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
   OVERFLOW_TYPES, configWarnings, membersOf, tiersOf, readiness, stats, agentStats, hourlyVolume,
@@ -213,6 +214,9 @@ router.get(
         // the API so the form and the dialplan agree on what is odd.
         warnings: configWarnings(queue, members.length),
         overflow_label: overflowLabel(queue),
+        // Uploaded files this queue names that are no longer there. The
+        // queue plays on without them; the screen says so.
+        media_problems: brokenRefs(queue.tenant_id, QUEUE_MEDIA, queue),
       },
     });
   }),
@@ -355,6 +359,9 @@ router.post(
     requireCustomerAdmin(req);
     const body = parse(queueSchema, req.body);
     assertNumberFree(tenant.id, body.number);
+    // Hold music and announcements named by an upload must be ones this
+    // account has: a mistyped name is refused here, not found by a caller.
+    assertMediaRefs(tenant.id, QUEUE_MEDIA, body);
 
     const fields = Object.keys(body).filter((k) => k !== 'tenant_id');
     const info = db
@@ -381,6 +388,7 @@ router.patch(
     const queue = loadQueue(req);
     requireCustomerAdmin(req);
     const body = parse(queueSchema.partial(), req.body);
+    assertMediaRefs(queue.tenant_id, QUEUE_MEDIA, body, queue);
     if (body.number && body.number !== queue.number) {
       assertNumberFree(queue.tenant_id, body.number, { table: 'queues', id: queue.id });
     }

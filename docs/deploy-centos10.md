@@ -2442,6 +2442,56 @@ both say so.
   appears. Which one you may use, and whether your resellers' revenue counts
   as carrier's carrier, is for whoever files to decide.
 
+## 9.9 Forwarding on busy / no answer, find-me, ring-at-the-same-time and phone codes
+
+**What changed.** Each person's page has a new **Forwarding** tab: forward
+when busy, when nobody answers, when no phone is connected, "find me" (try
+another number after the phones ring out) and "ring at the same time". All are
+empty (off) until somebody fills them in, and nothing changes for a line that
+does not use them. A number typed there is checked when it is saved; 911 and
+other emergency numbers, numbers outside the US that your account is not
+allowed to call, and your own phone numbers are refused with the reason.
+
+Calls forwarded to an outside number show the line's own caller ID and count
+toward the account's outbound limits like any other outside call.
+
+**Phone codes** (Settings → Calls → Phone codes) shows every code your people
+can dial. The forwarding and do-not-disturb codes — `*72` plus a number,
+`*73`, `*78`, `*79` — are **off** until you press **Turn them on** for an
+account.
+
+**What to type.** Nothing beyond the usual update:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+## 9.10 Your own hold music and prompts
+
+**What changed.** Under **Settings → Calls → Hold music and prompts** an
+account administrator can upload recordings and pick them for queues, menus,
+calls on hold and an after-hours announcement. A name that does not exist is
+refused when saved, and a file that goes missing shows as broken in the portal
+rather than failing on a call.
+
+**What to type.** The usual update. It also installs `ffmpeg-free` if it is
+missing, which converts MP3 and M4A uploads; if your server cannot install it
+(it comes from EPEL), WAV uploads still work and the update carries on:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+To install the converter by hand: `sudo dnf install epel-release && sudo dnf install ffmpeg-free`.
+
+The first time any account uploads hold music, the sync writes
+`/etc/asterisk/musiconhold_portal.conf` and adds one line to
+`/etc/asterisk/musiconhold.conf` to read it. Check with:
+
+```bash
+sudo asterisk -rx "moh show classes"
+```
+
 ---
 
 ## 10. Upgrades

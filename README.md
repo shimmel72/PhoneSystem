@@ -1822,6 +1822,81 @@ names any such state where the account's phones are registered. A recorded
 staff have seen are the usual ways to meet it. This is a prompt to take advice,
 not advice.
 
+### Call forwarding, find-me and simultaneous ring
+
+Per line, on a person's **Forwarding** tab (a person sets their own; an
+administrator anybody's), each empty and off by default:
+
+| Setting | When |
+|---|---|
+| Forward every call | always (the old setting; rings that number first) |
+| Ring at the same time | a mobile or a colleague rings together with the line's phones |
+| When every phone is busy | all the line's phones are on calls |
+| When nobody answers | the phones rang for the line's ring time |
+| When no phone is connected | no phone on the line is registered, or it has none |
+| Find me: then try | rung for N seconds after the phones ring out, before voicemail |
+
+Each destination is an extension on the account or a full outside number,
+checked when it is saved: 911, 933, 988, 711 and other N11 numbers are
+refused, as are international and premium numbers the account may not dial,
+and the account's own numbers (the call would go out and straight back in).
+An outside leg is dialled through `fwdout-<account>` with the **line's caller
+ID**, then the account's normal outbound path, so it counts against the
+outbound ceiling and its international / premium permissions, and is refused
+on an account whose calling is restricted for non-payment (where no outside
+leg is dialled at all). A forward to another number on the account counts as
+a hop for loop protection. A line that uses none of the settings is rendered
+exactly as before (`services/forward-dialplan.js`).
+
+**Phone codes.** Settings → Calls → **Phone codes** lists every code people
+can dial. The forwarding and do-not-disturb codes are off until an
+administrator turns them on there: `*72` + number forwards every call to an
+outside number, `*73` stops it, `*78` / `*79` turn do-not-disturb on and off.
+The phone tells the portal, which checks the number like the screen does,
+saves it on the line, writes it in the activity log and applies it to the
+switch within seconds. "Forward every call" (the older setting) is checked the
+same way when saved, from the portal or the mobile app, and an outside number
+goes through the same path; a stored value that is neither a number on the
+account nor one it may dial (it used to be sent straight to the carrier) is
+no longer followed. Outside legs are checked again every time the
+configuration is written, so switching international calling off drops a
+forward to another country rather than answering callers with a refusal. A
+phone that answers busy (486) or declines sends the caller to the line's busy
+forward, or else on to find-me and the no-answer forward, before voicemail.
+Ringing a colleague alongside or after a line skips them while they are on
+do-not-disturb or out of service.
+
+### Hold music and prompts
+
+An account administrator uploads its own recordings under **Settings → Calls →
+Hold music and prompts**: *prompts* (menu greetings, queue announcements, an
+after-hours announcement) and *hold music* (per queue, per park group, or for
+every call put on hold from the account's phones). WAV is converted inside the
+portal; MP3, M4A and other compressed files are converted in the browser where
+it can, and on the server by ffmpeg (`scripts/update.sh` installs
+`ffmpeg-free` when it can, and WAV still works without it). Everything becomes
+the 8 kHz mono WAV Asterisk plays. Limits: 12 MB per upload, prompts up to 5
+minutes, hold music up to 20. The converter picks its decoder from the file's
+bytes, never its name, so a renamed document or a playlist that names other
+files is refused.
+
+Files live in `<VOICEMAIL_DIR>/portal-media/tenant-<id>/` — inside the voicemail
+spool, the one place the portal already writes and Asterisk already reads.
+Queues, menus, park groups and the account refer to them as `prompt:<name>` or
+`moh:<name>`, always resolved within the account that stores the reference, so
+no account can play another's file; no path is ever stored. Hold-music classes
+are written by the sync to `/etc/asterisk/musiconhold_portal.conf` as
+`t<account>-<name>`, and `musiconhold.conf` gets one `#tryinclude` line for it
+(the rest of that file is left alone; nothing is written until the first
+upload).
+
+**A name is checked when it is saved.** Naming an upload that does not exist
+on the account is refused with the reason. If a file later disappears, the
+queue, menu or account shows it as **broken** in the portal, the library marks
+it **file missing**, and calls carry on without it (the default music, or the
+call without that announcement) instead of failing. Sound names that ship with
+the switch (`custom/welcome`, `default`) are still accepted as before.
+
 ### Voicemail
 
 A message is somebody speaking to one person in confidence, believing only

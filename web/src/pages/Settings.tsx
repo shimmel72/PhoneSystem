@@ -14,6 +14,7 @@ import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
+import { MediaLibrary } from '../components/media-picker';
 
 /**
  * Settings, in tabs.
@@ -169,6 +170,20 @@ export function Settings() {
                 subtitle="A cap on how many times one call may be handed between menus, groups and queues"
               />
               <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Phone codes"
+                subtitle="Star codes anybody on the account can dial from a desk phone or the app"
+              />
+              <FeatureCodesCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Hold music and prompts"
+                subtitle="Your own recordings for queues, menus, calls on hold and after hours. Converted to what the phones play when you upload them."
+              />
+              <MediaLibrary params={isCustomer ? {} : { tenantId: tenant.id }} canEdit={canEdit} />
             </Card>
           </>
         )}
@@ -1374,6 +1389,57 @@ function PlatformBrandingCard() {
  * under a heading about billing addresses -- and meant changing the cap
  * re-sent every contact field with it.
  */
+/**
+ * The codes, and the switch for the forwarding and do-not-disturb ones,
+ * which are off until the account turns them on.
+ */
+function FeatureCodesCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const { isCustomer } = useAuth();
+  const scoped = isCustomer ? {} : { tenantId: tenant.id };
+  const { data } = useQuery({
+    queryKey: ['feature-codes', tenant.id],
+    queryFn: () => api<{ star_codes_enabled: boolean; codes: { code: string; what: string; available: boolean; group: string }[] }>(
+      `/extensions/feature-codes${qs(scoped)}`,
+    ),
+  });
+  const save = useAction({
+    request: (on: boolean) => put(`/extensions/feature-codes${qs(scoped)}`, { star_codes_enabled: on }),
+    invalidate: [['feature-codes', tenant.id]],
+    success: (d: any) => (d.star_codes_enabled ? 'Forwarding and do-not-disturb codes are on' : 'Forwarding and do-not-disturb codes are off'),
+  });
+  if (!data) return <div className="p-5 text-sm text-slate-500">Loading…</div>;
+  return (
+    <div className="space-y-4 p-5">
+      <ErrorNote error={save.error} />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900">
+        <p className="text-sm text-slate-700 dark:text-neutral-300">
+          Forwarding (*72, *73) and do-not-disturb (*78, *79) codes are{' '}
+          <strong>{data.star_codes_enabled ? 'on' : 'off'}</strong>. A forward set from a phone goes to outside numbers
+          only, with the line&apos;s caller ID, and shows on the person&apos;s Forwarding tab.
+        </p>
+        {canEdit && (
+          <Button disabled={save.isPending} onClick={() => save.mutate(!data.star_codes_enabled)}>
+            {data.star_codes_enabled ? 'Turn them off' : 'Turn them on'}
+          </Button>
+        )}
+      </div>
+      <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+        {data.codes.map((c) => (
+          <div key={c.code} className="contents">
+            <dt className={`tnum font-medium ${c.available ? 'text-slate-800 dark:text-neutral-200' : 'text-slate-400 dark:text-neutral-600'}`}>
+              {c.code}
+            </dt>
+            <dd className={c.available ? 'text-slate-600 dark:text-neutral-400' : 'text-slate-400 dark:text-neutral-600'}>
+              {c.what}
+              {!c.available && ' (not switched on)'}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 function LoopProtectionCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
   const [form, setForm] = useState({
     max_hops: tenant.max_hops ?? 15,

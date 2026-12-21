@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -244,6 +244,14 @@ export function convertWav(buffer) {
   // compressed -- ADPCM, GSM, mu-law -- and belongs to ffmpeg.
   if (!wav || (wav.codec !== 1 && wav.codec !== 3)) return null;
   if (![8, 16, 24, 32].includes(wav.bits) || !wav.channels) return null;
+  // The header's word for the rate is not trusted. A file claiming one
+  // sample a second turns a few hundred kilobytes into billions of samples
+  // once resampled, and the allocation takes the whole portal down with it;
+  // a rate of zero divides by it. Real recordings are 4 kHz to 384 kHz with
+  // a handful of channels.
+  if (!(wav.rate >= 4000 && wav.rate <= 384000) || wav.channels > 8) {
+    throw new AudioError('That WAV file says it is recorded at a rate no recorder uses. Export it again as an ordinary WAV or MP3.');
+  }
 
   // Normalised after resampling, not before: the box filter in resample()
   // only ever lowers a peak, so levelling first would leave the output a
@@ -387,6 +395,74 @@ export function toAsteriskWav(buffer, filename = '') {
       'That file could not be read as audio. A WAV, MP3 or M4A recording works; a video file or a ' +
         'renamed document does not.',
     );
+  }
+}
+
+/**
+ * How long a PCM WAV says it runs, from its header alone -- asked before
+ * converting, so a file far too long is refused without being converted.
+ * Null for anything that is not a PCM WAV.
+ */
+export function declaredSeconds(buffer) {
+  const wav = parseWav(buffer);
+  if (!wav || !wav.rate || !wav.channels || !wav.bits) return null;
+  return wav.data.length / (wav.rate * wav.channels * (wav.bits / 8));
+}
+
+/** ffmpeg runs at a time; more would leave the portal's own work waiting. */
+let converting = 0;
+const MAX_CONVERSIONS = 2;
+
+/**
+ * toAsteriskWav for an upload that may be long: the same rules, but ffmpeg
+ * runs beside the portal rather than inside it -- a long MP3 took the whole
+ * process (every account's requests, and the switch's events) with it for as
+ * long as it decoded -- and it stops at `maxSeconds`, so a three-hour file is
+ * not decoded in full only to be refused.
+ */
+export async function toAsteriskWavAsync(buffer, filename = '', { maxSeconds = 1200 } = {}) {
+  if (!buffer?.length) throw new AudioError('The recording is empty');
+  const declared = declaredSeconds(buffer);
+  if (declared !== null && declared > maxSeconds + 1) {
+    throw new AudioError(`That recording is ${Math.ceil(declared / 60)} minutes long; the most this can take is ${Math.round(maxSeconds / 60)}.`);
+  }
+  const converted = convertWav(buffer);
+  if (converted) {
+    if (converted.length <= 44) throw new AudioError('That recording has no audio in it');
+    return converted;
+  }
+  if (!hasFfmpeg()) return toAsteriskWav(buffer, filename); // throws the "install ffmpeg" sentence
+  const format = audioContainer(buffer);
+  if (!format) return toAsteriskWav(buffer, filename); // throws "could not be read as audio"
+  if (converting >= MAX_CONVERSIONS) {
+    throw new AudioError('Other recordings are being converted right now. Try again in a minute.');
+  }
+  converting++;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'media-audio-'));
+  const from = path.join(dir, 'in.bin');
+  const to = path.join(dir, 'out.wav');
+  try {
+    fs.writeFileSync(from, buffer);
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-protocol_whitelist', 'file', '-f', format, '-i', from,
+          // One second over the limit, so "too long" can still be said.
+          '-t', String(Math.ceil(maxSeconds) + 1),
+          '-ac', String(CHANNELS), '-ar', String(RATE), '-acodec', 'pcm_s16le', to],
+        { timeout: 120_000 },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+    const out = fs.readFileSync(to);
+    if (!out?.length || out.length <= 44) throw new AudioError('That recording has no audio in it');
+    return out;
+  } catch (err) {
+    if (err instanceof AudioError) throw err;
+    throw new AudioError('That file could not be read as audio. A WAV, MP3 or M4A recording works; a video file or a renamed document does not.');
+  } finally {
+    converting--;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

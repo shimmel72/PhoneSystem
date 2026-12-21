@@ -525,7 +525,11 @@ describe('restricted calling', () => {
     db.prepare(
       `INSERT INTO extensions (tenant_id,number,display_name,assigned_type,assigned_value) VALUES (?,'1002','Mobile','external','+12125550123')`,
     ).run(tenantId);
-    const forward = `Dial(PJSIP/+12125550199@trunk-${trunk},30,r)`;
+    // Through the account's own outbound path (fwdout), which a restricted
+    // account's outbound context refuses -- and which is not dialled at all
+    // while it is restricted.
+    void trunk;
+    const forward = 'Dial(Local/+12125550199@fwdout-';
 
     const planBefore = scrub(ast.renderDialplan(tenantId));
     const outBefore = outboundOf(tenantId);
@@ -543,7 +547,7 @@ describe('restricted calling', () => {
     assert.ok(!plan.includes('@trunk-' + trunk + ',30,r'));
     const ext1001 = exten(plan, '1001');
     assert.match(ext1001, /forwards to 2125550199, not followed: calling is restricted/);
-    assert.equal(ext1001.replace(/\n same => n,NoOp\(1001 forwards[^\n]*/, ''), exten(planBefore, '1001').replace(`\n same => n,${forward}`, ''));
+    assert.equal(ext1001.replace(/\n same => n,NoOp\(1001 forwards[^\n]*/, ''), exten(planBefore, '1001').replace(/\n same => n,Set\(__FWD_LINE=1001\)\n same => n,Dial\(Local\/[^\n]*/, ''));
 
     // Everything that reaches the account's outbound context by Goto -- the
     // extension pointed outside, a menu's outside number -- meets a refusal.

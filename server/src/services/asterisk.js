@@ -49,7 +49,9 @@ import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
-import { promptPathFor } from './media-refs.js';
+import { promptPathFor, mohClassFor } from './media-refs.js';
+import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
 /**
@@ -869,6 +871,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'QueueResult') recordQueueEvent(e);
         // A supervisor started listening, whispering or barging from a phone.
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
+        // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
+        else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -2451,6 +2455,9 @@ const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
+  const accountMoh = String(tenant.moh_class ?? '').startsWith('moh:') && mohClassFor(tenant.id, tenant.moh_class) !== 'default'
+    ? mohClassFor(tenant.id, tenant.moh_class)
+    : '';
   const devices = db
     .prepare(
       `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status,
@@ -2515,6 +2522,10 @@ function renderPjsipConfUnguarded(tenantId) {
       // bridge and the transfer. It is the field Asterisk provides for
       // exactly this question.
       `accountcode=tenant-${tenant.id}`,
+      // The account's own hold music, which a caller hears when this phone
+      // puts them on hold. Only when the account has picked one it uploaded;
+      // otherwise the line is not written and the switch's default plays.
+      ...(accountMoh ? [`moh_suggest=${accountMoh}`] : []),
       `disallow=all`,
       `allow=${d.codecs}`,
       // Match this endpoint on the *authentication* username as well as the
@@ -3247,6 +3258,11 @@ function renderAfterHours(tenant) {
   const L = ['; ---- after hours ----', `[afterhours-${tenant.id}]`];
   L.push(
     `exten => s,1,NoOp(closed -- \${NIGHT_DEST})`,
+    // The account's after-hours announcement, when it has uploaded one: said
+    // once, before the call goes wherever it goes. Nothing at all otherwise.
+    ...(promptPathFor(tenant.id, tenant.after_hours_prompt) && String(tenant.after_hours_prompt).startsWith('prompt:')
+      ? [' same => n,Answer()', ` same => n,Playback(${promptPathFor(tenant.id, tenant.after_hours_prompt)})`]
+      : []),
     // A holiday's own destination beats the account default.
     ` same => n,GotoIf($["\${NIGHT_DEST}" != ""]?tenant-${tenant.id},\${NIGHT_DEST},1)`,
   );
@@ -4484,7 +4500,9 @@ function renderParkingConfUnguarded() {
       `parkpos=${lot.start_slot}-${last}`,
       `context=tenant-${lot.tenant_id}`,
       `parkingtime=${lot.timeout}`,
-      `parkedmusicclass=${lot.music_class || 'default'}`,
+      // An uploaded class is the lot's account's own (services/media-refs.js);
+      // anything else is written as it always was.
+      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(lot.music_class ?? '')) ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
       // What makes a slot watchable. res_parking defaults this to *no*, and
       // with it off there is no hint for a slot at all -- a phone subscribing
       // to 71 is answered "no such extension", the key stays dark whatever is
@@ -7071,7 +7089,12 @@ function renderIvrs(tenant, ivrs, exts) {
     // The mailbox numbered like the menu, whose recordings are the greeting.
     const box = ivrMailbox(ivr);
     const recorded = box && box.status === 'active';
-    const file = sanitize(ivr.greeting || 'custom/welcome');
+    // A prompt the account uploaded is its own file, found where the account's
+    // files are; one that has since gone falls back to the stock greeting
+    // rather than playing nothing. Anything else is as it always was.
+    const file = String(ivr.greeting ?? '').startsWith('prompt:')
+      ? promptPathFor(tenant.id, ivr.greeting) || 'custom/welcome'
+      : sanitize(ivr.greeting || 'custom/welcome');
     // "Press star to hear this again." Only a separate key when it is not
     // already an option; the option wins, because the greeting named it.
     const repeat = String(ivr.repeat_digit ?? '').trim();
@@ -9087,16 +9110,12 @@ function renderDialplanUnguarded(tenantId) {
     if (e.call_forward && tenant.calling_restricted) {
       L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
     } else if (e.call_forward) {
-      const trunk = outboundTrunkFor(tenant.id);
-      L.push(
-        trunk
-          // `r`: the caller hears ringing while the forward rings. A call
-          // that reached this line through a menu is already answered, and
-          // an answered caller hears nothing while a far end is dialled
-          // unless told to -- which reads as a dead line.
-          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30,r)`
-          : ` same => n,NoOp(WARNING ${e.number} forwards to ${sanitize(e.call_forward)} but the account has no trunk)`,
-      );
+      // An outside number through fwdout -- the line's caller ID, the
+      // account's outbound ceiling and permissions -- and a number on the
+      // account as a hop there. Anything else is refused. It used to be
+      // dialled straight at the trunk whatever it was, so a stored 911 or
+      // 9011... went to the carrier past every check. See alwaysForward.
+      L.push(...alwaysForward(tenant, e));
     }
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
@@ -9122,6 +9141,12 @@ function renderDialplanUnguarded(tenantId) {
     // not going to ring it is a notification somebody has to dismiss for
     // nothing.
     if (hasApp && targets.length && wakingApps()) L.push(wakeMobile(tenant));
+    // Forwarding on busy, no answer or unavailable, find-me and simultaneous
+    // ring (services/forward-dialplan.js). Null for a line that uses none of
+    // them, whose block is then exactly what it always was.
+    const fwd = forwardPlan(tenant, e);
+    if (fwd) L.push(...fwd.setup);
+    const dialTargets = [...ringTargets, ...(fwd?.extraTargets ?? [])].join('&');
     if (targets.length) {
       // Who may transfer this call, decided per call rather than baked in.
       //
@@ -9161,14 +9186,14 @@ function renderDialplanUnguarded(tenantId) {
         // dead line. On an unanswered channel it changes nothing audible.
         L.push(
           ` same => n,Set(DIALOPTS=r${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},\${DIALOPTS})`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
         // b() runs on the *called* channel before it is answered, which is
         // the only hook that reaches the handset's own leg -- and that leg is
         // the one that answers "which phone is bad".
         L.push(
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
         );
       }
     } else {
@@ -9183,7 +9208,9 @@ function renderDialplanUnguarded(tenantId) {
           ? ` same => n,NoOp(virtual line ${e.number} -- no handset by design)`
           : ` same => n,NoOp(no device registered for ${e.number})`,
       );
+      if (fwd) L.push(...fwd.noDevices);
     }
+    if (fwd && targets.length) L.push(...fwd.after);
     // `u` is the unavailable greeting -- the phone rang and nobody picked
     // up, which is what "unavailable" means. A line with voicemail enabled
     // but no mailbox row would have sent the caller to a mailbox that does
@@ -9193,7 +9220,9 @@ function renderDialplanUnguarded(tenantId) {
     // renderDeclined): the same mailbox an unanswered call reaches, or, on a
     // line without one, the hang-up. Labelled only when there was a Dial to
     // decline.
-    const declined = targets.length ? '(declined)' : '';
+    // On a line with forwarding the label is in the forwarding block, which
+    // sends a busy or declining phone's caller to the busy forward first.
+    const declined = targets.length && !fwd?.ownsDeclined ? '(declined)' : '';
     if (mailboxes.has(e.id)) {
       L.push(` same => n${declined},VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()', '');
     } else {
@@ -9580,6 +9609,8 @@ function renderDialplanUnguarded(tenantId) {
   const agentPlan = renderQueueAgents(tenant, queues);
   const supervisorPlan = renderSupervisor(tenant);
   L.push(...agentPlan.tenantLines, ...supervisorPlan.tenantLines);
+  // *72 / *73 / *78 / *79, on an account that has switched them on.
+  L.push(...renderStarCodes(tenant));
   L.push(...renderNightSwitch(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
@@ -9629,7 +9660,9 @@ function renderDialplanUnguarded(tenantId) {
       ' same => n,Set(CDR(direction)=inbound)',
       // Which queue the call came through, so an agent's phone and the CDR
       // both say so rather than showing a bare caller id.
-      ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
+      // The class the switch knows it by: an upload's is t<account>-<name>,
+      // never the moh:<name> the portal stores. Anything else as it always was.
+      ` same => n,Set(CHANNEL(musicclass)=${String(q.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(q.music_class ?? '')) ? mohClassFor(tenant.id, q.music_class) : sanitize(q.music_class || 'default')})`,
       ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
       // Wake the agents who are apps. No wait here, unlike everywhere else:
       // app_queue keeps looking at its members for as long as somebody is
@@ -9924,6 +9957,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));
   L.push(...agentPlan.contexts, ...supervisorPlan.contexts);
+  L.push(...renderForwardOut(tenant, exts));
   return L.join('\n') + '\n';
 }
 

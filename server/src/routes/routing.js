@@ -40,6 +40,11 @@ function assertSpeechAllowed(def, tenant) {
   if (!allowed) throw new HttpError(422, PHI_REFUSALS.ai(provider));
 }
 
+import { IVR_MEDIA, PARK_MEDIA, assertMediaRefs, brokenRefs } from '../services/media.js';
+
+/** Which fields of a routing row name an uploaded prompt or hold music. */
+const MEDIA_FIELDS = { ivrs: IVR_MEDIA, park_groups: PARK_MEDIA };
+
 export const router = Router();
 
 /**
@@ -493,6 +498,8 @@ router.get(
       data: rows.map((r) => ({
         ...hydrate(def)(r),
         ...(def.decorate ? def.decorate(r) : {}),
+        // Uploaded files the row names that are no longer there.
+        ...(MEDIA_FIELDS[def.table] ? { media_problems: brokenRefs(r.tenant_id, MEDIA_FIELDS[def.table], r) } : {}),
         numbers: byRow.get(r.id) ?? [],
       })),
       // What a caller from outside would be pointed at, so the screen does not
@@ -517,6 +524,7 @@ router.post(
     if (def.table === 'park_groups') assertParkRangeFree(tenant.id, body);
     assertDestinations(tenant.id, body);
     assertSpeechAllowed(def, tenant);
+    if (MEDIA_FIELDS[def.table]) assertMediaRefs(tenant.id, MEDIA_FIELDS[def.table], body);
 
     const values = { ...body };
     for (const f of def.jsonFields) values[f] = JSON.stringify(body[f] ?? []);
@@ -571,6 +579,7 @@ router.patch(
       );
     }
     assertDestinations(row.tenant_id, body);
+    if (MEDIA_FIELDS[def.table]) assertMediaRefs(row.tenant_id, MEDIA_FIELDS[def.table], body, row);
 
     // Anything the row carries with it under its number -- a ring group's
     // mailbox, spool folder and all -- moves first. Before the update, so a
