@@ -9,7 +9,12 @@ tab icon. Once a name is saved it is used everywhere:
 - the label an authenticator app files the sign-in code under (unless
   `MFA_ISSUER` is set in `server/.env`, which still wins),
 - the text with a sign-in code, and every email the platform sends as itself
-  (ahead of `PLATFORM_NAME` in `server/.env`).
+  (ahead of `PLATFORM_NAME` in `server/.env`),
+- the name in an email's From line, when `MAIL_FROM` is a bare address (one
+  already written as `Name <address>` is left as it is).
+
+A name a reseller already trades under cannot be chosen: that reseller's
+emails would be taken for the platform's.
 
 Until a name is saved nothing changes: the portal keeps saying "Skyway" and
 the emails keep using `PLATFORM_NAME` (or "Cloud Pathway"), exactly as before
@@ -54,25 +59,47 @@ dig +short portal.resellerco.com
 
 ### 2. A certificate and nginx (on the server)
 
-The portal's nginx configuration (`/etc/nginx/conf.d/portal.conf`, see
-[deploy-centos10.md §5](deploy-centos10.md#5-nginx-tls-selinux-and-the-firewall))
-answers one name. Add the reseller's name to both `server_name` lines:
+Each reseller address gets **its own** `server` block in nginx, with its own
+certificate. Do not add the reseller's name to the portal's existing block:
+certbot would then put the reseller's certificate on that block, and every
+browser opening the portal's own address would get a certificate error.
+
+Create `/etc/nginx/conf.d/reseller-portal.resellerco.com.conf` (one file per
+reseller address; replace the name in all four places):
 
 ```nginx
-server_name portal.example.com portal.resellerco.com;
+server {
+    listen 80;
+    server_name portal.resellerco.com;
+    location / {
+        proxy_pass         http://127.0.0.1:4000;
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+    }
+}
 ```
 
-Then get a certificate for it. certbot adds it to nginx and renews it with the
-others:
+Then let certbot get the certificate and turn that block into an HTTPS one
+(it adds the `listen 443 ssl` lines and the redirect to this file only):
 
 ```bash
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d portal.resellerco.com
 ```
 
-If certbot asks which server block to install it in, pick the portal's. Open
-`https://portal.resellerco.com` in a browser: it should show the portal's
-sign-in page with a valid padlock.
+Check both addresses afterwards — each must show a valid padlock with its own
+name:
+
+```bash
+curl -sI https://portal.resellerco.com/ | head -1
+curl -sI https://portal.example.com/ | head -1
+```
+
+Add `client_max_body_size 25m;` inside the HTTPS block certbot wrote if the
+reseller's customers will upload faxes or greetings there, as the portal's own
+block has.
 
 This step is done by hand, not by the portal, on purpose: certbot changes the
 web server's configuration, and a mistake there takes the portal down for
@@ -86,10 +113,11 @@ sign-in page now shows the reseller's logo and name.
 
 ### Removing it
 
-Clear the address in Settings → Branding and save. Then remove the name from
-`server_name` in nginx and the certificate:
+Clear the address in Settings → Branding and save. Then remove that
+reseller's own nginx file and its certificate (nothing else uses either):
 
 ```bash
+sudo rm /etc/nginx/conf.d/reseller-portal.resellerco.com.conf
 sudo certbot delete --cert-name portal.resellerco.com
 sudo nginx -t && sudo systemctl reload nginx
 ```

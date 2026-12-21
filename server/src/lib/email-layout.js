@@ -82,6 +82,8 @@ export const platformName = () =>
  * the email preview script can render without one.
  */
 let chosenPlatformName = () => '';
+/** The name chosen under Settings → Branding, or '' when none is. */
+export const chosenName = () => chosenPlatformName();
 export function useChosenPlatformName(source) {
   chosenPlatformName = () => {
     try {

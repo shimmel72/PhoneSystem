@@ -212,8 +212,10 @@ export function Layout() {
   // to fall back to 'Skyway' and then get rendered through the reseller's
   // initial-and-colour treatment, so the platform's own name arrived as a
   // letter S in a coloured square -- a white label of itself.
-  const branded = Boolean(user.reseller?.brand_name);
-  const brand = user.reseller?.brand_name || 'Skyway';
+  // An uploaded logo counts as putting their own brand on it, with or without
+  // a brand name typed beside it.
+  const branded = Boolean(user.reseller?.brand_name || user.reseller?.logo_updated_at);
+  const brand = user.reseller?.brand_name || user.reseller?.name || 'Skyway';
   const brandColor = user.reseller?.brand_color || '#3b82f6';
 
   // Two shells, one app. Staff see their own console -- customers, quotes,

@@ -133,3 +133,41 @@ describe("a reseller's own sign-in address", () => {
     for (const a of ['brand.updated', 'brand.favicon_uploaded', 'reseller.logo_uploaded', 'reseller.domain_set']) assert.ok(actions.includes(a), a);
   });
 });
+
+describe('what the first review found', () => {
+  test('a data: prefix and wrapped lines are read, and the limit is on the picture', async () => {
+    const wrapped = `data:image/png;base64,${PNG.replace(/(.{76})/g, '$1\n')}`;
+    assert.equal((await as(SUPER, '/branding/favicon', { method: 'PUT', body: { data: wrapped } })).status, 200);
+  });
+
+  test('the platform cannot take a name a reseller trades under', async () => {
+    portal.inDb(`db.prepare("UPDATE resellers SET brand_name = 'Northwind Voice' WHERE id = 1").run(); return 1`);
+    const res = await as(SUPER, '/branding', { method: 'PUT', body: { name: 'northwind voice' } });
+    assert.equal(res.status, 409);
+  });
+
+  test('with a name chosen, a bare MAIL_FROM gets it as the display name, and only then', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const from = (mailFrom, name) =>
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const layout = await import('./src/lib/email-layout.js');
+           layout.useChosenPlatformName(() => ${JSON.stringify(name)});
+           const m = await import('./src/services/mailer.js');
+           process.stdout.write(m.envelopeFrom());`,
+        ],
+        {
+          cwd: new URL('..', import.meta.url).pathname,
+          env: { ...process.env, NODE_PATH: '', MAIL_FROM: mailFrom, DB_PATH: portal.dbPath },
+          encoding: 'utf8',
+        },
+      );
+    assert.equal(from('no-reply@voice.example', ''), 'no-reply@voice.example');
+    assert.equal(from('no-reply@voice.example', 'Lakeside "Voice"'), '"Lakeside Voice" <no-reply@voice.example>');
+    assert.equal(from('Ops <no-reply@voice.example>', 'Lakeside Voice'), 'Ops <no-reply@voice.example>');
+  });
+});
+

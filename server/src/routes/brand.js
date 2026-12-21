@@ -98,8 +98,11 @@ publicRouter.get(
 
 /** A picture sent as base64 in JSON, checked by its bytes. */
 function decodeImage(body, limit, kinds) {
-  const parsed = parse(z.object({ data: z.string().min(1).max(Math.ceil((limit * 4) / 3) + 8) }), body ?? {});
-  const buffer = Buffer.from(parsed.data.replace(/^data:[^,]*,/, ''), 'base64');
+  // Generous on the text, strict on the bytes: a data: prefix and line breaks
+  // every 76 characters are both ordinary ways to send base64, and the size
+  // that matters is that of the picture once decoded.
+  const parsed = parse(z.object({ data: z.string().min(1).max(limit * 2) }), body ?? {});
+  const buffer = Buffer.from(parsed.data.replace(/^data:[^,]*,/, '').replace(/\s+/g, ''), 'base64');
   if (!buffer.length) throw new HttpError(422, 'That file is empty.');
   if (buffer.length > limit) throw new HttpError(413, `That picture is over ${Math.round(limit / 1024)} KB. Use a smaller one.`);
   const type = imageKind(buffer);
@@ -136,6 +139,17 @@ router.put(
     );
     if (body.color && !hexColor(body.color)) {
       throw new HttpError(422, 'Validation failed', { color: 'Use a colour like #1d4ed8' });
+    }
+    if (body.name?.trim()) {
+      // A reseller's emails that carry the platform's own name are taken to
+      // be the platform's, and lose the reseller's support address and
+      // colour -- so the platform cannot take a name a reseller trades under.
+      const clash = db
+        .prepare("SELECT id FROM resellers WHERE lower(trim(brand_name)) = lower(?) AND trim(brand_name) != ''")
+        .get(body.name.trim());
+      if (clash) {
+        throw new HttpError(409, 'A reseller already trades under that name. Choose a different name for the platform.');
+      }
     }
     if (body.name !== undefined) setPlatformSetting('brand_name', body.name.trim(), req.user.email);
     if (body.color !== undefined) setPlatformSetting('brand_color', hexColor(body.color), req.user.email);
