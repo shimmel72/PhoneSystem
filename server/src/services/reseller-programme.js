@@ -26,7 +26,8 @@ export function signedAgreements(resellerId) {
 }
 
 export function recordSigned(resellerId, body, by) {
-  const known = listAgreements().map((a) => a.slug);
+  // What a reseller signs: its reseller agreement, or the master agreement.
+  const known = listAgreements().filter((a) => a.audience === 'Reseller' || a.slug === 'master-service-agreement').map((a) => a.slug);
   if (!known.includes(body.agreement)) {
     throw new HttpError(422, 'Validation failed', { agreement: `Choose one of: ${known.join(', ')}` });
   }

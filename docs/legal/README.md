@@ -117,3 +117,21 @@ regulatory list in the wholesale agreement against the reseller's actual
 registrations. Fill in every bracketed placeholder; the parties, governing
 law, the notice addresses, the schedules and the term are all left open on
 purpose.
+
+## Policies and the BAA template
+
+Three further drafts, each marked "Draft — not reviewed by a lawyer" and full
+of [bracketed blanks] for the owner:
+
+- [Privacy Policy](privacy-policy.md): what the platform holds about
+  customers, their users and the people they call, why, who it is shared
+  with, how long it is kept, and CPNI.
+- [Acceptable Use Policy](acceptable-use-policy.md): part of the Customer
+  Service Agreement; robocalls, spoofing, unregistered texting, fraud, false
+  911 calls, and what happens on misuse.
+- [Business Associate Agreement](business-associate-agreement.md): a template
+  for customers that are HIPAA covered entities. Read `docs/hipaa.md` first.
+
+The platform operator can read them on the Agreements page. The portal shows
+no document to a customer while it has a bracketed blank in it.
+

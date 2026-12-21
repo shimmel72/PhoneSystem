@@ -85,6 +85,9 @@ describe('the agreements', () => {
       'reseller-agreement-co-op',
       'reseller-agreement-revenue-share',
       'reseller-agreement-wholesale',
+      'privacy-policy',
+      'acceptable-use-policy',
+      'business-associate-agreement',
     ]);
     assert.ok(r.body.data.every((a) => a.available && a.updated_at && a.bytes > 1000), JSON.stringify(r.body.data));
   });
