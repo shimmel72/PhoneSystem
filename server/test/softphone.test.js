@@ -1,0 +1,231 @@
+import { describe, test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { demoPortal, ADMIN } from './helpers/demo.js';
+
+// A portal login with a line of its own: on this platform that is an account
+// administrator who holds an extension. A plain user is a phone account, which
+// signs in to the desktop and mobile apps and never to the portal.
+const USER = 'dana.web@acme.demo.com';
+// A plain user, for what only an administrator may do.
+const PLAIN = 'plain.web@acme.demo.com';
+
+/**
+ * The browser phone (lib/softphone.js, routes/softphone.js).
+ *
+ * What has to hold: it is off until an account administrator switches it on
+ * for the account and for the person; it is then one device of that person's,
+ * on the secure WebSocket transport, rendered with webrtc=yes and nothing
+ * else on the account changing; its credential goes only to its holder; with
+ * no registered 911 address a 911 call from it still connects (unregistered)
+ * and the page says so; the 911 notice is accepted before first use; switching
+ * it off takes it off the switch; another account can do none of it; and an
+ * account that never uses it renders byte-identical configuration.
+ */
+
+let portal;
+before(async () => {
+  portal = await demoPortal({ prefix: 'softphone-', env: { SIP_REGISTRAR_HOST: 'sip.example.test' } });
+  portal.inDb(`const b = (await import('bcryptjs')).default;
+    const id = db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('${USER}', 'Dana Web', ?, 'customer_admin', 1, 1)").run(b.hashSync('demo1234', 4)).lastInsertRowid;
+    db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('${PLAIN}', 'Plain Web', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4));
+    db.prepare("INSERT INTO extensions (tenant_id, user_id, number, display_name) VALUES (1, ?, '2999', 'Dana Web')").run(id);
+    return id;`);
+});
+after(() => portal?.stop());
+const as = async (email, p, opts = {}) => portal.call(p, { ...opts, token: await portal.login(email) });
+const pjsip = (tenantId) =>
+  portal.inDb(`const a = await import('./src/services/asterisk.js'); return a.renderPjsipConf(${tenantId});`);
+const dialplan = (tenantId) =>
+  portal.inDb(`const a = await import('./src/services/asterisk.js'); return a.renderDialplan(${tenantId});`);
+// Everything but the generated-at stamp, which changes on every render.
+const stable = (text) => String(text).split('\n').filter((l) => !/^; (generated )?\d{4}-\d\d-\d\dT/.test(l)).join('\n');
+const userId = () => portal.inDb(`return db.prepare("SELECT id FROM users WHERE email = '${USER}'").get().id`);
+
+describe('the browser phone', () => {
+  let before1;
+  let before2;
+  let dial2;
+  let deviceId;
+
+  test('is off by default: nobody may set one up, and the page says why', async () => {
+    before1 = stable(pjsip(1));
+    before2 = stable(pjsip(2));
+    dial2 = stable(dialplan(2));
+    const mine = await as(USER, '/softphone');
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.data.allowed, false);
+    assert.equal(mine.body.data.account_enabled, false);
+    assert.match(mine.body.data.reason, /switched off for this account/);
+    assert.equal(mine.body.data.config, null);
+    const start = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(start.status, 403);
+    assert.match(start.body.error ?? start.text, /switched off/);
+  });
+
+  test('only an account administrator switches it on, for the account and then per person', async () => {
+    assert.equal((await as(PLAIN, '/softphone/settings', { method: 'PUT', body: { enabled: true } })).status, 403);
+    assert.equal((await as(PLAIN, `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: true } })).status, 403);
+    assert.equal((await as(PLAIN, '/softphone/settings')).status, 403);
+    // A phone account cannot be given one: it never signs in to the portal.
+    const phoneAccount = portal.inDb(`return db.prepare("SELECT id FROM users WHERE email = 'user@acme.demo.com'").get().id`);
+    assert.equal((await as(ADMIN, `/softphone/people/${phoneAccount}`, { method: 'PUT', body: { enabled: true } })).status, 422);
+    assert.ok(!(await as(ADMIN, '/softphone/settings')).body.data.people.some((p) => p.id === phoneAccount));
+    const on = await as(ADMIN, '/softphone/settings', { method: 'PUT', body: { enabled: true } });
+    assert.equal(on.status, 200, on.text);
+    assert.equal(on.body.data.enabled, true);
+    // The account alone is not enough.
+    const still = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(still.status, 403);
+    assert.match(still.body.error ?? still.text, /not been switched on for you/);
+    const person = await as(ADMIN, `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: true } });
+    assert.equal(person.status, 200, person.text);
+    assert.ok(person.body.data.people.find((p) => p.id === userId()).enabled);
+    const log = portal.inDb(`return db.prepare("SELECT action FROM audit_log WHERE action LIKE 'softphone.%' ORDER BY id").all().map(r => r.action)`);
+    assert.deepEqual(log, ['softphone.enabled', 'softphone.person_enabled']);
+  });
+
+  test('another account cannot switch anybody here on or off', async () => {
+    const res = await as('admin@sunrise.demo.com', `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: false } });
+    assert.equal(res.status, 404);
+    assert.ok(portal.inDb(`return db.prepare("SELECT softphone_enabled FROM users WHERE email = '${USER}'").get().softphone_enabled`));
+  });
+
+  test('setting it up makes one WebSocket device of the person, with its credential for them alone', async () => {
+    const start = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(start.status, 201, start.text);
+    deviceId = start.body.data.device.id;
+    const cfg = start.body.data.config;
+    assert.equal(cfg.sip.ws_uri, 'wss://sip.example.test:8089/ws');
+    assert.ok(cfg.sip.password.length >= 16);
+    assert.ok(cfg.sip.extension);
+    const row = portal.inDb(`return db.prepare('SELECT * FROM devices WHERE id = ${deviceId}').get()`);
+    assert.equal(row.kind, 'webrtc');
+    assert.equal(row.transport, 'transport-wss');
+    assert.equal(row.user_id, userId());
+    assert.ok(row.extension_id);
+    assert.match(row.sip_password, /^enc:v1:/, 'stored encrypted');
+    // Twice is the same device, not a second one.
+    const again = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.data.device.id, deviceId);
+    // It is on the Devices page as the person's.
+    const devices = await as(ADMIN, '/devices');
+    const listed = devices.body.data.find((d) => d.id === deviceId);
+    assert.ok(listed, 'listed on the Devices page');
+    assert.equal(listed.user_id, userId());
+    // The administrator's view never carries the password.
+    const settings = await as(ADMIN, '/softphone/settings');
+    assert.ok(!settings.text.includes(cfg.sip.password));
+    // Nobody else's GET carries it either.
+    assert.ok(!(await as(ADMIN, '/softphone')).text.includes(cfg.sip.password));
+    const audit = portal.inDb(`return db.prepare("SELECT detail FROM audit_log WHERE action = 'softphone.device_created'").get().detail`);
+    assert.ok(!audit.includes(cfg.sip.password));
+  });
+
+  test('the switch gets a webrtc endpoint for it, and nothing else on any account changes', () => {
+    const after1 = stable(pjsip(1));
+    const name = portal.inDb(`return db.prepare('SELECT sip_username FROM devices WHERE id = ${deviceId}').get().sip_username`);
+    const block = after1.slice(after1.indexOf(`[${name}]`));
+    const endpoint = block.slice(0, block.indexOf('\n\n') > 0 ? block.indexOf('\n\n') : undefined);
+    assert.match(endpoint, /transport=transport-wss/);
+    assert.match(endpoint, /webrtc=yes/);
+    assert.match(endpoint, /dtls_auto_generate_cert=yes/);
+    // Account 1 changed only by that device's three sections.
+    const removed = after1
+      .split('\n')
+      .filter((l) => !before1.split('\n').includes(l));
+    assert.ok(removed.some((l) => l.includes(name)));
+    // Account 2 is byte for byte what it was.
+    assert.equal(stable(pjsip(2)), before2);
+    assert.equal(stable(dialplan(2)), dial2);
+  });
+
+  test('it rings alongside the person’s other phones', () => {
+    const desk = portal.inDb(`const ext = db.prepare("SELECT id FROM extensions WHERE number = '2999' AND tenant_id = 1").get().id;
+      const u = db.prepare("SELECT id FROM users WHERE email = '${USER}'").get().id;
+      db.prepare("INSERT INTO devices (tenant_id, user_id, extension_id, label, kind, sip_username, sip_password, transport) VALUES (1, ?, ?, 'Dana desk', 'desk_phone', 'acme-dana-desk', 'x', 'transport-udp')").run(u, ext);
+      return 'acme-dana-desk';`);
+    const web = portal.inDb(`return db.prepare('SELECT sip_username FROM devices WHERE id = ${deviceId}').get().sip_username`);
+    const plan = dialplan(1);
+    const block = plan.slice(plan.indexOf('exten => 2999,1,'));
+    const dial = block.split('\n').find((l) => l.includes(' same => n,Dial('));
+    assert.ok(dial.includes(`PJSIP/${desk}`) && dial.includes(`PJSIP/${web}`), dial);
+  });
+
+  test('with no 911 address, a 911 call still connects as unregistered, and the page says so plainly', async () => {
+    const mine = await as(USER, '/softphone');
+    assert.equal(mine.body.data.config.emergency.dispatchable, false);
+    assert.ok(mine.body.data.config.warnings.some((w) => /no registered 911 address/.test(w)));
+    const name = portal.inDb(`return db.prepare('SELECT sip_username FROM devices WHERE id = ${deviceId}').get().sip_username`);
+    const plan = dialplan(1);
+    const entry = plan.slice(plan.indexOf(`exten => ${name},1`));
+    const lines = entry.slice(0, entry.indexOf('Return()')).split('\n');
+    assert.ok(lines.some((l) => l.includes('E911_ADDRESS=UNREGISTERED')), lines.join('\n'));
+    // The person may register their own browser phone's address, as with an app.
+    const rows = await as(USER, '/e911');
+    const row = rows.body.data.find((r) => r.device_id === deviceId);
+    assert.ok(row, 'the browser phone has a row on the 911 list');
+    assert.equal(row.may_register, true);
+  });
+
+  test('the 911 notice is accepted before first use, in the wording it was shown', async () => {
+    const mine = await as(USER, '/softphone');
+    assert.equal(mine.body.data.config.notice.accepted, false);
+    const stale = await as(USER, '/softphone/notice', { method: 'POST', body: { version: 'old' } });
+    assert.equal(stale.status, 409);
+    const ok = await as(USER, '/softphone/notice', { method: 'POST', body: { version: mine.body.data.config.notice.version } });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.body.data.notice_accepted, true);
+    assert.equal((await as(USER, '/softphone')).body.data.config.notice.accepted, true);
+    assert.ok(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'softphone.notice_accepted'").get().n`) === 1);
+  });
+
+  test('a browser phone is never made, moved or re-transported on the Devices page', async () => {
+    const made = await as(ADMIN, '/devices', { method: 'POST', body: { label: 'x', kind: 'webrtc' } });
+    assert.equal(made.status, 422);
+    const moved = await as(ADMIN, `/devices/${deviceId}`, { method: 'PATCH', body: { transport: 'transport-udp' } });
+    assert.equal(moved.status, 422);
+    const renamed = await as(ADMIN, `/devices/${deviceId}`, { method: 'PATCH', body: { label: 'Laptop', kind: 'webrtc' } });
+    assert.equal(renamed.status, 200, renamed.text);
+  });
+
+  test('switching it off for the person takes the phone off the switch, and back on brings it back', async () => {
+    const name = portal.inDb(`return db.prepare('SELECT sip_username FROM devices WHERE id = ${deviceId}').get().sip_username`);
+    await as(ADMIN, `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: false } });
+    const row = portal.inDb(`return db.prepare('SELECT status, disabled_by FROM devices WHERE id = ${deviceId}').get()`);
+    assert.deepEqual(row, { status: 'disabled', disabled_by: 'softphone_off' });
+    assert.ok(!pjsip(1).includes(`[${name}]`), 'no endpoint, so it cannot register');
+    const mine = await as(USER, '/softphone');
+    assert.equal(mine.body.data.config, null, 'no credential for a phone that is off');
+    // The Devices page cannot undo the Settings decision.
+    const on = await as(ADMIN, `/devices/${deviceId}`, { method: 'PATCH', body: { status: 'active' } });
+    assert.equal(on.status, 409);
+    await as(ADMIN, `/softphone/people/${userId()}`, { method: 'PUT', body: { enabled: true } });
+    const back = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(back.status, 200, back.text);
+    assert.ok(pjsip(1).includes(`[${name}]`));
+  });
+
+  test('an administrator switching that one phone off on the Devices page is not undone by the person', async () => {
+    assert.equal((await as(ADMIN, `/devices/${deviceId}`, { method: 'PATCH', body: { status: 'disabled' } })).status, 200);
+    const start = await as(USER, '/softphone/start', { method: 'POST' });
+    assert.equal(start.status, 403);
+    assert.match(start.body.error ?? start.text, /Devices page/);
+    assert.equal((await as(ADMIN, `/devices/${deviceId}`, { method: 'PATCH', body: { status: 'active' } })).status, 200);
+  });
+
+  test('switching it off for the account takes every browser phone off at once', async () => {
+    await as(ADMIN, '/softphone/settings', { method: 'PUT', body: { enabled: false } });
+    const row = portal.inDb(`return db.prepare('SELECT status, disabled_by FROM devices WHERE id = ${deviceId}').get()`);
+    assert.deepEqual(row, { status: 'disabled', disabled_by: 'softphone_off' });
+    assert.equal((await as(USER, '/softphone/start', { method: 'POST' })).status, 403);
+  });
+
+  test('the portal lets itself use the microphone and connect to the switch, and nothing more', async () => {
+    const res = await portal.call('/health');
+    assert.match(res.headers.get('permissions-policy'), /microphone=\(self\)/);
+    assert.match(res.headers.get('permissions-policy'), /camera=\(\)/);
+    const csp = res.headers.get('content-security-policy');
+    assert.match(csp, /connect-src 'self' wss:\/\/sip\.example\.test:8089(;|$)/);
+  });
+});

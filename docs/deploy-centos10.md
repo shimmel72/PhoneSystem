@@ -2548,6 +2548,96 @@ The first time any account uploads hold music, the sync writes
 sudo asterisk -rx "moh show classes"
 ```
 
+## 9.11 The browser phone
+
+**What changed.** People on an account can make and take calls from the
+portal in their web browser (**Browser phone** in the menu). It is **off**
+for every account. An account administrator turns it on under **Settings →
+Calls → Browser phone**, and then for each person. Each browser phone is a
+device of that person with its own 911 address; until it has one, a 911 call
+from it still connects but without a location, and the page says so. The
+whole story is in `docs/browser-phone.md`.
+
+**What to type.** The usual update first:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+The browser phone talks to Asterisk over the same secure WebSocket as the
+mobile app (port 8089). **If the mobile app already registers on your server,
+you are done.** Otherwise, once, on the switch:
+
+1. The certificate. Asterisk reads a copy in `/etc/asterisk/keys`, which the
+   certbot hook keeps fresh (§7.9). Check it is there and readable:
+
+   ```bash
+   sudo ls -l /etc/asterisk/keys/fullchain.pem /etc/asterisk/keys/privkey.pem
+   ```
+
+   Both must exist and belong to `asterisk`. If not, run the update again
+   (it copies them when certbot has a certificate for `SIP_REGISTRAR_HOST`).
+
+2. Asterisk's HTTPS server and the WebSocket transport. Each is installed
+   only when it is missing, and the old `http.conf` is kept beside it:
+
+   ```bash
+   sudo grep -qsE '^\s*tlsenable\s*=\s*yes' /etc/asterisk/http.conf || {
+     sudo cp -p /etc/asterisk/http.conf /etc/asterisk/http.conf.before-browser-phone 2>/dev/null
+     sudo cp /opt/phonesystem/app/deploy/asterisk/http.conf /etc/asterisk/http.conf
+     sudo chown asterisk:asterisk /etc/asterisk/http.conf
+   }
+   sudo grep -qs '^\[transport-wss\]' /etc/asterisk/pjsip.conf /etc/asterisk/pjsip.d/*.conf \
+     || printf '[transport-wss]\ntype = transport\nprotocol = wss\nbind = 0.0.0.0:0\n' \
+        | sudo tee /etc/asterisk/pjsip.d/00-transport-wss.conf
+   sudo chown asterisk:asterisk /etc/asterisk/pjsip.d/00-transport-wss.conf 2>/dev/null; true
+   sudo restorecon -Rv /etc/asterisk
+   ```
+
+   The shipped `http.conf` points at `/etc/asterisk/keys/fullchain.pem` and
+   `/etc/asterisk/keys/privkey.pem` and listens with TLS on 8089. The
+   WebSocket transport is added only when there is none: a second
+   `[transport-wss]` (or a second copy of any transport) makes Asterisk refuse
+   the whole pjsip configuration, and every phone with it.
+
+3. The firewall:
+
+   ```bash
+   sudo firewall-cmd --permanent --add-port=8089/tcp
+   sudo firewall-cmd --reload
+   ```
+
+4. SELinux. Only if Asterisk runs confined — check with
+   `ps -eZ | grep asterisk`. If the first word is `system_u:system_r:asterisk_t`,
+   let it listen on 8089 (if the first command says the port is already
+   defined, the second one changes it):
+
+   ```bash
+   sudo semanage port -a -t asterisk_port_t -p tcp 8089 \
+     || sudo semanage port -m -t asterisk_port_t -p tcp 8089
+   ```
+
+   If it says `unconfined_service_t`, there is nothing to do.
+
+5. Load it (at a quiet time; phones re-register on their own):
+
+   ```bash
+   sudo asterisk -rx 'module reload http'
+   sudo asterisk -rx 'module reload res_pjsip.so'
+   sudo asterisk -rx 'http show status'          # "HTTPS Server Enabled and Bound to 0.0.0.0:8089"
+   ```
+
+**Check it.** Settings → Calls → Browser phone shows a yellow note if the
+switch is not ready, naming what is missing. Then turn it on for yourself,
+open **Browser phone**, press **Connect**: the badge says *ready for calls*.
+`sudo asterisk -rx 'pjsip show contacts' | grep -- -web-` lists connected
+browser phones. If it stays on *connecting*, `sudo ausearch -m AVC -ts recent`
+shows whether SELinux refused the port.
+
+**Recommended:** a TURN relay (`TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in
+`server/.env`, port 3478 open), as for the mobile app. Without one, browser
+phones on some home and hotel networks connect calls with no audio.
+
 ---
 
 ## 10. Upgrades

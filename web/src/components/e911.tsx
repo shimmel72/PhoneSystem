@@ -91,6 +91,7 @@ export const DEVICE_KINDS: Record<string, string> = {
   desk_phone: 'Desk phone',
   softphone: 'Softphone',
   mobile: 'Mobile app',
+  webrtc: 'Browser phone',
   ata: 'ATA / analogue',
   conference: 'Conference phone',
 };

@@ -55,6 +55,7 @@ import { Devices } from './pages/Devices';
 import { Provisioning } from './pages/Provisioning';
 import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
+import { Phone } from './pages/Phone';
 
 export function App() {
   const { user, loading } = useAuth();
@@ -154,6 +155,8 @@ export function App() {
           <Route path="porting" element={isAdmin ? <Porting /> : <Navigate to="/porting/status" replace />} />
         )}
         <Route path="devices" element={<Devices />} />
+        {/* The browser phone; the page itself says when it is not switched on. */}
+        <Route path="phone" element={<Phone />} />
         <Route path="provisioning" element={<Provisioning />} />
         {canEdit && <Route path="audit" element={<AuditLog />} />}
         <Route path="settings" element={<Settings />} />

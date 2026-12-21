@@ -88,6 +88,7 @@ import { router as resellerProgrammeRoutes } from './routes/reseller-programme.j
 import { router as integrationRoutes } from './routes/integrations.js';
 import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
+import { router as softphoneRoutes } from './routes/softphone.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
@@ -481,6 +482,8 @@ secured.use('/support', supportRoutes);
 secured.use('/integrations', integrationRoutes);
 secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
+// The browser phone: a person's own WebRTC device, for calling from the portal.
+secured.use('/softphone', softphoneRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

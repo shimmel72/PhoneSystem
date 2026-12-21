@@ -255,7 +255,9 @@ function assertTransportAvailable(transport) {
 
 const deviceSchema = z.object({
   label: z.string().min(2, 'Give the device a name'),
-  kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference']).optional(),
+  // 'webrtc' is read back from the edit form of a browser phone; it is never
+  // made here (see the POST below and lib/softphone.js).
+  kind: z.enum(['desk_phone', 'softphone', 'mobile', 'ata', 'conference', 'webrtc']).optional(),
   user_id: optionalId(),
   // No extension_id. A device rings as whatever line the person holding it
   // has, and asking for it separately made it possible -- easy, in fact -- to
@@ -305,6 +307,12 @@ router.post(
     assertTenantServed(tenant, 'add a device');
     requireCustomerAdmin(req);
     const body = parse(deviceSchema, req.body);
+    if (body.kind === 'webrtc') {
+      throw new HttpError(
+        422,
+        'A browser phone is set up by the person who uses it, from Phone in the portal, once the browser phone is switched on for them under Settings → Calls.',
+      );
+    }
 
     // In this order on purpose. The tenant check answers with the same 422
     // whether the user exists elsewhere or not at all, so an account cannot
@@ -390,6 +398,36 @@ router.patch(
     const device = loadDevice(req);
     assertOwnsDevice(req, device);
     const body = parse(deviceSchema.partial(), req.body);
+
+    // A browser phone belongs to the person who set it up and is made by the
+    // softphone, not by hand (lib/softphone.js). It can be renamed and
+    // switched off or on here, and nothing else: handed to somebody else it
+    // would give them a credential minted for another person, and moved off
+    // the WebSocket transport it could not register from a browser at all.
+    // Switching one back on while the softphone is off for its holder would
+    // undo the administrator's decision on Settings, so that is refused too.
+    if (device.kind === 'webrtc') {
+      // The edit form echoes the whole record back, so only a value that
+      // actually changes counts.
+      const extra = Object.keys(body).filter(
+        (k) => body[k] !== undefined && !['label', 'status'].includes(k) && (body[k] ?? null) !== (device[k] ?? null),
+      );
+      if (extra.length) {
+        throw new HttpError(422, 'A browser phone can only be renamed or switched off and on here. It belongs to the person who set it up.');
+      }
+      if (body.status === 'active' && device.status !== 'active') {
+        const holder = device.user_id
+          ? db.prepare('SELECT id, tenant_id, softphone_enabled FROM users WHERE id = ?').get(device.user_id)
+          : null;
+        const account = db.prepare('SELECT softphone_enabled FROM tenants WHERE id = ?').get(device.tenant_id);
+        if (!holder || !holder.softphone_enabled || !account?.softphone_enabled) {
+          throw new HttpError(
+            409,
+            'The browser phone is switched off for this person or this account. Switch it on under Settings → Calls first.',
+          );
+        }
+      }
+    }
 
     // Reassigning a device to a different person is administrative. As with
     // extensions, only a *changed* value counts: the edit form echoes the

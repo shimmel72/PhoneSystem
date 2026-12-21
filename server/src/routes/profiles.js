@@ -151,8 +151,9 @@ router.get(
         // included with service: they never count against the plan's limit,
         // and the page must not read "2 of 2" because somebody signed in on
         // their phone.
-        devices: devices.map((d) => ({ ...d, counts_against_plan: d.kind !== 'mobile' })),
-        devices_counted: devices.filter((d) => d.kind !== 'mobile').length,
+        // A browser phone is the same: part of the portal, not a handset.
+        devices: devices.map((d) => ({ ...d, counts_against_plan: d.kind !== 'mobile' && d.kind !== 'webrtc' })),
+        devices_counted: devices.filter((d) => d.kind !== 'mobile' && d.kind !== 'webrtc').length,
         numbers,
         // No `location`. A person has no 911 address: each of their devices
         // has its own, under Emergency (E911) and on their Devices tab. This

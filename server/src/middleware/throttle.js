@@ -1,6 +1,7 @@
 import { HttpError } from '../lib/http.js';
 import { db } from '../db/index.js';
 import { clusterEnabled } from '../lib/cluster.js';
+import { websocketUri } from '../lib/sip.js';
 
 /**
  * A fixed-window limiter for the handful of routes a stranger can reach.
@@ -156,6 +157,18 @@ export const resetThrottles = () => {
  * general-purpose helmet turns on is either irrelevant or would break the
  * page. Each of these earns its place.
  */
+/** ' wss://host:port' for the switch's WebSocket, or '' when none is configured. */
+function switchSocket() {
+  const uri = websocketUri();
+  if (!uri) return '';
+  try {
+    const { protocol, host } = new URL(uri);
+    return protocol === 'wss:' && /^[a-z0-9.:\[\]-]+$/i.test(host) ? ` wss://${host}` : '';
+  } catch {
+    return '';
+  }
+}
+
 export function securityHeaders(req, res, next) {
   // Stops a browser second-guessing a Content-Type -- which is how a stored
   // fax image gets interpreted as script.
@@ -165,8 +178,11 @@ export function securityHeaders(req, res, next) {
   // Full URLs leak media tokens and quote tokens into other people's logs.
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  // Nothing here uses any of them.
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  // Nothing here uses the camera, location or payments. The microphone is the
+  // portal's own to ask for -- the browser phone and the greeting recorder --
+  // and nobody else's: (self) keeps it from any page that frames or embeds
+  // this one, and the browser still asks the person before it is opened.
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=()');
 
   // What the page is allowed to load and run.
   //
@@ -198,7 +214,11 @@ export function securityHeaders(req, res, next) {
       "img-src 'self' data: blob:",
       "media-src 'self' blob:",
       "font-src 'self' data:",
-      "connect-src 'self'",
+      // The browser phone speaks SIP to the switch over its secure
+      // WebSocket (lib/softphone.js), which is another host and port from
+      // the portal's. Only that one address is added, and only when one is
+      // configured; nothing else may be connected to.
+      `connect-src 'self'${switchSocket()}`,
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",

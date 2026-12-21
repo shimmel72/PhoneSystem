@@ -7,6 +7,7 @@ import { Badge, Button, cx, StatusDot } from './ui';
 import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
+import { SoftphoneDock, SoftphoneProvider, useSoftphoneStatus } from './softphone';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -18,7 +19,7 @@ type NavItem = {
   /** Who may see it at all. */
   roles?: string[];
   /** A capability it needs beyond the role -- see auth.tsx. */
-  needs?: 'pricing';
+  needs?: 'pricing' | 'softphone';
   /**
    * Only once the platform operator is inside a reseller. The operator has
    * no customers of their own, so "Accounts" means nothing to them until
@@ -126,6 +127,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // a reseller's priced copy of the shelf is Plans under Customers.
       { to: '/plans', label: 'Subscription plans', icon: 'layers', roles: ['super_admin'] },
       { to: '/devices', label: 'Devices', icon: 'device' },
+      // Only for somebody the browser phone is switched on for; see components/softphone.tsx.
+      { to: '/phone', label: 'Browser phone', icon: 'phone', needs: 'softphone' },
       // Phone provisioning is not here: the templates belong to the platform
       // and to each reseller, so the screen lives under Platform.
       // Porting is not its own nav entry: it is reached from the Phone
@@ -231,6 +234,8 @@ export function Layout() {
   // was the old arrangement, and it is why "which account am I changing?" was
   // a question you had to keep answering from a dropdown in the corner.
   const inPbx = tenant.entered;
+  // Asked only by somebody on an account: staff never hold a browser phone.
+  const { data: softphone } = useSoftphoneStatus(Boolean(user && !user.is_staff && user.tenant_id));
   const sections = NAV.filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
     .map((s) => ({
       ...s,
@@ -241,12 +246,14 @@ export function Layout() {
         (i) =>
           (!i.roles || i.roles.includes(user.role)) &&
           (i.needs !== 'pricing' || canPrice) &&
+          (i.needs !== 'softphone' || Boolean(softphone?.allowed || softphone?.device)) &&
           (!i.insideReseller || user.role !== 'super_admin' || reseller.viewing),
       ),
     }))
     .filter((s) => s.items.length);
 
   return (
+    <SoftphoneProvider>
     <div className="flex min-h-screen">
       {/* ------------------------------------------------------- sidebar --- */}
       <aside
@@ -494,6 +501,9 @@ export function Layout() {
         </main>
       </div>
     </div>
+    {/* A browser phone call in the corner of every page but its own. */}
+    <SoftphoneDock hidden={location.pathname === '/phone'} />
+    </SoftphoneProvider>
   );
 }
 

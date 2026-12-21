@@ -126,6 +126,7 @@ export function ringPlan(tenantId, number) {
 const KIND_WORDS = {
   desk_phone: 'desk phone',
   softphone: 'softphone',
+  webrtc: 'browser phone',
   ata: 'adapter',
   fax_ata: 'fax adapter',
   paging: 'paging unit',

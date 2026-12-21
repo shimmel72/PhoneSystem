@@ -574,6 +574,48 @@ export function switchHasTls() {
 }
 
 /**
+ * Whether the switch is set up to take a browser phone, with the same three
+ * answers as switchHasTls(): true, false, or null when the files cannot be
+ * read from here (a portal on another machine from Asterisk).
+ *
+ * A browser phone needs two things the switch is not given by the portal:
+ * Asterisk's own HTTP server listening with TLS (http.conf: tlsenable = yes
+ * and a tlsbindaddr), and a pjsip transport with protocol = wss. Both are the
+ * files in deploy/asterisk that the mobile app already needs. Either missing
+ * is a browser that cannot connect and a switch log with nothing in it, so
+ * the Settings page asks this and says which is missing rather than leaving
+ * somebody to find out by pressing Connect.
+ *
+ * `missing` names what is absent, in words, for the page to show.
+ */
+export function switchWebSocketReady() {
+  const live = (text) => text.split('\n').filter((l) => !/^\s*[;#]/.test(l)).join('\n');
+  let http = null;
+  try {
+    http = live(fs.readFileSync(path.join(ASTERISK_ETC, 'http.conf'), 'utf8'));
+  } catch {
+    // Unreadable or absent: decided below together with the transport.
+  }
+  const transport = switchHasTransport('transport-wss');
+  let sawEtc = true;
+  try {
+    fs.readdirSync(ASTERISK_ETC);
+  } catch {
+    sawEtc = false;
+  }
+  if (!sawEtc) return { ready: null, missing: [] };
+  const missing = [];
+  const httpTls =
+    http !== null &&
+    /^\s*enabled\s*=\s*yes\s*$/im.test(http) &&
+    /^\s*tlsenable\s*=\s*yes\s*$/im.test(http) &&
+    /^\s*tlsbindaddr\s*=\s*\S+/im.test(http);
+  if (!httpTls) missing.push('Asterisk\u2019s HTTP server is not listening with TLS (/etc/asterisk/http.conf)');
+  if (transport === false) missing.push('there is no [transport-wss] in the pjsip configuration');
+  return { ready: missing.length === 0, missing };
+}
+
+/**
  * Whether the switch's configuration defines a transport by this name, with
  * the same three answers as switchHasTls(): true, false, or null when the
  * files cannot be read from here. An endpoint naming a transport that does

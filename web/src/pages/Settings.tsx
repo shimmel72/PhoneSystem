@@ -16,6 +16,7 @@ import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { MediaLibrary } from '../components/media-picker';
+import { SoftphoneSettingsCard } from '../components/softphone';
 
 /**
  * Settings, in tabs.
@@ -172,6 +173,13 @@ export function Settings() {
                 subtitle="A cap on how many times one call may be handed between menus, groups and queues"
               />
               <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Browser phone"
+                subtitle="Calling from the portal in a web browser, for the people you choose"
+              />
+              <SoftphoneSettingsCard tenant={tenant} canEdit={canEdit} />
             </Card>
             <Card className="lg:col-span-2">
               <CardHeader

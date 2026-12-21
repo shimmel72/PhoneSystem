@@ -45,7 +45,7 @@ export const router = Router();
  */
 
 /** Devices that move with the person they are assigned to. */
-const MOVES_WITH_ITS_HOLDER = new Set(['mobile', 'softphone']);
+const MOVES_WITH_ITS_HOLDER = new Set(['mobile', 'softphone', 'webrtc']);
 
 /**
  * Whether this caller may register this device's address with the carrier.

@@ -982,6 +982,17 @@ export const ADDED_COLUMNS = [
   // until somebody picks an uploaded file. See services/media.js.
   ['tenants', 'moh_class', "TEXT NOT NULL DEFAULT ''"],
   ['tenants', 'after_hours_prompt', "TEXT NOT NULL DEFAULT ''"],
+  // The browser phone (lib/softphone.js). Off for the account and off for
+  // every person until an account administrator switches each on: a browser
+  // phone is a new way into the account's lines and a new place a 911 call
+  // can come from, so nobody is given one by an upgrade.
+  ['tenants', 'softphone_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'softphone_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // When the holder of a browser phone accepted the notice about 911 from a
+  // browser, and which wording they accepted. Empty until they have; the
+  // phone does not connect before it.
+  ['devices', 'webrtc_notice_at', 'TEXT'],
+  ['devices', 'webrtc_notice_version', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**
