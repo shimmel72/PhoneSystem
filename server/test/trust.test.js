@@ -327,3 +327,19 @@ describe('what the first review found', () => {
     assert.equal((await as(SUPER, `/trust/traceback?number=11&${day}`)).status, 422);
   });
 });
+
+test('an account restricted for non-payment still sends 911, 933, 988 and 711 without the list check', async () => {
+  await as(SUPER, '/trust/dno', { method: 'POST', body: { number: '8005550166' } });
+  portal.inDb(`db.prepare('UPDATE tenants SET calling_restricted = 1 WHERE id = 2').run(); return 1`);
+  const plan = (await as(SUPER, '/system/config/outbound')).text;
+  const ctx = plan.split(/\n(?=\[)/).find((p) => p.startsWith('[outbound-tenant-2]'));
+  const lines = ctx.split('\n');
+  for (const n of ['911', '933', '988', '711']) {
+    const at = lines.findIndex((l) => l.startsWith(`exten => ${n},1,`));
+    assert.ok(at >= 0, `${n} has no entry`);
+    let end = lines.findIndex((l, i) => i > at && l.startsWith('exten =>'));
+    if (end < 0) end = lines.length;
+    assert.ok(!lines.slice(at, end).join('\n').includes('dno-list'), `${n} passes the list check`);
+  }
+  portal.inDb(`db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = 2').run(); db.prepare("DELETE FROM dno_numbers WHERE e164 = '+18005550166'").run(); return 1`);
+});
