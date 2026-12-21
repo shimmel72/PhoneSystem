@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
-import { wrap } from '../lib/http.js';
+import { HttpError, wrap } from '../lib/http.js';
 import { ownCallsFilter } from '../lib/own-lines.js';
 
 export const router = Router();
@@ -96,6 +96,13 @@ router.get(
 
 /** Shared WHERE builder: tenancy scope + optional filters. */
 function cdrFilter(req) {
+  // One value per filter. A key repeated in the query string arrives as an
+  // array, which SQLite cannot bind -- a server error for a malformed link.
+  for (const key of ['tenantId', 'from', 'to', 'extension', 'direction', 'disposition', 'q']) {
+    if (req.query[key] !== undefined && typeof req.query[key] !== 'string') {
+      throw new HttpError(400, `Give ${key} once, as plain text`);
+    }
+  }
   const { sql, params } = req.scope.tenantFilter('c.tenant_id');
   // A plain user's own lines, on top of the account: see lib/own-lines.js.
   // Every endpoint here goes through this function, so the list, the chart,

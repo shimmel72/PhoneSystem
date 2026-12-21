@@ -28,18 +28,41 @@ export const isPlainUser = (req) => req.user?.role === 'customer_user';
  * as well as extensions held outright, because a handset somebody carries
  * rings as a line, and that is the line their calls are filed against.
  */
-export function ownLineNumbers(userId, tenantId) {
+export function ownLines(userId, tenantId) {
   if (!userId || !tenantId) return [];
   return db
     .prepare(
-      `SELECT DISTINCT number FROM extensions
+      `SELECT id, number FROM extensions
         WHERE tenant_id = ?
           AND (user_id = ?
                OR id IN (SELECT extension_id FROM devices
-                          WHERE tenant_id = ? AND user_id = ? AND extension_id IS NOT NULL))`,
+                          WHERE tenant_id = ? AND user_id = ? AND extension_id IS NOT NULL))
+        ORDER BY id`,
     )
-    .all(Number(tenantId), Number(userId), Number(tenantId), Number(userId))
-    .map((r) => String(r.number));
+    .all(Number(tenantId), Number(userId), Number(tenantId), Number(userId));
+}
+
+export function ownLineNumbers(userId, tenantId) {
+  return [...new Set(ownLines(userId, tenantId).map((r) => String(r.number)))];
+}
+
+/** The ids of the same lines, for tables that point at an extension by id. */
+export function ownLineIds(userId, tenantId) {
+  return ownLines(userId, tenantId).map((r) => r.id);
+}
+
+/**
+ * The fax lines a plain user's faxes are on: those reachable on one of their
+ * own lines. A fax line nobody's extension points at is the office's, and
+ * its traffic -- who sent what to whom -- is for the administrators.
+ */
+export function ownFaxLineIds(userId, tenantId) {
+  const lines = ownLineIds(userId, tenantId);
+  if (!lines.length) return [];
+  return db
+    .prepare(`SELECT id FROM fax_lines WHERE tenant_id = ? AND extension_id IN (${lines.map(() => '?').join(',')})`)
+    .all(Number(tenantId), ...lines)
+    .map((r) => r.id);
 }
 
 /**
@@ -87,4 +110,30 @@ export function plainUserBilling(req, res, next) {
     return next(new HttpError(403, 'Billing is for your account’s administrators. Ask one of them.'));
   }
   return next();
+}
+
+/**
+ * The parts of an account's own record that are its bill or its keys.
+ *
+ * A plain user's app may read the account record -- its name, its time zone,
+ * the support contact -- and has no business with what it owes, what it pays
+ * each month, its discount, how it pays, its tax settings, or the credentials
+ * its phones fetch their configuration with. The keys stay, so anything that
+ * reads the record keeps working; the values are left out.
+ */
+export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
+  'balance_cents', 'balance_due_cents', 'mrr_cents', 'discount_pct', 'autopay', 'autopay_since',
+  'processor_customer_id', 'processor_customer_of', 'billing_email', 'billing_state', 'billing_county',
+  'billing_city', 'billing_auto_through', 'tax_state', 'tax_pct', 'tax_set_at', 'default_plan_price_cents',
+  'sold_seats', 'max_subscriptions', 'subscriptions_held', 'subscribed_users', 'contract_start',
+  'contract_term_months', 'contract_renews_on', 'provisioning_token', 'provisioning_user',
+  'provisioning_password', 'telnyx_connection_id',
+]);
+
+/** An account record as a plain user may see it; anybody else gets it unchanged. */
+export function tenantForPlainUser(req, row) {
+  if (!row || !isPlainUser(req)) return row;
+  const out = { ...row };
+  for (const key of PLAIN_USER_HIDDEN_TENANT_FIELDS) if (key in out) out[key] = null;
+  return out;
 }

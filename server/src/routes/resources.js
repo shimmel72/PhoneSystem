@@ -7,6 +7,7 @@ import { db } from '../db/index.js';
 import { randomText } from '../lib/slug.js';
 import { documentKind } from '../lib/file-kind.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { isPlainUser, ownFaxLineIds } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
@@ -362,6 +363,7 @@ router.get(
         faxLineId: req.query.faxLineId,
         limit: Number(req.query.limit) || 100,
         offset: Number(req.query.offset) || 0,
+        onlyLines: isPlainUser(req) ? ownFaxLineIds(req.user.id, tenant.id) : null,
       }),
     });
   }),
@@ -549,5 +551,9 @@ function loadMessage(req) {
   const msg = db.prepare('SELECT * FROM fax_messages WHERE id = ?').get(Number(req.params.id));
   if (!msg) throw new HttpError(404, 'Fax not found');
   req.scope.assertTenant(msg.tenant_id);
+  // A plain user's own fax lines only, like the list.
+  if (isPlainUser(req) && !ownFaxLineIds(req.user.id, msg.tenant_id).includes(msg.fax_line_id)) {
+    throw new HttpError(404, 'Fax not found');
+  }
   return msg;
 }

@@ -103,6 +103,20 @@ describe('a plain user’s call history and invoices', () => {
       db.prepare(\`INSERT INTO invoices (id,tenant_id,reseller_id,number,period_start,period_end,status,subtotal_cents,total_cents,due_date)
                   VALUES (1,1,1,'INV-1','2026-01-01','2026-02-01','open',2500,2500,'2026-02-20')\`).run();
       db.prepare("INSERT INTO payments (tenant_id,invoice_id,amount_cents,method) VALUES (1,1,1000,'check')").run();
+      db.prepare("UPDATE tenants SET balance_cents = 4444, discount_pct = 7, provisioning_token = 'prov-secret-token' WHERE id = 1").run();
+
+      // A queue both of them answer for, and who took which call.
+      db.prepare("INSERT INTO queues (id,tenant_id,name,number) VALUES (1,1,'Sales','6000')").run();
+      const qc = db.prepare(\`INSERT INTO queue_calls (tenant_id,queue_id,caller_num,caller_name,entered_at,outcome,talk_seconds,extension_id,agent_number)
+                              VALUES (1,1,?,?,datetime('now','-1 hour'),'answered',120,?,?)\`);
+      qc.run('19995550001', 'For Pat', 1, '1001');
+      qc.run('19995550002', 'For Cole', 2, '1002');
+
+      // A fax line on Pat's line, and the office's own.
+      db.prepare("INSERT INTO fax_lines (id,tenant_id,extension_id,name) VALUES (1,1,1,'Pat fax'),(2,1,NULL,'Office fax')").run();
+      const fm = db.prepare("INSERT INTO fax_messages (id,tenant_id,fax_line_id,direction,from_number,to_number,path) VALUES (?,1,?,'inbound',?,'13035550100',?)");
+      fm.run(1, 1, '12125550101', 'tenant-1/inbound/a.tif');
+      fm.run(2, 2, '12125550202', 'tenant-1/inbound/b.tif');
     `);
 
     proc = await startServer({
@@ -195,6 +209,51 @@ describe('a plain user’s call history and invoices', () => {
     assert.equal((await api('/billing/invoices/1', { token: tokens.pat })).status, 404);
     assert.equal((await api('/billing/INVOICES/1', { token: tokens.pat })).status, 404);
     assert.equal((await api('/billing/usage', { token: tokens.pat })).status, 403);
+  });
+
+  test('the account record keeps its shape and leaves out the bill and the keys', async () => {
+    for (const p of ['/tenants', '/tenants/1']) {
+      const res = await api(p, { token: tokens.pat });
+      assert.equal(res.status, 200, p);
+      const t = Array.isArray(res.body.data) ? res.body.data[0] : res.body.data;
+      assert.equal(t.name, 'Acme');
+      for (const key of ['balance_cents', 'discount_pct', 'provisioning_token']) {
+        assert.ok(key in t, `${p}: ${key} was removed rather than left empty`);
+        assert.equal(t[key], null, `${p}: ${key}`);
+      }
+      if ('balance_due_cents' in t) assert.equal(t.balance_due_cents, null);
+    }
+    assert.equal((await api('/dashboard', { token: tokens.pat })).body.data.tenant.balance_cents, null);
+    // The administrator still reads all of it.
+    const admin = (await api('/tenants/1', { token: tokens.admin })).body.data;
+    assert.equal(admin.balance_cents, 4444);
+    assert.equal(admin.provisioning_token, 'prov-secret-token');
+    assert.equal((await api('/dashboard', { token: tokens.admin })).body.data.tenant.balance_cents, 4444);
+  });
+
+  test('queue calls and agent figures are a plain user’s own', async () => {
+    const calls = (await api('/queues/1/calls', { token: tokens.pat })).body.data;
+    assert.deepEqual(calls.map((c) => c.caller_name), ['For Pat']);
+    const agents = (await api('/queues/1/stats', { token: tokens.pat })).body.data.agents;
+    assert.deepEqual(agents.map((a) => a.agent_number), ['1001']);
+    assert.equal((await api('/queues/1/calls', { token: tokens.admin })).body.data.length, 2);
+    assert.equal((await api('/queues/1/stats', { token: tokens.admin })).body.data.agents.length, 2);
+  });
+
+  test('a plain user’s faxes are those on their own fax lines', async () => {
+    const list = (await api('/resources/fax-messages', { token: tokens.pat })).body.data;
+    assert.deepEqual(list.messages.map((m) => m.id), [1]);
+    assert.equal(list.total, 1);
+    assert.equal((await api('/resources/fax-messages?faxLineId=2', { token: tokens.pat })).body.data.messages.length, 0);
+    assert.equal((await api('/resources/fax-messages/2/document-token', { method: 'POST', token: tokens.pat })).status, 404);
+    assert.equal((await api('/resources/fax-messages/1/document-token', { method: 'POST', token: tokens.pat })).status, 200);
+    assert.equal((await api('/resources/fax-messages', { token: tokens.admin })).body.data.messages.length, 2);
+  });
+
+  test('a filter given twice is a plain refusal, not a server error', async () => {
+    const res = await api('/cdrs?direction=inbound&direction=outbound', { token: tokens.admin });
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /direction/);
   });
 
   test('the account administrator sees the whole account as before', async () => {

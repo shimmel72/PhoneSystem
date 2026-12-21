@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
-import { ownCallsFilter, isPlainUser } from '../lib/own-lines.js';
+import { ownCallsFilter, isPlainUser, tenantForPlainUser } from '../lib/own-lines.js';
 import { asterisk } from '../services/asterisk.js';
 import {
   usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
@@ -306,7 +306,7 @@ async function customerDashboard(tenantId, req) {
 
   return {
     scope: 'customer',
-    tenant,
+    tenant: tenantForPlainUser(req, tenant),
     usage,
     today,
     calls,
