@@ -111,11 +111,21 @@ describe('conference rooms', () => {
   });
 
   // Last: it drops the table.
-  test('the switch configuration is written from a database not yet migrated to have rooms', () => {
-    const out = portal.inDb(`db.prepare("UPDATE dids SET destination_type = 'unrouted', destination_id = NULL WHERE destination_type = 'conference'").run();
-      db.exec('DROP TABLE conference_rooms');
-      const a = await import('./src/services/asterisk.js');
-      return JSON.stringify(a.renderDialplan()).length;`);
-    assert.ok(out > 1000);
+  test('the switch configuration is written from a database not yet migrated to have rooms', async () => {
+    portal.inDb(`db.prepare("UPDATE dids SET destination_type = 'unrouted', destination_id = NULL WHERE destination_type = 'conference'").run();
+      db.exec('DROP TABLE conference_rooms'); return 1;`);
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const etc = fs.mkdtempSync(path.join(os.tmpdir(), 'conf-unmigrated-'));
+    try {
+      const env = { ...process.env, DB_PATH: portal.dbPath, ASTERISK_ETC: etc };
+      delete env.NODE_PATH;
+      execFileSync(process.execPath, ['scripts/sync-asterisk.mjs', '--no-reload'], { cwd: path.join(import.meta.dirname, '..', '..'), env, stdio: 'pipe' });
+      assert.ok(fs.existsSync(path.join(etc, 'extensions.d', 'tenant-1.conf')));
+    } finally {
+      fs.rmSync(etc, { recursive: true, force: true });
+    }
   });
 });
