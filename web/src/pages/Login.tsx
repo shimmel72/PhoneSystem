@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
@@ -101,6 +101,58 @@ export function Login() {
     setForgotSent('');
     setError(null);
   };
+
+  /**
+   * Single sign-on: asks whether this address's company signs in through
+   * its own identity provider, and goes there if so. The provider sends the
+   * browser back to this page with a one-time code after the #, which the
+   * effect below trades for a session.
+   */
+  const companySignIn = async () => {
+    setError(null);
+    if (!email.trim()) {
+      setError(new Error('Type your work email address first.'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ sso: boolean; url?: string }>(`/sso/start?email=${encodeURIComponent(email.trim())}`);
+      if (res.sso && res.url) {
+        window.location.assign(res.url);
+        return;
+      }
+      setError(new Error('Your company does not sign in this way here. Use your password.'));
+    } catch (err) {
+      setError(err);
+    }
+    setBusy(false);
+  };
+
+  useEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const code = hash.get('sso');
+    const problem = hash.get('sso_error');
+    if (!code && !problem) return;
+    // Out of the address bar and the history at once: the code is good for
+    // one use and a minute, and is nobody's business after that.
+    window.history.replaceState(null, '', window.location.pathname);
+    if (problem) {
+      setError(new Error(problem));
+      return;
+    }
+    setBusy(true);
+    login('', '', code!)
+      .then((res) => {
+        setMethods(res.methods);
+        setReason(res.reason);
+        if (res.next === 'done') navigate('/');
+        else setStep(res.next);
+      })
+      .catch(setError)
+      .finally(() => setBusy(false));
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const submit = async (e: React.FormEvent, creds?: { email: string; password: string }) => {
     e.preventDefault();
@@ -303,6 +355,16 @@ export function Login() {
             <Button type="submit" variant="primary" className="w-full" disabled={busy}>
               {busy ? 'Signing in…' : 'Sign in'}
             </Button>
+            {/* For an account whose administrator set up its own identity
+                provider. Asked by the email's domain; a password still works. */}
+            <button
+              type="button"
+              onClick={companySignIn}
+              disabled={busy}
+              className="w-full text-center text-sm text-brand-600 hover:underline dark:text-brand-400"
+            >
+              Sign in with your company account
+            </button>
             {/* Only where the server can send the email. Offered anywhere
                 else, it would promise a link that never comes. */}
             {demo?.forgot_password && (

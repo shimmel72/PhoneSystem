@@ -79,6 +79,7 @@ import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
+import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
@@ -371,6 +372,10 @@ app.use('/api/brand', brandPublicRoutes);
 // A business signing itself up, when the operator has opened that; 404
 // otherwise. Limited per address inside the router.
 app.use('/api/signup', signupRoutes);
+// Single sign-on with an account's own identity provider. Signing in
+// through it is open (limited inside); setting it up needs a session.
+app.use('/api/sso/config', ssoConfigRoutes);
+app.use('/api/sso', ssoRoutes);
 // The public status page: a 404 until the operator turns it on.
 app.use('/api/status', statusPublicRoutes);
 

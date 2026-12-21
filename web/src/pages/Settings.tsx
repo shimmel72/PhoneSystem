@@ -13,6 +13,7 @@ import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
+import { SsoCard } from '../components/sso';
 
 /**
  * Settings, in tabs.
@@ -148,6 +149,8 @@ export function Settings() {
               </Card>
             )}
             <ContactsCard tenant={tenant} canEdit={canEdit} />
+            {/* The account's own identity provider: its administrators' to set up. */}
+            {canEdit && !isPlainUser && <SsoCard params={params} />}
           </>
         )}
 

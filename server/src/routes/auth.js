@@ -86,7 +86,7 @@ function passwordMatches(password, account) {
  * sentence. A 403, like a disabled login: the password was right and the
  * answer is not to type it again.
  */
-function assertAccountOpen(user) {
+export function assertAccountOpen(user) {
   const closed = closedAccountMessage(user);
   if (closed) throw new HttpError(403, closed);
 }
@@ -146,6 +146,20 @@ router.post(
       );
     }
 
+    finishSignIn(req, res, user);
+  }),
+);
+
+/**
+ * Everything after the credential has been accepted: the record of the
+ * sign-in, and the second factor when the account has one or must get one.
+ *
+ * Shared by the password and single sign-on, so both are held to the same
+ * second-factor rules. `skipSecondFactor` is the one difference, and only
+ * single sign-on can ask for it, when the account's administrator has chosen
+ * to accept their identity provider's own second step instead.
+ */
+export function finishSignIn(req, res, user, { skipSecondFactor = false, how = 'password' } = {}) {
     db.prepare(
       user.is_staff
         ? `UPDATE staff SET last_login_at = datetime('now') WHERE id = ?`
@@ -158,7 +172,11 @@ router.post(
       action: 'auth.login',
       entity: user.is_staff ? 'staff' : 'user',
       entityId: user.id,
+      ...(how === 'password' ? {} : { detail: { via: how } }),
     });
+    if (skipSecondFactor) {
+      return res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+    }
 
     // The second factor, when this account has one or has to get one.
     //
@@ -221,8 +239,7 @@ router.post(
     }
 
     res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
-  }),
-);
+}
 
 /**
  * Whether this login has a second factor at all, and which kinds.
