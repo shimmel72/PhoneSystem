@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
+import { isPlainUser, ownLineIds } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { assertTenantServed } from '../lib/service.js';
 import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
@@ -225,7 +226,10 @@ router.get(
     res.json({
       data: {
         ...stats(queue.id, { days }),
-        agents: agentStats(queue.id, { days }),
+        // Per-person figures are each person's own to see, for a plain user.
+        agents: isPlainUser(req)
+          ? agentStats(queue.id, { days }).filter((a) => ownLineIds(req.user.id, queue.tenant_id).includes(a.extension_id))
+          : agentStats(queue.id, { days }),
         hourly: hourlyVolume(queue.id, { days }),
       },
     });
@@ -320,7 +324,14 @@ router.get(
     const limit = Math.min(Number(req.query.limit) || 100, 500);
     const where = ['c.queue_id = ?'];
     const params = [queue.id];
-    if (req.query.outcome) (where.push('c.outcome = ?'), params.push(req.query.outcome));
+    if (req.query.outcome) (where.push('c.outcome = ?'), params.push(String(req.query.outcome)));
+    // A plain user sees the queue calls their own lines answered, not who rang
+    // the queue and which colleague took it (lib/own-lines.js).
+    if (isPlainUser(req)) {
+      const mine = ownLineIds(req.user.id, queue.tenant_id);
+      where.push(mine.length ? `c.extension_id IN (${mine.map(() => '?').join(',')})` : '0=1');
+      params.push(...mine);
+    }
 
     res.json({
       data: db

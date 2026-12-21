@@ -6782,7 +6782,10 @@ describe('fax sending and the fax log', () => {
       method: 'POST',
       body: {},
     });
-    assert.equal(res.status, 403);
+    // Not found rather than forbidden when the fax is not on one of their own
+    // lines: a plain user is not told that a colleague's fax exists
+    // (lib/own-lines.js). Refused either way.
+    assert.ok([403, 404].includes(res.status), `expected a refusal, got ${res.status}`);
   });
 
   test('a fax cannot be re-sent across an account boundary', async () => {

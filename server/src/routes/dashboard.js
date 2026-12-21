@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
+import { ownCallsFilter, isPlainUser, tenantForPlainUser } from '../lib/own-lines.js';
 import { asterisk } from '../services/asterisk.js';
 import {
   usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
@@ -34,12 +35,12 @@ router.get(
     const asked = req.query.tenantId;
     if (asked !== undefined && asked !== '') {
       // assertTenant answers the row; this wants its id.
-      return res.json({ data: await customerDashboard(s.assertTenant(asked).id) });
+      return res.json({ data: await customerDashboard(s.assertTenant(asked).id, req) });
     }
 
     if (s.unbounded) return res.json({ data: await platformDashboard() });
     if (s.byReseller) return res.json({ data: await resellerDashboard(s.resellerId) });
-    return res.json({ data: await customerDashboard(s.tenantId) });
+    return res.json({ data: await customerDashboard(s.tenantId, req) });
   }),
 );
 
@@ -252,7 +253,13 @@ async function resellerDashboard(resellerId) {
   };
 }
 
-async function customerDashboard(tenantId) {
+async function customerDashboard(tenantId, req) {
+  // A plain user's calls are their own lines' calls, and the account's bill is
+  // not theirs to read (lib/own-lines.js). The answer keeps its shape: the
+  // call figures narrow, the invoices list is empty, and the period's charges
+  // -- which are the account's invoice in waiting -- are left out.
+  const plain = isPlainUser(req);
+  const own = ownCallsFilter(req, 'cdrs');
   const tenant = db
     .prepare(
       `SELECT t.*, p.name AS default_plan_name, p.monthly_price_cents AS default_plan_price_cents,
@@ -263,7 +270,7 @@ async function customerDashboard(tenantId) {
     .get(tenantId);
 
   const start = monthStart();
-  const usage = usageSummary(tenantId, start, addMonths(start, 1));
+  const usage = plain ? null : usageSummary(tenantId, start, addMonths(start, 1));
 
   const today = db
     .prepare(
@@ -272,9 +279,9 @@ async function customerDashboard(tenantId) {
               coalesce(sum(CASE WHEN direction='outbound' THEN 1 ELSE 0 END),0) AS outbound,
               coalesce(sum(CASE WHEN disposition<>'ANSWERED' THEN 1 ELSE 0 END),0) AS missed,
               coalesce(round(sum(billsec)/60.0,1),0) AS minutes
-         FROM cdrs WHERE tenant_id = ? AND date(calldate) = date('now')`,
+         FROM cdrs WHERE tenant_id = ? AND date(calldate) = date('now') AND ${own.sql}`,
     )
-    .get(tenantId);
+    .get(tenantId, ...own.params);
 
   const calls = db
     .prepare(
@@ -282,22 +289,24 @@ async function customerDashboard(tenantId) {
               sum(CASE WHEN direction='inbound' THEN 1 ELSE 0 END)  AS inbound,
               sum(CASE WHEN direction='outbound' THEN 1 ELSE 0 END) AS outbound,
               sum(CASE WHEN disposition<>'ANSWERED' THEN 1 ELSE 0 END) AS missed
-         FROM cdrs WHERE tenant_id = ? AND calldate >= date('now','-30 days')
+         FROM cdrs WHERE tenant_id = ? AND calldate >= date('now','-30 days') AND ${own.sql}
         GROUP BY day ORDER BY day`,
     )
-    .all(tenantId);
+    .all(tenantId, ...own.params);
 
   const registrations = await asterisk().listRegistrations([tenantId]);
-  const openInvoices = db
-    .prepare(
-      `SELECT * FROM invoices WHERE tenant_id = ? AND status IN ('open','overdue')
-        ORDER BY due_date LIMIT 5`,
-    )
-    .all(tenantId);
+  const openInvoices = plain
+    ? []
+    : db
+      .prepare(
+        `SELECT * FROM invoices WHERE tenant_id = ? AND status IN ('open','overdue')
+          ORDER BY due_date LIMIT 5`,
+      )
+      .all(tenantId);
 
   return {
     scope: 'customer',
-    tenant,
+    tenant: tenantForPlainUser(req, tenant),
     usage,
     today,
     calls,
@@ -305,7 +314,7 @@ async function customerDashboard(tenantId) {
       // Provisioned, not billable: this matches the endpoint list and the
       // Extensions page. usage.extensions counts only active seats.
       extensions: db.prepare('SELECT count(*) AS n FROM extensions WHERE tenant_id=?').get(tenantId).n,
-      dids: usage.dids,
+      dids: usage ? usage.dids : db.prepare("SELECT count(*) AS n FROM dids WHERE tenant_id=? AND status='active'").get(tenantId).n,
       registered: registrations.filter((r) => r.state === 'Reachable').length,
       total_endpoints: registrations.length,
       ring_groups: db.prepare('SELECT count(*) AS n FROM ring_groups WHERE tenant_id=?').get(tenantId).n,
@@ -332,7 +341,7 @@ async function customerDashboard(tenantId) {
     },
     open_invoices: openInvoices,
     recent_calls: db
-      .prepare('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC LIMIT 8')
-      .all(tenantId),
+      .prepare(`SELECT * FROM cdrs WHERE tenant_id = ? AND ${own.sql} ORDER BY calldate DESC LIMIT 8`)
+      .all(tenantId, ...own.params),
   };
 }

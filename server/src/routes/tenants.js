@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
+import { tenantForPlainUser } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -57,7 +58,8 @@ function asSeenBy(req, row) {
   const {
     cancel_reason: _reason, cancelled_by: _by, restricted_reason: _why, restricted_by: _who, ...rest
   } = row;
-  return rest;
+  // A plain user does not read the account's bill or its keys: lib/own-lines.js.
+  return tenantForPlainUser(req, rest);
 }
 
 /** A calendar date, as YYYY-MM-DD, that is a real day. */

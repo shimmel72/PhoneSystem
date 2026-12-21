@@ -1,19 +1,21 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, apiPage, qs } from '../lib/api';
+import { api, apiPage, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { dateTime, duration, money, number, percent, phone } from '../lib/format';
 import { LineChart, StatTile } from '../components/charts';
 import { usePaging } from '../lib/hooks';
 import {
-  Badge, Button, Card, CardHeader, DataTable, Field, Input, LoadingBlock, PageHeader, Select, statusTone,
+  Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select, statusTone,
 } from '../components/ui';
+import { CallReports } from '../components/CallReports';
 
 const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function CallHistory() {
-  const { isCustomer, isSuper } = useAuth();
+  const { isCustomer, isSuper, canEdit } = useAuth();
+  const [exportError, setExportError] = useState<unknown>(null);
   const { tenantId, switchable } = useTenant();
   const [filters, setFilters] = useState({ q: '', direction: '', disposition: '', from: '', to: '' });
   const [scopeAll, setScopeAll] = useState(false);
@@ -52,13 +54,29 @@ export function CallHistory() {
         title="Call history"
         subtitle="Every call detail record you have access to"
         actions={
-          switchable && (
-            <Button onClick={() => setScopeAll((s) => !s)}>
-              {scopeAll ? 'Show selected customer' : isSuper ? 'Show all tenants' : 'Show all my customers'}
+          <>
+            {switchable && (
+              <Button onClick={() => setScopeAll((s) => !s)}>
+                {scopeAll ? 'Show selected customer' : isSuper ? 'Show all tenants' : 'Show all my customers'}
+              </Button>
+            )}
+            {/* The rows the filters below match, all of them, not just this page. */}
+            <Button
+              onClick={async () => {
+                setExportError(null);
+                try {
+                  await download(`/cdrs/export${qs(query)}`, 'call-history.csv');
+                } catch (err) {
+                  setExportError(err);
+                }
+              }}
+            >
+              Export CSV
             </Button>
-          )
+          </>
         }
       />
+      <ErrorNote error={exportError} />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Calls" value={number(summary?.calls)} sub={`${number(summary?.inbound)} in · ${number(summary?.outbound)} out`} />
@@ -148,6 +166,8 @@ export function CallHistory() {
           />
         )}
       </Card>
+
+      {canEdit && (isCustomer || (tenantId && !scopeAll)) ? <CallReports tenantId={isCustomer ? null : tenantId} /> : null}
 
       <Card>
         <CardHeader title="Busiest extensions" subtitle="Outbound talk time in the selected range" />

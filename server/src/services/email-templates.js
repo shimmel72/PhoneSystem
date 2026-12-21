@@ -989,6 +989,86 @@ export function ceilingAlertEmail({ name, tenantId, window, cap, cooldownMinutes
   };
 }
 
+// ------------------------------------------------------------ call report ---
+
+/** Seconds as "3 h 12 min", "4 min", "0 min": talk time in a summary, not a stopwatch. */
+const talkTime = (seconds) => {
+  const minutes = Math.round((Number(seconds) || 0) / 60);
+  const h = Math.floor(minutes / 60);
+  return h ? `${h} h ${minutes % 60} min` : `${minutes} min`;
+};
+
+/**
+ * The scheduled call summary an account administrator asked for: the totals
+ * for one finished day, week or month, and the busiest lines. To the
+ * account's own administrators, in its reseller's brand. `summary` is
+ * services/call-reports.js summarisePeriod()'s shape.
+ */
+export function callReportEmail({ account, frequency, period, summary, timezone = 'UTC', brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const kind = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' }[frequency] ?? 'Call';
+  const rate = summary.calls ? `${Math.round((summary.answered / summary.calls) * 100)}%` : '—';
+  const subject = `${kind} call summary for ${account}: ${period.label}`;
+  const lines = [
+    `${kind} call summary for ${account}`,
+    `Period: ${period.label} (${timezone})`,
+    '',
+    `Calls:            ${summary.calls}`,
+    `  Inbound:        ${summary.inbound}`,
+    `  Outbound:       ${summary.outbound}`,
+    `  Internal:       ${summary.internal}`,
+    `Answered:         ${summary.answered} (${rate})`,
+    `Missed inbound:   ${summary.missed_inbound}`,
+    `Talk time:        ${talkTime(summary.talk_seconds)}`,
+  ];
+  if (summary.busiest.length) {
+    lines.push('', 'Busiest lines:');
+    for (const l of summary.busiest) {
+      lines.push(`  ${l.line.padEnd(8)} ${String(l.calls).padStart(5)} calls  ${talkTime(l.talk_seconds).padStart(12)}  ${l.missed} missed  ${l.name}`);
+    }
+  }
+  if (base) lines.push('', `Call history: ${base}/calls`);
+  lines.push('', 'An administrator of the account set this report up. It can be changed or turned off on the Call history page.');
+
+  const body = [
+    p(`Calls on <strong>${escapeHtml(account)}</strong> for ${escapeHtml(period.label)} (${escapeHtml(timezone)}).`),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:33%;padding-right:6px;vertical-align:top">${keyFact('Calls', `${summary.calls}`)}</td>
+      <td style="width:33%;padding:0 3px;vertical-align:top">${keyFact('Answered', rate)}</td>
+      <td style="width:33%;padding-left:6px;vertical-align:top">${keyFact('Talk time', talkTime(summary.talk_seconds))}</td>
+    </tr></table>`,
+    facts([
+      ['Inbound', `${summary.inbound}`],
+      ['Outbound', `${summary.outbound}`],
+      ['Internal', `${summary.internal}`],
+      ['Missed inbound', `${summary.missed_inbound}`],
+    ]),
+    summary.busiest.length
+      ? subheading('Busiest lines') +
+        dataTable(
+          [{ label: 'Line' }, { label: 'Name' }, { label: 'Calls', align: 'right' }, { label: 'Talk time', align: 'right' }, { label: 'Missed', align: 'right' }],
+          summary.busiest.map((l) => [escapeHtml(l.line), escapeHtml(l.name), `${l.calls}`, escapeHtml(talkTime(l.talk_seconds)), `${l.missed}`]),
+        )
+      : p('No calls were made or received on any line in this period.', { muted: true }),
+    base ? button(`${base}/calls`, 'Open call history') : '',
+  ].join('');
+
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `${summary.calls} calls, ${rate} answered, ${talkTime(summary.talk_seconds)} talk time.`,
+      eyebrow: `${kind} call summary`,
+      title: `${summary.calls} call${summary.calls === 1 ? '' : 's'}, ${period.label}`,
+      context: account,
+      body,
+      footer: 'An administrator of the account set this report up. It can be changed or turned off on the Call history page.',
+    }),
+  };
+}
+
 // ------------------------------------------------------------ 911 notice ---
 
 /**

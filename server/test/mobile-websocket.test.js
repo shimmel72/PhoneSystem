@@ -446,12 +446,15 @@ describe('the call history an app reads', () => {
   });
 
   /**
-   * The reason the filter has to exist. Tenancy scope says a customer may see
-   * their company's calls, which is right for the portal's Calls page and is
-   * somebody else's call log in a handset's recents list.
+   * Tenancy scope says a customer may see their company's calls, which is
+   * right for an administrator and is somebody else's call log in a plain
+   * user's hands. This used to answer the whole account to a plain user who
+   * left the filter off -- three rows, the colleagues' call included. A plain
+   * user is now held to their own lines whatever they send
+   * (lib/own-lines.js), so leaving the filter off gives the same two rows.
    */
-  test('is the whole account without it, which is why the app sends one', async () => {
-    assert.equal((await cdrs('')).length, 3);
+  test('is still only their own line without it', async () => {
+    assert.deepEqual((await cdrs('')).map((r) => r.uniqueid).sort(), ['a', 'b']);
   });
 
   /**

@@ -60,6 +60,8 @@ import { router as spamRoutes } from './routes/spam.js';
 import { router as contactRoutes } from './routes/contacts.js';
 import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
+import { plainUserBilling } from './lib/own-lines.js';
+import { runCallReportSweep } from './services/call-reports.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -427,7 +429,8 @@ secured.use('/call-blocks', callBlockRoutes);
 secured.use('/spam', spamRoutes);
 secured.use('/contacts', contactRoutes);
 secured.use('/cdrs', cdrRoutes);
-secured.use('/billing', billingRoutes);
+// A plain user reads no invoices: lib/own-lines.js.
+secured.use('/billing', plainUserBilling, billingRoutes);
 // Quoting is the commercial half of a reseller's work, and the capability
 // rather than the role decides who does it -- a technician granted pricing by
 // their administrator passes, one without it does not.
@@ -998,6 +1001,21 @@ function runBillingSweep() {
       : '[payments] card payments are off -- payments are recorded by hand',
   );
 }
+
+// Scheduled call summaries (services/call-reports.js). Hourly, on the leader:
+// each report goes once its period has finished in the account's own time
+// zone, and a period already sent is never sent again. Accounts with no
+// report -- every account until an administrator sets one up -- cost nothing.
+async function runCallReports() {
+  try {
+    const r = await runCallReportSweep();
+    if (r.sent) console.log(`[reports] sent ${r.sent} call summary email(s)`);
+  } catch (err) {
+    console.error(`[reports] call summary sweep failed: ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runCallReports', runCallReports), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runCallReports', runCallReports), 90_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();
