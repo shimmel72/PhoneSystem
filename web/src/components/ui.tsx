@@ -526,7 +526,7 @@ export function DataTable<T>({
  * number alone: on a filtered list the useful question is how much matched,
  * and a bare "page 2" answers neither half of it.
  */
-function TableFooter({
+export function TableFooter({
   page, pageSize, total, setPage, setPageSize,
 }: Paging & { page: number; pageSize: number; total: number }) {
   const pageCount = Math.max(1, Math.ceil(total / (pageSize || 1)));

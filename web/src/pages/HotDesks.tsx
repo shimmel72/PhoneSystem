@@ -6,7 +6,8 @@ import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { phone as fmtPhone, dateTime } from '../lib/format';
 import {
-  Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, PageHeader, Toggle,
+  Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, PageHeader, PAGE_SIZES, TableFooter, Toggle,
+  usePageSize,
 } from '../components/ui';
 
 /**
@@ -152,6 +153,14 @@ function Phones({ data, q, keyOf }: Props) {
     invalidate: [keyOf],
     success: 'Signed out',
   });
+  // A building's worth of desk phones would otherwise push everything below
+  // this card off the screen; a page at a time, as other lists in the portal.
+  const [pageSize, setPageSize] = usePageSize('hotdesk.phones');
+  const [page, setPage] = useState(0);
+  const pageCount = Math.max(1, Math.ceil(data.phones.length / pageSize));
+  // A phone removed elsewhere can leave the page number past the end.
+  const at = Math.min(page, pageCount - 1);
+  const shown = data.phones.slice(at * pageSize, at * pageSize + pageSize);
   if (!data.phones.length) {
     return (
       <Card>
@@ -166,7 +175,7 @@ function Phones({ data, q, keyOf }: Props) {
         subtitle="Make a phone a hot desk. It keeps its own line, 911 address and callback number whoever is signed in."
       />
       <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
-        {data.phones.map((p) => (
+        {shown.map((p) => (
           <li key={p.id} className="space-y-2 px-5 py-4 text-sm">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-slate-900 dark:text-neutral-100">{p.label || `Phone ${p.id}`}</span>
@@ -217,6 +226,19 @@ function Phones({ data, q, keyOf }: Props) {
           </li>
         ))}
       </ul>
+      {/* A handful of phones fits without any controls. */}
+      {data.phones.length > PAGE_SIZES[0] && (
+        <TableFooter
+          page={at}
+          pageSize={pageSize}
+          total={data.phones.length}
+          setPage={setPage}
+          setPageSize={(n) => {
+            setPageSize(n);
+            setPage(0);
+          }}
+        />
+      )}
       <div className="px-5 pb-4">
         <ErrorNote error={change.error || out.error} />
       </div>
