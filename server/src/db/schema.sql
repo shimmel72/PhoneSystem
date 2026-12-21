@@ -3465,3 +3465,25 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, id);
+
+-- An account's offices and teams (G35). Labels for the directory and for
+-- finding people and phones. A site's address is for people to read; it is
+-- never a 911 address, which belongs to each phone (devices) alone.
+CREATE TABLE IF NOT EXISTS sites (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  address     TEXT    NOT NULL DEFAULT '',
+  main_number TEXT    NOT NULL DEFAULT '',
+  notes       TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);
+CREATE TABLE IF NOT EXISTS departments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  main_number TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);

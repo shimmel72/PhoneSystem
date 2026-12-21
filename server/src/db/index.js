@@ -662,6 +662,13 @@ export const ADDED_COLUMNS = [
   ['resellers', 'logo_type', "TEXT NOT NULL DEFAULT ''"],
   ['resellers', 'logo_updated_at', 'TEXT'],
   ['resellers', 'custom_domain', "TEXT NOT NULL DEFAULT ''"],
+  // Sites and departments (G35): where somebody works and which team, for the
+  // company directory and for finding people and phones. Neither has
+  // anything to do with 911, which is set on each phone and nowhere else.
+  ['users', 'site_id', 'INTEGER'],
+  ['users', 'department_id', 'INTEGER'],
+  ['users', 'job_title', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'site_id', 'INTEGER'],
   // The rest of what the agent at Telnyx can be told -- model, voice,
   // transcription, tools and the rest -- as JSON in Telnyx's shape.
   ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],

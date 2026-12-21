@@ -117,6 +117,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // screens, with nothing on either saying the first half was unfinished
       // without the second.
       { to: '/users', label: 'Users', icon: 'user' },
+      // Everyone on the account can read it; it is the office phone list.
+      { to: '/directory', label: 'Directory', icon: 'users' },
       // The platform's own shelf: the plans every reseller sells, and what a
       // seat on each costs them. Beside Users, because a seat on a plan is
       // what a user is billed as, and that is the question being asked when
