@@ -4,6 +4,7 @@ import { HttpError } from '../lib/http.js';
 import { startSession, touchSession, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { carriesPhi } from '../lib/phi.js';
 import { closedAccountMessage } from '../services/account-closure.js';
+import { keyHolder, looksLikeKey } from '../services/api-keys.js';
 
 export const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 export const TOKEN_TTL = process.env.TOKEN_TTL || '12h';
@@ -104,6 +105,23 @@ export function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return next(new HttpError(401, 'Sign in to continue'));
+
+  // An account's API key: acts as the administrator who made it, within the
+  // areas keys may reach. There is no session behind it, so nothing that
+  // needs one (signing out, the second factor) applies. See api-keys.js.
+  if (looksLikeKey(token)) {
+    try {
+      const { user, key } = keyHolder(token, req);
+      const closed = closedAccountMessage(user);
+      if (closed) return next(new HttpError(403, closed));
+      req.user = user;
+      req.apiKey = key;
+      req.tokenAudience = 'api';
+      return next();
+    } catch (err) {
+      return next(err);
+    }
+  }
 
   let claims;
   try {

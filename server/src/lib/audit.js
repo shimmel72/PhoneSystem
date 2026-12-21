@@ -101,7 +101,8 @@ export function audit(req, { action, entity = '', entityId = '', tenantId = null
     action,
     entity,
     entity_id: String(entityId ?? ''),
-    detail: detailText(detail),
+    // A change made with an API key says which key, as well as whose it is.
+    detail: req?.apiKey && detail && typeof detail === 'object' ? detailText({ ...detail, api_key: req.apiKey.prefix }) : detailText(detail),
     ip: req?.ip || '',
   };
   record(row);

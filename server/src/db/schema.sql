@@ -3410,3 +3410,58 @@ CREATE VIEW ast_queue_members AS
    -- lib/ring-set.js said in SQL: every device but an app whose own Do Not
    -- Disturb is on.
    AND NOT (d.kind = 'mobile' AND d.dnd = 1);
+
+-- An account's API keys (G34). Only a hash of the key is kept: it is shown
+-- once, when made, and cannot be read back. A key acts as the administrator
+-- who made it, so it can never do more than they can, and stops when they do.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT    NOT NULL,
+  prefix        TEXT    NOT NULL UNIQUE,        -- the visible part, to tell keys apart
+  key_hash      TEXT    NOT NULL,
+  access        TEXT    NOT NULL DEFAULT 'read', -- read | write
+  expires_at    TEXT,
+  last_used_at  TEXT,
+  last_used_ip  TEXT    NOT NULL DEFAULT '',
+  revoked_at    TEXT,
+  revoked_by    TEXT    NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys (tenant_id);
+
+-- Where an account wants to be told when something happens (G34).
+CREATE TABLE IF NOT EXISTS webhook_endpoints (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  url           TEXT    NOT NULL,
+  secret        TEXT    NOT NULL,                -- enc:v1:, used to sign each delivery
+  events        TEXT    NOT NULL DEFAULT '',     -- comma-separated
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  failures      INTEGER NOT NULL DEFAULT 0,      -- in a row
+  disabled_reason TEXT  NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint_id   INTEGER NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+  tenant_id     INTEGER NOT NULL,
+  event         TEXT    NOT NULL,
+  event_id      TEXT    NOT NULL,                -- the same on every retry, for de-duplicating
+  payload       TEXT    NOT NULL,
+  status        TEXT    NOT NULL DEFAULT 'pending', -- pending | delivered | failed
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT  NOT NULL DEFAULT (datetime('now')),
+  response_code INTEGER,
+  error         TEXT    NOT NULL DEFAULT '',
+  delivered_at  TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, id);

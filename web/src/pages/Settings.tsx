@@ -14,6 +14,7 @@ import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
+import { IntegrationsCard } from '../components/integrations';
 import { MediaLibrary } from '../components/media-picker';
 
 /**
@@ -61,6 +62,7 @@ export function Settings() {
     { id: 'you', label: 'You', show: true },
     { id: 'account', label: 'Account', show: !!tenant },
     { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser },
+    { id: 'integrations', label: 'Integrations', show: !!tenant && !isPlainUser && canEdit },
     { id: 'branding', label: 'Branding', show: isReseller || isSuper },
     { id: 'system', label: 'System', show: !isPlainUser },
   ].filter((t) => t.show);
@@ -187,6 +189,9 @@ export function Settings() {
             </Card>
           </>
         )}
+
+        {/* API keys and webhooks: the account's own administrators', or staff to revoke. */}
+        {active === 'integrations' && tenant && <IntegrationsCard params={params} />}
 
         {active === 'branding' && (isSuper ? <PlatformBrandingCard /> : <BrandingCard />)}
 

@@ -1,0 +1,329 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
+import { del, post, put, useAction } from '../lib/hooks';
+import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggle } from './ui';
+
+/**
+ * API keys and webhooks for this account (Settings → Integrations).
+ *
+ * A key is shown once, when it is made, and acts as the administrator who
+ * made it. A webhook's signing secret is likewise shown once. Neither can be
+ * read back afterwards -- only replaced.
+ */
+
+type Key = {
+  id: number;
+  name: string;
+  prefix: string;
+  access: 'read' | 'write';
+  acts_as: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+};
+type Hook = {
+  id: number;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  failures: number;
+  disabled_reason: string;
+};
+type Data = {
+  available: boolean;
+  can_make_keys: boolean;
+  keys: Key[];
+  webhooks: Hook[];
+  events: { key: string; label: string }[];
+  areas: { path: string; write: boolean }[];
+};
+type Delivery = { id: number; event: string; status: string; attempts: number; response_code: number | null; error: string; created_at: string };
+
+const when = (s: string | null) => (s ? new Date(`${s.replace(' ', 'T')}Z`).toLocaleString() : 'never');
+
+/** Something shown once, with a copy button and a plain warning. */
+function ShownOnce({ label, value, onClose }: { label: string; value: string; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700 dark:bg-amber-950/40">
+      <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+        {label} Copy it now: it is not shown again.
+      </p>
+      <code className="block break-all rounded bg-white px-2 py-1.5 text-xs text-slate-800 dark:bg-neutral-900 dark:text-neutral-100">{value}</code>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          onClick={() => {
+            navigator.clipboard?.writeText(value).then(() => setCopied(true), () => setCopied(false));
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          I have saved it
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function IntegrationsCard({ params }: { params: Record<string, any> }) {
+  const key = ['integrations', params];
+  const { data, error } = useQuery({ queryKey: key, queryFn: () => api<Data>(`/integrations${qs(params)}`) });
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <Card className="lg:col-span-2">
+        <CardHeader title="API keys and webhooks" />
+        <p className="p-5 text-sm text-slate-600 dark:text-neutral-400">
+          Not available on an account that holds health information: call details would leave the platform.
+        </p>
+      </Card>
+    );
+  }
+  return (
+    <>
+      <KeysCard data={data} params={params} queryKey={key} />
+      <WebhooksCard data={data} params={params} queryKey={key} />
+    </>
+  );
+}
+
+function KeysCard({ data, params, queryKey }: { data: Data; params: Record<string, any>; queryKey: any[] }) {
+  const [form, setForm] = useState({ name: '', access: 'read', expires_days: '' });
+  const [made, setMade] = useState<string | null>(null);
+  const create = useAction({
+    request: () =>
+      post(`/integrations/keys${qs(params)}`, {
+        name: form.name,
+        access: form.access,
+        expires_days: form.expires_days ? Number(form.expires_days) : null,
+      }),
+    invalidate: [queryKey],
+    success: 'API key made',
+    onDone: (d: any) => {
+      setMade(d.key);
+      setForm({ name: '', access: 'read', expires_days: '' });
+    },
+  });
+  const revoke = useAction({
+    request: (id: number) => del(`/integrations/keys/${id}${qs(params)}`),
+    invalidate: [queryKey],
+    success: 'Key revoked: it stops working at once',
+  });
+  const live = data.keys.filter((k) => !k.revoked_at);
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="API keys"
+        subtitle="For your own scripts and systems. A key acts as the administrator who made it, and can only reach the areas listed below."
+      />
+      <div className="space-y-4 p-5">
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          Send it as <code className="rounded bg-slate-100 px-1 dark:bg-neutral-800">Authorization: Bearer psk_…</code>. Reaches:{' '}
+          {data.areas.map((a) => `${a.path}${a.write ? '' : ' (read only)'}`).join(', ')}. Never: signing in, passwords, billing, buying numbers,
+          phone passwords, or these settings.
+        </p>
+        {made && <ShownOnce label="Your new API key." value={made} onClose={() => setMade(null)} />}
+        {live.length > 0 && (
+          <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-neutral-800 dark:border-neutral-800">
+            {live.map((k) => (
+              <li key={k.id} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+                <span className="font-medium text-slate-800 dark:text-neutral-100">{k.name}</span>
+                <code className="text-xs text-slate-500 dark:text-neutral-400">{k.prefix}…</code>
+                <Badge tone={k.access === 'write' ? 'warning' : 'neutral'}>{k.access === 'write' ? 'Read and change' : 'Read only'}</Badge>
+                <span className="text-xs text-slate-500 dark:text-neutral-400">
+                  as {k.acts_as} · last used {when(k.last_used_at)}
+                  {k.expires_at ? ` · ends ${when(k.expires_at)}` : ''}
+                </span>
+                <Button size="sm" variant="danger" className="ml-auto" disabled={revoke.isPending} onClick={() => revoke.mutate(k.id)}>
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {data.can_make_keys ? (
+          <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr_auto] sm:items-end">
+            <Field label="Name">
+              <Input value={form.name} placeholder="Nightly report" onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </Field>
+            <Field label="Access">
+              <Select value={form.access} onChange={(e) => setForm({ ...form, access: e.target.value })}>
+                <option value="read">Read only</option>
+                <option value="write">Read and change</option>
+              </Select>
+            </Field>
+            <Field label="Ends after">
+              <Select value={form.expires_days} onChange={(e) => setForm({ ...form, expires_days: e.target.value })}>
+                <option value="">Never</option>
+                <option value="30">30 days</option>
+                <option value="90">90 days</option>
+                <option value="365">1 year</option>
+              </Select>
+            </Field>
+            <Button variant="primary" disabled={!form.name.trim() || create.isPending} onClick={() => create.mutate(undefined)}>
+              Make key
+            </Button>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">Keys are made by the account's own administrators. You can revoke them here.</p>
+        )}
+        {create.error && <ErrorNote error={create.error} />}
+      </div>
+    </Card>
+  );
+}
+
+function WebhooksCard({ data, params, queryKey }: { data: Data; params: Record<string, any>; queryKey: any[] }) {
+  const [url, setUrl] = useState('');
+  const [events, setEvents] = useState<string[]>(data.events.map((e) => e.key));
+  const [secret, setSecret] = useState<string | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const create = useAction({
+    request: () => post(`/integrations/webhooks${qs(params)}`, { url, events }),
+    invalidate: [queryKey],
+    success: 'Webhook added',
+    onDone: (d: any) => {
+      setSecret(d.secret);
+      setUrl('');
+    },
+  });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Webhooks"
+        subtitle="Have your own system told when a call ends or a voicemail arrives. Each message is signed so you can tell it came from here."
+      />
+      <div className="space-y-4 p-5">
+        {secret && <ShownOnce label="The signing secret for this webhook." value={secret} onClose={() => setSecret(null)} />}
+        {data.webhooks.map((h) => (
+          <HookRow key={h.id} hook={h} params={params} queryKey={queryKey} open={open === h.id} onOpen={() => setOpen(open === h.id ? null : h.id)} onSecret={setSecret} />
+        ))}
+        <div className="space-y-3 rounded-lg border border-dashed border-slate-300 p-3 dark:border-neutral-700">
+          <Field label="Address (https)" hint="Your system's address. It must be on the public internet.">
+            <Input value={url} placeholder="https://example.com/phone-events" onChange={(e) => setUrl(e.target.value)} />
+          </Field>
+          <div className="flex flex-wrap gap-4">
+            {data.events.map((e) => (
+              <Toggle
+                key={e.key}
+                checked={events.includes(e.key)}
+                label={e.label}
+                onChange={(v) => setEvents(v ? [...events, e.key] : events.filter((x) => x !== e.key))}
+              />
+            ))}
+          </div>
+          <Button variant="primary" disabled={!url.trim() || !events.length || create.isPending} onClick={() => create.mutate(undefined)}>
+            Add webhook
+          </Button>
+          {create.error && <ErrorNote error={create.error} />}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function HookRow({
+  hook,
+  params,
+  queryKey,
+  open,
+  onOpen,
+  onSecret,
+}: {
+  hook: Hook;
+  params: Record<string, any>;
+  queryKey: any[];
+  open: boolean;
+  onOpen: () => void;
+  onSecret: (s: string) => void;
+}) {
+  const base = `/integrations/webhooks/${hook.id}`;
+  const deliveries = useQuery({
+    queryKey: ['webhook-deliveries', hook.id, params],
+    queryFn: () => api<Delivery[]>(`${base}/deliveries${qs(params)}`),
+    enabled: open,
+  });
+  const toggle = useAction({
+    request: (enabled: boolean) => put(`${base}${qs(params)}`, { enabled }),
+    invalidate: [queryKey],
+    success: (_d, v) => (v ? 'Webhook on' : 'Webhook off'),
+  });
+  const test = useAction({
+    request: () => post(`${base}/test${qs(params)}`),
+    invalidate: [['webhook-deliveries', hook.id, params]],
+    success: (d: any) => (d.status === 'delivered' ? 'Test delivered' : `Test not delivered: ${d.error || d.status}`),
+    tone: (d: any) => (d.status === 'delivered' ? 'good' : 'critical'),
+  });
+  const rotate = useAction({
+    request: () => post(`${base}/secret${qs(params)}`),
+    invalidate: [queryKey],
+    success: 'New signing secret made; the old one no longer signs',
+    onDone: (d: any) => onSecret(d.secret),
+  });
+  const remove = useAction({
+    request: () => del(`${base}${qs(params)}`),
+    invalidate: [queryKey],
+    success: 'Webhook removed',
+  });
+
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="break-all text-sm text-slate-800 dark:text-neutral-100">{hook.url}</code>
+        <Badge tone={hook.enabled ? 'good' : 'neutral'}>{hook.enabled ? 'On' : 'Off'}</Badge>
+        {hook.failures > 0 && <Badge tone="warning">{hook.failures} failed in a row</Badge>}
+      </div>
+      <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{hook.events.join(', ')}</p>
+      {hook.disabled_reason && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{hook.disabled_reason}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button size="sm" disabled={test.isPending} onClick={() => test.mutate(undefined)}>
+          Send a test
+        </Button>
+        <Button size="sm" onClick={() => toggle.mutate(!hook.enabled)}>
+          {hook.enabled ? 'Switch off' : 'Switch on'}
+        </Button>
+        <Button size="sm" onClick={onOpen}>
+          {open ? 'Hide deliveries' : 'Recent deliveries'}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => rotate.mutate(undefined)}>
+          New secret
+        </Button>
+        <Button size="sm" variant="danger" onClick={() => remove.mutate(undefined)}>
+          Remove
+        </Button>
+      </div>
+      {open && (
+        <div className="mt-3 text-xs">
+          {deliveries.data?.length ? (
+            <table className="w-full">
+              <tbody>
+                {deliveries.data.map((d) => (
+                  <tr key={d.id} className="border-t border-slate-100 dark:border-neutral-800">
+                    <td className="py-1 pr-2 text-slate-500 dark:text-neutral-400">{when(d.created_at)}</td>
+                    <td className="py-1 pr-2 text-slate-700 dark:text-neutral-300">{d.event}</td>
+                    <td className="py-1 pr-2">
+                      <Badge tone={d.status === 'delivered' ? 'good' : d.status === 'failed' ? 'critical' : 'warning'}>{d.status}</Badge>
+                    </td>
+                    <td className="py-1 text-slate-500 dark:text-neutral-400">
+                      {d.attempts} tr{d.attempts === 1 ? 'y' : 'ies'}
+                      {d.error ? ` · ${d.error}` : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="text-slate-500 dark:text-neutral-400">Nothing sent yet.</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -82,6 +82,8 @@ import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
 import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
+import { router as integrationRoutes } from './routes/integrations.js';
+import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
@@ -467,6 +469,7 @@ secured.use('/onboarding', onboardingRoutes);
 secured.use('/reseller-programme', resellerProgrammeRoutes);
 // Support requests from customers, the staff queue, and the help articles.
 secured.use('/support', supportRoutes);
+secured.use('/integrations', integrationRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
@@ -767,6 +770,9 @@ const server = app.listen(PORT, () => {
   // The status page's uptime record, one sample per watchdog run. Writes
   // nothing while the status page is switched off.
   startStatusRecorder();
+  // Webhooks: finds new calls and voicemails and sends them to the accounts
+  // that asked. Does nothing for an account with no webhook.
+  startWebhookWorker();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

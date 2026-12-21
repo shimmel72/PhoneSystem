@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { privateAddress } from './public-address.js';
 import jwt from 'jsonwebtoken';
 import { HttpError } from './http.js';
 
@@ -38,18 +39,6 @@ export function issuerFor({ provider, issuer = '', directory = '' }) {
  * open the checks below.
  */
 const testing = () => Boolean(process.env.OIDC_ALLOW_HTTP_FOR_TESTS) && process.env.NODE_ENV !== 'production';
-
-/** Addresses a provider can never be: this machine, private networks, cloud metadata. */
-function privateAddress(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  const v6 = ip.toLowerCase();
-  if (v6.startsWith('::ffff:')) return privateAddress(v6.slice(7));
-  return v6 === '::1' || v6 === '::' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80');
-}
 
 /**
  * Refuses to fetch anything that is not a public https address. An account
