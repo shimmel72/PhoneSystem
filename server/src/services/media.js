@@ -63,7 +63,18 @@ export function mediaPath(tenantId, kind, name) {
 /** The switch's name for an account's hold-music class. */
 export const mohClassName = (tenantId, name) => `t${Number(tenantId)}-${name}`;
 
+/**
+ * Whether the table exists yet. The sync runs from the checkout the moment
+ * an update pulls it, and the portal -- which is what creates the table --
+ * may not have restarted yet; a generator that asked for it would fail every
+ * minute until it did, and the switch would stop getting any changes at all.
+ */
+export function mediaTableReady() {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'").get());
+}
+
 export function findMedia(tenantId, kind, name) {
+  if (!mediaTableReady()) return null;
   return db.prepare('SELECT * FROM media_files WHERE tenant_id = ? AND kind = ? AND name = ?').get(Number(tenantId), kind, String(name)) ?? null;
 }
 
@@ -229,6 +240,7 @@ export const MOH_INCLUDE = `#tryinclude "${MOH_FILE}"`;
  * so no two accounts can share one. Empty when nobody has uploaded any.
  */
 export function renderMusicOnHold() {
+  if (!mediaTableReady()) return '';
   const rows = db
     .prepare(
       `SELECT m.* FROM media_files m JOIN tenants t ON t.id = m.tenant_id
