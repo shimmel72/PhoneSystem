@@ -115,7 +115,7 @@ describe('conference rooms', () => {
     const out = portal.inDb(`db.prepare("UPDATE dids SET destination_type = 'unrouted', destination_id = NULL WHERE destination_type = 'conference'").run();
       db.exec('DROP TABLE conference_rooms');
       const a = await import('./src/services/asterisk.js');
-      return String(a.renderDialplan()).length;`);
+      return JSON.stringify(a.renderDialplan()).length;`);
     assert.ok(out > 1000);
   });
 });
