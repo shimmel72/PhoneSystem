@@ -61,6 +61,7 @@ import { router as spamRoutes } from './routes/spam.js';
 import { router as contactRoutes } from './routes/contacts.js';
 import { router as cdrRoutes } from './routes/cdrs.js';
 import { router as billingRoutes } from './routes/billing.js';
+import { plainUserBilling } from './lib/own-lines.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -416,7 +417,8 @@ secured.use('/call-blocks', callBlockRoutes);
 secured.use('/spam', spamRoutes);
 secured.use('/contacts', contactRoutes);
 secured.use('/cdrs', cdrRoutes);
-secured.use('/billing', billingRoutes);
+// A plain user reads no invoices: lib/own-lines.js.
+secured.use('/billing', plainUserBilling, billingRoutes);
 // Quoting is the commercial half of a reseller's work, and the capability
 // rather than the role decides who does it -- a technician granted pricing by
 // their administrator passes, one without it does not.

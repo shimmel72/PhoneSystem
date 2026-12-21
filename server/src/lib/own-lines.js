@@ -1,0 +1,142 @@
+import { db } from '../db/index.js';
+import { HttpError } from './http.js';
+
+/**
+ * Which calls a plain user may read.
+ *
+ * The tenancy scope answers "which account's records may this session see",
+ * and for anybody on a customer account the answer is the whole company. That
+ * is right for an administrator, who runs the account, and wrong for a
+ * `customer_user` -- a person holding a phone. Who a colleague rang, when and
+ * for how long is call detail about that colleague, and a plain user's app
+ * token could read all of it simply by not sending `?extension=`. So a plain
+ * user is narrowed to the lines that are theirs: the extensions they hold, and
+ * the line each device they carry rings as.
+ *
+ * Everybody else -- account administrators, resellers, staff -- is unchanged:
+ * the filter is `1=1` for them.
+ */
+
+/** Whether this caller is narrowed to their own lines. */
+export const isPlainUser = (req) => req.user?.role === 'customer_user';
+
+/**
+ * The extension numbers a person's calls are filed under, on their account.
+ *
+ * Every status, not only active: a line suspended last week still carried
+ * this person's calls before that, and the history is theirs. Devices count
+ * as well as extensions held outright, because a handset somebody carries
+ * rings as a line, and that is the line their calls are filed against.
+ */
+export function ownLines(userId, tenantId) {
+  if (!userId || !tenantId) return [];
+  return db
+    .prepare(
+      `SELECT id, number FROM extensions
+        WHERE tenant_id = ?
+          AND (user_id = ?
+               OR id IN (SELECT extension_id FROM devices
+                          WHERE tenant_id = ? AND user_id = ? AND extension_id IS NOT NULL))
+        ORDER BY id`,
+    )
+    .all(Number(tenantId), Number(userId), Number(tenantId), Number(userId));
+}
+
+export function ownLineNumbers(userId, tenantId) {
+  return [...new Set(ownLines(userId, tenantId).map((r) => String(r.number)))];
+}
+
+/** The ids of the same lines, for tables that point at an extension by id. */
+export function ownLineIds(userId, tenantId) {
+  return ownLines(userId, tenantId).map((r) => r.id);
+}
+
+/**
+ * The fax lines a plain user's faxes are on: those reachable on one of their
+ * own lines. A fax line nobody's extension points at is the office's, and
+ * its traffic -- who sent what to whom -- is for the administrators.
+ */
+export function ownFaxLineIds(userId, tenantId) {
+  const lines = ownLineIds(userId, tenantId);
+  if (!lines.length) return [];
+  return db
+    .prepare(`SELECT id FROM fax_lines WHERE tenant_id = ? AND extension_id IN (${lines.map(() => '?').join(',')})`)
+    .all(Number(tenantId), ...lines)
+    .map((r) => r.id);
+}
+
+/**
+ * A SQL predicate on a `cdrs` alias limiting a plain user to their own calls,
+ * or `1=1` for anybody else.
+ *
+ * The same rule the app's own `?extension=` filter uses (routes/cdrs.js):
+ * `line_extension` names the line, and rows written before that column
+ * existed have it empty, so for those an extension at either end counts --
+ * which is exactly an internal call, the only kind those rows could place.
+ * Somebody with no line sees nothing rather than everything.
+ */
+export function ownCallsFilter(req, alias = 'c') {
+  if (!isPlainUser(req)) return { sql: '1=1', params: [] };
+  const lines = ownLineNumbers(req.user.id, req.user.tenant_id);
+  if (!lines.length) return { sql: '0=1', params: [] };
+  const marks = lines.map(() => '?').join(',');
+  return {
+    sql: `(${alias}.line_extension IN (${marks})
+           OR (${alias}.line_extension = '' AND (${alias}.src IN (${marks}) OR ${alias}.dst IN (${marks}))))`,
+    params: [...lines, ...lines, ...lines],
+  };
+}
+
+/**
+ * Billing reads a plain user is refused, mounted in front of /api/billing.
+ *
+ * Invoices are the account's commercial record, not anybody's phone; a plain
+ * user has never had a screen for them and the apps never ask. The lists keep
+ * their shape and come back empty, so a client that does ask renders "nothing
+ * here" rather than an error; anything addressed to one record is not found,
+ * the same answer an id on another account gets. Writes are already refused
+ * to anyone who is not an administrator by the routes themselves.
+ */
+const EMPTY_LISTS = new Set(['/invoices', '/payments', '/payment-methods', '/charges', '/credits']);
+// The plan catalogue is not the account's bill; everything else under
+// /billing is, or is the reseller's, and is refused by default so that a
+// billing screen added later is closed to a plain user without anybody
+// remembering to close it.
+const OPEN_TO_PLAIN_USERS = new Set(['/plans']);
+
+export function plainUserBilling(req, res, next) {
+  if (!isPlainUser(req) || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+  // Lower-cased because Express matches routes case-insensitively: /Invoices
+  // reaches the same handler as /invoices and must meet the same answer.
+  const p = req.path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+  if (OPEN_TO_PLAIN_USERS.has(p)) return next();
+  if (EMPTY_LISTS.has(p)) return res.json({ data: [] });
+  if (p.startsWith('/invoices/')) return next(new HttpError(404, 'Invoice not found'));
+  return next(new HttpError(403, 'Billing is for your account’s administrators. Ask one of them.'));
+}
+
+/**
+ * The parts of an account's own record that are its bill or its keys.
+ *
+ * A plain user's app may read the account record -- its name, its time zone,
+ * the support contact -- and has no business with what it owes, what it pays
+ * each month, its discount, how it pays, its tax settings, or the credentials
+ * its phones fetch their configuration with. The keys stay, so anything that
+ * reads the record keeps working; the values are left out.
+ */
+export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
+  'balance_cents', 'balance_due_cents', 'mrr_cents', 'discount_pct', 'autopay', 'autopay_since',
+  'processor_customer_id', 'processor_customer_of', 'billing_email', 'billing_state', 'billing_county',
+  'billing_city', 'billing_auto_through', 'tax_state', 'tax_pct', 'tax_set_at', 'default_plan_price_cents',
+  'sold_seats', 'max_subscriptions', 'subscriptions_held', 'subscribed_users', 'contract_start',
+  'contract_term_months', 'contract_renews_on', 'provisioning_token', 'provisioning_user',
+  'provisioning_password', 'telnyx_connection_id',
+]);
+
+/** An account record as a plain user may see it; anybody else gets it unchanged. */
+export function tenantForPlainUser(req, row) {
+  if (!row || !isPlainUser(req)) return row;
+  const out = { ...row };
+  for (const key of PLAIN_USER_HIDDEN_TENANT_FIELDS) if (key in out) out[key] = null;
+  return out;
+}
