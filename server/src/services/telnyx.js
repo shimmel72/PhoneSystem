@@ -59,6 +59,9 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     // some callers act on the original: an assistant that is 404 was deleted
     // in their console and should be recreated, not retried.
     err.providerStatus = res.status;
+    // The carrier's own error codes, for a caller that acts on one -- a send
+    // refused with 40300 is a person who texted STOP.
+    err.providerCodes = (payload?.errors ?? []).map((e) => String(e.code ?? '')).filter(Boolean);
     throw err;
   }
   // Most of the v2 API wraps its answer in { data }; the AI endpoints follow

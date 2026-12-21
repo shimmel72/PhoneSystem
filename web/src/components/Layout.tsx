@@ -8,6 +8,8 @@ import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
 import { SoftphoneDock, SoftphoneProvider, useSoftphoneStatus } from './softphone';
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../lib/api';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -19,7 +21,7 @@ type NavItem = {
   /** Who may see it at all. */
   roles?: string[];
   /** A capability it needs beyond the role -- see auth.tsx. */
-  needs?: 'pricing' | 'softphone';
+  needs?: 'pricing' | 'softphone' | 'texting';
   /**
    * Only once the platform operator is inside a reseller. The operator has
    * no customers of their own, so "Accounts" means nothing to them until
@@ -129,6 +131,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       { to: '/devices', label: 'Devices', icon: 'device' },
       // Only for somebody the browser phone is switched on for; see components/softphone.tsx.
       { to: '/phone', label: 'Browser phone', icon: 'phone', needs: 'softphone' },
+      // Business texting: administrators and staff always (to set it up),
+      // everybody else once it is on and they have a number to text from.
+      { to: '/texting', label: 'Texting', icon: 'message', needs: 'texting' },
       // Phone provisioning is not here: the templates belong to the platform
       // and to each reseller, so the screen lives under Platform.
       // Porting is not its own nav entry: it is reached from the Phone
@@ -174,6 +179,7 @@ const ICONS: Record<string, ReactNode> = {
   building: <path d="M3 21h18M5 21V5a2 2 0 012-2h10a2 2 0 012 2v16M9 7h2M13 7h2M9 11h2M13 11h2M9 15h2M13 15h2" />,
   users: <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />,
   user: <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />,
+  message: <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />,
   phone: <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6A19.79 19.79 0 012.12 4.18 2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0122 16.92z" />,
   hash: <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" />,
   queue: <path d="M3 6h18M3 12h12M3 18h6M17 14l4 4-4 4" />,
@@ -236,6 +242,13 @@ export function Layout() {
   const inPbx = tenant.entered;
   // Asked only by somebody on an account: staff never hold a browser phone.
   const { data: softphone } = useSoftphoneStatus(Boolean(user && !user.is_staff && user.tenant_id));
+  // Whether a plain user has anything to text from; administrators always see the page.
+  const { data: texting } = useQuery({
+    queryKey: ['texting'],
+    queryFn: () => api<{ enabled: boolean; numbers: unknown[] }>('/texting'),
+    enabled: Boolean(user && !user.is_staff && user.tenant_id && user.role !== 'customer_admin'),
+    staleTime: 60_000,
+  });
   const sections = NAV.filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
     .map((s) => ({
       ...s,
@@ -247,6 +260,7 @@ export function Layout() {
           (!i.roles || i.roles.includes(user.role)) &&
           (i.needs !== 'pricing' || canPrice) &&
           (i.needs !== 'softphone' || Boolean(softphone?.allowed || softphone?.device)) &&
+          (i.needs !== 'texting' || user.is_staff || user.role === 'customer_admin' || Boolean(texting?.enabled && texting.numbers.length)) &&
           (!i.insideReseller || user.role !== 'super_admin' || reseller.viewing),
       ),
     }))

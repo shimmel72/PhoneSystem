@@ -1877,6 +1877,17 @@ without a location, and the page says so plainly. It uses the mobile app's
 secure WebSocket on port 8089. Server steps: `docs/deploy-centos10.md` §9.11;
 everything else: [docs/browser-phone.md](docs/browser-phone.md).
 
+### Business texting
+
+Accounts can text customers from their own numbers and read replies
+(**Texting** in the menu; pictures too). Off until the platform turns it on
+for an account; a local number sends only once its 10DLC brand and campaign
+are approved, a toll-free number once verified, and every refusal says why.
+STOP/START/HELP are handled, each account has a daily limit, and
+conversations are kept as long as the account chooses. Registration is
+submitted to Telnyx from the portal or recorded by hand. Steps:
+`docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

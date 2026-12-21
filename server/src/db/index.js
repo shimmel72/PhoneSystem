@@ -993,6 +993,32 @@ export const ADDED_COLUMNS = [
   // phone does not connect before it.
   ['devices', 'webrtc_notice_at', 'TEXT'],
   ['devices', 'webrtc_notice_version', "TEXT NOT NULL DEFAULT ''"],
+  // Business texting (services/texting.js). Off until the platform turns it
+  // on for an account: every text is billed, and a number that texts before
+  // its 10DLC registration is approved is filtered by the carriers anyway.
+  // The daily limit is the platform's; how long conversations are kept is
+  // the account's.
+  ['tenants', 'texting_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'texting_daily_limit', 'INTEGER NOT NULL DEFAULT 200'],
+  ['tenants', 'texting_retention_days', 'INTEGER NOT NULL DEFAULT 365'],
+  // Which registered campaign a local number sends under, and -- for a
+  // toll-free number, which has no campaign -- its own verification.
+  ['dids', 'sms_campaign_id', 'INTEGER'],
+  ['dids', 'tollfree_status', "TEXT NOT NULL DEFAULT 'not_started'"],
+  ['dids', 'tollfree_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'tollfree_request_id', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'tollfree_mode', "TEXT NOT NULL DEFAULT 'manual'"],
+  ['dids', 'tollfree_checked_at', 'TEXT'],
+  // The carrier's answer to "send this number's texts under that campaign".
+  ['dids', 'sms_assignment_status', "TEXT NOT NULL DEFAULT ''"],
+  // The outbox learns to hold both halves of a conversation. Every existing
+  // row is something this platform sent, so 'out' is right for all of them.
+  ['sms_messages', 'direction', "TEXT NOT NULL DEFAULT 'out'"],
+  ['sms_messages', 'did_id', 'INTEGER'],
+  ['sms_messages', 'user_id', 'INTEGER'],
+  ['sms_messages', 'peer_number', "TEXT NOT NULL DEFAULT ''"],
+  ['sms_messages', 'media_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sms_messages', 'read_at', 'TEXT'],
 ];
 
 /**
@@ -2377,6 +2403,15 @@ export function migrate() {
   // The public link resolves by this and nothing else, on an unauthenticated
   // route -- so it is the one lookup that must not degrade to a table scan.
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_quotes_token ON quotes(accept_token)');
+  // A conversation is one of the account's numbers and one other number.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sms_conversation ON sms_messages(did_id, peer_number, id)');
+  // The same inbound text delivered twice -- a carrier retry, or a replay --
+  // is one message. Partial, because outbound rows share provider ids with
+  // nothing and old rows have none.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_sms_inbound_provider
+       ON sms_messages(provider_id) WHERE direction = 'in' AND provider_id != ''`,
+  );
 }
 
 /**

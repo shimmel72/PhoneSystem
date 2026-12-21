@@ -34,8 +34,9 @@ class SimulatedSms {
     return 'written to the log, nothing is sent';
   }
 
-  async send({ to, from, text }) {
-    console.log(`[sms] (simulated) ${from} -> ${to}: ${text.replace(/\n/g, ' / ')}`);
+  async send({ to, from, text, mediaUrls = [] }) {
+    const pictures = mediaUrls.length ? ` [${mediaUrls.length} attachment(s)]` : '';
+    console.log(`[sms] (simulated) ${from} -> ${to}: ${String(text ?? '').replace(/\n/g, ' / ')}${pictures}`);
     return { id: `sim-${Date.now()}`, detail: 'simulated' };
   }
 }
@@ -57,8 +58,11 @@ class TelnyxSms {
     return this.profileId ? `Telnyx, messaging profile ${this.profileId}` : 'Telnyx';
   }
 
-  async send({ to, from, text }) {
+  async send({ to, from, text, mediaUrls = [] }) {
     const body = { to, text };
+    // A picture message. Telnyx fetches each URL itself, so they have to be
+    // reachable from the internet (services/texting.js signs them).
+    if (mediaUrls.length) body.media_urls = mediaUrls;
     // One of the two, never neither. `from` is a number on the account;
     // `messaging_profile_id` lets Telnyx choose a number from the profile's
     // pool, which is what an account with no number of its own needs.
@@ -145,11 +149,27 @@ export const smsAvailable = () => smsProvider().configured;
  * send from at all.
  */
 export function senderFor(tenantId) {
+  // An account that uses business texting turns numbers on for texting
+  // before the carriers have approved them, and a voicemail notice sent from
+  // one of those would be filtered -- so there, only a number cleared to send
+  // is used (the same rule as services/texting.js, sendability). Every other
+  // account is read exactly as it always was.
+  const texting = db.prepare('SELECT texting_enabled FROM tenants WHERE id = ?').get(Number(tenantId));
   const own = db
     .prepare(
-      `SELECT e164 FROM dids
-        WHERE tenant_id = ? AND status = 'active' AND sms_enabled = 1
-        ORDER BY id LIMIT 1`,
+      texting?.texting_enabled
+        ? `SELECT d.e164 FROM dids d
+             LEFT JOIN sms_campaigns c ON c.id = d.sms_campaign_id AND c.tenant_id = d.tenant_id
+             LEFT JOIN sms_brands b ON b.tenant_id = d.tenant_id
+            WHERE d.tenant_id = ? AND d.status = 'active' AND d.sms_enabled = 1
+              AND CASE WHEN substr(d.e164, 1, 5) IN ('+1800','+1833','+1844','+1855','+1866','+1877','+1888')
+                       THEN d.tollfree_status = 'approved'
+                       ELSE c.status = 'approved' AND b.status = 'approved'
+                            AND d.sms_assignment_status != 'failed' END
+            ORDER BY d.id LIMIT 1`
+        : `SELECT e164 FROM dids
+            WHERE tenant_id = ? AND status = 'active' AND sms_enabled = 1
+            ORDER BY id LIMIT 1`,
     )
     .get(Number(tenantId));
   if (own) return own.e164;

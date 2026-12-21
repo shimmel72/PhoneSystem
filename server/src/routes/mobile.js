@@ -12,6 +12,11 @@ import { addressLiteral } from '../lib/known-addresses.js';
 import { locationSchema, saveLocation } from './e911.js';
 import { checkForwardTarget } from '../lib/forwarding.js';
 import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
+import { throttle } from '../middleware/throttle.js';
+import {
+  carrier, textingOn, assertTextingOn, numbersFor, numberForUser, sendText, conversationsOf, threadOf, sendability,
+  dailyLimit, sentTodayBy, mayUseNumber, readStoredMedia,
+} from '../services/texting.js';
 
 export const router = Router();
 
@@ -574,3 +579,97 @@ function emergencyFor(device) {
       : null,
   };
 }
+
+// ------------------------------------------------------------------ texting ---
+//
+// Business texting from the app: the same numbers, conversations and rules
+// as the portal's Texting page (services/texting.js), resolved from the
+// session -- the app is only ever shown numbers this person may text from.
+// New routes; nothing the app already calls changes shape.
+
+function mobileTexter(req) {
+  assertCanUseApp(req.user);
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.user.tenant_id);
+  return tenant;
+}
+
+router.get(
+  '/texting',
+  wrap(async (req, res) => {
+    const tenant = mobileTexter(req);
+    const on = textingOn(tenant);
+    const c = carrier();
+    res.json({
+      data: {
+        enabled: on,
+        simulated: c.simulated,
+        numbers: on ? numbersFor(req.user) : [],
+        daily_limit: on ? dailyLimit(tenant) : 0,
+        sent_today: on ? sentTodayBy(tenant.id) : 0,
+      },
+    });
+  }),
+);
+
+router.get(
+  '/texting/:didId/conversations',
+  wrap(async (req, res) => {
+    assertTextingOn(mobileTexter(req));
+    res.json({ data: conversationsOf(numberForUser(req.user, req.params.didId)) });
+  }),
+);
+
+router.get(
+  '/texting/:didId/conversations/:peer',
+  wrap(async (req, res) => {
+    assertTextingOn(mobileTexter(req));
+    const did = numberForUser(req.user, req.params.didId);
+    const can = sendability(did);
+    res.json({
+      data: { ...threadOf(did, req.params.peer, { before: req.query.before ?? null }), can_send: can.ok, reason: can.ok ? '' : can.reason },
+    });
+  }),
+);
+
+router.post(
+  '/texting/:didId/messages',
+  throttle({ name: 'texting-send', limit: 60, windowMs: 60_000 }),
+  wrap(async (req, res) => {
+    const tenant = mobileTexter(req);
+    assertTextingOn(tenant);
+    const did = numberForUser(req.user, req.params.didId);
+    const body = parse(
+      z.object({
+        to: z.string().min(1).max(40),
+        text: z.string().max(5000).optional().default(''),
+        media: z.object({ data: z.string().max(1_500_000) }).nullable().optional(),
+      }),
+      req.body,
+    );
+    const row = await sendText({ tenant, did, user: req.user, to: body.to, text: body.text, media: body.media ?? null });
+    audit(req, {
+      action: 'texting.sent',
+      entity: 'sms_message',
+      entityId: row.id,
+      tenantId: tenant.id,
+      detail: { from: did.e164, to: row.to_number, segments: row.segments, pictures: row.media_count, simulated: row.simulated, via: 'app' },
+    });
+    res.status(201).json({ data: { id: row.id, status: row.status, to: row.to_number, simulated: row.simulated } });
+  }),
+);
+
+/** A picture on a message, for the app. */
+router.get(
+  '/texting/media/:id',
+  wrap(async (req, res) => {
+    mobileTexter(req);
+    const media = db.prepare('SELECT * FROM sms_media WHERE id = ?').get(Number(req.params.id));
+    const message = media && db.prepare('SELECT did_id FROM sms_messages WHERE id = ?').get(media.message_id);
+    const did = message?.did_id && db.prepare('SELECT * FROM dids WHERE id = ?').get(message.did_id);
+    const bytes = did && mayUseNumber(req.user, did) ? readStoredMedia(media) : null;
+    if (!bytes) throw new HttpError(404, 'Not found');
+    res.set('content-type', media.content_type || 'application/octet-stream');
+    res.set('x-content-type-options', 'nosniff');
+    res.send(bytes);
+  }),
+);

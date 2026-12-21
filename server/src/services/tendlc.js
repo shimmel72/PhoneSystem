@@ -1,0 +1,407 @@
+import { db } from '../db/index.js';
+import { HttpError } from '../lib/http.js';
+import { telnyxRequest } from './telnyx.js';
+import { isTollFree } from './texting.js';
+
+/**
+ * 10DLC brand and campaign registration, and toll-free verification.
+ *
+ * US carriers deliver application texts from a local number only when the
+ * business (the brand) and what it sends (the campaign) are registered with
+ * The Campaign Registry, and the number is attached to the campaign. A
+ * toll-free number has no campaign; it is verified on its own.
+ *
+ * Two ways in, because a platform may not want the portal spending money at
+ * the registry on its behalf:
+ *
+ *   telnyx  -- the portal submits through the Telnyx 10DLC API and reads the
+ *              verdict back (on request, on Telnyx's webhook, and on a slow
+ *              sweep).
+ *   manual  -- the operator registers in the Telnyx portal and types the ids
+ *              and the outcome here.
+ *
+ * Either way the result is the same four words (texting.js STATES), and the
+ * carrier's own word is kept beside it so nobody has to guess what "pending"
+ * was hiding.
+ */
+
+const apiKey = () => process.env.TELNYX_API_KEY || '';
+export const telnyxReady = () => Boolean(apiKey());
+
+const call = (method, path, body) =>
+  telnyxRequest({ apiKey: apiKey(), method, path, body, what: '10DLC registration' });
+
+// ----------------------------------------------------------------- verdicts ---
+
+/**
+ * A brand, in our words. The registry answers twice -- whether the
+ * registration went through, and whether it could verify the business -- and
+ * a brand it could not verify is as good as rejected: campaigns under it are
+ * refused.
+ */
+export function brandVerdict(b) {
+  const status = String(b?.status ?? '').toUpperCase();
+  const identity = String(b?.identityStatus ?? '').toUpperCase();
+  const reason = reasonsOf(b?.failureReasons);
+  if (status === 'REGISTRATION_FAILED') return { status: 'rejected', reason: reason || 'The registry refused the brand registration.' };
+  if (status === 'REGISTRATION_PENDING' || !status) return { status: 'pending', reason: '' };
+  if (identity === 'UNVERIFIED') {
+    return {
+      status: 'rejected',
+      reason:
+        reason ||
+        'The registry could not verify the business. The legal name, EIN and address must match the IRS records exactly.',
+    };
+  }
+  return { status: 'approved', reason: '' };
+}
+
+/**
+ * A campaign, in our words. Accepted by the registry is not yet sendable:
+ * the mobile carriers review it after, and only once it is provisioned with
+ * them does a text get through.
+ */
+export function campaignVerdict(c) {
+  const s = String(c?.campaignStatus ?? '').toUpperCase();
+  const reason = reasonsOf(c?.failureReasons);
+  if (String(c?.status ?? '').toUpperCase() === 'EXPIRED' || s === 'TCR_EXPIRED') {
+    return { status: 'rejected', reason: 'The campaign has expired and has to be renewed.' };
+  }
+  switch (s) {
+    case 'MNO_PROVISIONED':
+      return { status: 'approved', reason: '' };
+    case 'TCR_FAILED':
+    case 'TELNYX_FAILED':
+    case 'MNO_REJECTED':
+    case 'MNO_PROVISIONING_FAILED':
+      return { status: 'rejected', reason: reason || `Refused (${s}).` };
+    case 'TCR_SUSPENDED':
+      return { status: 'rejected', reason: reason || 'The registry suspended the campaign.' };
+    default:
+      // TCR_PENDING, TCR_ACCEPTED, TELNYX_ACCEPTED, MNO_PENDING, MNO_ACCEPTED,
+      // and anything newer: still on its way.
+      return { status: 'pending', reason: '' };
+  }
+}
+
+export function assignmentVerdict(a) {
+  const s = String(a?.assignmentStatus ?? '').toUpperCase();
+  if (s === 'ASSIGNED') return 'assigned';
+  if (s.startsWith('FAILED')) return 'failed';
+  if (s.startsWith('PENDING')) return 'pending';
+  return '';
+}
+
+export function tollFreeVerdict(v) {
+  const s = String(v?.verificationStatus ?? '').trim().toLowerCase();
+  if (s === 'verified') return { status: 'approved', reason: '' };
+  if (s === 'rejected') return { status: 'rejected', reason: String(v?.reason ?? '').slice(0, 500) || 'Rejected by the carrier.' };
+  return { status: 'pending', reason: '' };
+}
+
+function reasonsOf(raw) {
+  if (!raw) return '';
+  if (Array.isArray(raw)) return raw.map((r) => (typeof r === 'string' ? r : r?.description ?? r?.message ?? '')).filter(Boolean).join('; ').slice(0, 500);
+  return String(raw).slice(0, 500);
+}
+
+// ------------------------------------------------------------------- brand ---
+
+export function ensureBrand(tenantId) {
+  db.prepare('INSERT INTO sms_brands (tenant_id) VALUES (?) ON CONFLICT (tenant_id) DO NOTHING').run(Number(tenantId));
+  return db.prepare('SELECT * FROM sms_brands WHERE tenant_id = ?').get(Number(tenantId));
+}
+
+/** What the registry needs before a brand can be submitted, as a list of what is missing. */
+export function brandGaps(b) {
+  const gaps = [];
+  const need = (field, label) => !String(b?.[field] ?? '').trim() && gaps.push(label);
+  need('display_name', 'the brand name');
+  need('email', 'a contact email');
+  need('phone', 'a contact phone number');
+  need('street', 'the street address');
+  need('city', 'the city');
+  need('state', 'the state');
+  need('postal_code', 'the ZIP code');
+  need('vertical', 'the industry');
+  if (b?.entity_type === 'SOLE_PROPRIETOR') {
+    need('first_name', 'the first name');
+    need('last_name', 'the last name');
+    need('mobile_phone', 'a mobile number for the one-time check');
+  } else {
+    need('company_name', 'the legal company name');
+    need('ein', 'the EIN');
+    if (b?.entity_type === 'PUBLIC_PROFIT') {
+      need('stock_symbol', 'the stock symbol');
+      need('stock_exchange', 'the stock exchange');
+    }
+  }
+  return gaps;
+}
+
+export async function submitBrand(tenantId) {
+  const b = ensureBrand(tenantId);
+  if (b.status === 'approved') throw new HttpError(409, 'The brand is already approved');
+  if (b.status === 'pending' && b.provider_id) throw new HttpError(409, 'The brand is already submitted and waiting for the registry');
+  const gaps = brandGaps(b);
+  if (gaps.length) throw new HttpError(422, `Fill in ${gaps.join(', ')} before submitting the brand.`);
+  if (!telnyxReady()) {
+    throw new HttpError(503, 'This platform has no Telnyx API key, so the brand cannot be submitted from here. Use manual mode.');
+  }
+
+  const sole = b.entity_type === 'SOLE_PROPRIETOR';
+  const body = {
+    entityType: b.entity_type,
+    displayName: b.display_name,
+    country: b.country || 'US',
+    email: b.email,
+    phone: b.phone,
+    street: b.street,
+    city: b.city,
+    state: b.state,
+    postalCode: b.postal_code,
+    vertical: b.vertical,
+    ...(b.website ? { website: b.website } : {}),
+    ...(sole
+      ? { firstName: b.first_name, lastName: b.last_name, mobilePhone: b.mobile_phone }
+      : { companyName: b.company_name, ein: b.ein }),
+    ...(b.entity_type === 'PUBLIC_PROFIT'
+      ? { stockSymbol: b.stock_symbol, stockExchange: b.stock_exchange, businessContactEmail: b.email }
+      : {}),
+    ...(webhookUrl() ? { webhookURL: webhookUrl() } : {}),
+  };
+  const res = await call('POST', '/10dlc/brand', body);
+  const verdict = brandVerdict(res);
+  return db
+    .prepare(
+      `UPDATE sms_brands SET mode = 'telnyx', provider_id = ?, provider_status = ?, status = ?, reason = ?,
+              submitted_at = datetime('now'), checked_at = datetime('now'), updated_at = datetime('now'),
+              decided_at = CASE WHEN ? IN ('approved','rejected') THEN datetime('now') ELSE NULL END
+        WHERE id = ? RETURNING *`,
+    )
+    .get(String(res?.brandId ?? ''), providerWord(res?.status, res?.identityStatus), verdict.status, verdict.reason, verdict.status, b.id);
+}
+
+export async function refreshBrand(tenantId) {
+  const b = ensureBrand(tenantId);
+  if (b.mode !== 'telnyx' || !b.provider_id) return b;
+  if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask the registry.');
+  const res = await call('GET', `/10dlc/brand/${encodeURIComponent(b.provider_id)}`);
+  return applyBrand(b, res);
+}
+
+function applyBrand(b, res) {
+  const verdict = brandVerdict(res);
+  return db
+    .prepare(
+      `UPDATE sms_brands SET provider_status = ?, status = ?, reason = ?, checked_at = datetime('now'),
+              updated_at = CASE WHEN status != ? THEN datetime('now') ELSE updated_at END,
+              decided_at = CASE WHEN ? IN ('approved','rejected') AND status != ? THEN datetime('now') ELSE decided_at END
+        WHERE id = ? RETURNING *`,
+    )
+    .get(providerWord(res?.status, res?.identityStatus), verdict.status, verdict.reason, verdict.status, verdict.status, verdict.status, b.id);
+}
+
+/** The operator's own record of a registration done elsewhere. */
+export function setBrandManually(tenantId, { provider_id = '', status, reason = '' }) {
+  const b = ensureBrand(tenantId);
+  return db
+    .prepare(
+      `UPDATE sms_brands SET mode = 'manual', provider_id = ?, provider_status = '', status = ?, reason = ?,
+              submitted_at = coalesce(submitted_at, CASE WHEN ? != 'not_started' THEN datetime('now') END),
+              decided_at = CASE WHEN ? IN ('approved','rejected') THEN datetime('now') ELSE NULL END,
+              updated_at = datetime('now')
+        WHERE id = ? RETURNING *`,
+    )
+    .get(provider_id, status, status === 'rejected' ? reason : '', status, status, b.id);
+}
+
+// ---------------------------------------------------------------- campaign ---
+
+export function campaignGaps(c) {
+  const gaps = [];
+  const need = (field, label) => !String(c?.[field] ?? '').trim() && gaps.push(label);
+  need('use_case', 'the use case');
+  need('description', 'a description of what is sent');
+  need('message_flow', 'how people agree to receive texts');
+  need('sample1', 'a first sample message');
+  need('sample2', 'a second sample message');
+  need('help_message', 'the reply to HELP');
+  need('opt_out_message', 'the reply to STOP');
+  return gaps;
+}
+
+export async function submitCampaign(campaign) {
+  if (campaign.status === 'approved') throw new HttpError(409, 'The campaign is already approved');
+  if (campaign.status === 'pending' && campaign.provider_id) throw new HttpError(409, 'The campaign is already submitted');
+  const brand = ensureBrand(campaign.tenant_id);
+  if (brand.status !== 'approved' || !brand.provider_id) {
+    throw new HttpError(409, 'The brand has to be approved, with its registry id, before a campaign can be submitted.');
+  }
+  const gaps = campaignGaps(campaign);
+  if (gaps.length) throw new HttpError(422, `Fill in ${gaps.join(', ')} before submitting the campaign.`);
+  if (!telnyxReady()) {
+    throw new HttpError(503, 'This platform has no Telnyx API key, so the campaign cannot be submitted from here. Use manual mode.');
+  }
+  const res = await call('POST', '/10dlc/campaignBuilder', {
+    brandId: brand.provider_id,
+    usecase: campaign.use_case,
+    description: campaign.description,
+    messageFlow: campaign.message_flow,
+    sample1: campaign.sample1,
+    sample2: campaign.sample2,
+    helpMessage: campaign.help_message,
+    optoutMessage: campaign.opt_out_message,
+    helpKeywords: 'HELP,INFO',
+    optoutKeywords: 'STOP,STOPALL,UNSUBSCRIBE,CANCEL,END,QUIT,REVOKE,OPTOUT',
+    optinKeywords: 'START,UNSTOP',
+    subscriberOptin: true,
+    subscriberOptout: true,
+    subscriberHelp: true,
+    embeddedLink: Boolean(campaign.embedded_link),
+    embeddedPhone: Boolean(campaign.embedded_phone),
+    ageGated: Boolean(campaign.age_gated),
+    directLending: Boolean(campaign.direct_lending),
+    numberPool: false,
+    autoRenewal: true,
+    termsAndConditions: true,
+    ...(webhookUrl() ? { webhookURL: webhookUrl() } : {}),
+  });
+  const verdict = campaignVerdict(res);
+  return db
+    .prepare(
+      `UPDATE sms_campaigns SET mode = 'telnyx', provider_id = ?, provider_status = ?, status = ?, reason = ?,
+              submitted_at = datetime('now'), checked_at = datetime('now'), updated_at = datetime('now'),
+              decided_at = CASE WHEN ? IN ('approved','rejected') THEN datetime('now') ELSE NULL END
+        WHERE id = ? RETURNING *`,
+    )
+    .get(String(res?.campaignId ?? ''), String(res?.campaignStatus ?? ''), verdict.status, verdict.reason, verdict.status, campaign.id);
+}
+
+export async function refreshCampaign(campaign) {
+  if (campaign.mode !== 'telnyx' || !campaign.provider_id) return campaign;
+  if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask the registry.');
+  const res = await call('GET', `/10dlc/campaign/${encodeURIComponent(campaign.provider_id)}`);
+  const verdict = campaignVerdict(res);
+  return db
+    .prepare(
+      `UPDATE sms_campaigns SET provider_status = ?, status = ?, reason = ?, checked_at = datetime('now'),
+              updated_at = CASE WHEN status != ? THEN datetime('now') ELSE updated_at END,
+              decided_at = CASE WHEN ? IN ('approved','rejected') AND status != ? THEN datetime('now') ELSE decided_at END
+        WHERE id = ? RETURNING *`,
+    )
+    .get(String(res?.campaignStatus ?? ''), verdict.status, verdict.reason, verdict.status, verdict.status, verdict.status, campaign.id);
+}
+
+export function setCampaignManually(campaign, { provider_id = '', status, reason = '' }) {
+  return db
+    .prepare(
+      `UPDATE sms_campaigns SET mode = 'manual', provider_id = ?, provider_status = '', status = ?, reason = ?,
+              submitted_at = coalesce(submitted_at, CASE WHEN ? != 'not_started' THEN datetime('now') END),
+              decided_at = CASE WHEN ? IN ('approved','rejected') THEN datetime('now') ELSE NULL END,
+              updated_at = datetime('now')
+        WHERE id = ? RETURNING *`,
+    )
+    .get(provider_id, status, status === 'rejected' ? reason : '', status, status, campaign.id);
+}
+
+// ----------------------------------------------------------------- numbers ---
+
+/**
+ * Attaches a local number to its campaign at the carrier. In manual mode the
+ * operator does that in the Telnyx portal, and nothing is asked of Telnyx.
+ */
+export async function assignNumber(did) {
+  const campaign = did.sms_campaign_id
+    ? db.prepare('SELECT * FROM sms_campaigns WHERE id = ? AND tenant_id = ?').get(did.sms_campaign_id, did.tenant_id)
+    : null;
+  if (!campaign) throw new HttpError(422, 'Choose the campaign this number sends under first');
+  if (isTollFree(did.e164)) throw new HttpError(422, 'A toll-free number is verified on its own, not assigned to a campaign');
+  if (campaign.mode !== 'telnyx' || !campaign.provider_id) {
+    throw new HttpError(409, 'This campaign is recorded manually. Attach the number to it in the Telnyx portal.');
+  }
+  if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key.');
+  const res = await call('POST', '/10dlc/phone_number_campaigns', { phoneNumber: did.e164, campaignId: campaign.provider_id });
+  const state = assignmentVerdict(res) || 'pending';
+  db.prepare('UPDATE dids SET sms_assignment_status = ? WHERE id = ?').run(state, did.id);
+  return state;
+}
+
+export async function refreshAssignment(did) {
+  if (!telnyxReady() || isTollFree(did.e164)) return did.sms_assignment_status;
+  const res = await call('GET', `/10dlc/phone_number_campaigns/${encodeURIComponent(did.e164)}`);
+  const state = assignmentVerdict(res);
+  db.prepare('UPDATE dids SET sms_assignment_status = ? WHERE id = ?').run(state, did.id);
+  return state;
+}
+
+export async function refreshTollFree(did) {
+  if (!isTollFree(did.e164)) throw new HttpError(422, 'That is not a toll-free number');
+  if (!did.tollfree_request_id) throw new HttpError(422, 'Enter the verification request id first');
+  if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask Telnyx.');
+  const res = await call('GET', `/messaging_tollfree/verification/requests/${encodeURIComponent(did.tollfree_request_id)}`);
+  const verdict = tollFreeVerdict(res);
+  return db
+    .prepare(
+      `UPDATE dids SET tollfree_status = ?, tollfree_reason = ?, tollfree_mode = 'telnyx', tollfree_checked_at = datetime('now')
+        WHERE id = ? RETURNING *`,
+    )
+    .get(verdict.status, verdict.reason, did.id);
+}
+
+// ------------------------------------------------------- carrier's notices ---
+
+/**
+ * Telnyx's 10DLC notices. Nothing in them is believed but the id: the brand,
+ * campaign or number is looked up in our own tables, and its state is read
+ * back from Telnyx rather than taken from the notice.
+ */
+export function handleRegistrationEvent(event, record) {
+  if (!telnyxReady()) return;
+  const later = (p, what) => p.catch((err) => console.warn(`[10dlc] could not refresh ${what}: ${err.message}`));
+  if (event.startsWith('10dlc.brand')) {
+    const b = record?.brandId && db.prepare(`SELECT * FROM sms_brands WHERE provider_id = ? AND mode = 'telnyx'`).get(String(record.brandId));
+    if (b) later(refreshBrand(b.tenant_id), `brand ${b.id}`);
+  } else if (event.startsWith('10dlc.campaign')) {
+    const c = record?.campaignId && db.prepare(`SELECT * FROM sms_campaigns WHERE provider_id = ? AND mode = 'telnyx'`).get(String(record.campaignId));
+    if (c) later(refreshCampaign(c), `campaign ${c.id}`);
+  } else if (event.startsWith('10dlc.phone_number')) {
+    const d = record?.phoneNumber && db.prepare('SELECT * FROM dids WHERE e164 = ? AND tenant_id IS NOT NULL').get(String(record.phoneNumber));
+    if (d) later(refreshAssignment(d), `number ${d.e164}`);
+  }
+}
+
+/** Slow catch-up for registrations still waiting, in case a notice was missed. */
+export async function sweepRegistrations() {
+  if (!telnyxReady()) return 0;
+  let checked = 0;
+  const stale = `(checked_at IS NULL OR checked_at <= datetime('now','-6 hours'))`;
+  for (const b of db.prepare(`SELECT * FROM sms_brands WHERE mode = 'telnyx' AND status = 'pending' AND provider_id != '' AND ${stale}`).all()) {
+    await refreshBrand(b.tenant_id).catch((err) => console.warn(`[10dlc] brand ${b.id}: ${err.message}`));
+    checked++;
+  }
+  for (const c of db.prepare(`SELECT * FROM sms_campaigns WHERE mode = 'telnyx' AND status = 'pending' AND provider_id != '' AND ${stale}`).all()) {
+    await refreshCampaign(c).catch((err) => console.warn(`[10dlc] campaign ${c.id}: ${err.message}`));
+    checked++;
+  }
+  for (const d of db
+    .prepare(
+      `SELECT * FROM dids WHERE tollfree_mode = 'telnyx' AND tollfree_status = 'pending' AND tollfree_request_id != ''
+          AND (tollfree_checked_at IS NULL OR tollfree_checked_at <= datetime('now','-6 hours'))`,
+    )
+    .all()) {
+    await refreshTollFree(d).catch((err) => console.warn(`[10dlc] toll-free ${d.e164}: ${err.message}`));
+    checked++;
+  }
+  return checked;
+}
+
+function providerWord(status, identity) {
+  return [status, identity].filter(Boolean).join(' / ');
+}
+
+/** Where Telnyx should send registration notices: the same signed endpoint. */
+function webhookUrl() {
+  const base = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  return base ? `${base}/api/webhooks/telnyx` : '';
+}

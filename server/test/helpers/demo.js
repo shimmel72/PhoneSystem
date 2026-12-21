@@ -39,15 +39,16 @@ export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
     },
   });
 
-  async function call(pathname, { token, method = 'GET', body, headers = {}, raw = false } = {}) {
+  // `rawBody` is sent exactly as given, for a request signed over its bytes.
+  async function call(pathname, { token, method = 'GET', body, rawBody, headers = {}, raw = false } = {}) {
     const res = await fetch(server.base + pathname, {
       method,
       headers: {
-        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(body !== undefined || rawBody !== undefined ? { 'content-type': 'application/json' } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
     });
     const text = await res.text();
     let json = null;

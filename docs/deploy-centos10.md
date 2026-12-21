@@ -2640,6 +2640,63 @@ phones on some home and hotel networks connect calls with no audio.
 
 ---
 
+## 9.12 Business texting (10DLC)
+
+**What changed.** People on an account can text customers from the account's
+numbers and read replies (**Texting** in the menu, and the mobile API). It is
+**off for every account** until you turn it on, and a local number does not
+send until its 10DLC registration is approved. The whole story is in
+`docs/texting.md`.
+
+**What to type.** The usual update first:
+
+```bash
+cd /opt/phonesystem/app && sudo ./scripts/update.sh
+```
+
+Nothing else is needed on the server. Check these lines in `server/.env`
+(they are probably already there for voicemail texts):
+
+```
+TELNYX_API_KEY=...            without it texting is simulated: nothing is sent
+TELNYX_PUBLIC_KEY=...         inbound texts are refused without it
+PUBLIC_BASE_URL=https://...   needed only to send pictures
+```
+
+**In the Telnyx portal (once):**
+
+1. **Messaging → Messaging Profiles →** your profile (the one in
+   `TELNYX_MESSAGING_PROFILE_ID`, or create one). Set its **Inbound webhook
+   URL** to `https://YOUR-PORTAL/api/webhooks/telnyx` and API version 2.
+2. **Numbers → My Numbers →** for each number that will text, set its
+   **Messaging Profile** to that profile. A number not on the profile cannot
+   send or receive texts.
+3. **10DLC** (local numbers): either let the portal submit (see below), or
+   register here under **Messaging → 10DLC → Brands** and **Campaigns**, then
+   assign the numbers to the campaign under the campaign's **Phone Numbers**.
+4. **Toll-free numbers:** **Messaging → Toll-Free Verification →** submit a
+   request for the number, and copy its request id.
+
+**In the portal, for each account that will text:**
+
+1. Sign in as the platform, open the account, **Texting → Turn texting on**,
+   and set the daily limit.
+2. The account administrator fills in **Business registration** and adds a
+   **campaign** (Texting → Set-up), turns texting on for the numbers and picks
+   the campaign.
+3. You press **Submit to Telnyx** on the brand, then on the campaign once the
+   brand is approved, then **Attach to campaign at Telnyx** on each number —
+   or, if you registered in the Telnyx portal, **Record by hand** with the ids
+   and statuses Telnyx shows. For toll-free numbers, **Record verification**
+   with the request id, then **Check at Telnyx**.
+
+**Check it.** A number that can send shows **Can send**; one that cannot says
+why in red. Text it from a mobile: the reply appears under **Texting**.
+`journalctl -u phonesystem | grep -i "inbound text"` shows texts that arrived
+but were not stored, and why.
+
+---
+
 ## 10. Upgrades
 
 ```bash

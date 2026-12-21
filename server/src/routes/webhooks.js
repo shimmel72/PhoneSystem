@@ -5,6 +5,8 @@ import { verifyTelnyxSignature } from '../lib/telnyx-signature.js';
 import { applyStatus, recordEvent, fromTelnyxStatus, isFinal } from '../services/porting.js';
 import { reconcileForCarrierEvent } from '../services/number-sync.js';
 import { recordReceipt, fromTelnyxDeliveryStatus } from '../services/sms.js';
+import { receiveText, firstSighting } from '../services/texting.js';
+import { handleRegistrationEvent } from '../services/tendlc.js';
 import { paymentProcessor, ProcessorError } from '../services/payment-processor.js';
 import { handleProcessorEvent } from '../services/payments.js';
 
@@ -56,6 +58,16 @@ router.post(
     const event = payload?.data?.event_type ?? payload?.event_type;
     const record = payload?.data?.payload ?? {};
 
+    // A correctly signed delivery can be sent again inside the signature's
+    // five minutes, and still verify. For the events where acting twice is
+    // wrong -- a text stored twice, a STOP recorded twice -- the carrier's
+    // event id is written down and a second sighting is ignored. Answered
+    // 200: it was handled the first time.
+    if (/^(message\.received|10dlc\.)/.test(event ?? '') && !firstSighting('telnyx', payload?.data?.id)) {
+      console.log(`[webhook] ignoring a repeat of Telnyx event ${payload?.data?.id}`);
+      return res.json({ ok: true });
+    }
+
     try {
       switch (event) {
         case 'porting_order.status_changed':
@@ -72,7 +84,18 @@ router.post(
         case 'message.finalized':
           handleMessageStatus(record);
           break;
+        case 'message.received': {
+          // Somebody texting one of an account's numbers. Stored only for a
+          // number that is an account's texting number (services/texting.js).
+          const got = receiveText(record);
+          if (!got.stored) console.log(`[webhook] inbound text not stored: ${got.why}`);
+          break;
+        }
         default:
+          if (/^10dlc\./.test(event ?? '')) {
+            handleRegistrationEvent(event, record);
+            break;
+          }
           if (NUMBER_EVENT.test(event ?? '')) {
             handleNumberEvent(event, record);
             break;

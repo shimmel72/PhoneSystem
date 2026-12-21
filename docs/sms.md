@@ -1,5 +1,8 @@
 # Texting, on Telnyx
 
+(Two-way business texting and 10DLC registration, built on this outbox, are
+in [texting.md](texting.md).)
+
 Every text this platform sends — voicemail notifications, second-factor codes,
 whatever comes next — goes through one place, on one carrier.
 

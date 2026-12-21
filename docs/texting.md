@@ -1,0 +1,197 @@
+# Business texting, and 10DLC registration
+
+People on an account can text customers from the account's own numbers and
+read the replies, in the portal (**Texting** in the menu) and through the
+mobile API. Pictures (MMS) can be sent and received.
+
+It is **off for every account** until the platform turns it on. Turning it on
+does nothing visible to anyone else: no number texts until an account
+administrator turns texting on for it, and a local number does not send until
+its carrier registration is approved.
+
+---
+
+## Who does what
+
+| Who | What |
+|---|---|
+| **The platform** (super admin, inside the account) | Turns texting on or off for the account; sets its daily limit (default 200 texts in 24 hours); submits the 10DLC brand and campaigns to Telnyx, or records them by hand; attaches numbers to campaigns at Telnyx; records or checks toll-free verification. |
+| **The account administrator** | Fills in the business details (the brand) and what they text about (campaigns); turns texting on per number and picks its campaign; chooses who else may use each number; sets how long conversations are kept (30–3650 days, default 365); can add somebody to the opt-out list. |
+| **People on the account** | Text from the numbers they may use: every number for administrators; for anybody else, numbers they were given, and a number that rings straight to their own line. |
+
+Staff never see an account's conversations, only its set-up.
+
+## Why a number may not send, and what it says
+
+Every send is checked, in this order, and refused with the reason:
+
+1. Texting is off for the account → "Texting is not turned on for this account…"
+2. The person may not use the number.
+3. **The number may not send:**
+   - texting is off for the number;
+   - **local number:** the account's brand is not started / pending / rejected
+     (with the registry's reason), the number has no campaign, or the campaign is
+     not started / pending / rejected (with the reason), or the carrier failed to
+     attach the number to it;
+   - **toll-free number:** its verification is not started / pending / rejected
+     (with the reason).
+4. The person texted **STOP** → "…replied STOP on (date)… They can text START…"
+5. The account has used its daily limit → "…sent its N texts for the last 24 hours…"
+
+US carriers accept a send from an unregistered number and then quietly drop
+it, so refusing here is the only way the person sending finds out.
+
+The **voicemail text notifications** of an account with texting on only use a
+number that passes these checks; an account without texting is unchanged.
+
+## STOP, START and HELP
+
+Matched like the carriers match them: the whole text, any case, punctuation
+ignored ("Stop by tomorrow" is a text, not an opt-out).
+
+- **STOP**, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT → the person
+  is on the account's opt-out list. Nobody on the account can text them.
+- **START**, UNSTOP → taken off the list.
+- **HELP**, INFO → answered with the campaign's HELP reply (or a plain one).
+
+Telnyx itself answers STOP and START and blocks sends to an opted-out number;
+the portal does not send a second answer to those. If Telnyx refuses a send
+because of a STOP the portal never saw (error 40300), the person is added to
+the list then.
+
+The opt-out list is per account. An administrator can add somebody who asked
+another way; only the person can take themselves off, by texting START.
+
+## Pictures
+
+JPEG, PNG or GIF, up to 1 MB (carriers deliver under about 600 KB most
+reliably). The file's own bytes are checked, not its name. Telnyx fetches an
+outbound picture from the portal by a link signed for that one picture, good
+for an hour, so **`PUBLIC_BASE_URL` must be set** for pictures (texts without
+pictures do not need it). Inbound pictures are fetched and kept, under
+`TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings),
+encrypted at rest where the account's media is. A picture that could not be
+fetched shows as "an attachment that could not be kept here".
+
+## The simulated carrier
+
+With no `TELNYX_API_KEY`, or with `SMS_PROVIDER=simulated`, nothing is sent:
+texts are written to the server log. Every texting screen says so in a yellow
+banner, the "sent" message says so, and the mobile API answers
+`simulated: true`.
+
+## Inbound texts and the webhook
+
+Telnyx posts to `/api/webhooks/telnyx`, the same endpoint as delivery
+receipts. A delivery is acted on only when:
+
+- its Ed25519 signature is right (`TELNYX_PUBLIC_KEY`);
+- its timestamp is within five minutes;
+- its event id has not been seen before (a replay inside the five minutes is
+  answered 200 and ignored), and the message id is not already stored;
+- it is to an active number of an account with texting on, and texting is on
+  for that number.
+
+Anything else is not stored.
+
+## 10DLC registration
+
+**Brand** — the business. Kind of organisation (private, public, non-profit,
+government, sole proprietor), legal name and EIN exactly as the IRS has them
+(a sole proprietor gives a name and a mobile number instead), industry,
+contact and address.
+
+**Campaign** — what the account texts about: use case, description, how
+people agree to receive texts, two sample texts, the replies to HELP and STOP.
+Each local number sends under one approved campaign.
+
+**Statuses** are always one of *Not started*, *Pending*, *Approved*,
+*Rejected* (with the reason), with Telnyx's own word shown beside it.
+
+- Brand: Telnyx `REGISTRATION_PENDING` → pending; `OK` with identity
+  `VERIFIED`, `VETTED_VERIFIED` or `SELF_DECLARED` → approved;
+  `REGISTRATION_FAILED`, or identity `UNVERIFIED` → rejected.
+- Campaign: `MNO_PROVISIONED` → approved; `TCR_FAILED`, `TELNYX_FAILED`,
+  `MNO_REJECTED`, `MNO_PROVISIONING_FAILED`, `TCR_SUSPENDED`, expired →
+  rejected; everything else (`TCR_PENDING`, `TCR_ACCEPTED`, `MNO_PENDING`,
+  `MNO_ACCEPTED`…) → pending.
+- Toll-free: `Verified` → approved; `Rejected` → rejected with Telnyx's
+  reason; anything else → pending.
+
+**Two ways to register:**
+
+- **Through Telnyx from the portal.** The platform presses *Submit to Telnyx*
+  (brand, then each campaign), then *Attach to campaign at Telnyx* per number.
+  The verdict is read back on *Check status now*, when Telnyx sends a
+  `10dlc.*` notice to the webhook (the notice is only a prompt; the portal asks
+  Telnyx for the real state), and by an hourly sweep that rechecks anything
+  pending for more than six hours. Submitting costs money at the registry.
+- **By hand.** Register in the Telnyx portal and press *Record by hand*: type
+  the id Telnyx shows and the status (and the reason, if rejected).
+
+Toll-free verification is submitted in the Telnyx portal; record its request
+id on the number, then *Check at Telnyx* (or record the result by hand).
+
+A brand or campaign that is pending or approved cannot be edited in the
+portal (only a campaign's name). A rejected one can be corrected and
+submitted again.
+
+## Limits, keeping and the audit trail
+
+- Per-account daily limit (platform-set), below the platform's own
+  `SMS_DAILY_CAP`. Inbound texts never count towards either.
+- Conversations are kept for the account's chosen days, then deleted with
+  their pictures by the hourly retention sweep. The platform's own
+  `SMS_RETENTION_DAYS` (for notification texts) does not touch them.
+- Every change is in the activity log: `texting.enabled` / `disabled` /
+  `limit_changed`, `texting.sent` (from, to, parts, pictures — not the text),
+  `texting.number_changed`, `texting.brand_edited` / `submitted` / `checked` /
+  `recorded`, the same for campaigns, `texting.opted_out` / `opted_in`
+  (STOP and START are recorded with the carrier as the actor),
+  `texting.retention_changed`.
+
+## API
+
+```
+GET  /api/texting                                    numbers I may text from, limit, simulated
+GET  /api/texting/numbers/:id/conversations          conversations on a number
+GET  /api/texting/numbers/:id/conversations/:peer    one conversation (marks it read)
+POST /api/texting/numbers/:id/messages               { to, text, media?: { data: base64 } }
+GET  /api/texting/media/:id                          a picture
+
+GET|PUT /api/texting/setup        PUT /api/texting/brand
+POST /api/texting/campaigns       PUT|DELETE /api/texting/campaigns/:id
+PUT  /api/texting/numbers/:id     { texting, campaign_id, people }
+GET|POST /api/texting/opt-outs
+
+PUT  /api/texting/platform                         { enabled, daily_limit }       (platform)
+POST /api/texting/platform/brand/(submit|refresh|manual)                          (platform)
+POST /api/texting/platform/campaigns/:id/(submit|refresh|manual)                  (platform)
+POST /api/texting/platform/numbers/:id/(assign|assignment|tollfree|tollfree-refresh) (platform)
+
+Mobile (new, additive):
+GET  /api/mobile/texting
+GET  /api/mobile/texting/:didId/conversations
+GET  /api/mobile/texting/:didId/conversations/:peer
+POST /api/mobile/texting/:didId/messages
+GET  /api/mobile/texting/media/:id
+```
+
+Staff pass `?tenantId=` for the set-up and platform routes.
+
+## How it is built
+
+- Messages are rows in `sms_messages` (purpose `texting`), the same outbox as
+  every other text, which gained `direction`, `did_id`, `user_id`,
+  `peer_number`, `media_count` and `read_at`. Every existing row is `out`.
+- New tables: `sms_brands`, `sms_campaigns`, `sms_opt_outs`,
+  `sms_number_people`, `sms_media`, `webhook_seen`.
+- New columns: `tenants.texting_enabled` (0), `texting_daily_limit` (200),
+  `texting_retention_days` (365); `dids.sms_campaign_id`,
+  `sms_assignment_status`, `tollfree_status`, `tollfree_reason`,
+  `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`.
+- Code: `server/src/services/texting.js` (the rules), `services/tendlc.js`
+  (registration), `routes/texting.js`, the texting routes at the end of
+  `routes/mobile.js`, and `message.received` / `10dlc.*` in
+  `routes/webhooks.js`.
+- Nothing about texting is written to the switch configuration.

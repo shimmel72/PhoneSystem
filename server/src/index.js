@@ -89,6 +89,9 @@ import { router as integrationRoutes } from './routes/integrations.js';
 import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
+import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
+import { pruneTexting } from './services/texting.js';
+import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
@@ -179,6 +182,9 @@ app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
 app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
 // Hold music and prompts, base64: a 12 MB file is about 16 MB as text.
 app.use('/api/media', express.json({ limit: '17mb' }));
+// A text can carry one picture of up to 1 MB, which is about 1.4 MB once
+// base64-encoded in the request.
+app.use(['/api/texting', '/api/mobile/texting'], express.json({ limit: '2mb' }));
 // A tax exemption certificate: 5 MB at most, said by the route, with room
 // for the base64 around it -- and for a file somewhat over the limit, so its
 // sender reads the route's sentence rather than the parser's.
@@ -366,6 +372,9 @@ app.use('/api/voicemail', voicemailAudioRouter);
 // Likewise: every other /api/resources path falls through to the secured
 // router, so the limit belongs on the document route rather than the prefix.
 app.use('/api/resources', faxDocumentRouter);
+// A picture on an outbound text, fetched by the carrier with a link signed
+// for that one picture -- it has no session (routes/texting.js).
+app.use('/api/texting-media', textingMediaRouter);
 // A prospect reading and answering a quote. They have no account here and
 // will not be made to create one to say yes; the link's randomness is the
 // credential. Every other /api/quotes path falls through to the secured
@@ -484,6 +493,9 @@ secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
 // The browser phone: a person's own WebRTC device, for calling from the portal.
 secured.use('/softphone', softphoneRoutes);
+// Business texting and its 10DLC registration. Off until the platform turns
+// it on for an account.
+secured.use('/texting', textingRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
@@ -614,6 +626,16 @@ function runRetentionSweep() {
   } catch (err) {
     console.error(`[sms] prune failed: ${err.message}`);
   }
+  try {
+    // Business conversations, kept as long as each account chose.
+    const texts = pruneTexting();
+    if (texts) console.log(`[texting] retention: deleted ${texts} message(s)`);
+  } catch (err) {
+    console.error(`[texting] prune failed: ${err.message}`);
+  }
+  // 10DLC registrations still waiting, in case Telnyx's notice was missed.
+  // Only does anything with a Telnyx key and a pending registration.
+  sweepRegistrations().catch((err) => console.error(`[10dlc] sweep failed: ${err.message}`));
   // Call records by age, only when CDR_RETENTION_YEARS is set, and never
   // sooner than the account record retention (services/cdr-retention.js).
   // Unset -- the default -- they are kept for as long as the account's records.

@@ -116,9 +116,15 @@ export const internationalSmsAllowed = () =>
  */
 const dailyCap = () => Math.max(0, Number(process.env.SMS_DAILY_CAP || 1000));
 
+// Outbound only. Since the outbox learned to hold the other half of a
+// conversation, counting every row would let a customer's inbound texts
+// spend the platform's sending ceiling.
 export const sentToday = () =>
   db
-    .prepare(`SELECT count(*) AS n FROM sms_messages WHERE created_at >= datetime('now','-1 day')`)
+    .prepare(
+      `SELECT count(*) AS n FROM sms_messages
+        WHERE created_at >= datetime('now','-1 day') AND direction = 'out'`,
+    )
     .get().n;
 
 /**
@@ -133,7 +139,20 @@ export const sentToday = () =>
  * is stored in place of the body. Callers that pass it are the ones sending
  * something an attacker would want, and there is exactly one today.
  */
-export async function sendSms({ tenantId = null, to, text, purpose = '', redactAs = '' }) {
+export async function sendSms({
+  tenantId = null,
+  to,
+  text,
+  purpose = '',
+  redactAs = '',
+  // Business texting names the number it sends from and who sent it; every
+  // other sender leaves these out and gets exactly what it always did.
+  from: fromNumber = null,
+  conversation = null,
+  // Called with the new row before the carrier is asked, for pictures: the
+  // carrier fetches each one from a link that has to name the message.
+  mediaFor = null,
+}) {
   const parsed = toE164(to);
   if (!parsed.ok) throw new HttpError(422, parsed.reason);
   if (!parsed.nanp && !internationalSmsAllowed()) {
@@ -158,14 +177,15 @@ export async function sendSms({ tenantId = null, to, text, purpose = '', redactA
   }
 
   const driver = smsProvider();
-  const from = tenantId ? senderFor(tenantId) : platformSender();
+  const from = fromNumber || (tenantId ? senderFor(tenantId) : platformSender());
   const body = redactAs || text;
 
   const row = db
     .prepare(
       `INSERT INTO sms_messages (tenant_id, purpose, to_number, from_number, body, redacted,
-                                 segments, provider, status)
-       VALUES (?,?,?,?,?,?,?,?, 'queued') RETURNING *`,
+                                 segments, provider, status, direction, did_id, user_id,
+                                 peer_number, media_count)
+       VALUES (?,?,?,?,?,?,?,?, 'queued', 'out', ?,?,?,?) RETURNING *`,
     )
     .get(
       tenantId ?? null,
@@ -176,6 +196,10 @@ export async function sendSms({ tenantId = null, to, text, purpose = '', redactA
       redactAs ? 1 : 0,
       segments(text),
       driver.name,
+      conversation?.didId ?? null,
+      conversation?.userId ?? null,
+      conversation ? parsed.number : '',
+      conversation?.mediaCount ?? 0,
     );
 
   if (!driver.configured) {
@@ -186,7 +210,8 @@ export async function sendSms({ tenantId = null, to, text, purpose = '', redactA
   }
 
   try {
-    const res = await driver.send({ to: parsed.number, from, text });
+    const mediaUrls = mediaFor ? await mediaFor(row) : [];
+    const res = await driver.send({ to: parsed.number, from, text, mediaUrls });
     return settle(row.id, { status: 'sent', providerId: res?.id ?? '', sentAt: true });
   } catch (err) {
     settle(row.id, { status: 'failed', error: err.message });
@@ -247,7 +272,11 @@ export function settle(id, { status, error = '', providerId = null, sentAt = fal
  */
 export function recordReceipt({ providerId, status, error = '' }) {
   if (!providerId) return null;
-  const row = db.prepare('SELECT * FROM sms_messages WHERE provider_id = ?').get(String(providerId));
+  // Outbound only: a receipt is about something we sent, and an inbound
+  // text's id must never be mistaken for one.
+  const row = db
+    .prepare(`SELECT * FROM sms_messages WHERE provider_id = ? AND direction = 'out'`)
+    .get(String(providerId));
   if (!row) return null;
   // A late 'sent' after a 'delivered' must not walk the row backwards. Telnyx
   // sends message.sent and message.finalized and does not promise an order.
@@ -284,8 +313,13 @@ export function fromTelnyxDeliveryStatus(status) {
 }
 
 /** Housekeeping. The outbox is a log, and a log nobody prunes fills a disk. */
+// Business conversations are left out: they are kept for as long as the
+// account chose (services/texting.js, pruneTexting), not the platform's log
+// window.
 export function pruneSmsMessages(days = 180) {
   return db
-    .prepare(`DELETE FROM sms_messages WHERE created_at <= datetime('now', ?)`)
+    .prepare(
+      `DELETE FROM sms_messages WHERE created_at <= datetime('now', ?) AND purpose != 'texting'`,
+    )
     .run(`-${Math.max(1, Math.floor(days))} days`).changes;
 }

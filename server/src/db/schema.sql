@@ -3520,3 +3520,128 @@ CREATE TABLE IF NOT EXISTS conference_rooms (
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (tenant_id, number)
 );
+
+-- ------------------------------------------------------- business texting
+--
+-- Two-way texting from an account's own numbers (services/texting.js). The
+-- messages themselves are rows in sms_messages with purpose 'texting' --
+-- the same outbox every other text goes through -- so these tables hold only
+-- what a conversation needs beside them.
+--
+-- **10DLC.** A US carrier delivers application texts from a local number
+-- only when the business behind it (the brand) and what it sends (the
+-- campaign) are registered with The Campaign Registry. A send from an
+-- unregistered number is accepted and then filtered, silently. So the
+-- registration state lives here and every send is checked against it.
+--
+-- status is ours, in plain words: not_started | pending | approved |
+-- rejected. provider_status is the carrier's own word for it, kept so an
+-- operator can see what Telnyx actually said.
+CREATE TABLE IF NOT EXISTS sms_brands (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE CASCADE,
+  mode            TEXT    NOT NULL DEFAULT 'telnyx',      -- telnyx | manual
+  status          TEXT    NOT NULL DEFAULT 'not_started',
+  reason          TEXT    NOT NULL DEFAULT '',
+  provider_id     TEXT    NOT NULL DEFAULT '',            -- Telnyx brandId
+  provider_status TEXT    NOT NULL DEFAULT '',
+  entity_type     TEXT    NOT NULL DEFAULT 'PRIVATE_PROFIT',
+  display_name    TEXT    NOT NULL DEFAULT '',
+  company_name    TEXT    NOT NULL DEFAULT '',
+  ein             TEXT    NOT NULL DEFAULT '',
+  first_name      TEXT    NOT NULL DEFAULT '',
+  last_name       TEXT    NOT NULL DEFAULT '',
+  mobile_phone    TEXT    NOT NULL DEFAULT '',
+  stock_symbol    TEXT    NOT NULL DEFAULT '',
+  stock_exchange  TEXT    NOT NULL DEFAULT '',
+  vertical        TEXT    NOT NULL DEFAULT '',
+  website         TEXT    NOT NULL DEFAULT '',
+  email           TEXT    NOT NULL DEFAULT '',
+  phone           TEXT    NOT NULL DEFAULT '',
+  street          TEXT    NOT NULL DEFAULT '',
+  city            TEXT    NOT NULL DEFAULT '',
+  state           TEXT    NOT NULL DEFAULT '',
+  postal_code     TEXT    NOT NULL DEFAULT '',
+  country         TEXT    NOT NULL DEFAULT 'US',
+  submitted_at    TEXT,
+  decided_at      TEXT,
+  checked_at      TEXT,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS sms_campaigns (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name            TEXT    NOT NULL DEFAULT '',
+  mode            TEXT    NOT NULL DEFAULT 'telnyx',
+  status          TEXT    NOT NULL DEFAULT 'not_started',
+  reason          TEXT    NOT NULL DEFAULT '',
+  provider_id     TEXT    NOT NULL DEFAULT '',            -- Telnyx campaignId
+  provider_status TEXT    NOT NULL DEFAULT '',
+  use_case        TEXT    NOT NULL DEFAULT 'CUSTOMER_CARE',
+  description     TEXT    NOT NULL DEFAULT '',
+  message_flow    TEXT    NOT NULL DEFAULT '',
+  sample1         TEXT    NOT NULL DEFAULT '',
+  sample2         TEXT    NOT NULL DEFAULT '',
+  help_message    TEXT    NOT NULL DEFAULT '',
+  opt_out_message TEXT    NOT NULL DEFAULT '',
+  embedded_link   INTEGER NOT NULL DEFAULT 0,
+  embedded_phone  INTEGER NOT NULL DEFAULT 0,
+  age_gated       INTEGER NOT NULL DEFAULT 0,
+  direct_lending  INTEGER NOT NULL DEFAULT 0,
+  submitted_at    TEXT,
+  decided_at      TEXT,
+  checked_at      TEXT,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sms_campaigns_tenant ON sms_campaigns(tenant_id);
+
+-- Somebody who texted STOP to one of the account's numbers. Per account,
+-- not per number: a person who asked a business to stop texting them asked
+-- the business, and the carrier blocks the whole messaging profile anyway.
+-- Removed only by that person texting START (or the carrier saying so).
+CREATE TABLE IF NOT EXISTS sms_opt_outs (
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number       TEXT    NOT NULL,
+  keyword      TEXT    NOT NULL DEFAULT '',
+  source       TEXT    NOT NULL DEFAULT 'text',   -- text | carrier | admin
+  did_id       INTEGER,
+  opted_out_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, number)
+);
+
+-- Who may text from a number besides the account's administrators.
+CREATE TABLE IF NOT EXISTS sms_number_people (
+  did_id   INTEGER NOT NULL REFERENCES dids(id) ON DELETE CASCADE,
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (did_id, user_id)
+);
+
+-- A picture (or other attachment) on a text, kept on disk beside the other
+-- media. remote_url is where the carrier had it, for an inbound one that
+-- could not be fetched.
+CREATE TABLE IF NOT EXISTS sms_media (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id   INTEGER NOT NULL REFERENCES sms_messages(id) ON DELETE CASCADE,
+  tenant_id    INTEGER,
+  path         TEXT    NOT NULL DEFAULT '',
+  content_type TEXT    NOT NULL DEFAULT '',
+  bytes        INTEGER NOT NULL DEFAULT 0,
+  remote_url   TEXT    NOT NULL DEFAULT '',
+  status       TEXT    NOT NULL DEFAULT 'stored',  -- stored | remote | failed
+  created_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sms_media_message ON sms_media(message_id);
+
+-- Carrier deliveries already handled, by the carrier's event id. A signed
+-- delivery replayed inside the signature's five-minute window is still
+-- correctly signed, so the signature alone does not stop it being acted on
+-- twice; this does.
+CREATE TABLE IF NOT EXISTS webhook_seen (
+  source   TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  seen_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (source, event_id)
+);
