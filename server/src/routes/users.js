@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { encrypt } from '../lib/secrets.js';
@@ -89,7 +90,7 @@ router.get(
 const userSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   name: z.string().min(2, 'Name is required'),
-  password: z.string().min(8, 'Use at least 8 characters'),
+  password: newPassword(),
   /**
    * Customer roles only. This table is the people at a customer.
    *
@@ -429,7 +430,7 @@ router.post(
   '/:id/reset-password',
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
-    const { password } = parse(z.object({ password: z.string().min(8) }), req.body, signInPassword);
+    const { password } = parse(z.object({ password: newPassword() }), req.body, signInPassword);
     db.prepare(
       // Stamped so every session the person already had stops working --
       // an administrator resetting somebody's password is usually doing it

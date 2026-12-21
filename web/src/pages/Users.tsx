@@ -802,7 +802,7 @@ function UserModal({
         {!target && (
           <PasswordField
             label="Temporary password"
-            hint="At least 8 characters. Emailed to them with their welcome; they should change it after signing in"
+            hint="At least 12 characters. Emailed to them with their welcome; they should change it after signing in"
             required
             value={form.password}
             onChange={(v) => set({ password: v })}
@@ -1077,7 +1077,7 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={save.isPending || password.length < 8} onClick={() => save.mutate(undefined)}>
+          <Button variant="primary" disabled={save.isPending || password.length < 12} onClick={() => save.mutate(undefined)}>
             Reset password
           </Button>
         </>
@@ -1087,7 +1087,7 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
         <ErrorNote error={save.error} />
         <PasswordField
           label="New password"
-          hint="At least 8 characters. Read it to them before you close this — it is not shown again."
+          hint="At least 12 characters. Read it to them before you close this — it is not shown again."
           required
           value={password}
           onChange={setPassword}

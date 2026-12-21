@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { noticeOfChange } from '../services/account-notices.js';
@@ -31,7 +32,7 @@ const RANK = {
 const staffSchema = z.object({
   email: z.string().email(),
   name: z.string().min(1),
-  password: z.string().min(8, 'Use at least 8 characters'),
+  password: newPassword(),
   role: z.enum(['super_admin', 'reseller_admin', 'reseller_tech']),
   reseller_id: optionalId(),
   can_price: z.coerce.boolean().optional(),
@@ -229,7 +230,7 @@ router.post(
     requireStaff(req);
     if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot reset logins');
     const target = loadStaff(req);
-    const { password } = parse(z.object({ password: z.string().min(8) }), req.body, signInPassword);
+    const { password } = parse(z.object({ password: newPassword() }), req.body, signInPassword);
     db.prepare(
       // Same reason as on a customer login: a reset ends the sessions that
       // were open under the old password.

@@ -56,7 +56,7 @@ export function SetPassword() {
 
   // Checked here as well as on the server, so somebody is told before a round
   // trip rather than after it.
-  const tooShort = password.length > 0 && password.length < 8;
+  const tooShort = password.length > 0 && password.length < 12;
   const mismatch = confirm.length > 0 && confirm !== password;
   const ready = password.length >= 8 && confirm === password;
 
@@ -149,7 +149,7 @@ export function SetPassword() {
 
           <form onSubmit={submit} className="mt-6 space-y-4">
             <ErrorNote error={error} />
-            <Field label="New password" error={tooShort ? 'Use at least 8 characters' : undefined}>
+            <Field label="New password" error={tooShort ? 'Use at least 12 characters' : undefined}>
               <Input
                 type="password"
                 autoComplete="new-password"

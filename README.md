@@ -1961,6 +1961,18 @@ Call records are kept for as long as the account's records unless
 `ACCOUNT_RECORD_RETENTION_YEARS`. Details and the monthly comparison with
 Telnyx's records: `docs/deploy-centos10.md`, *Call records through an outage*.
 
+### Your customers' data: copies, retention and erasure
+
+**Data protection → Download account data** gives an account's
+administrator (or you, for any account) a zip of the account, its people,
+lines, devices, numbers, call records, invoices, payments and activity log —
+never passwords, credentials or card details. The activity log is kept seven
+years by default (`AUDIT_LOG_RETENTION_YEARS`, never under six). New passwords
+must be at least 12 characters; anyone whose existing password is shorter
+still signs in with it and meets the rule when they next change it. What is
+kept for how long, and how to handle a request to delete someone's data:
+`docs/privacy-erasure.md`.
+
 ### Call history: export and emailed summaries
 
 **Export CSV** on the Call history page downloads every call the page's

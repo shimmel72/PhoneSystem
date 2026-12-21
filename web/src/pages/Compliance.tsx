@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useState } from 'react';
 import { useTenantScope } from '../lib/tenant';
 import { post, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
@@ -78,6 +80,12 @@ export function Compliance() {
   // and, below, a blank page. It never worked for them, including from inside
   // a customer's phone system.
   const { params, ready } = useTenantScope();
+  const { user } = useAuth();
+  const [exportError, setExportError] = useState<unknown>(null);
+  const [exporting, setExporting] = useState(false);
+  // The account's administrators, platform staff and reseller administrators;
+  // the server decides, this only hides a button that would be refused.
+  const mayExport = ['customer_admin', 'super_admin', 'reseller_admin', 'reseller_tech'].includes(user?.role ?? '');
 
   const report = useQuery({
     queryKey: ['compliance', params],
@@ -141,7 +149,34 @@ export function Compliance() {
       <PageHeader
         title="Data protection"
         subtitle={`${r.account.name} — assembled from the running system, ${relative(r.generated_at)}`}
+        actions={
+          mayExport && (
+            <Button
+              disabled={exporting}
+              onClick={async () => {
+                setExportError(null);
+                setExporting(true);
+                try {
+                  await download(`/tenants/${r.account.id}/export.zip`, 'account-data.zip');
+                } catch (err) {
+                  setExportError(err);
+                } finally {
+                  setExporting(false);
+                }
+              }}
+            >
+              {exporting ? 'Preparing…' : 'Download account data'}
+            </Button>
+          )
+        }
       />
+      <ErrorNote error={exportError} />
+      {mayExport && (
+        <p className="-mt-3 text-xs text-slate-500 dark:text-neutral-400">
+          A zip of the account, its people, lines, devices, numbers, call records, invoices, payments and activity log.
+          No passwords or credentials, and no recordings or voicemail. Each download is recorded in the activity log.
+        </p>
+      )}
 
       <Card>
         <CardHeader

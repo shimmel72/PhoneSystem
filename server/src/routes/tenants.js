@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { tenantForPlainUser } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
@@ -390,7 +391,7 @@ const tenantSchema = z.object({
   telnyx_connection_id: z.string().regex(/^\d{0,20}$/, 'A Telnyx connection ID is digits only').optional(),
   admin_email: z.string().email().or(z.literal('')).optional(),
   admin_name: z.string().optional(),
-  admin_password: z.string().min(8).or(z.literal('')).optional(),
+  admin_password: newPassword().or(z.literal('')).optional(),
 });
 
 router.post(

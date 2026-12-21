@@ -31,6 +31,7 @@ type State = {
   entries: number;
   bytes: number;
   limit_bytes: number;
+  retention_years?: number;
   oldest: string | null;
   file: { path: string; bytes: number | null } | null;
   last_trimmed: string | null;
@@ -108,6 +109,7 @@ export function AuditLog() {
           {state.entries.toLocaleString()} entries, about {mb(state.bytes)} of the {mb(state.limit_bytes)} limit
           {state.oldest ? `, back to ${dateTime(state.oldest)}` : ''}. The oldest entries are removed when the log reaches the limit
           (AUDIT_LOG_MAX_MB){state.last_trimmed ? `; last trimmed ${dateTime(state.last_trimmed)}` : ''}.
+          {state.retention_years ? ` Entries are kept ${state.retention_years} years (AUDIT_LOG_RETENTION_YEARS) and removed after that.` : ''}
           {state.file ? ` Also written to ${state.file.path} (${mb(state.file.bytes)}).` : ''}
         </p>
       )}

@@ -972,7 +972,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               </Field>
               <PasswordField
                 label="Temporary password"
-                hint="At least 8 characters"
+                hint="At least 12 characters"
                 required
                 value={form.admin_password}
                 onChange={(v) => set({ admin_password: v })}

@@ -1300,7 +1300,7 @@ describe('privilege boundaries', () => {
     const res = await api('/users', {
       token: tokens.northwind,
       method: 'POST',
-      body: { email: 'escalate@test.com', name: 'Escalate', password: 'password123', role: 'super_admin' },
+      body: { email: 'escalate@test.com', name: 'Escalate', password: 'password12345', role: 'super_admin' },
     });
     assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
     const check = await api('/users', { token: tokens.super });
@@ -1315,7 +1315,7 @@ describe('privilege boundaries', () => {
     const res = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'escalate2@test.com', name: 'Escalate', password: 'password123', role: 'reseller_admin' },
+      body: { email: 'escalate2@test.com', name: 'Escalate', password: 'password12345', role: 'reseller_admin' },
     });
     assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
     const check = await api('/users', { token: tokens.super });
@@ -2164,7 +2164,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'temp.holder@acme.test', name: 'Temp Holder', password: 'password123', role: 'customer_user' },
+      body: { email: 'temp.holder@acme.test', name: 'Temp Holder', password: 'password12345', role: 'customer_user' },
     });
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
     await api(`/extensions/${spare.id}`, {
@@ -2195,7 +2195,7 @@ describe('extension ownership', () => {
     const reused = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'temp.holder@acme.test', name: 'Their Replacement', password: 'password123', role: 'customer_user' },
+      body: { email: 'temp.holder@acme.test', name: 'Their Replacement', password: 'password12345', role: 'customer_user' },
     });
     assert.equal(reused.status, 201, `could not reuse the address: ${reused.body.error}`);
   });
@@ -2209,7 +2209,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'preview.check@acme.test', name: 'Preview Check', password: 'password123', role: 'customer_user' },
+      body: { email: 'preview.check@acme.test', name: 'Preview Check', password: 'password12345', role: 'customer_user' },
     });
     const uid = created.body.data.id;
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
@@ -2240,7 +2240,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'holds.nothing@acme.test', name: 'Holds Nothing', password: 'password123', role: 'customer_user' },
+      body: { email: 'holds.nothing@acme.test', name: 'Holds Nothing', password: 'password12345', role: 'customer_user' },
     });
     const preview = await api(`/users/${created.body.data.id}/deletion`, { token: tokens.acme });
     assert.equal(preview.status, 200);
@@ -2255,7 +2255,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'on.leave@acme.test', name: 'On Leave', password: 'password123', role: 'customer_user' },
+      body: { email: 'on.leave@acme.test', name: 'On Leave', password: 'password12345', role: 'customer_user' },
     });
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
     await api(`/extensions/${spare.id}`, {
@@ -5766,7 +5766,7 @@ describe('sessions end when they should', () => {
     const res = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email, name: 'Session Test', password: 'demo1234', role },
+      body: { email, name: 'Session Test', password: 'demo1234demo', role },
     });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     return { id: res.body.data.id, email };
@@ -5778,7 +5778,7 @@ describe('sessions end when they should', () => {
   // rather than about the limiter -- which is tested deliberately below.
   const signIn = async (email, door = '/auth/login') => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await api(door, { method: 'POST', body: { email, password: 'demo1234' } });
+      const res = await api(door, { method: 'POST', body: { email, password: 'demo1234demo' } });
       if (res.status === 200) return res.body.token;
       if (res.status !== 429) assert.fail(`sign-in failed: ${JSON.stringify(res.body)}`);
       await new Promise((r) => setTimeout(r, 2000));
@@ -5815,7 +5815,7 @@ describe('sessions end when they should', () => {
     const changed = await api('/auth/change-password', {
       token: mine,
       method: 'POST',
-      body: { current_password: 'demo1234', new_password: 'demo1234' },
+      body: { current_password: 'demo1234demo', new_password: 'demo1234demo' },
     });
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
 
@@ -5832,7 +5832,7 @@ describe('sessions end when they should', () => {
     const changed = await api('/auth/change-password', {
       token: mine,
       method: 'POST',
-      body: { current_password: 'demo1234', new_password: 'demo1234' },
+      body: { current_password: 'demo1234demo', new_password: 'demo1234demo' },
     });
     assert.ok(changed.body.token, 'no replacement token came back');
     assert.equal((await api('/auth/me', { token: changed.body.token })).status, 200);
@@ -5847,7 +5847,7 @@ describe('sessions end when they should', () => {
     const reset = await api(`/users/${who.id}/reset-password`, {
       token: tokens.acme,
       method: 'POST',
-      body: { password: 'demo1234' },
+      body: { password: 'demo1234demo' },
     });
     assert.equal(reset.status, 200, JSON.stringify(reset.body));
 

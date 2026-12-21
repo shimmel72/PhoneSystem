@@ -64,6 +64,7 @@ import { router as billingRoutes } from './routes/billing.js';
 import { plainUserBilling } from './lib/own-lines.js';
 import { runCallReportSweep } from './services/call-reports.js';
 import { pruneCallRecords } from './services/cdr-retention.js';
+import { router as accountExportRoutes } from './routes/account-export.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -94,7 +95,7 @@ import { startLeadership, clusterState, leaderOnly, isLeader, release } from './
 import { pruneRateLimits } from './middleware/throttle.js';
 import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
-import { trimAuditLog } from './lib/audit.js';
+import { trimAuditLog, expireAuditLog } from './lib/audit.js';
 import { startKnownAddressesFile } from './lib/known-addresses-file.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
@@ -428,6 +429,8 @@ secured.use('/compliance', complianceRoutes);
 secured.use('/legal', legalRoutes);
 secured.use('/dashboard', dashboardRoutes);
 secured.use('/resellers', resellerRoutes);
+// An account's data as a zip, for its administrators: routes/account-export.js.
+secured.use('/tenants', accountExportRoutes);
 secured.use('/tenants', tenantRoutes);
 secured.use('/users', userRoutes);
 secured.use('/staff', staffRoutes);
@@ -842,6 +845,12 @@ retentionTimer.unref?.();
 // every few hundred entries as they are written; this catches a quiet node
 // and a limit lowered while the service was down.
 const trimAudit = () => {
+  // By age first (AUDIT_LOG_RETENTION_YEARS, seven by default, never under
+  // six): entries kept long enough go, once a day.
+  const aged = expireAuditLog();
+  if (aged.tableRows || aged.fileLines) {
+    console.log(`[audit] removed ${aged.tableRows} entries older than ${aged.cutoff}, kept for the retention period`);
+  }
   const r = trimAuditLog();
   if (r.tableRows || r.fileBytes) {
     console.log(`[audit] trimmed to the ${Math.round(Number(process.env.AUDIT_LOG_MAX_MB) || 100)} MB limit: ${r.tableRows} entries, ${r.fileBytes} bytes of file`);

@@ -427,7 +427,7 @@ function ResetModal({ member, onClose }: { member: StaffMember; onClose: () => v
           <Button onClick={onClose}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={save.isPending || password.length < 8}
+            disabled={save.isPending || password.length < 12}
             onClick={() => save.mutate(undefined)}
           >
             {save.isPending ? 'Resetting…' : 'Reset password'}
@@ -439,7 +439,7 @@ function ResetModal({ member, onClose }: { member: StaffMember; onClose: () => v
         <ErrorNote error={save.error} />
         <PasswordField
           label="New password"
-          hint="At least 8 characters"
+          hint="At least 12 characters"
           value={password}
           onChange={setPassword}
           error={fieldError(save.error, 'password')}

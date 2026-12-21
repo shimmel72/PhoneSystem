@@ -210,9 +210,20 @@ export function trimAuditLog({ limit = auditLimitBytes() } = {}) {
         }
       }
       if (cutoff) {
+        // Whether the size limit is costing history the retention says to
+        // keep. It is still trimmed -- a full disk takes the whole service
+        // down -- but it is said, loudly, so the limit can be raised.
+        const newest = db.prepare('SELECT created_at FROM audit_log WHERE id = ?').get(cutoff)?.created_at ?? '';
+        result.insideRetention = Boolean(newest && newest >= auditCutoff());
         db.prepare('DELETE FROM audit_log WHERE id <= ?').run(cutoff);
         result.tableRows = rows;
         result.tableBytes = removed;
+        if (result.insideRetention) {
+          console.error(
+            `[audit] the activity log reached AUDIT_LOG_MAX_MB and entries younger than the ${auditRetentionYears()}-year ` +
+              'retention were removed to stay under it. Raise AUDIT_LOG_MAX_MB in server/.env (and make sure the disk has room).',
+          );
+        }
       }
     }
   } catch (err) {
@@ -244,6 +255,7 @@ export function trimAuditLog({ limit = auditLimitBytes() } = {}) {
         removed_entries: result.tableRows,
         removed_file_bytes: result.fileBytes,
         oldest_kept: oldest,
+        ...(result.insideRetention ? { inside_retention: true, retention_years: auditRetentionYears() } : {}),
       }),
       ip: '',
     };
@@ -280,6 +292,103 @@ function trimFile(file, keep) {
   return size - kept.length;
 }
 
+// ----------------------------------------------------------- by age ---
+
+/**
+ * How many years the activity log is kept: AUDIT_LOG_RETENTION_YEARS, seven
+ * by default, never fewer than six.
+ *
+ * Six because the HIPAA documentation rules (45 CFR 164.316(b)(2)) expect
+ * security records to be kept six years, and an activity log is one of them
+ * (docs/hipaa.md); seven to match how long an account's own records are kept.
+ * A smaller number is raised to six rather than obeyed, and anything that is
+ * not a whole number of years is read as the default -- a typo must not start
+ * deleting history.
+ */
+export const AUDIT_MIN_YEARS = 6;
+
+export function auditRetentionYears(env = process.env) {
+  const n = Math.floor(Number(String(env.AUDIT_LOG_RETENTION_YEARS ?? '').trim() || NaN));
+  if (!Number.isFinite(n) || n < 1) return 7;
+  return Math.max(AUDIT_MIN_YEARS, n);
+}
+
+/** The created_at before which an entry has been kept long enough. */
+export function auditCutoff(env = process.env, now = new Date()) {
+  const d = new Date(now);
+  d.setUTCFullYear(d.getUTCFullYear() - auditRetentionYears(env));
+  return d.toISOString().replace('T', ' ').slice(0, 19);
+}
+
+let lastAgeDay = '';
+
+/**
+ * Removes entries older than the retention, from the table and from the file,
+ * once a day at most, and records that it did. Nothing younger is touched.
+ */
+export function expireAuditLog({ env = process.env, now = new Date(), force = false } = {}) {
+  const result = { tableRows: 0, fileLines: 0, cutoff: auditCutoff(env, now) };
+  const today = now.toISOString().slice(0, 10);
+  if (!force && lastAgeDay === today) return { ...result, skipped: true };
+  lastAgeDay = today;
+  try {
+    const batch = db.prepare('DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE created_at < ? ORDER BY id LIMIT 2000)');
+    for (;;) {
+      const n = batch.run(result.cutoff).changes;
+      result.tableRows += n;
+      if (n < 2000) break;
+    }
+  } catch (err) {
+    console.error('[audit] could not remove expired entries:', err.message);
+  }
+  const file = auditFilePath();
+  try {
+    if (file && fs.existsSync(file)) {
+      const cutoffIso = `${result.cutoff.replace(' ', 'T')}Z`;
+      const fd = fs.openSync(file, 'r');
+      let head = '';
+      try {
+        const buf = Buffer.alloc(4096);
+        head = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      const firstAt = /"at":"([^"]+)"/.exec(head)?.[1];
+      // Only rewritten when its oldest line is past the retention: the file is
+      // in time order, so otherwise there is nothing to remove.
+      if (firstAt && firstAt < cutoffIso) {
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        const kept = lines.filter((l) => {
+          const at = /"at":"([^"]+)"/.exec(l)?.[1];
+          return l && (!at || at >= cutoffIso);
+        });
+        result.fileLines = lines.filter(Boolean).length - kept.length;
+        const tmp = `${file}.expire-${process.pid}`;
+        fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', { mode: 0o600 });
+        fs.renameSync(tmp, file);
+      }
+    }
+  } catch (err) {
+    console.error(`[audit] could not remove expired entries from ${file}:`, err.message);
+  }
+  if (result.tableRows || result.fileLines) {
+    const row = {
+      actor_id: null, actor_email: 'system', actor_role: '', reseller_id: null, tenant_id: null,
+      action: 'audit.expired', entity: 'audit_log', entity_id: '',
+      detail: JSON.stringify({
+        retention_years: auditRetentionYears(env), older_than: result.cutoff,
+        removed_entries: result.tableRows, removed_file_lines: result.fileLines,
+      }),
+      ip: '',
+    };
+    try {
+      statement().run(row);
+    } catch {}
+    appendFile(row);
+  }
+  return result;
+}
+
 /** For the Activity log page: how big the log is against its limit. */
 export function auditLogState() {
   const { bytes, rows, oldest } = auditLogBytes();
@@ -293,6 +402,7 @@ export function auditLogState() {
     entries: rows,
     bytes,
     limit_bytes: auditLimitBytes(),
+    retention_years: auditRetentionYears(),
     oldest,
     file: file ? { path: file, bytes: fileBytes } : null,
     last_trimmed: lastTrim?.created_at ?? null,

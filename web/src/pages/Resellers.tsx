@@ -329,8 +329,8 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
                 required
                 hint="They can change it after signing in"
                 error={
-                  form.admin_email && (form.admin_password ?? '').length < 8
-                    ? 'At least 8 characters'
+                  form.admin_email && (form.admin_password ?? '').length < 12
+                    ? 'At least 12 characters'
                     : undefined
                 }
                 value={form.admin_password}
@@ -484,7 +484,7 @@ function ResellerLogins({ resellerId, name }: { resellerId: number; name: string
                         // it is the one who knows it. Said out loud that it
                         // ends their sessions, because it does.
                         const password = prompt(
-                          `New password for ${l.email}. At least 8 characters. This signs them out everywhere.`,
+                          `New password for ${l.email}. At least 12 characters. This signs them out everywhere.`,
                         );
                         if (password) reset.mutate({ id: l.id, password });
                       }}
@@ -518,7 +518,7 @@ function ResellerLogins({ resellerId, name }: { resellerId: number; name: string
             label="Temporary password"
             required
             hint="They can change it after signing in"
-            error={fresh.password && fresh.password.length < 8 ? 'At least 8 characters' : undefined}
+            error={fresh.password && fresh.password.length < 12 ? 'At least 12 characters' : undefined}
             value={fresh.password}
             onChange={(v) => setFresh({ ...fresh, password: v })}
           />
@@ -526,7 +526,7 @@ function ResellerLogins({ resellerId, name }: { resellerId: number; name: string
           <div className="flex gap-2">
             <Button
               variant="primary"
-              disabled={add.isPending || !fresh.email || fresh.password.length < 8}
+              disabled={add.isPending || !fresh.email || fresh.password.length < 12}
               onClick={() => add.mutate(undefined)}
             >
               {add.isPending ? 'Creating…' : 'Create login'}

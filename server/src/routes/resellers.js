@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
@@ -98,7 +99,7 @@ const resellerBase = z.object({
   // Optional owner login created alongside the reseller.
   admin_email: z.string().email().or(z.literal('')).optional(),
   admin_name: z.string().optional(),
-  admin_password: z.string().min(8, 'Use at least 8 characters').or(z.literal('')).optional(),
+  admin_password: newPassword().or(z.literal('')).optional(),
 });
 
 // An address with no password would have hashed the empty string into a

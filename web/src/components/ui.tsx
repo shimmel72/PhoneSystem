@@ -806,7 +806,7 @@ export function PasswordField({
     <Field
       label={label}
       error={error}
-      hint={hint ?? (required ? 'At least 8 characters' : 'Leave blank to keep the current one')}
+      hint={hint ?? (required ? 'At least 12 characters' : 'Leave blank to keep the current one')}
     >
       <div className="flex gap-1.5">
         <Input

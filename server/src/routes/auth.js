@@ -27,6 +27,7 @@ import {
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
+import { newPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle, countHit } from '../middleware/throttle.js';
 import { verifySetupToken, resetLink, spendResetToken, RESET_TTL_SECONDS } from '../lib/setup-token.js';
@@ -1324,7 +1325,7 @@ router.get(
 
 const setPasswordSchema = z.object({
   token: z.string().min(1),
-  password: z.string().min(8, 'Use at least 8 characters'),
+  password: newPassword(),
 });
 
 router.post(
@@ -1472,7 +1473,7 @@ router.put(
 
 const passwordSchema = z.object({
   current_password: z.string().min(1),
-  new_password: z.string().min(8, 'Use at least 8 characters'),
+  new_password: newPassword(),
 });
 
 router.post(

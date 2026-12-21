@@ -312,7 +312,7 @@ describe('a person and their service', () => {
     const made = await api('/users?tenantId=1', {
       method: 'POST',
       body: {
-        email: 'unsubscribed@acme.com', name: 'Unsubscribed', password: 'password123',
+        email: 'unsubscribed@acme.com', name: 'Unsubscribed', password: 'password12345',
         role: 'customer_user', tenant_id: 1, plan_id: 1,
       },
     });

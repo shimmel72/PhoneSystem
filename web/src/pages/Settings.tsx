@@ -627,7 +627,7 @@ function PasswordCard() {
             onChange={(e) => setForm((f) => ({ ...f, current_password: e.target.value }))}
           />
         </Field>
-        <Field label="New password" hint="At least 8 characters">
+        <Field label="New password" hint="At least 12 characters">
           <Input
             type="password"
             value={form.new_password}
@@ -636,7 +636,7 @@ function PasswordCard() {
         </Field>
         <Button
           variant="primary"
-          disabled={change.isPending || form.new_password.length < 8}
+          disabled={change.isPending || form.new_password.length < 12}
           onClick={() => change.mutate(undefined)}
         >
           Update password
