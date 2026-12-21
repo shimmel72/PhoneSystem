@@ -244,10 +244,32 @@ export function setKycVerified(tenantId, verified, by) {
       );
     }
     db.prepare(`UPDATE tenant_kyc SET verified_by = ?, verified_at = datetime('now') WHERE tenant_id = ?`).run(by, tenantId);
+    // An account that signed itself up waits for exactly this before it may
+    // call out: verifying it lifts the restriction its sign-up put on it, and
+    // only that one -- a restriction for an unpaid bill stays.
+    db.prepare(
+      `UPDATE tenants SET calling_restricted = 0, restricted_at = NULL, restricted_by = '', restricted_reason = ''
+        WHERE id = ? AND calling_restricted = 1 AND restricted_by = 'signup'`,
+    ).run(tenantId);
   } else if (row) {
     db.prepare(`UPDATE tenant_kyc SET verified_by = '', verified_at = NULL WHERE tenant_id = ?`).run(tenantId);
   }
   return kycFor(tenantId);
+}
+
+/** Accounts that signed themselves up and are waiting to be checked. */
+export function pendingSignups() {
+  return db
+    .prepare(
+      `SELECT t.id, t.name, t.created_at, t.phone, r.name AS reseller_name,
+              k.contact_name, k.contact_email, k.contact_phone, k.id_last4
+         FROM tenants t
+         LEFT JOIN resellers r ON r.id = t.reseller_id
+         LEFT JOIN tenant_kyc k ON k.tenant_id = t.id
+        WHERE t.calling_restricted = 1 AND t.restricted_by = 'signup' AND t.status != 'cancelled'
+        ORDER BY t.created_at`,
+    )
+    .all();
 }
 
 export function kycVerified(tenantId) {

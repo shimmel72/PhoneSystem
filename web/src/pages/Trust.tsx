@@ -47,10 +47,41 @@ export function Trust() {
         title="Traceback & trust"
         subtitle="Find who placed a call, keep the do-not-originate list, and decide whether new accounts are verified before they dial abroad"
       />
+      <SignupsCard />
       <TracebackCard />
       <DnoCard />
       <HoldCard />
     </div>
+  );
+}
+
+/** Accounts that signed themselves up and cannot call out until verified. */
+function SignupsCard() {
+  const { data } = useQuery({
+    queryKey: ['pending-signups'],
+    queryFn: () =>
+      api<{ id: number; name: string; created_at: string; reseller_name: string; contact_name: string; contact_email: string; contact_phone: string }[]>(
+        '/trust/signups',
+      ),
+  });
+  if (!data?.length) return null;
+  return (
+    <Card>
+      <CardHeader
+        title="Sign-ups waiting to be checked"
+        subtitle="These accounts opened themselves and cannot call outside numbers yet. Check who they are, then open the account (Accounts → Edit), add the identifier under Know your customer and press Mark verified."
+      />
+      <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
+        {data.map((s) => (
+          <li key={s.id} className="px-5 py-3 text-sm">
+            <div className="font-medium">{s.name}</div>
+            <div className="text-xs text-slate-500 dark:text-neutral-400">
+              {s.contact_name} · {s.contact_email} · {s.contact_phone} · {s.reseller_name} · opened {dateTime(s.created_at)}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 

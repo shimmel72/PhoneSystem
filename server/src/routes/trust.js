@@ -6,7 +6,7 @@ import { audit } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
 import {
-  ID_TYPES, TRACEBACK_COLUMNS, addDno, importDno, internationalHeld, kycFor, listDno, removeDno,
+  ID_TYPES, TRACEBACK_COLUMNS, addDno, pendingSignups, importDno, internationalHeld, kycFor, listDno, removeDno,
   saveKyc, setKycVerified, traceback, tracebackRow,
 } from '../services/trust.js';
 
@@ -179,6 +179,12 @@ router.put(
     }
     res.json({ data: holdState() });
   }),
+);
+
+router.get(
+  '/signups',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => res.json({ data: pendingSignups() })),
 );
 
 // ------------------------------------------------- know your customer ---

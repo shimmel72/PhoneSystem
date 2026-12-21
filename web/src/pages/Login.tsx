@@ -62,6 +62,13 @@ export function Login() {
    */
   const [remember, setRemember] = useState(true);
 
+  // Self-service sign-up, offered only where the operator has opened it.
+  const signupOpen = useQuery({
+    queryKey: ['signup-open'],
+    queryFn: () => api<{ enabled: boolean }>('/signup'),
+    retry: false,
+  });
+
   const { data: demo } = useQuery({
     queryKey: ['demo-accounts'],
     // Also says whether "Forgot password?" can work here: a server with no
@@ -309,6 +316,13 @@ export function Login() {
               >
                 Forgot password?
               </button>
+            )}
+            {signupOpen.data?.enabled && (
+              <p className="text-center text-sm">
+                <a href="/signup" className="text-brand-600 hover:underline dark:text-brand-400">
+                  Open an account
+                </a>
+              </p>
             )}
           </form>
           )}

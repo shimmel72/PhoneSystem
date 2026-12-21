@@ -127,6 +127,8 @@ describe('what answers without a session', () => {
     'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
     'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
     'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
+    'GET /api/signup/': 'whether self-service sign-up is open; nothing else',
+    'POST /api/signup/': 'self-service sign-up: 404 unless the operator opened it, limited per address, and the account it makes cannot call out until staff verify it',
   };
 
   test('every open route is on the reviewed list, and nothing else is open', async () => {
@@ -141,6 +143,7 @@ describe('what answers without a session', () => {
       '/api/webhooks': (await import('../src/routes/webhooks.js')).router,
       '/prov': (await import('../src/routes/provisioning-public.js')).router,
       '/api/brand': (await import('../src/routes/brand.js')).publicRouter,
+      '/api/signup': (await import('../src/routes/signup.js')).router,
     };
     const open = [];
     for (const [prefix, router] of Object.entries(routers)) {

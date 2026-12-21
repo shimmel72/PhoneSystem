@@ -6,7 +6,7 @@ import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
-  Select, StatusDot, useToast,
+  Select, StatusDot, Toggle, useToast,
 } from '../components/ui';
 import { currentZone, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
@@ -179,6 +179,7 @@ export function Settings() {
                 customer administrator was shown a card that could only fail. */}
             {canEdit && !isCustomer && <MailCard />}
             {isSuper && <SwitchCard />}
+            {isSuper && <PlatformOptionsCard />}
 
             {tenantId && (
               <Card className="lg:col-span-2">
@@ -1042,6 +1043,62 @@ function BrandingCard() {
           Save branding
         </Button>
         <ResellerLogo resellerId={user!.reseller_id!} />
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Platform switches for what customers are sent and offered. Each is off
+ * until the operator turns it on, because each is something customers would
+ * start receiving.
+ */
+function PlatformOptionsCard() {
+  const { data } = useQuery({
+    queryKey: ['platform-options'],
+    queryFn: () =>
+      api<{ port_status_emails: boolean; signup_enabled: boolean; signup_reseller_id: number | null }>('/onboarding/options'),
+  });
+  const { data: resellers = [] } = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
+  const save = useAction({
+    request: (body: any) => put('/onboarding/options', body),
+    invalidate: [['platform-options']],
+    success: 'Saved',
+  });
+  if (!data) return null;
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title="Customer notices" subtitle="What customers are emailed. Off until you turn it on." />
+      <div className="space-y-3 p-5">
+        <Toggle
+          checked={data.port_status_emails}
+          onChange={(v) => save.mutate({ port_status_emails: v })}
+          label="Email an account's administrators each time a number transfer (port) changes stage"
+        />
+        <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-neutral-800">
+          <Field
+            label="New self-service sign-ups belong to"
+            hint="A business that opens an account itself is placed under this reseller, as a trial that cannot call outside numbers until you verify it under Traceback & trust."
+          >
+            <Select
+              value={data.signup_reseller_id ?? ''}
+              onChange={(e) => e.target.value && save.mutate({ signup_reseller_id: Number(e.target.value) })}
+            >
+              <option value="">Choose…</option>
+              {resellers.map((r: any) => (
+                <option key={r.id} value={r.id}>
+                  {r.brand_name || r.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Toggle
+            checked={data.signup_enabled}
+            onChange={(v) => save.mutate({ signup_enabled: v })}
+            label="Let businesses open an account themselves (an “Open an account” link on the sign-in page)"
+          />
+        </div>
+        <ErrorNote error={save.error} />
       </div>
     </Card>
   );

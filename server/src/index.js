@@ -75,6 +75,8 @@ import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from '
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
+import { router as onboardingRoutes } from './routes/onboarding.js';
+import { router as signupRoutes } from './routes/signup.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
@@ -362,6 +364,9 @@ app.use('/api/quotes', quotePublicRouter);
 // this is: the sign-in page needs them before anybody has signed in. Only
 // what that page shows. Changing them is under /api/branding, signed in.
 app.use('/api/brand', brandPublicRoutes);
+// A business signing itself up, when the operator has opened that; 404
+// otherwise. Limited per address inside the router.
+app.use('/api/signup', signupRoutes);
 
 // Where handsets fetch their own configuration.
 //
@@ -440,6 +445,8 @@ secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
 secured.use('/branding', brandRoutes);
+// The new-account checklist, the spreadsheet import, and onboarding switches.
+secured.use('/onboarding', onboardingRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.

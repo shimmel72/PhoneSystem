@@ -41,6 +41,7 @@ import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
 import { Trust } from './pages/Trust';
+import { Signup } from './pages/Signup';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
@@ -75,6 +76,8 @@ export function App() {
             bouncing them to the thing the link exists to avoid. */}
         <Route path="/set-password" element={<SetPassword />} />
         <Route path="/login" element={<Login />} />
+        {/* Open only when the operator has opened sign-up; the page says so otherwise. */}
+        <Route path="/signup" element={<Signup />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
