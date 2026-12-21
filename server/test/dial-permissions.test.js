@@ -113,6 +113,29 @@ describe('dial permissions', () => {
     }
   });
 
+  test('toll-free numbers are domestic, with international off as it is by default', async () => {
+    // They were missing from the list, so every 800 and 888 number was
+    // refused as international -- and some businesses can only be reached on
+    // one. The codes reserved for toll-free but not yet opened stay out.
+    const { nanpAllowedRegex } = await import('../src/lib/dial-permissions.js');
+    const allowed = new RegExp(nanpAllowedRegex());
+    for (const code of ['800', '833', '844', '855', '866', '877', '888']) {
+      assert.ok(allowed.test(`+1${code}5550123`), `${code} should be dialable`);
+    }
+    assert.ok(!allowed.test('+18225550123'), '822 is reserved, not in service');
+  });
+
+  test('international toll-free stays off by default, like any international call', async () => {
+    // Only North American toll-free, dialled as +1 8XX, is let through.
+    // Another country's freephone, or the global +800 range, does not start
+    // +1 and meets the international gate until international is switched on.
+    const { nanpAllowedRegex } = await import('../src/lib/dial-permissions.js');
+    const allowed = new RegExp(nanpAllowedRegex());
+    for (const n of ['+448001234567', '+80012345678', '+61180012345', '+498001234567']) {
+      assert.ok(!allowed.test(n), `${n} should not be allowed by default`);
+    }
+  });
+
   test('Canada and Puerto Rico are not domestic, because the deck does not price them', async () => {
     // The uncomfortable one, and the honest one. Both feel domestic to a US
     // business, and neither appears in the United States rate deck -- so

@@ -4,7 +4,7 @@ import { localDate } from './billing.js';
 import { alertRecipients } from './ceiling-alerts.js';
 import { tollAlertEmail } from './email-templates.js';
 import { configurationTouched } from './auto-apply.js';
-import { NANP_ALLOWED, PREMIUM_AREA_CODES } from '../lib/dial-permissions.js';
+import { NANP_ALLOWED, PREMIUM_AREA_CODES, TOLL_FREE_AREA_CODES } from '../lib/dial-permissions.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 
 /**
@@ -78,7 +78,7 @@ const ALLOWED = new Set(NANP_ALLOWED);
 const PREMIUM = new Set(PREMIUM_AREA_CODES);
 // Toll-free is free to the caller and domestic by any reading, whatever the
 // dial permissions make of it; it is never counted towards this limit.
-const TOLL_FREE = new Set(['800', '833', '844', '855', '866', '877', '888']);
+const TOLL_FREE = new Set(TOLL_FREE_AREA_CODES);
 
 /**
  * 'international', 'premium', or null for anything else -- a domestic number,

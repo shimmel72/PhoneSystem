@@ -229,6 +229,13 @@ What is on it is decided by the **rate deck, not by geography**. Telnyx's
 United States trunking deck prices the 48 states, Alaska, Hawaii, toll-free
 and the US Virgin Islands (4.5¢/min) — and nothing else.
 
+**US toll-free numbers (+1 800, 833, 844, 855, 866, 877, 888) can be dialled
+by every account**, international or not. They were missing from the list
+until December 2026, so they were refused as if they were abroad.
+**International toll-free stays off by default**: another country's freephone
+number (+44 800…, the global +800 range) is an international call like any
+other, refused until international calling is switched on for the account.
+
 **Canada, Puerto Rico and Guam are not in it.** However domestic they feel,
 there is no priced rate, and selling unlimited calling to a destination whose
 cost you do not know is the mistake the pricing model exists to prevent. Add

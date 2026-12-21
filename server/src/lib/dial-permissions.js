@@ -30,6 +30,16 @@ import { internationalHeld } from '../services/trust.js';
  */
 
 /**
+ * US toll-free codes, dialled +1 8XX: free to the caller, domestic by any
+ * reading. Another country's freephone numbers are not these and stay behind
+ * the international gate, off by default. 800, 833,
+ * 844, 855, 866, 877 and 888 are the ones in service; 822, 880-887 and 889
+ * are reserved for toll-free and not yet opened, so they stay out until they
+ * are -- the same allow-list rule as everything below.
+ */
+export const TOLL_FREE_AREA_CODES = ['800', '833', '844', '855', '866', '877', '888'];
+
+/**
  * NANP area codes this platform treats as domestic.
  *
  * Deliberately an allow-list rather than a block-list. New area codes are
@@ -106,6 +116,11 @@ export const NANP_ALLOWED = [
   '307', // WY
   // Priced in the United States deck at 4.5c/min.
   '340', // US Virgin Islands
+  // Toll-free, which the United States deck prices (see the top of this
+  // file) and which was missing from this list -- so with international
+  // dialling off, the default, every 800 and 888 number was refused as if it
+  // were abroad. Plenty of businesses are reachable only by one.
+  ...TOLL_FREE_AREA_CODES,
 ];
 
 /**
