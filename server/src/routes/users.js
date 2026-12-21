@@ -171,6 +171,12 @@ router.post(
     tenant_id = s.isCustomer ? s.tenantId : tenant_id;
     if (!tenant_id) throw new HttpError(400, 'Choose the customer account this user belongs to');
     const tenant = s.assertTenant(tenant_id);
+    // A self-service sign-up not yet checked by staff makes no logins: each
+    // one sends a welcome email, and an unchecked account must not be a way
+    // to email strangers. Opened by verifying the account (Traceback & trust).
+    if (tenant.calling_restricted && tenant.restricted_by === 'signup') {
+      throw new HttpError(403, 'You can add people once your account has been checked. We will be in touch.');
+    }
     // A login is assigned to the account it lives on, and an account with no
     // service gets nothing new assigned to it.
     assertTenantServed(tenant, 'add a login');

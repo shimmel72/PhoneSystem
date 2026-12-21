@@ -49,6 +49,8 @@ export const CODECS = [
     fanvil: 'opus',
     polycom: 'Opus',
     grandstream: 123,
+    snom: 'opus',
+    cisco: 'OPUS',
   },
   {
     name: 'g722',
@@ -59,6 +61,8 @@ export const CODECS = [
     fanvil: 'G722',
     polycom: 'G722',
     grandstream: 9,
+    snom: 'g722',
+    cisco: 'G722',
   },
   {
     name: 'ulaw',
@@ -69,6 +73,8 @@ export const CODECS = [
     fanvil: 'PCMU',
     polycom: 'G711_Mu',
     grandstream: 0,
+    snom: 'pcmu',
+    cisco: 'G711u',
   },
   {
     name: 'alaw',
@@ -79,6 +85,8 @@ export const CODECS = [
     fanvil: 'PCMA',
     polycom: 'G711_A',
     grandstream: 8,
+    snom: 'pcma',
+    cisco: 'G711a',
   },
   {
     name: 'g729',
@@ -89,6 +97,8 @@ export const CODECS = [
     fanvil: 'G729',
     polycom: 'G729_AB',
     grandstream: 18,
+    snom: 'g729',
+    cisco: 'G729a',
   },
   {
     name: 'g726',
@@ -100,6 +110,7 @@ export const CODECS = [
     grandstream: 2,
     // Polycom spells this per-rate and per-firmware, so it is left out rather
     // than guessed. See the note at the top of this file.
+    snom: 'g726-32',
   },
   {
     name: 'ilbc',
@@ -110,6 +121,7 @@ export const CODECS = [
     // and picking the wrong one is silent, so it is left out and said so.
     fanvil: 'iLBC',
     grandstream: 98,
+    cisco: 'iLBC',
   },
 ];
 
@@ -380,5 +392,38 @@ export function codecsGrandstream(names, { first = 57, slots = 8 } = {}) {
     const p = first + i;
     lines.push(`    <P${p}>${codec.grandstream}</P${p}>`);
   });
+  return lines.join('\n');
+}
+
+/**
+ * Snom: one ordered list on the identity. No double hyphen in the comment, as
+ * for Grandstream: it cannot appear inside an XML comment.
+ */
+export function codecsSnom(names, { indent = '    ' } = {}) {
+  const chosen = renderable(names, 'snom');
+  if (!chosen.length) return '';
+  const lines = [];
+  const skipped = omitted(names, 'snom');
+  if (skipped.length) lines.push(`${indent}<!-- No Snom codec name for: ${skipped.join(', ')} -->`);
+  lines.push(`${indent}<codec_priority_list idx="1" perm="">${chosen.map((c) => c.snom).join(',')}</codec_priority_list>`);
+  return lines.join('\n');
+}
+
+/**
+ * Cisco multiplatform firmware: each codec switched on or off for line 1,
+ * and the first three in order as its preferences (a phone has slots for
+ * three).
+ */
+export function codecsCisco(names, { indent = '  ' } = {}) {
+  const chosen = renderable(names, 'cisco');
+  if (!chosen.length) return '';
+  const lines = [];
+  const skipped = omitted(names, 'cisco');
+  if (skipped.length) lines.push(`${indent}<!-- No Cisco codec name for: ${skipped.join(', ')} -->`);
+  const slots = ['Preferred_Codec_1_', 'Second_Preferred_Codec_1_', 'Third_Preferred_Codec_1_'];
+  slots.forEach((slot, i) => lines.push(`${indent}<${slot}>${chosen[i]?.cisco ?? 'Unspecified'}</${slot}>`));
+  for (const c of CODECS.filter((x) => x.cisco)) {
+    lines.push(`${indent}<${c.cisco}_Enable_1_>${chosen.includes(c) ? 'Yes' : 'No'}</${c.cisco}_Enable_1_>`);
+  }
   return lines.join('\n');
 }

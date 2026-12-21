@@ -55,6 +55,7 @@ import { router as extensionRoutes } from './routes/extensions.js';
 import { router as didRoutes } from './routes/dids.js';
 import { router as routingRoutes } from './routes/routing.js';
 import { router as queueRoutes } from './routes/queues.js';
+import { router as mediaRoutes } from './routes/media.js';
 import { router as callBlockRoutes } from './routes/call-blocks.js';
 import { router as spamRoutes } from './routes/spam.js';
 import { router as contactRoutes } from './routes/contacts.js';
@@ -77,6 +78,16 @@ import { router as recordingRoutes, audioRouter as recordingAudioRouter } from '
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
+import { router as trustRoutes } from './routes/trust.js';
+import { router as onboardingRoutes } from './routes/onboarding.js';
+import { router as signupRoutes } from './routes/signup.js';
+import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
+import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
+import { router as integrationRoutes } from './routes/integrations.js';
+import { router as organisationRoutes } from './routes/organisation.js';
+import { startWebhookWorker } from './services/webhooks.js';
+import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
+import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
@@ -162,6 +173,8 @@ app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRout
 // the route's job is to explain.
 app.use('/api/resources/fax-messages', express.json({ limit: '20mb' }));
 app.use('/api/voicemail/boxes/:id/greetings/:kind', express.json({ limit: '14mb' }));
+// Hold music and prompts, base64: a 12 MB file is about 16 MB as text.
+app.use('/api/media', express.json({ limit: '17mb' }));
 // A tax exemption certificate: 5 MB at most, said by the route, with room
 // for the base64 around it -- and for a file somewhat over the limit, so its
 // sender reads the route's sentence rather than the parser's.
@@ -359,6 +372,19 @@ app.use('/api/resources', faxDocumentRouter);
 // router below. A limiter meant for anonymous strangers must not throttle the
 // person working their own pipeline.
 app.use('/api/quotes', quotePublicRouter);
+// The platform's name and pictures, and the reseller whose sign-in address
+// this is: the sign-in page needs them before anybody has signed in. Only
+// what that page shows. Changing them is under /api/branding, signed in.
+app.use('/api/brand', brandPublicRoutes);
+// A business signing itself up, when the operator has opened that; 404
+// otherwise. Limited per address inside the router.
+app.use('/api/signup', signupRoutes);
+// Single sign-on with an account's own identity provider. Signing in
+// through it is open (limited inside); setting it up needs a session.
+app.use('/api/sso/config', ssoConfigRoutes);
+app.use('/api/sso', ssoRoutes);
+// The public status page: a 404 until the operator turns it on.
+app.use('/api/status', statusPublicRoutes);
 
 // Where handsets fetch their own configuration.
 //
@@ -411,6 +437,7 @@ secured.use('/extensions', extensionRoutes);
 secured.use('/dids', didRoutes);
 secured.use('/routing', routingRoutes);
 secured.use('/queues', queueRoutes);
+secured.use('/media', mediaRoutes);
 secured.use('/call-blocks', callBlockRoutes);
 secured.use('/spam', spamRoutes);
 secured.use('/contacts', contactRoutes);
@@ -435,6 +462,17 @@ secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
 secured.use('/platform', platformRoutes);
+// Traceback, the do-not-originate list and know-your-customer records.
+secured.use('/trust', trustRoutes);
+secured.use('/branding', brandRoutes);
+// The new-account checklist, the spreadsheet import, and onboarding switches.
+secured.use('/onboarding', onboardingRoutes);
+// Signed reseller agreements, payout statement downloads, wholesale statements.
+secured.use('/reseller-programme', resellerProgrammeRoutes);
+// Support requests from customers, the staff queue, and the help articles.
+secured.use('/support', supportRoutes);
+secured.use('/integrations', integrationRoutes);
+secured.use('/organisation', organisationRoutes);
 secured.use('/system', systemRoutes);
 // The mobile softphone's own slice. Guarded inside the router by both the
 // account kind and the token audience, so a portal session cannot reach it.
@@ -740,6 +778,12 @@ let stopLeadership = () => {};
 const server = app.listen(PORT, () => {
   console.log(`[api] listening on http://localhost:${PORT}`);
   console.log(`[api] database ${DB_PATH}`);
+  // The status page's uptime record, one sample per watchdog run. Writes
+  // nothing while the status page is switched off.
+  startStatusRecorder();
+  // Webhooks: finds new calls and voicemails and sends them to the accounts
+  // that asked. Does nothing for an account with no webhook.
+  startWebhookWorker();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

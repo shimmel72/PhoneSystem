@@ -133,6 +133,16 @@ export function applyStatus(order, status, { message = '', source = 'portal', fo
   });
   run();
 
+  // The customer's administrators are told each time the order moves on, when
+  // the operator has switched that on. Loaded when needed, not at the top:
+  // the notice reaches into branding and billing, which must not become
+  // something every importer of this module loads.
+  if (status !== order.status) {
+    import('./port-notices.js')
+      .then((m) => m.noticeOfPortStatus(order, status))
+      .catch((err) => console.error(`[porting] notice for order ${order.id} failed: ${err.message}`));
+  }
+
   // A landed port is numbers arriving at the carrier, so ask the carrier what
   // it now owns.
   //

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
+import { ImportDialog } from '../components/onboarding';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
@@ -83,6 +84,7 @@ export function Users() {
   // this an admin saw every login they administer at once -- the whole book
   // for a reseller, the whole platform for the operator.
   const { params, ready } = useTenantScope();
+  const [importing, setImporting] = useState(false);
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
   // an empty list, the page then states as fact that there is nothing here.
@@ -355,6 +357,9 @@ export function Users() {
         }
         actions={
           <>
+            {canEdit && mayManage && (current || isCustomer) && (
+              <Button onClick={() => setImporting(true)}>Import from a spreadsheet</Button>
+            )}
             {canEdit && mayManage && (
               <Button variant="primary" onClick={() => setCreating(true)}>
                 Invite user
@@ -363,6 +368,8 @@ export function Users() {
           </>
         }
       />
+
+      {importing && <ImportDialog params={params} onClose={() => setImporting(false)} />}
 
       {/* Two populations, shown as two, because they are told apart at the
           login screen and running them together is what made the difference

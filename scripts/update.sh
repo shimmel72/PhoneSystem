@@ -676,6 +676,25 @@ asowner "$NPM" --prefix "$APP" run build --silent 2>&1 | tail -3 | sed 's/^/  /'
 asowner "$NPM" --prefix "$APP" prune --omit=dev --silent 2>&1 | tail -2 | sed 's/^/  /' || true
 say ""
 
+# ---- reading uploaded hold music and prompts
+#
+# An account can upload its own hold music and recorded prompts. A WAV is
+# converted inside the portal with nothing installed; an MP3, M4A or anything
+# else compressed needs ffmpeg, and without it that upload is refused with a
+# sentence saying so. Installed here when it is missing -- ffmpeg-free is in
+# EPEL on EL10 -- and never a reason for the update to stop: a host without
+# EPEL keeps working, it just takes WAV files only. Before the portal restarts,
+# because the portal asks once whether ffmpeg is there and keeps the answer.
+if ! command -v ffmpeg >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+  # Bounded: a host that cannot reach a mirror must not hold the update up.
+  if timeout 300 dnf -q -y install ffmpeg-free >/dev/null 2>&1; then
+    say "Installed ffmpeg-free, so uploaded MP3 and M4A hold music and prompts can be converted."
+  else
+    say "ffmpeg is not installed and dnf could not install ffmpeg-free. WAV uploads still work."
+    say "  For MP3 and M4A uploads: sudo dnf install epel-release && sudo dnf install ffmpeg-free"
+  fi
+fi
+
 # ---- restart
 #
 # The portal reads server/.env once, at start, so a configuration change is not

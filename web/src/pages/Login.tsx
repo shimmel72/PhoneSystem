@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
-import { SkywayLockup } from '../components/Brand';
+import { SignInBrand } from '../components/Brand';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -14,6 +14,17 @@ const ROLE_COPY: Record<string, { title: string; blurb: string }> = {
   reseller_admin: { title: 'Reseller admin', blurb: 'Only the customers this reseller sold' },
   customer_admin: { title: 'Customer admin', blurb: 'One account: extensions, routing and billing' },
   customer_user: { title: 'Customer user', blurb: 'Self-service for a single seat' },
+};
+
+/** What each answer from the company sign-in means, in words. */
+const SSO_ERRORS: Record<string, string> = {
+  expired: 'That sign-in had expired or was already used. Try again.',
+  not_set_up: 'Company sign-in is no longer set up for this account. Use your password.',
+  refused: 'Your company account did not sign you in. Try again, or use your password.',
+  no_email: 'Your company account did not give an email address this account signs in for.',
+  no_login: 'There is no portal login for you on this account. Ask your administrator to add you.',
+  other_browser: 'That sign-in was started in another browser or window. Start it again here.',
+  failed: 'Company sign-in did not work. Try again, or use your password.',
 };
 
 export function Login() {
@@ -62,6 +73,13 @@ export function Login() {
    */
   const [remember, setRemember] = useState(true);
 
+  // Self-service sign-up, offered only where the operator has opened it.
+  const signupOpen = useQuery({
+    queryKey: ['signup-open'],
+    queryFn: () => api<{ enabled: boolean }>('/signup'),
+    retry: false,
+  });
+
   const { data: demo } = useQuery({
     queryKey: ['demo-accounts'],
     // Also says whether "Forgot password?" can work here: a server with no
@@ -94,6 +112,59 @@ export function Login() {
     setForgotSent('');
     setError(null);
   };
+
+  /**
+   * Single sign-on: asks whether this address's company signs in through
+   * its own identity provider, and goes there if so. The provider sends the
+   * browser back to this page with a one-time code after the #, which the
+   * effect below trades for a session.
+   */
+  const companySignIn = async () => {
+    setError(null);
+    if (!email.trim()) {
+      setError(new Error('Type your work email address first.'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ sso: boolean; url?: string }>(`/sso/start?email=${encodeURIComponent(email.trim())}`);
+      if (res.sso && res.url) {
+        window.location.assign(res.url);
+        return;
+      }
+      setError(new Error('Your company does not sign in this way here. Use your password.'));
+    } catch (err) {
+      setError(err);
+    }
+    setBusy(false);
+  };
+
+  useEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const code = hash.get('sso');
+    const problem = hash.get('sso_error');
+    if (!code && !problem) return;
+    // Out of the address bar and the history at once: the code is good for
+    // one use and a minute, and is nobody's business after that.
+    window.history.replaceState(null, '', window.location.pathname);
+    if (problem) {
+      // Only fixed sentences: the link's text is anybody's to write.
+      setError(new Error(Object.hasOwn(SSO_ERRORS, problem) ? SSO_ERRORS[problem] : SSO_ERRORS.failed));
+      return;
+    }
+    setBusy(true);
+    login('', '', code!)
+      .then((res) => {
+        setMethods(res.methods);
+        setReason(res.reason);
+        if (res.next === 'done') navigate('/');
+        else setStep(res.next);
+      })
+      .catch(setError)
+      .finally(() => setBusy(false));
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const submit = async (e: React.FormEvent, creds?: { email: string; password: string }) => {
     e.preventDefault();
@@ -165,7 +236,7 @@ export function Login() {
               brand should be standing here instead. */}
           <div className="mb-6">
             <h1>
-              <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />
+              <SignInBrand />
             </h1>
             <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
               Cloud phone system portal
@@ -296,6 +367,16 @@ export function Login() {
             <Button type="submit" variant="primary" className="w-full" disabled={busy}>
               {busy ? 'Signing in…' : 'Sign in'}
             </Button>
+            {/* For an account whose administrator set up its own identity
+                provider. Asked by the email's domain; a password still works. */}
+            <button
+              type="button"
+              onClick={companySignIn}
+              disabled={busy}
+              className="w-full text-center text-sm text-brand-600 hover:underline dark:text-brand-400"
+            >
+              Sign in with your company account
+            </button>
             {/* Only where the server can send the email. Offered anywhere
                 else, it would promise a link that never comes. */}
             {demo?.forgot_password && (
@@ -309,6 +390,13 @@ export function Login() {
               >
                 Forgot password?
               </button>
+            )}
+            {signupOpen.data?.enabled && (
+              <p className="text-center text-sm">
+                <a href="/signup" className="text-brand-600 hover:underline dark:text-brand-400">
+                  Open an account
+                </a>
+              </p>
             )}
           </form>
           )}

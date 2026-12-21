@@ -170,6 +170,8 @@ describe('the starter templates set the clock', () => {
     Yealink: 'time_yealink',
     Polycom: 'time_polycom',
     Grandstream: 'time_grandstream',
+    Snom: 'time_snom',
+    Cisco: 'time_cisco',
   };
 
   test('every starter carries its vendor\'s clock block, once', () => {

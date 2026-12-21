@@ -1343,10 +1343,11 @@ describe('privilege boundaries', () => {
     const res = await api(`/extensions/${ext.id}`, {
       token: tokens.acmeUser,
       method: 'PATCH',
-      body: { call_forward: '15551234567' },
+      body: { call_forward: '12125551234' },
     });
     assert.equal(res.status, 200);
-    assert.equal(res.body.data.call_forward, '15551234567');
+    // Checked and stored as +E.164 (lib/forwarding.js).
+    assert.equal(res.body.data.call_forward, '+12125551234');
   });
 
   test('a customer cannot change their own plan or status', async () => {
@@ -2068,10 +2069,10 @@ describe('extension ownership', () => {
     const res = await api(`/extensions/${ext.id}`, {
       token: tokens.acmeUser,
       method: 'PATCH',
-      body: { call_forward: '15550001111' },
+      body: { call_forward: '12125550111' },
     });
     assert.equal(res.status, 200);
-    assert.equal(res.body.data.call_forward, '15550001111');
+    assert.equal(res.body.data.call_forward, '+12125550111');
   });
 
   test('a user cannot change a colleague’s call handling', async () => {

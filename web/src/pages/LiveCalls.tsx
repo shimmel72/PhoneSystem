@@ -53,6 +53,14 @@ export function LiveCalls() {
     success: 'Recording stopped',
   });
 
+  // Pausing writes silence for the paused stretch, for a card number read
+  // out. Only offered where the account has turned it on.
+  const pauseRecording = useAction({
+    request: ({ c, paused }: { c: any; paused: boolean }) => post(`/system/channels/${c.uniqueid}/record/${paused ? 'pause' : 'resume'}`),
+    invalidate: [['channels']],
+    success: (_d: any, v: any) => (v.paused ? 'Recording paused' : 'Recording resumed'),
+  });
+
   // Apply the configuration now, gracefully -- every admin's button. The
   // switch takes changes on its own within a minute; this is the same act,
   // now, and calls in progress are not touched. The answer says what was
@@ -133,9 +141,9 @@ export function LiveCalls() {
                     {/* Only what this portal started. A feature code pressed
                         on a handset never reaches us, so the absence of this
                         is not a promise that nothing is recording. */}
-                    {c.recording && (
-                      <span title="Recording started from the portal">
-                        <Badge tone="warning">recording</Badge>
+                    {(c.recording || c.recording_paused) && (
+                      <span title="Recording started or paused from the portal">
+                        <Badge tone="warning">{c.recording_paused ? 'recording paused' : 'recording'}</Badge>
                       </span>
                     )}
                   </div>
@@ -154,6 +162,24 @@ export function LiveCalls() {
                         account's policy and whose call this is. A plain user
                         sees their colleagues' calls on this page and may
                         record only their own. */}
+                    {/* recording is null when the portal did not start it (the
+                        account's automatic recording, a handset's code) or has
+                        restarted since; pausing works on those too, and says
+                        so when there is nothing to pause. Both buttons when
+                        whether it is paused is not known here. */}
+                    {c.recording !== false && c.can_pause &&
+                      (c.recording_paused === null || c.recording_paused === undefined ? [true, false] : [!c.recording_paused]).map((p: boolean) => (
+                        <Button
+                          key={String(p)}
+                          size="sm"
+                          variant="ghost"
+                          disabled={pauseRecording.isPending}
+                          title={p ? 'Records silence until resumed, for card numbers and the like' : 'Records again from now'}
+                          onClick={() => pauseRecording.mutate({ c, paused: p })}
+                        >
+                          {p ? 'Pause recording' : 'Resume recording'}
+                        </Button>
+                      ))}
                     {c.recording ? (
                       <Button
                         size="sm"

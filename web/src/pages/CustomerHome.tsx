@@ -5,6 +5,7 @@ import { useTenant, useTenantScope } from '../lib/tenant';
 import { number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
 import { TileGrid, type Tile } from '../components/Tiles';
+import { SetupChecklist } from '../components/onboarding';
 
 /**
  * Where everybody who is inside a phone system lands after signing in.
@@ -233,9 +234,13 @@ export function CustomerHome() {
       {!ready || isPending ? (
         <LoadingBlock />
       ) : (
-        <div className="mx-auto max-w-4xl">
-          <TileGrid tiles={tiles} />
-        </div>
+        <>
+          {/* For whoever sets the account up; a plain user has nothing to do with it. */}
+          {!plain && <SetupChecklist params={params} />}
+          <div className="mx-auto max-w-4xl">
+            <TileGrid tiles={tiles} />
+          </div>
+        </>
       )}
     </>
   );

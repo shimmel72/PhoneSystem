@@ -2719,7 +2719,7 @@ describe('bringing a starter template forward on upgrade', () => {
      */
     const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
     const setting = STARTER_PHONE_MODELS.filter((m) => m.template.includes('{{admin_password}}'));
-    assert.equal(setting.length, 5, 'every Yealink and the Polycom should set it');
+    assert.equal(setting.length, 7, 'every Yealink, the Polycom, the Snom and the Cisco should set it');
 
     for (const m of setting) {
       if (m.vendor === 'Yealink') {
@@ -2744,6 +2744,10 @@ describe('bringing a starter template forward on upgrade', () => {
           [],
           `${m.model} renames the admin account, which stops the password being set`,
         );
+      } else if (m.vendor === 'Snom') {
+        assert.match(m.template, /<admin_mode_password perm="">\{\{admin_password\}\}<\/admin_mode_password>/);
+      } else if (m.vendor === 'Cisco') {
+        assert.match(m.template, /<Admin_Password>\{\{admin_password\}\}<\/Admin_Password>/);
       } else {
         // Every Polycom device.* parameter needs its .set companion, or the
         // value is parsed and then ignored -- a file that reads as correct and

@@ -59,6 +59,7 @@ type Settings = {
   on_demand_code: string;
   retention_days: number;
   allow_provider_playback: 0 | 1;
+  pause_allowed?: 0 | 1;
   consent: {
     recording: boolean;
     announcing: boolean;
@@ -667,6 +668,7 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
     on_demand_code: settings.on_demand_code ?? '*3',
     retention_days: settings.retention_days,
     allow_provider_playback: Boolean(settings.allow_provider_playback),
+    pause_allowed: Boolean(settings.pause_allowed),
   });
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
 
@@ -821,6 +823,20 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
               </p>
             </>
           )}
+        </div>
+
+        <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <p className="mb-2 text-sm font-medium text-slate-800 dark:text-neutral-200">Pausing</p>
+          <Toggle
+            checked={form.pause_allowed}
+            onChange={(v) => set({ pause_allowed: v })}
+            label="Let people pause a recording during a call"
+          />
+          <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+            For a card number or anything else that should not be kept. Pause and Resume appear on Live calls for a call
+            being recorded; silence is recorded while paused, so the file still runs the length of the call. Every pause
+            is in the activity log. Leave it off if you record calls because a regulator requires every second.
+          </p>
         </div>
 
         <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">

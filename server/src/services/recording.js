@@ -39,6 +39,7 @@ export const DEFAULTS = {
   on_demand_code: '*3',
   retention_days: 90,
   allow_provider_playback: 0,
+  pause_allowed: 0,
 };
 
 /** What an account can be set to. */

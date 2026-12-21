@@ -124,6 +124,16 @@ describe('what answers without a session', () => {
     'POST /api/webhooks/payments': "the card processor's signature on the exact bytes; 404 when no processor is connected, which is how the portal ships",
     'GET /prov/_check': "echoes the caller's own request headers, for setting up a proxy",
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
+    'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
+    'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
+    'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
+    'GET /api/signup/': 'whether self-service sign-up is open; nothing else',
+    'GET /api/status/': 'the public status page: 404 until the operator turns it on; three components and uptime, nothing about how the server is built',
+    'GET /api/sso/start': "whether an email domain signs in through its account's own identity provider, and where to; nothing about any person",
+    'GET /api/sso/callback': "the identity provider's answer: a one-use state made by /start, then a signed token checked against the provider's keys",
+    'POST /api/sso/exchange': 'the one-time code the callback gave the browser, good for a minute',
+    'POST /api/signup/confirm': 'the link from the sign-up email: the random token is the credential',
+    'POST /api/signup/': 'self-service sign-up: 404 unless the operator opened it, limited per address, and the account it makes cannot call out until staff verify it',
   };
 
   test('every open route is on the reviewed list, and nothing else is open', async () => {
@@ -137,6 +147,10 @@ describe('what answers without a session', () => {
       '/api/mobile': (await import('../src/routes/wake-receipt.js')).router,
       '/api/webhooks': (await import('../src/routes/webhooks.js')).router,
       '/prov': (await import('../src/routes/provisioning-public.js')).router,
+      '/api/brand': (await import('../src/routes/brand.js')).publicRouter,
+      '/api/signup': (await import('../src/routes/signup.js')).router,
+      '/api/status': (await import('../src/routes/support.js')).publicRouter,
+      '/api/sso': (await import('../src/routes/sso.js')).router,
     };
     const open = [];
     for (const [prefix, router] of Object.entries(routers)) {

@@ -5,6 +5,7 @@ import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 import { AcknowledgementGate } from './components/Acknowledgement';
+import { useDocumentBrand } from './components/Brand';
 
 import { Login } from './pages/Login';
 import { PublicQuote } from './pages/PublicQuote';
@@ -39,6 +40,11 @@ import { RateDecks } from './pages/RateDecks';
 import { TaxRates } from './pages/TaxRates';
 import { TaxTool } from './pages/TaxTool';
 import { Agreements } from './pages/Agreements';
+import { Trust } from './pages/Trust';
+import { Signup } from './pages/Signup';
+import { Support } from './pages/Support';
+import { DirectoryPage } from './pages/Directory';
+import { StatusPage } from './pages/Status';
 import { EmailTemplates } from './pages/EmailTemplates';
 import { Users } from './pages/Users';
 import { Emergency } from './pages/Emergency';
@@ -51,6 +57,8 @@ import { Settings } from './pages/Settings';
 
 export function App() {
   const { user, loading } = useAuth();
+  // The tab's title and icon follow the brand the operator chose, if any.
+  useDocumentBrand();
 
   if (loading) {
     return (
@@ -71,6 +79,9 @@ export function App() {
             bouncing them to the thing the link exists to avoid. */}
         <Route path="/set-password" element={<SetPassword />} />
         <Route path="/login" element={<Login />} />
+        {/* Open only when the operator has opened sign-up; the page says so otherwise. */}
+        <Route path="/signup" element={<Signup />} />
+        <Route path="/status" element={<StatusPage />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
@@ -87,6 +98,7 @@ export function App() {
           redirecting them home would silently drop it. */}
       <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/status" element={<StatusPage />} />
       {/* Where a new tab lands to become one customer's phone system. Outside
           the shell: the shell decides its nav by whether an account is
           entered, and this is the moment that changes. */}
@@ -144,6 +156,9 @@ export function App() {
         <Route path="provisioning" element={<Provisioning />} />
         {canEdit && <Route path="audit" element={<AuditLog />} />}
         <Route path="settings" element={<Settings />} />
+        {/* Customers write in here; staff answer from the same page. */}
+        <Route path="support" element={<Support />} />
+        <Route path="directory" element={<DirectoryPage />} />
 
         {/* Customer-only billing self-service */}
         {!isAdmin && <Route path="billing" element={<Billing />} />}
@@ -167,6 +182,7 @@ export function App() {
             reseller reading the other reseller agreement learns the
             operator's terms of trade. */}
         {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
+        {user.role === 'super_admin' && <Route path="trust" element={<Trust />} />}
         {/* Every email the portal sends, rendered with sample data. */}
         {user.role === 'super_admin' && <Route path="email-templates" element={<EmailTemplates />} />}
 

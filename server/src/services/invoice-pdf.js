@@ -404,3 +404,7 @@ export function invoicePdf(invoiceId) {
     contentType: 'application/pdf',
   };
 }
+
+// The page writer, for other one-page documents (reseller statements) that
+// want the same fonts and layout without a second PDF writer.
+export { Doc };

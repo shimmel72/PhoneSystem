@@ -1898,6 +1898,24 @@ CREATE TABLE IF NOT EXISTS queue_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_qcall_queue ON queue_calls(queue_id, entered_at);
 CREATE INDEX IF NOT EXISTS idx_qcall_tenant ON queue_calls(tenant_id, entered_at);
+-- An account's own hold music and recorded prompts, uploaded in the portal
+-- and converted to what Asterisk plays. The file is at a path made from the
+-- account and the name (services/media.js); nothing stores a path. A queue,
+-- a menu or an account setting refers to one as `prompt:<name>` or
+-- `moh:<name>`, always resolved within that account.
+CREATE TABLE IF NOT EXISTS media_files (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL,               -- prompt | moh
+  name          TEXT    NOT NULL,               -- a-z, 0-9 and hyphens
+  original_name TEXT    NOT NULL DEFAULT '',
+  seconds       REAL    NOT NULL DEFAULT 0,
+  bytes         INTEGER NOT NULL DEFAULT 0,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, kind, name)
+);
+
 -- How a queue event finds the call it is about: the queue and the caller's
 -- channel. Written from AMI (services/queue-events.js), which looks the row up
 -- before every change so an event seen twice changes nothing twice.
@@ -3041,6 +3059,159 @@ CREATE TABLE IF NOT EXISTS e911_tests (
 );
 CREATE INDEX IF NOT EXISTS idx_e911_tests ON e911_tests(tenant_id, device_id, id);
 
+-- ------------------------------------------------------ platform settings
+-- Switches the platform operator turns on from the portal rather than in
+-- server/.env, one row per setting. A missing row is the default, and every
+-- default is "off", so a database that has never seen this table behaves
+-- exactly as before.
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by  TEXT NOT NULL DEFAULT ''
+);
+
+-- ----------------------------------------------------- do not originate
+-- Numbers no call leaving this platform may present as its caller ID:
+-- numbers that only ever receive calls (a bank's or a tax agency's inbound
+-- lines), numbers that are not assigned to anybody, and numbers a traceback
+-- found being spoofed. Kept by platform staff; `source` says where an entry
+-- came from (typed by staff, or a list imported from an industry source).
+CREATE TABLE IF NOT EXISTS dno_numbers (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  e164        TEXT NOT NULL UNIQUE,
+  reason      TEXT NOT NULL DEFAULT '',
+  source      TEXT NOT NULL DEFAULT 'staff',
+  created_by  TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A self-service sign-up waiting for its email address to be confirmed. The
+-- login stays disabled until the link in the email is followed; a sign-up
+-- not confirmed within a day is removed, so nobody can hold an address they
+-- do not own.
+CREATE TABLE IF NOT EXISTS signup_confirmations (
+  token_hash  TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL,
+  tenant_id   INTEGER NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- -------------------------------------------------------- single sign-on
+-- An account's own identity provider (Microsoft Entra ID, Google, or any
+-- OpenID Connect provider), set up by the account's administrator. People
+-- whose email is in one of `domains` can sign in through it; their password
+-- keeps working beside it. The client secret is stored encrypted.
+CREATE TABLE IF NOT EXISTS tenant_sso (
+  tenant_id     INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  provider      TEXT NOT NULL DEFAULT 'oidc',   -- microsoft | google | oidc
+  issuer        TEXT NOT NULL DEFAULT '',
+  directory     TEXT NOT NULL DEFAULT '',
+  client_id     TEXT NOT NULL DEFAULT '',
+  client_secret TEXT NOT NULL DEFAULT '',       -- encrypted
+  domains       TEXT NOT NULL DEFAULT '',       -- comma separated, lower case
+  enabled       INTEGER NOT NULL DEFAULT 0,
+  skip_mfa      INTEGER NOT NULL DEFAULT 0,
+  updated_by    TEXT NOT NULL DEFAULT '',
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- A sign-in in flight: made when the browser is sent to the provider, used
+-- once when it comes back, and worthless after ten minutes.
+CREATE TABLE IF NOT EXISTS sso_logins (
+  state       TEXT PRIMARY KEY,
+  tenant_id   INTEGER NOT NULL,
+  nonce       TEXT NOT NULL,
+  verifier    TEXT NOT NULL,
+  binding     TEXT NOT NULL DEFAULT '',   -- hash of the cookie the starting browser was given
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- The one-time code the browser trades for a session after the provider
+-- has vouched for it. Stored as a hash; lives a minute.
+CREATE TABLE IF NOT EXISTS sso_exchanges (
+  code_hash   TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL,
+  tenant_id   INTEGER NOT NULL,
+  binding     TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ----------------------------------------------------------------- support
+-- A customer asking for help from inside the portal, and the conversation
+-- that follows. The account and the page they were on are kept with it, so
+-- whoever answers starts from where the customer was.
+CREATE TABLE IF NOT EXISTS support_requests (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  reseller_id INTEGER,
+  user_id     INTEGER,
+  user_email  TEXT NOT NULL DEFAULT '',
+  user_name   TEXT NOT NULL DEFAULT '',
+  subject     TEXT NOT NULL,
+  page        TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',   -- open | answered | closed
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_support_tenant ON support_requests(tenant_id, id);
+CREATE TABLE IF NOT EXISTS support_messages (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id  INTEGER NOT NULL REFERENCES support_requests(id) ON DELETE CASCADE,
+  author      TEXT NOT NULL DEFAULT 'customer', -- customer | staff
+  author_email TEXT NOT NULL DEFAULT '',
+  author_name TEXT NOT NULL DEFAULT '',
+  body        TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_support_messages ON support_messages(request_id, id);
+
+-- One row per watchdog run the portal saw: how the service looked from
+-- outside at that moment. The public status page's uptime is counted from
+-- these. Written only while the status page is switched on.
+CREATE TABLE IF NOT EXISTS status_samples (
+  ran_at  TEXT PRIMARY KEY,
+  status  TEXT NOT NULL            -- operational | degraded | outage
+);
+
+-- ------------------------------------------------ reseller agreements
+-- Which agreement each reseller signed: the document (a slug from
+-- docs/legal), the version, the date, who signed it for them, and which
+-- member of staff recorded it. Only added to: a re-signed or newer version
+-- is another row, so the history of what they agreed to stays.
+CREATE TABLE IF NOT EXISTS reseller_agreements (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id   INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  agreement     TEXT NOT NULL,
+  version       TEXT NOT NULL DEFAULT '',
+  signed_on     TEXT NOT NULL,
+  signed_by     TEXT NOT NULL DEFAULT '',
+  signed_title  TEXT NOT NULL DEFAULT '',
+  notes         TEXT NOT NULL DEFAULT '',
+  recorded_by   TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_agreements ON reseller_agreements(reseller_id, signed_on);
+
+-- ------------------------------------------------- know your customer
+-- Who an account really is: the business, its identifier, the person
+-- answerable for it, and which member of staff checked it and when. One row
+-- per account, made the first time somebody records anything. The
+-- identifier (an EIN, usually) is stored encrypted, like the SIP passwords.
+CREATE TABLE IF NOT EXISTS tenant_kyc (
+  tenant_id       INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  business_name   TEXT NOT NULL DEFAULT '',
+  id_type         TEXT NOT NULL DEFAULT '',   -- ein | state_registration | sole_proprietor | other
+  id_value        TEXT NOT NULL DEFAULT '',   -- encrypted
+  id_last4        TEXT NOT NULL DEFAULT '',
+  contact_name    TEXT NOT NULL DEFAULT '',
+  contact_email   TEXT NOT NULL DEFAULT '',
+  contact_phone   TEXT NOT NULL DEFAULT '',
+  notes           TEXT NOT NULL DEFAULT '',
+  verified_by     TEXT NOT NULL DEFAULT '',
+  verified_at     TEXT,
+  updated_by      TEXT NOT NULL DEFAULT '',
+  updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- =====================================================================
 -- Asterisk realtime (res_config_odbc) compatibility views.
 --
@@ -3239,3 +3410,81 @@ CREATE VIEW ast_queue_members AS
    -- lib/ring-set.js said in SQL: every device but an app whose own Do Not
    -- Disturb is on.
    AND NOT (d.kind = 'mobile' AND d.dnd = 1);
+
+-- An account's API keys (G34). Only a hash of the key is kept: it is shown
+-- once, when made, and cannot be read back. A key acts as the administrator
+-- who made it, so it can never do more than they can, and stops when they do.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT    NOT NULL,
+  prefix        TEXT    NOT NULL UNIQUE,        -- the visible part, to tell keys apart
+  key_hash      TEXT    NOT NULL,
+  access        TEXT    NOT NULL DEFAULT 'read', -- read | write
+  expires_at    TEXT,
+  last_used_at  TEXT,
+  last_used_ip  TEXT    NOT NULL DEFAULT '',
+  revoked_at    TEXT,
+  revoked_by    TEXT    NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys (tenant_id);
+
+-- Where an account wants to be told when something happens (G34).
+CREATE TABLE IF NOT EXISTS webhook_endpoints (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  url           TEXT    NOT NULL,
+  secret        TEXT    NOT NULL,                -- enc:v1:, used to sign each delivery
+  events        TEXT    NOT NULL DEFAULT '',     -- comma-separated
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  failures      INTEGER NOT NULL DEFAULT 0,      -- in a row
+  last_success_at TEXT,
+  disabled_reason TEXT  NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  endpoint_id   INTEGER NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+  tenant_id     INTEGER NOT NULL,
+  event         TEXT    NOT NULL,
+  event_id      TEXT    NOT NULL,                -- the same on every retry, for de-duplicating
+  payload       TEXT    NOT NULL,
+  status        TEXT    NOT NULL DEFAULT 'pending', -- pending | delivered | failed
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT  NOT NULL DEFAULT (datetime('now')),
+  response_code INTEGER,
+  error         TEXT    NOT NULL DEFAULT '',
+  delivered_at  TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, id);
+
+-- An account's offices and teams (G35). Labels for the directory and for
+-- finding people and phones. A site's address is for people to read; it is
+-- never a 911 address, which belongs to each phone (devices) alone.
+CREATE TABLE IF NOT EXISTS sites (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  address     TEXT    NOT NULL DEFAULT '',
+  main_number TEXT    NOT NULL DEFAULT '',
+  notes       TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);
+CREATE TABLE IF NOT EXISTS departments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  main_number TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, name)
+);

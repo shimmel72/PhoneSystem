@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { chosenName } from '../lib/email-layout.js';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { signRequest } from '../lib/aws-sig.js';
@@ -109,7 +110,19 @@ export function nextDeliveryState({ attempts, error, driver }) {
   };
 }
 
-const envelopeFrom = () => process.env.MAIL_FROM || 'Skyway <no-reply@localhost>';
+/**
+ * Who a message is from. MAIL_FROM as set; when it is a bare address and the
+ * operator has chosen a platform name (Settings → Branding), the name is put
+ * in front of it, so the From line says the same name as the rest of the
+ * email. With no name chosen nothing about the From line changes.
+ */
+export const envelopeFrom = () => {
+  const set = String(process.env.MAIL_FROM ?? '').trim();
+  const name = chosenName().replace(/["<>\r\n\\]/g, '').trim();
+  if (!set) return `${name || 'Skyway'} <no-reply@localhost>`;
+  if (name && !set.includes('<') && /^[^@\s]+@[^@\s]+$/.test(set)) return `"${name}" <${set}>`;
+  return set;
+};
 
 /**
  * The domain the portal sends as, out of whatever shape MAIL_FROM is in.

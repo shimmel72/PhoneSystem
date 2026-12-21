@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, download } from '../lib/api';
+import { ProgrammeRecords } from '../components/reseller-programme';
 import { useAuth } from '../lib/auth';
 import { useReseller } from '../lib/reseller';
 import { post, useAction } from '../lib/hooks';
@@ -54,6 +55,8 @@ type Statement = {
 type Mine = {
   reseller: { id: number; name: string };
   coop: boolean;
+  /** On wholesale terms: buys from the platform and bills its own customers. */
+  wholesale?: boolean;
   coop_since: string | null;
   minimum_cents: number;
   next_payout_date: string;
@@ -143,6 +146,8 @@ export function Payouts() {
       render: (s) => (
         <div className="flex justify-end gap-2">
           <Button size="sm" onClick={() => setOpen(s.id)}>View</Button>
+          <Button size="sm" variant="ghost" onClick={() => download(`/reseller-programme/statements/${s.id}.pdf`, `${s.number}.pdf`)}>PDF</Button>
+          <Button size="sm" variant="ghost" onClick={() => download(`/reseller-programme/statements/${s.id}.csv`, `${s.number}.csv`)}>CSV</Button>
           {isSuper && s.status === 'due' && (
             <Button size="sm" variant="primary" onClick={() => setPaying(s)}>Mark paid</Button>
           )}
@@ -280,6 +285,8 @@ export function Payouts() {
           </Card>
         </>
       )}
+
+      <ProgrammeRecords resellerId={mine.reseller.id} isSuper={isSuper} wholesale={!mine.coop && Boolean(mine.wholesale)} />
 
       {open && <StatementDetail id={open} onClose={() => setOpen(null)} />}
       {paying && <MarkPaid statement={paying} onClose={() => setPaying(null)} />}

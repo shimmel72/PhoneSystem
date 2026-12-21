@@ -1,3 +1,5 @@
+import { internationalHeld } from '../services/trust.js';
+
 /**
  * Where an account is allowed to dial.
  *
@@ -118,8 +120,16 @@ export const NANP_ALLOWED = [
  */
 export const PREMIUM_AREA_CODES = ['900', '976'];
 
-/** Whether this account may dial outside the allow-list. */
-export const internationalAllowed = (tenant) => Boolean(tenant?.international_enabled);
+/**
+ * Whether this account may dial outside the allow-list.
+ *
+ * Switched on per account, and then held back while the operator requires
+ * new accounts to be verified before they dial abroad and this one is not
+ * yet -- see internationalHeld() in services/trust.js. Accounts that existed
+ * before that hold was turned on are never held.
+ */
+export const internationalAllowed = (tenant) =>
+  Boolean(tenant?.international_enabled) && !internationalHeld(tenant);
 
 /** Whether this account may dial premium ranges. Separate, and off by default. */
 export const premiumAllowed = (tenant) => Boolean(tenant?.premium_enabled);

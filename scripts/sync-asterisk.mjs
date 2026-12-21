@@ -57,6 +57,7 @@ const { EMERGENCY_ENDPOINT, emergencyRouteVerdict } = await import('../server/sr
 const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
 const { renderQueuesConf, mayReplaceQueuesConf } = await import('../server/src/services/queue-config.js');
+const { renderMusicOnHold, musicOnHoldWithInclude, MOH_FILE } = await import('../server/src/services/media.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
 
 const args = new Set(process.argv.slice(2));
@@ -378,6 +379,45 @@ writeIfChanged(path.join(ETC, 'voicemail.conf'), renderVoicemailConf(), 'voicema
 // res_parking has no #include, so one file carries every account's lots and
 // the separation is the tenant-scoped lot name inside it.
 writeIfChanged(path.join(ETC, 'res_parking.conf'), renderParkingConf(), 'parking');
+// The accounts' own hold music (services/media.js). Nothing at all is written
+// until some account has uploaded one: then the classes go in a file of their
+// own, and musiconhold.conf gets one line including it -- the rest of that
+// file, the switch's own default class among it, is left exactly as it is.
+{
+  const generated = renderMusicOnHold();
+  const target = path.join(ETC, MOH_FILE);
+  if (generated || fs.existsSync(target)) {
+    writeIfChanged(target, generated || '; no account has uploaded hold music\n', 'moh');
+    const main = path.join(ETC, 'musiconhold.conf');
+    let existing = null;
+    try {
+      existing = fs.readFileSync(main, 'utf8');
+    } catch {
+      // Absent: written with the stock default class and the include.
+    }
+    const withInclude = musicOnHoldWithInclude(existing);
+    if (withInclude && existing === null) {
+      writeIfChanged(main, withInclude, 'moh');
+    } else if (withInclude) {
+      // The operator's own file, with one fixed line added at the end. Not
+      // put through the generated-file check: the lines it would judge are
+      // theirs -- a streaming class that runs a player is an ordinary thing
+      // to have -- and refusing them would stop the sync on every run.
+      if (dryRun) {
+        log(`  would add    the include for ${MOH_FILE} to ${main}`);
+      } else {
+        const tmp = `${main}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, withInclude, { mode: fs.statSync(main).mode & 0o777 });
+        adoptOwnership(tmp, ETC);
+        fs.renameSync(tmp, main);
+        log(`  wrote        ${main}  (added the include for the accounts' own hold music)`);
+        wrote++;
+      }
+      changed.moh = true;
+    }
+  }
+}
+
 // The call queues. Without this file a queue saved in the portal does not
 // exist on the switch -- see services/queue-config.js -- so every caller went
 // straight to the overflow and no agent's phone ever rang. A queues.conf
@@ -609,6 +649,10 @@ if (changed.parking || forceReload) reloads.push('module reload res_parking.so')
 // app_queue re-reads queues.conf on its own reload, and keeps each agent's
 // pause through it.
 if (changed.queues || forceReload) reloads.push('module reload app_queue.so');
+// Hold music re-reads its classes on its own reload. Not forced by the Apply
+// button when nothing was ever written, so a switch with no uploads is left
+// exactly as it was.
+if (changed.moh) reloads.push('module reload res_musiconhold.so');
 // Asterisk 21 and later read the file in the core `indications` module, which
 // is reloaded by name; before that it was res_indications.so, which declined
 // to load without the file and so has to be loaded rather than reloaded. The

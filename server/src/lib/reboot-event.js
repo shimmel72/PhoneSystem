@@ -42,9 +42,9 @@
  * Lower-cased vendor names whose firmware documents the `reboot=true`
  * parameter on a check-sync NOTIFY.
  *
- * Snom is listed although this platform ships no Snom template: a reseller may
- * add one, `vendor` is free text on a model they write themselves, and the
- * cost of being right about a make nobody has added yet is a word in a set.
+ * Snom is listed for its starter template and for any model a reseller writes
+ * themselves (`vendor` is free text). Cisco's multiplatform firmware is not:
+ * it is sent the plain check-sync and told it may not restart.
  */
 const REBOOT_PARAMETER = new Set(['yealink', 'fanvil', 'snom']);
 

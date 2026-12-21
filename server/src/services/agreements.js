@@ -59,6 +59,28 @@ export const AGREEMENTS = [
       'The reseller is its customers’ provider. It contracts, bills, supports and carries the FCC and ' +
       'state compliance of a voice service provider, and buys the platform at wholesale.',
   },
+  // Drafts with bracketed blanks. Listed here so the operator can read them;
+  // nothing in the portal shows them to a customer, and the check every
+  // published document goes through (placeholdersIn in services/legal.js)
+  // refuses any text that still has a blank in it.
+  {
+    slug: 'privacy-policy',
+    title: 'Privacy Policy',
+    audience: 'Customer',
+    summary: 'What the platform holds about customers, their users and callers, why, who it is shared with, how long it is kept, and CPNI.',
+  },
+  {
+    slug: 'acceptable-use-policy',
+    title: 'Acceptable Use Policy',
+    audience: 'Customer',
+    summary: 'What the service may not be used for: illegal robocalls, spoofing, unregistered texting, fraud, false 911 calls; and what happens if it is.',
+  },
+  {
+    slug: 'business-associate-agreement',
+    title: 'Business Associate Agreement (template)',
+    audience: 'Customer',
+    summary: 'For a customer that is a HIPAA covered entity: permitted uses, safeguards, breach reporting, subcontractors and return of PHI.',
+  },
 ];
 
 function fileFor(slug) {

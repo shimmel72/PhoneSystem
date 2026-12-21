@@ -7,6 +7,7 @@ import {
   Badge, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Select,
 } from './ui';
 import { Greetings, type Box } from './voicemail-parts';
+import { MediaPicker } from './media-picker';
 import { NumberedMailboxSettings } from './ring-group-panels';
 
 /**
@@ -173,9 +174,9 @@ export function IvrGreeting({
           <div className="mt-2 max-w-md">
             <Field
               label="Sound file"
-              hint="A sound file on the switch, named without its extension, e.g. custom/welcome. Played only when no greeting is recorded above."
+              hint="A prompt uploaded under Settings, Calls, Hold music and prompts, or a sound on the switch. Played only when no greeting is recorded above."
             >
-              <Input value={file ?? ''} onChange={(e) => onFileChange(e.target.value)} placeholder="custom/welcome" />
+              <MediaPicker kind="prompt" value={file ?? ''} onChange={onFileChange} noneLabel="The switch’s welcome (custom/welcome)" />
             </Field>
           </div>
         )}

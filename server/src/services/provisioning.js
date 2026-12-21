@@ -17,8 +17,8 @@ const readable = (stored) => {
     return '';
   }
 };
-import { codecsFanvil, codecsGrandstream, codecsPolycom, codecsYealink } from '../lib/codecs.js';
-import { knownZone, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
+import { codecsCisco, codecsFanvil, codecsGrandstream, codecsPolycom, codecsSnom, codecsYealink } from '../lib/codecs.js';
+import { knownZone, timeCisco, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeSnom, timeYealink } from '../lib/phone-time.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
@@ -193,6 +193,11 @@ export const VARIABLES = [
     'Fanvil’s numbering for media encryption (SRTP), matched to this device’s transport: ' +
       '0 off, 1 optional, 2 compulsory',
   ],
+  ['transport_snom', 'Snom’s transport, written after the registrar: udp, tcp or tls'],
+  ['srtp_snom', 'Whether a Snom offers encrypted audio (SRTP), matched to this device’s transport: on or off'],
+  ['savp_snom', 'Whether a Snom insists on it: off, optional or mandatory'],
+  ['transport_cisco', 'Cisco multiplatform firmware’s transport: UDP, TCP or TLS'],
+  ['srtp_cisco', 'Cisco multiplatform firmware’s secure-call option, matched to this device’s transport: Optional or Required'],
   ['domain', 'The account’s SIP domain'],
   ['codecs', 'Allowed codecs, comma separated — exactly what the switch will answer with'],
   [
@@ -244,6 +249,10 @@ export const VARIABLES = [
     'The account’s timezone as Grandstream P64 and P246: a self-defined zone with its '
       + 'daylight-saving rule',
   ],
+  ['time_snom', 'The account’s timezone as Snom utc_offset and dst settings'],
+  ['time_cisco', 'The account’s timezone as Cisco Time_Zone and daylight-saving rule'],
+  ['codecs_snom', 'This device’s codecs as a Snom codec_priority_list, in the chosen order'],
+  ['codecs_cisco', 'This device’s codecs for Cisco line 1: the first three as preferences, each switched on or off'],
   ['voicemail_number', 'What this phone dials to reach voicemail'],
   ['ntp_server', 'Time server, from NTP_SERVER (default pool.ntp.org)'],
   [
@@ -340,6 +349,8 @@ const RAW_VALUES = new Set([
   'codecs_polycom',
   'codecs_grandstream',
   'codecs_fanvil',
+  'codecs_snom',
+  'codecs_cisco',
   // Several lines of settings, generated from the account's own credential and
   // this deployment's own URL -- nothing an account can type reaches them. See
   // lib/auto-provision.js for why they must be able to render to nothing.
@@ -355,6 +366,8 @@ const RAW_VALUES = new Set([
   'time_fanvil_legacy',
   'time_polycom',
   'time_grandstream',
+  'time_snom',
+  'time_cisco',
 ]);
 
 /** `{{name}}`, with optional spaces inside the braces. */
@@ -532,12 +545,25 @@ export function deviceVariables(deviceId) {
       // SRTP is required by default, and a phone that was never told to
       // encrypt offers plain audio the switch will not take.
       srtp_fanvil: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
+      // Snom puts the transport on the registrar address (";transport=tls")
+      // and takes SRTP as two settings: whether to offer it, and whether the
+      // audio may fall back to plain. Same decision as the endpoint's.
+      transport_snom: transport === 'tls' ? 'tls' : transport === 'tcp' ? 'tcp' : 'udp',
+      srtp_snom: sdesTransport(device.transport) ? 'on' : 'off',
+      savp_snom: sdesTransport(device.transport) ? (srtpRequired() ? 'mandatory' : 'optional') : 'off',
+      // Cisco's multiplatform (MPP / 3PCC) firmware names them in words. Its
+      // secure-call option has no "off"; Optional is what a line the switch
+      // does not require encryption on gets.
+      transport_cisco: transport === 'tls' ? 'TLS' : transport === 'tcp' ? 'TCP' : 'UDP',
+      srtp_cisco: sdesTransport(device.transport) && srtpRequired() ? 'Required' : 'Optional',
       domain: device.sip_domain,
       codecs: device.codecs,
       codecs_yealink: codecsYealink(device.codecs),
       codecs_polycom: codecsPolycom(device.codecs),
       codecs_grandstream: codecsGrandstream(device.codecs),
       codecs_fanvil: codecsFanvil(device.codecs),
+      codecs_snom: codecsSnom(device.codecs),
+      codecs_cisco: codecsCisco(device.codecs),
       tenant_name: device.tenant_name,
       timezone: zone,
       // The same zone in each vendor's own terms. A phone given the name
@@ -547,6 +573,8 @@ export function deviceVariables(deviceId) {
       time_fanvil_legacy: timeFanvilLegacy(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
       time_polycom: timePolycom(zone),
       time_grandstream: timeGrandstream(zone),
+      time_snom: timeSnom(zone),
+      time_cisco: timeCisco(zone),
       voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
       ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
       // Where this handset fetches from next time, and what it presents when

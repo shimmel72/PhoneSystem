@@ -37,6 +37,7 @@ export type User = {
     name: string;
     brand_name: string;
     brand_color: string;
+    logo_updated_at?: string | null;
     code: string;
   } | null;
   tenant?: { id: number; name: string; slug: string; status: string; timezone?: string } | null;
@@ -66,6 +67,7 @@ type AuthValue = {
   login: (
     email: string,
     password: string,
+    ssoCode?: string,
   ) => Promise<{ next: 'done' | 'required' | 'enrol'; methods: MfaMethod[]; reason: string }>;
   /** The second step: the code, or a backup code. */
   verifyMfa: (code: string, remember?: boolean) => Promise<void>;
@@ -160,7 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       loading,
-      async login(email, password) {
+      async login(email, password, ssoCode?: string) {
         const res = await api<{
           token: string;
           user: User;
@@ -168,12 +170,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           mfa_methods?: MfaMethod[];
           mfa_reason?: string;
         }>(
-          '/auth/login',
+          // Single sign-on ends the same way a password does: the one-time
+          // code from the identity provider's round trip is traded for the
+          // same answer, second factor included.
+          ssoCode ? '/sso/exchange' : '/auth/login',
           // The remembered-browser token rides along with the password. The
           // server ignores it unless this account has an authenticator
           // enrolled, and a stale or forgotten one simply produces the code
           // prompt -- there is no error state to handle here.
-          { method: 'POST', body: { email, password, device_token: getDeviceToken() } },
+          ssoCode
+            ? { method: 'POST', body: { code: ssoCode } }
+            : { method: 'POST', body: { email, password, device_token: getDeviceToken() } },
         );
         setToken(res.token);
         // Signing in starts at your own console, never inside a customer.

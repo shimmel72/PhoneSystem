@@ -32,6 +32,7 @@ import {
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
+import { dnoNumbers, DNO_LIMIT } from './trust.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
@@ -49,7 +50,9 @@ import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
-import { promptPathFor } from './media-refs.js';
+import { promptPathFor, mohClassFor } from './media-refs.js';
+import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
 /**
@@ -174,9 +177,10 @@ class MockDriver {
   async listChannels(tenantIds = null) {
     // on_demand carries who started the recording, which is nobody's business
     // outside this driver -- the page needs to know only that one is running.
-    const all = [...this.channels.values()].map(({ on_demand, ...c }) => ({
+    const all = [...this.channels.values()].map(({ on_demand, recording_paused, ...c }) => ({
       ...c,
       recording: Boolean(on_demand),
+      recording_paused: Boolean(on_demand && recording_paused),
     }));
     if (!tenantIds) return all;
     const set = new Set(tenantIds);
@@ -391,7 +395,18 @@ class MockDriver {
     if (!ch) return { success: false, message: 'That call has already ended' };
     if (ch.on_demand) return { success: true, already: true, message: 'This call is already being recorded' };
     ch.on_demand = { started_at: new Date().toISOString(), at_second: ch.duration, started_by: startedBy };
+    // A new recording starts unpaused, whatever the last one was.
+    ch.recording_paused = false;
     return { success: true, message: 'Recording started' };
+  }
+
+  /** Pausing writes silence for the paused stretch, as the real switch does. */
+  async pauseRecordChannel({ uniqueid, paused }) {
+    const ch = this.channels.get(uniqueid);
+    if (!ch) return { success: false, message: 'That call has already ended' };
+    if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
+    ch.recording_paused = Boolean(paused);
+    return { success: true, message: paused ? 'Recording paused' : 'Recording resumed' };
   }
 
   async stopRecordChannel({ uniqueid }) {
@@ -400,6 +415,7 @@ class MockDriver {
     if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
     this.#writeOnDemand(ch, null);
     ch.on_demand = null;
+    ch.recording_paused = false;
     return { success: true, message: 'Recording stopped' };
   }
 
@@ -874,6 +890,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'QueueResult') recordQueueEvent(e);
         // A supervisor started listening, whispering or barging from a phone.
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
+        // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
+        else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -1753,7 +1771,39 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
-      if (live) live.recording = true;
+      if (live) {
+        live.recording = true;
+        // A new recording starts unpaused, whatever the last one was.
+        live.recording_paused = false;
+      }
+    }
+    return { success, message: res.Message };
+  }
+
+  /**
+   * Pauses or resumes whatever recording is running on the channel -- the
+   * account's own policy or one started part-way. MixMonitorMute writes
+   * silence for the paused stretch rather than cutting it out, so the file
+   * still runs the length of the call and shows plainly where the gap was.
+   */
+  async pauseRecordChannel({ uniqueid, channel, paused }) {
+    const value = async (ch, v) => String((await this.client.action({ Action: 'Getvar', Channel: ch, Variable: v })).Value ?? '').replace(/^\(null\)$/, '');
+    // The recording may be on the other leg: the account's automatic
+    // recording runs on the channel that ran the dialplan (the caller's, on
+    // an inbound call), and a handset's one-touch recording on its peer.
+    let target = channel;
+    if (!(await value(channel, 'MIXMONITOR_FILENAME'))) {
+      const peer = await value(channel, 'BRIDGEPEER');
+      if (!peer || !(await value(peer, 'MIXMONITOR_FILENAME'))) {
+        return { success: false, message: 'This call is not being recorded' };
+      }
+      target = peer;
+    }
+    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: target, Direction: 'both', State: paused ? '1' : '0' });
+    const success = /success/i.test(res.Response || '');
+    if (success) {
+      const live = this.live.get(uniqueid);
+      if (live) live.recording_paused = Boolean(paused);
     }
     return { success, message: res.Message };
   }
@@ -1763,7 +1813,10 @@ export class AmiDriver {
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
-      if (live) live.recording = false;
+      if (live) {
+        live.recording = false;
+        live.recording_paused = false;
+      }
     }
     return { success, message: res.Message };
   }
@@ -1902,6 +1955,9 @@ export class AmiDriver {
       // means "not known here" rather than "not recording" -- the start action
       // asks the channel itself before doing anything.
       recording: this.live.get(r.Uniqueid)?.recording ?? null,
+      // Paused from this portal; null when not known (never paused here, or
+      // the portal has restarted since), and only while recording.
+      recording_paused: this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null),
     }));
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
@@ -2544,6 +2600,9 @@ const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
+  const accountMoh = String(tenant.moh_class ?? '').startsWith('moh:') && mohClassFor(tenant.id, tenant.moh_class) !== 'default'
+    ? mohClassFor(tenant.id, tenant.moh_class)
+    : '';
   const devices = db
     .prepare(
       `SELECT d.*, e.number, e.display_name, e.call_recording, e.status AS extension_status,
@@ -2608,6 +2667,10 @@ function renderPjsipConfUnguarded(tenantId) {
       // bridge and the transfer. It is the field Asterisk provides for
       // exactly this question.
       `accountcode=tenant-${tenant.id}`,
+      // The account's own hold music, which a caller hears when this phone
+      // puts them on hold. Only when the account has picked one it uploaded;
+      // otherwise the line is not written and the switch's default plays.
+      ...(accountMoh ? [`moh_suggest=${accountMoh}`] : []),
       `disallow=all`,
       `allow=${d.codecs}`,
       // Match this endpoint on the *authentication* username as well as the
@@ -3340,6 +3403,11 @@ function renderAfterHours(tenant) {
   const L = ['; ---- after hours ----', `[afterhours-${tenant.id}]`];
   L.push(
     `exten => s,1,NoOp(closed -- \${NIGHT_DEST})`,
+    // The account's after-hours announcement, when it has uploaded one: said
+    // once, before the call goes wherever it goes. Nothing at all otherwise.
+    ...(promptPathFor(tenant.id, tenant.after_hours_prompt) && String(tenant.after_hours_prompt).startsWith('prompt:')
+      ? [' same => n,Answer()', ` same => n,Playback(${promptPathFor(tenant.id, tenant.after_hours_prompt)})`]
+      : []),
     // A holiday's own destination beats the account default.
     ` same => n,GotoIf($["\${NIGHT_DEST}" != ""]?tenant-${tenant.id},\${NIGHT_DEST},1)`,
   );
@@ -4577,7 +4645,9 @@ function renderParkingConfUnguarded() {
       `parkpos=${lot.start_slot}-${last}`,
       `context=tenant-${lot.tenant_id}`,
       `parkingtime=${lot.timeout}`,
-      `parkedmusicclass=${lot.music_class || 'default'}`,
+      // An uploaded class is the lot's account's own (services/media-refs.js);
+      // anything else is written as it always was.
+      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(lot.music_class ?? '')) ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
       // What makes a slot watchable. res_parking defaults this to *no*, and
       // with it off there is no hint for a slot at all -- a phone subscribing
       // to 71 is answered "no such extension", the key stays dark whatever is
@@ -7164,7 +7234,12 @@ function renderIvrs(tenant, ivrs, exts) {
     // The mailbox numbered like the menu, whose recordings are the greeting.
     const box = ivrMailbox(ivr);
     const recorded = box && box.status === 'active';
-    const file = sanitize(ivr.greeting || 'custom/welcome');
+    // A prompt the account uploaded is its own file, found where the account's
+    // files are; one that has since gone falls back to the stock greeting
+    // rather than playing nothing. Anything else is as it always was.
+    const file = String(ivr.greeting ?? '').startsWith('prompt:')
+      ? promptPathFor(tenant.id, ivr.greeting) || 'custom/welcome'
+      : sanitize(ivr.greeting || 'custom/welcome');
     // "Press star to hear this again." Only a separate key when it is not
     // already an option; the option wins, because the greeting named it.
     const repeat = String(ivr.repeat_digit ?? '').trim();
@@ -8584,6 +8659,65 @@ export function outboundTrunkFor(tenantId) {
  * reports as a chan_pjsip warning several layers away from anything naming the
  * account.
  */
+/**
+ * The do-not-originate list, as a context of exact numbers.
+ *
+ * No call may leave presenting one of these as its caller ID: numbers that
+ * only ever receive calls, numbers nobody has been assigned, numbers a
+ * traceback found being spoofed. The list is kept by platform staff
+ * (services/trust.js). Each number is written in the three forms a caller ID
+ * can take -- +1 and ten digits, 1 and ten digits, ten digits -- so the match
+ * does not depend on how the line was set up.
+ *
+ * Exact extensions and no pattern, so DIALPLAN_EXISTS() answers "is this
+ * number listed" and nothing else. Nothing is rendered while the list is
+ * empty, which keeps every installed configuration as it was until somebody
+ * adds a number.
+ */
+function renderDnoList() {
+  // Never more than the cap the portal enforces on adding (DNO_LIMIT in
+  // services/trust.js): reloading a dialplan of exact extensions slows
+  // sharply past a few thousand, and a reload that outlasts the sync's
+  // timeout is reported as a failed one.
+  const numbers = dnoNumbers().slice(0, DNO_LIMIT);
+  if (!numbers.length) return [];
+  const L = [
+    '[dno-list]  ; do-not-originate: caller ids no call may leave with',
+  ];
+  for (const e164 of numbers) {
+    const digits = String(e164).replace(/\D/g, '');
+    if (!digits) continue;
+    const forms = e164.startsWith('+1') && digits.length === 11
+      ? [`+${digits}`, digits, digits.slice(1)]
+      : [`+${digits}`, digits];
+    for (const form of forms) L.push(`exten => ${form},1,NoOp(on the do-not-originate list)`);
+  }
+  L.push('');
+  return L;
+}
+
+/**
+ * The check on the way out: the caller ID is set by now (cid-<tenant>, or the
+ * menu transfer that set it before jumping here), so this is the number the
+ * carrier would receive. Emergency calls never come through this context.
+ */
+function dnoLines(active) {
+  if (!active) return [];
+  return [' same => n,GotoIf(${DIALPLAN_EXISTS(dno-list,${CALLERID(num)},1)}?dno,1)'];
+}
+
+function dnoRefusal(tenant) {
+  return [
+    `exten => dno,1,NoOp(Caller ID \${CALLERID(num)} is on the do-not-originate list)`,
+    ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried to present ` +
+      'do-not-originate number ${CALLERID(num)} dialling ${DIALNUM} - refused)',
+    // 21, call rejected: a refusal by policy, not a fault worth retrying.
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup(21)',
+    '',
+  ];
+}
+
 function renderOutboundForTenant(tenant) {
   const trunk = outboundTrunkFor(tenant.id);
   const L = [`[outbound-tenant-${tenant.id}]  ; ${sanitize(tenant.name)}`];
@@ -8617,10 +8751,15 @@ function renderOutboundForTenant(tenant) {
   // The group is set *before* the count is read and after nothing else, so
   // two calls arriving together cannot both see the pre-increment figure.
   const cap = outboundCeiling(tenant);
+  const dno = dnoNumbers().length > 0;
   const dialled = (pattern) => {
     L.push(
       `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      // Only on the ordinary patterns. A restricted account routes 911, 933,
+      // 988 and 711 through this same body, and nothing may stand between an
+      // emergency call and the carrier.
+      ...dnoLines(dno && DIALLED_PATTERNS.includes(pattern)),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ...normaliseLines('dial'),
@@ -8684,6 +8823,7 @@ function renderOutboundForTenant(tenant) {
     L.push(
       `exten => ${s.number},1,Set(DIALNUM=\${EXTEN})`,
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
+      ...dnoLines(dno),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
       ` same => n,Dial(PJSIP/\${DIALNUM}@${id},60,\${DIALOPTS})`,
@@ -8725,6 +8865,7 @@ function renderOutboundForTenant(tenant) {
     '',
   );
 
+  if (dno) L.push(...dnoRefusal(tenant));
   if (!internationalAllowed(tenant)) {
     L.push(
       'exten => intl,1,NoOp(International dialling is not enabled for this account)',
@@ -8812,6 +8953,9 @@ function renderOutboundUnguarded() {
     ' same => n,Hangup(38)',
     '',
   );
+
+  // A loop, not a spread: a long list spread into push() runs out of stack.
+  for (const line of renderDnoList()) L.push(line);
 
   // One per account, so a Goto can never land in a context that is not there.
   for (const t of tenants) L.push(...renderOutboundForTenant(t));
@@ -9111,16 +9255,12 @@ function renderDialplanUnguarded(tenantId) {
     if (e.call_forward && tenant.calling_restricted) {
       L.push(` same => n,NoOp(${e.number} forwards to ${sanitize(e.call_forward)}, not followed: calling is restricted on this account)`);
     } else if (e.call_forward) {
-      const trunk = outboundTrunkFor(tenant.id);
-      L.push(
-        trunk
-          // `r`: the caller hears ringing while the forward rings. A call
-          // that reached this line through a menu is already answered, and
-          // an answered caller hears nothing while a far end is dialled
-          // unless told to -- which reads as a dead line.
-          ? ` same => n,Dial(PJSIP/${toE164(e.call_forward)}@${trunkId(trunk)},30,r)`
-          : ` same => n,NoOp(WARNING ${e.number} forwards to ${sanitize(e.call_forward)} but the account has no trunk)`,
-      );
+      // An outside number through fwdout -- the line's caller ID, the
+      // account's outbound ceiling and permissions -- and a number on the
+      // account as a hop there. Anything else is refused. It used to be
+      // dialled straight at the trunk whatever it was, so a stored 911 or
+      // 9011... went to the carrier past every check. See alwaysForward.
+      L.push(...alwaysForward(tenant, e));
     }
     if (anyRecording) {
       // A call reaching an extension is inbound when it came off a DID and
@@ -9146,6 +9286,12 @@ function renderDialplanUnguarded(tenantId) {
     // not going to ring it is a notification somebody has to dismiss for
     // nothing.
     if (hasApp && targets.length && wakingApps()) L.push(wakeMobile(tenant));
+    // Forwarding on busy, no answer or unavailable, find-me and simultaneous
+    // ring (services/forward-dialplan.js). Null for a line that uses none of
+    // them, whose block is then exactly what it always was.
+    const fwd = forwardPlan(tenant, e);
+    if (fwd) L.push(...fwd.setup);
+    const dialTargets = [...ringTargets, ...(fwd?.extraTargets ?? [])].join('&');
     if (targets.length) {
       // Who may transfer this call, decided per call rather than baked in.
       //
@@ -9185,14 +9331,14 @@ function renderDialplanUnguarded(tenantId) {
         // dead line. On an unanswered channel it changes nothing audible.
         L.push(
           ` same => n,Set(DIALOPTS=r${xfer}\${REC_TOUCH_OPT}b(qospre-${tenant.id}^s^1)\${IF($["\${REC_ANNOUNCE}"!=""]?A(\${REC_ANNOUNCE}))})`,
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},\${DIALOPTS})`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},\${DIALOPTS})`,
         );
       } else {
         // b() runs on the *called* channel before it is answered, which is
         // the only hook that reaches the handset's own leg -- and that leg is
         // the one that answers "which phone is bad".
         L.push(
-          ` same => n,Dial(${ringTargets.join('&')},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
+          ` same => n,Dial(${dialTargets},${ringTime(e)},r${xfer}b(qospre-${tenant.id}^s^1))`,
         );
       }
     } else {
@@ -9207,7 +9353,9 @@ function renderDialplanUnguarded(tenantId) {
           ? ` same => n,NoOp(virtual line ${e.number} -- no handset by design)`
           : ` same => n,NoOp(no device registered for ${e.number})`,
       );
+      if (fwd) L.push(...fwd.noDevices);
     }
+    if (fwd && targets.length) L.push(...fwd.after);
     // `u` is the unavailable greeting -- the phone rang and nobody picked
     // up, which is what "unavailable" means. A line with voicemail enabled
     // but no mailbox row would have sent the caller to a mailbox that does
@@ -9217,7 +9365,9 @@ function renderDialplanUnguarded(tenantId) {
     // renderDeclined): the same mailbox an unanswered call reaches, or, on a
     // line without one, the hang-up. Labelled only when there was a Dial to
     // decline.
-    const declined = targets.length ? '(declined)' : '';
+    // On a line with forwarding the label is in the forwarding block, which
+    // sends a busy or declining phone's caller to the busy forward first.
+    const declined = targets.length && !fwd?.ownsDeclined ? '(declined)' : '';
     if (mailboxes.has(e.id)) {
       L.push(` same => n${declined},VoiceMail(${mailboxes.get(e.id).mailbox}@tenant-${tenant.id},u)`, ' same => n,Hangup()', '');
     } else {
@@ -9604,6 +9754,8 @@ function renderDialplanUnguarded(tenantId) {
   const agentPlan = renderQueueAgents(tenant, queues);
   const supervisorPlan = renderSupervisor(tenant);
   L.push(...agentPlan.tenantLines, ...supervisorPlan.tenantLines);
+  // *72 / *73 / *78 / *79, on an account that has switched them on.
+  L.push(...renderStarCodes(tenant));
   L.push(...renderNightSwitch(tenant));
 
   // Only the three that add extensions to *this* context. The rest open a
@@ -9653,7 +9805,9 @@ function renderDialplanUnguarded(tenantId) {
       ' same => n,Set(CDR(direction)=inbound)',
       // Which queue the call came through, so an agent's phone and the CDR
       // both say so rather than showing a bare caller id.
-      ` same => n,Set(CHANNEL(musicclass)=${sanitize(q.music_class || 'default')})`,
+      // The class the switch knows it by: an upload's is t<account>-<name>,
+      // never the moh:<name> the portal stores. Anything else as it always was.
+      ` same => n,Set(CHANNEL(musicclass)=${String(q.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(q.music_class ?? '')) ? mohClassFor(tenant.id, q.music_class) : sanitize(q.music_class || 'default')})`,
       ` same => n,Set(__QUEUE_NAME=${sanitize(q.name)})`,
       // Wake the agents who are apps. No wait here, unlike everywhere else:
       // app_queue keeps looking at its members for as long as somebody is
@@ -9948,6 +10102,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));
   L.push(...agentPlan.contexts, ...supervisorPlan.contexts);
+  L.push(...renderForwardOut(tenant, exts));
   return L.join('\n') + '\n';
 }
 

@@ -1822,6 +1822,81 @@ names any such state where the account's phones are registered. A recorded
 staff have seen are the usual ways to meet it. This is a prompt to take advice,
 not advice.
 
+### Call forwarding, find-me and simultaneous ring
+
+Per line, on a person's **Forwarding** tab (a person sets their own; an
+administrator anybody's), each empty and off by default:
+
+| Setting | When |
+|---|---|
+| Forward every call | always (the old setting; rings that number first) |
+| Ring at the same time | a mobile or a colleague rings together with the line's phones |
+| When every phone is busy | all the line's phones are on calls |
+| When nobody answers | the phones rang for the line's ring time |
+| When no phone is connected | no phone on the line is registered, or it has none |
+| Find me: then try | rung for N seconds after the phones ring out, before voicemail |
+
+Each destination is an extension on the account or a full outside number,
+checked when it is saved: 911, 933, 988, 711 and other N11 numbers are
+refused, as are international and premium numbers the account may not dial,
+and the account's own numbers (the call would go out and straight back in).
+An outside leg is dialled through `fwdout-<account>` with the **line's caller
+ID**, then the account's normal outbound path, so it counts against the
+outbound ceiling and its international / premium permissions, and is refused
+on an account whose calling is restricted for non-payment (where no outside
+leg is dialled at all). A forward to another number on the account counts as
+a hop for loop protection. A line that uses none of the settings is rendered
+exactly as before (`services/forward-dialplan.js`).
+
+**Phone codes.** Settings → Calls → **Phone codes** lists every code people
+can dial. The forwarding and do-not-disturb codes are off until an
+administrator turns them on there: `*72` + number forwards every call to an
+outside number, `*73` stops it, `*78` / `*79` turn do-not-disturb on and off.
+The phone tells the portal, which checks the number like the screen does,
+saves it on the line, writes it in the activity log and applies it to the
+switch within seconds. "Forward every call" (the older setting) is checked the
+same way when saved, from the portal or the mobile app, and an outside number
+goes through the same path; a stored value that is neither a number on the
+account nor one it may dial (it used to be sent straight to the carrier) is
+no longer followed. Outside legs are checked again every time the
+configuration is written, so switching international calling off drops a
+forward to another country rather than answering callers with a refusal. A
+phone that answers busy (486) or declines sends the caller to the line's busy
+forward, or else on to find-me and the no-answer forward, before voicemail.
+Ringing a colleague alongside or after a line skips them while they are on
+do-not-disturb or out of service.
+
+### Hold music and prompts
+
+An account administrator uploads its own recordings under **Settings → Calls →
+Hold music and prompts**: *prompts* (menu greetings, queue announcements, an
+after-hours announcement) and *hold music* (per queue, per park group, or for
+every call put on hold from the account's phones). WAV is converted inside the
+portal; MP3, M4A and other compressed files are converted in the browser where
+it can, and on the server by ffmpeg (`scripts/update.sh` installs
+`ffmpeg-free` when it can, and WAV still works without it). Everything becomes
+the 8 kHz mono WAV Asterisk plays. Limits: 12 MB per upload, prompts up to 5
+minutes, hold music up to 20. The converter picks its decoder from the file's
+bytes, never its name, so a renamed document or a playlist that names other
+files is refused.
+
+Files live in `<VOICEMAIL_DIR>/portal-media/tenant-<id>/` — inside the voicemail
+spool, the one place the portal already writes and Asterisk already reads.
+Queues, menus, park groups and the account refer to them as `prompt:<name>` or
+`moh:<name>`, always resolved within the account that stores the reference, so
+no account can play another's file; no path is ever stored. Hold-music classes
+are written by the sync to `/etc/asterisk/musiconhold_portal.conf` as
+`t<account>-<name>`, and `musiconhold.conf` gets one `#tryinclude` line for it
+(the rest of that file is left alone; nothing is written until the first
+upload).
+
+**A name is checked when it is saved.** Naming an upload that does not exist
+on the account is refused with the reason. If a file later disappears, the
+queue, menu or account shows it as **broken** in the portal, the library marks
+it **file missing**, and calls carry on without it (the default music, or the
+call without that announcement) instead of failing. Sound names that ship with
+the switch (`custom/welcome`, `default`) are still accepted as before.
+
 ### Voicemail
 
 A message is somebody speaking to one person in confidence, believing only
@@ -2516,8 +2591,12 @@ npm run doctor       # toolchain: node, npm, python, native ABI
 
 ```bash
 export TELNYX_API_KEY=KEY...
-npm run telnyx:smoke                      # read-only: auth, address validation, portability
+npm run telnyx:smoke                      # read-only: auth, address validation, portability,
+                                          # number search, fax, messaging profiles
+npm run telnyx:smoke -- --number +12165550123   # adds that number's caller-name listing
 npm run telnyx:smoke -- --provision --porting --number +12165550123
+npm run telnyx:smoke -- --number +12165550123 --sms-to +12165550199   # sends one text
+npm run telnyx:smoke -- --buy-number +15125550123                     # BUYS that number
 ```
 
 This is what closes the gap between "written against the docs" and "known to
@@ -2529,7 +2608,9 @@ It is cautious about what it creates: read-only by default, `--provision`
 creates a dynamic emergency address and endpoint then deletes both, and
 `--porting` creates a *draft* order then deletes it. **It never confirms a
 porting order** -- confirming files a request with a losing carrier for
-somebody's live numbers, which is not a thing a smoke test gets to do.
+somebody's live numbers, which is not a thing a smoke test gets to do. It
+never buys a number or sends a text unless that exact number is named after
+`--buy-number` or `--sms-to`.
 
 304 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
@@ -2850,19 +2931,66 @@ tokens through the `Referer` header), `Cross-Origin-Opener-Policy` and a
 over HTTPS, so a dev server cannot pin a browser to a scheme it does not serve.
 `X-Powered-By` is off.
 
-Still to do before real customers:
+### Go-live checklist
 
-- Set a real `JWT_SECRET` and `DEMO_MODE=false` — preflight refuses to start
-  without them, but check it rather than discovering it on deploy.
-- **Verify the tax table.** It ships as 51 unverified estimates and the screen
-  says so; nothing there is tax advice.
-- Move SIP secrets out of plaintext — they are stored as-is so the portal can
-  show them for device provisioning; use a KMS or per-tenant encryption.
-- Swap SQLite for Postgres if you expect more than a few hundred tenants. The
-  queries are plain SQL; the schema ports directly.
-- Replace the demo card form with your processor's hosted fields — card numbers
-  should never reach this server.
-- Put TLS in front of it, and rate-limit `/auth/login`.
+Work down this list on the server before the first real customer, and again
+after any big change. Each line says what to type or where to look. Most of
+it is checked for you by `sudo node scripts/asterisk-doctor.mjs`, which says
+what is still wrong in plain words; run it first and last.
+
+1. **Settings that refuse to start when wrong.** In `server/.env`: a real
+   `JWT_SECRET` (48 characters or more), `NODE_ENV=production`,
+   `DEMO_MODE=false`, `CORS_ORIGIN` set to the portal's own address. Preflight
+   refuses to start without them, so check them before an update finds out.
+2. **Nothing left simulated.** Every carrier feature defaults to a stand-in.
+   Set `E911_PROVIDER=telnyx`, `NUMBER_PROVIDER=telnyx`,
+   `PORTING_PROVIDER=telnyx`, `CNAM_PROVIDER=telnyx`, `FAX_PROVIDER=telnyx`
+   (with `TELNYX_FAX_CONNECTION_ID`), `TRUNK_PROVIDER=telnyx`, and either
+   `SMS_PROVIDER=telnyx` or `SMS_PROVIDER=off`, with `TELNYX_API_KEY`. Set
+   `TRANSCRIPTION_PROVIDER` to a real service or to `off`. The red banner at
+   the top of every page for platform staff names each one still simulated and
+   what that means for customers; the doctor lists the same. See
+   [Carrier providers: nothing left simulated](docs/deploy-centos10.md#carrier-providers-nothing-left-simulated).
+3. **Prove the carrier answers the way the code expects.**
+   `npm run telnyx:smoke -- --number +1XXXXXXXXXX` with one of your own
+   numbers. It is read-only: it searches numbers (never buys one unless you
+   add `--buy-number +1...`), reads that number's caller-name listing, the
+   fax application and the messaging profiles, and checks 911 address
+   validation. See [Verifying the Telnyx integration](#verifying-the-telnyx-integration).
+4. **911 on every phone.** Each device carries its own 911 address; there is
+   no other kind. Register each one with the carrier (Emergency (E911), each
+   phone, "Save & register with carrier") and place a 933 test call from it.
+   See [911 addresses are per device](docs/deploy-centos10.md#97-911-addresses-are-per-device).
+5. **Mail works.** Settings → Email delivery → send a test. Request SES
+   production access before customers need to receive anything.
+6. **TLS for the portal and the phones.** nginx with a certificate that renews
+   itself, and handsets on SIP over TLS with SRTP:
+   [§5](docs/deploy-centos10.md#5-nginx-tls-selinux-and-the-firewall) and
+   [§7.9](docs/deploy-centos10.md#79-before-live-traffic-sip-exposure).
+7. **Backups leave the building.** Set `BACKUP_OFFSITE_RSYNC` or
+   `BACKUP_OFFSITE_RCLONE`, and `BACKUP_MEDIA_DIR`, keep a copy of
+   `data/secret.key` somewhere other than the server, and run
+   `sudo node scripts/restore.mjs verify --latest` once.
+   See [docs/backup-restore.md](docs/backup-restore.md).
+8. **Someone is told when it breaks.** Set `ALERT_EMAIL`, then
+   `sudo node scripts/watchdog.mjs --test-alert`, and point an outside uptime
+   check at `WATCHDOG_PING_URL`.
+9. **Legal documents.** The drafts in `docs/legal` say "Draft — not reviewed by
+   a lawyer" and carry [bracketed placeholders]. Fill them in and have them
+   reviewed; the portal will not publish one that still has a placeholder.
+10. **Tax table.** It ships as unverified estimates and the screen says so.
+    Check the rates for every state you sell into.
+11. **Patches.** Follow the monthly routine in
+    [docs/security-process.md](docs/security-process.md).
+12. **Card payments** are not connected: there is no card processor yet, and
+    invoices are paid by the means the billing screens describe.
+
+What is already in place and needs nothing from you: SIP, voicemail and
+trunk passwords are encrypted in the database with a key kept outside it;
+sign-in and other public routes are rate limited; security headers are sent;
+updates take a database copy first and can be rolled back. SQLite is fine for
+a few hundred accounts; [docs/postgres-migration.md](docs/postgres-migration.md)
+is the path beyond that.
 
 ## Layout
 

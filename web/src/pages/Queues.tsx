@@ -8,6 +8,7 @@ import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { duration, number as fmtNumber, phone, relative } from '../lib/format';
 import { BarChart, StatTile } from '../components/charts';
 import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
+import { MediaPicker, MediaProblems } from '../components/media-picker';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, Select, StatusDot, Toggle,
@@ -323,6 +324,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
       <div className="space-y-4">
         <ErrorNote error={save.error || remove.error} />
 
+        <MediaProblems problems={queue.media_problems} />
         {queue.warnings?.length > 0 && (
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 dark:border-amber-900 dark:bg-amber-950">
             <p className="text-xs font-medium text-amber-900 dark:text-amber-300">
@@ -629,11 +631,11 @@ function CallersTab({ values, set, options, params, numberId, setNumberId }: any
           value={numberId}
           onChange={setNumberId}
         />
-        <Field label="Hold music" hint="The name of a hold-music class on the switch">
-          <Input value={values.music_class} onChange={(e) => set({ music_class: e.target.value })} />
+        <Field label="Hold music" hint="Upload your own under Settings, Calls, Hold music and prompts">
+          <MediaPicker kind="moh" params={params} value={values.music_class} onChange={(v) => set({ music_class: v })} />
         </Field>
-        <Field label="Played on joining" hint="Sound file, without the extension. Blank for none.">
-          <Input value={values.join_announce} onChange={(e) => set({ join_announce: e.target.value })} />
+        <Field label="Played on joining" hint="Played to the caller once, before they wait">
+          <MediaPicker kind="prompt" params={params} value={values.join_announce} onChange={(v) => set({ join_announce: v })} />
         </Field>
         <Field label="Announce their place in line">
           <Select value={values.announce_position} onChange={(e) => set({ announce_position: e.target.value })}>
@@ -682,7 +684,7 @@ function CallersTab({ values, set, options, params, numberId, setNumberId }: any
           />
         </Field>
         <Field label="Periodic announcement" hint="'Your call is important to us', on a loop">
-          <Input value={values.periodic_announce} onChange={(e) => set({ periodic_announce: e.target.value })} />
+          <MediaPicker kind="prompt" params={params} value={values.periodic_announce} onChange={(v) => set({ periodic_announce: v })} />
         </Field>
         <Field label="Play it every" hint="Seconds. 0 = never.">
           <Input
@@ -696,7 +698,7 @@ function CallersTab({ values, set, options, params, numberId, setNumberId }: any
           className="sm:col-span-2"
           hint="Played to whoever answers, before they speak — so they know which queue it came from"
         >
-          <Input value={values.agent_announce} onChange={(e) => set({ agent_announce: e.target.value })} />
+          <MediaPicker kind="prompt" params={params} value={values.agent_announce} onChange={(v) => set({ agent_announce: v })} />
         </Field>
       </div>
       <Toggle

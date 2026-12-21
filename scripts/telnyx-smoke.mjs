@@ -14,6 +14,14 @@
  *   --provision            -- creates a dynamic emergency address and
  *                             endpoint, then deletes both.
  *   --porting              -- creates a DRAFT porting order and deletes it.
+ *   --buy-number +1...     -- orders exactly that number. Billed monthly
+ *                             from then on; it is never bought otherwise.
+ *   --sms-to +1...         -- sends one text from --number to that phone.
+ *
+ * Always read-only and always run: a number search (--area-code picks the
+ * area, 512 by default), the CNAM listing of --number when given, the fax
+ * list and the fax application in TELNYX_FAX_CONNECTION_ID, and the
+ * messaging profiles.
  *
  * It will never confirm a porting order. Confirming files a request with a
  * losing carrier for numbers that belong to somebody -- that is not a thing
@@ -354,6 +362,152 @@ if (has('--porting')) {
       if (!res.ok) {
         return `got ${res.status} -- DELETE THIS ORDER BY HAND: ${orderId}`;
       }
+      return true;
+    });
+  }
+}
+
+// ------------------------------------------------------------- numbers ---
+
+// Searching costs nothing and reserves nothing, so it always runs. Buying is
+// billed every month from that moment on, so it happens only when one exact
+// number is named after --buy-number: a flag on its own, or a typo that made
+// the script pick a number itself, must never put a charge on the account.
+const AREA_CODE = valueOf('--area-code', '512');
+const BUY = valueOf('--buy-number', '');
+
+console.log('\nPhone numbers — search (nothing is bought)');
+let foundNumber = '';
+await step('GET /available_phone_numbers returns numbers with prices', async () => {
+  const params = new URLSearchParams({
+    'filter[country_code]': 'US',
+    'filter[features][]': 'voice',
+    'filter[limit]': '2',
+    'filter[national_destination_code]': AREA_CODE,
+  });
+  const res = await call('GET', `/available_phone_numbers?${params}`);
+  if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
+  const rows = res.payload?.data;
+  if (!Array.isArray(rows)) return 'no data[] in the response';
+  if (!rows.length) return `no numbers came back for area code ${AREA_CODE} -- try another with --area-code`;
+  // services/number-provider.js search() reads these three.
+  const gaps = missing(rows[0], ['phone_number', 'region_information', 'cost_information']);
+  if (gaps.length) return `missing ${gaps.join(', ')} -- got keys: ${Object.keys(rows[0]).join(', ')}`;
+  foundNumber = rows[0].phone_number;
+  console.log(dim(`\n      e.g. ${foundNumber}, monthly ${rows[0].cost_information?.monthly_cost ?? '?'}`));
+  return true;
+});
+
+if (has('--buy-number')) {
+  if (!/^\+1\d{10}$/.test(BUY)) {
+    console.log(red('  --buy-number needs the exact number to buy after it, like --buy-number +15125550123.'));
+    console.log(dim('  Nothing was bought.'));
+    fail++;
+    notes.push('--buy-number: no valid number given, so nothing was bought');
+  } else {
+    console.log(`\nPhone numbers — ordering ${BUY} (this is billed, and the number stays on the account)`);
+    await step('POST /number_orders returns an order with per-number status', async () => {
+      const res = await call('POST', '/number_orders', { phone_numbers: [{ phone_number: BUY }] });
+      if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
+      const data = res.payload?.data;
+      // order() reads id, status and phone_numbers[].status.
+      const gaps = missing(data, ['id', 'status', 'phone_numbers']);
+      if (gaps.length) return `missing ${gaps.join(', ')} -- got keys: ${Object.keys(data ?? {}).join(', ')}`;
+      console.log(dim(`\n      order ${data.id}: ${data.status}. Release the number at the carrier if you do not want it.`));
+      return true;
+    });
+  }
+}
+
+// ---------------------------------------------------------------- CNAM ---
+
+console.log('\nCaller name (CNAM) — read only');
+if (!CALLBACK) {
+  console.log(dim('  skipped: pass --number +1... (a number on your account) to read its listing'));
+} else {
+  let numberId = '';
+  await step('GET /phone_numbers finds the number by its digits', async () => {
+    const res = await call('GET', `/phone_numbers?filter[phone_number]=${encodeURIComponent(CALLBACK)}`);
+    if (!res.ok) return `got ${res.status}`;
+    const first = Array.isArray(res.payload?.data) ? res.payload.data[0] : null;
+    if (!first?.id) return `${CALLBACK} is not on this Telnyx account`;
+    numberId = first.id;
+    return true;
+  });
+  if (numberId) {
+    await step('GET /phone_numbers/{id}/voice carries cnam_listing', async () => {
+      const res = await call('GET', `/phone_numbers/${numberId}/voice`);
+      if (!res.ok) return `got ${res.status}`;
+      // cnam-provider.js check() reads data.cnam_listing.cnam_listing_enabled.
+      const listing = res.payload?.data?.cnam_listing;
+      if (listing === undefined) {
+        return `no cnam_listing; got keys: ${Object.keys(res.payload?.data ?? {}).join(', ')}`;
+      }
+      console.log(dim(`\n      enabled=${Boolean(listing?.cnam_listing_enabled)}`));
+      return true;
+    });
+  }
+}
+
+// ----------------------------------------------------------------- fax ---
+
+console.log('\nFax — read only (nothing is sent)');
+await step('GET /faxes lists faxes', async () => {
+  const res = await call('GET', '/faxes?page[size]=1');
+  if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
+  if (!Array.isArray(res.payload?.data)) return 'no data[] in the response';
+  return true;
+});
+const FAX_APP = (process.env.TELNYX_FAX_CONNECTION_ID || '').trim();
+if (!FAX_APP) {
+  console.log(dim('  TELNYX_FAX_CONNECTION_ID is not set, so the fax application was not checked'));
+} else {
+  await step('the fax application in TELNYX_FAX_CONNECTION_ID exists', async () => {
+    const res = await call('GET', `/fax_applications/${encodeURIComponent(FAX_APP)}`);
+    if (res.status === 404) return 'Telnyx has no fax application with that id -- check TELNYX_FAX_CONNECTION_ID';
+    return res.ok ? true : `got ${res.status}`;
+  });
+}
+
+// ----------------------------------------------------------------- SMS ---
+
+// Sending a text reaches a real phone, so it happens only with --sms-to and
+// a number of your own to send from.
+const SMS_TO = valueOf('--sms-to', '');
+
+console.log('\nText messages — messaging profiles (read only)');
+await step('GET /messaging_profiles lists profiles', async () => {
+  const res = await call('GET', '/messaging_profiles?page[size]=1');
+  if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
+  if (!Array.isArray(res.payload?.data)) return 'no data[] in the response';
+  return true;
+});
+const PROFILE = (process.env.TELNYX_MESSAGING_PROFILE_ID || '').trim();
+if (PROFILE) {
+  await step('the profile in TELNYX_MESSAGING_PROFILE_ID exists', async () => {
+    const res = await call('GET', `/messaging_profiles/${encodeURIComponent(PROFILE)}`);
+    if (res.status === 404) return 'Telnyx has no messaging profile with that id -- check TELNYX_MESSAGING_PROFILE_ID';
+    return res.ok ? true : `got ${res.status}`;
+  });
+}
+if (has('--sms-to')) {
+  if (!/^\+1\d{10}$/.test(SMS_TO) || !CALLBACK) {
+    console.log(red('  --sms-to needs a number to text (+1...) and --number for the number to send from.'));
+    console.log(dim('  Nothing was sent.'));
+    fail++;
+    notes.push('--sms-to: missing --number or a valid destination, so nothing was sent');
+  } else {
+    await step(`POST /messages sends one text to ${SMS_TO}`, async () => {
+      const res = await call('POST', '/messages', {
+        from: CALLBACK,
+        to: SMS_TO,
+        text: 'Phone system smoke test: texting works.',
+      });
+      if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
+      // sms-provider.js reads data.id and data.to[0].status.
+      const data = res.payload?.data;
+      if (!data?.id) return `no data.id; got keys: ${Object.keys(data ?? {}).join(', ')}`;
+      console.log(dim(`\n      status=${data.to?.[0]?.status ?? '?'}`));
       return true;
     });
   }

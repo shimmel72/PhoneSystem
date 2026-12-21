@@ -4,6 +4,8 @@ import { after, before, describe, test } from 'node:test';
 import {
   CODECS,
   codecsFanvil,
+  codecsSnom,
+  codecsCisco,
   codecsGrandstream,
   codecsPolycom,
   codecsYealink,
@@ -304,6 +306,8 @@ describe('every built-in template is told the codecs', () => {
     codecs_polycom: codecsPolycom(CHOSEN),
     codecs_grandstream: codecsGrandstream(CHOSEN),
     codecs_fanvil: codecsFanvil(CHOSEN),
+    codecs_snom: codecsSnom(CHOSEN),
+    codecs_cisco: codecsCisco(CHOSEN),
     tenant_name: 'Acme',
     timezone: 'America/New_York',
     voicemail_number: '*97',
@@ -352,6 +356,8 @@ describe('every built-in template is told the codecs', () => {
         Polycom: () => codecsPolycom(vars.codecs),
         Grandstream: () => codecsGrandstream(vars.codecs),
         Fanvil: () => codecsFanvil(vars.codecs),
+        Snom: () => codecsSnom(vars.codecs),
+        Cisco: () => codecsCisco(vars.codecs),
       }[model.vendor];
       assert.ok(generated, `no codec generator known for ${model.vendor}`);
 
@@ -510,6 +516,8 @@ describe('every starter carries its codecs into a real file', () => {
           Polycom: (l) => c.codecsPolycom(l, { server: 'sip.example.com' }),
           Grandstream: (l) => c.codecsGrandstream(l),
           Fanvil: (l) => c.codecsFanvil(l),
+          Snom: (l) => c.codecsSnom(l),
+          Cisco: (l) => c.codecsCisco(l),
         };
         const out = [];
         for (const d of db.prepare('SELECT id,label,codecs FROM devices ORDER BY id').all()) {

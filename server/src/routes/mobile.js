@@ -10,6 +10,7 @@ import { pushStatus, notifyInstalls, explainPushError } from '../services/push-p
 import { endSession } from '../lib/sessions.js';
 import { addressLiteral } from '../lib/known-addresses.js';
 import { locationSchema, saveLocation } from './e911.js';
+import { checkForwardTarget } from '../lib/forwarding.js';
 import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
 
 export const router = Router();
@@ -246,10 +247,14 @@ router.patch(
       if (!body.dnd) db.prepare('UPDATE extensions SET dnd = 0 WHERE id = ?').run(device.extension_id);
     }
     if (body.call_forward !== undefined) {
-      db.prepare('UPDATE extensions SET call_forward = ? WHERE id = ?').run(
-        body.call_forward.trim(),
-        device.extension_id,
-      );
+      // Checked like the portal checks it: an extension on the account or an
+      // outside number the account may dial -- never 911, another country it
+      // may not call, or one of its own numbers. An unchanged value is left
+      // alone, so an app re-sending what it read still saves.
+      const current = db.prepare('SELECT call_forward FROM extensions WHERE id = ?').get(device.extension_id)?.call_forward ?? '';
+      const typed = body.call_forward.trim();
+      const value = typed === current ? current : (checkForwardTarget(device.tenant_id, typed, { label: 'Forwarding' })?.value ?? '');
+      db.prepare('UPDATE extensions SET call_forward = ? WHERE id = ?').run(value, device.extension_id);
     }
 
     const ext = db.prepare('SELECT dnd, call_forward FROM extensions WHERE id = ?').get(device.extension_id);

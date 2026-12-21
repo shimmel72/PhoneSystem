@@ -167,6 +167,10 @@ export const ADDED_COLUMNS = [
   // is recorded automatically -- it only makes the feature code work.
   ['recording_settings', 'on_demand', "TEXT NOT NULL DEFAULT 'on'"],
   ['recording_settings', 'on_demand_code', "TEXT NOT NULL DEFAULT '*3'"],
+  // Whether somebody on a recorded call may pause the recording (G44): for
+  // card numbers and the like. Off until an account turns it on, because an
+  // account that records for compliance may need every second on the file.
+  ['recording_settings', 'pause_allowed', 'INTEGER NOT NULL DEFAULT 0'],
   // How a recording came to exist, and who decided. Existing rows are all
   // automatic -- that was the only way to make one before this.
   ['recordings', 'trigger_type', "TEXT NOT NULL DEFAULT 'automatic'"],
@@ -659,6 +663,20 @@ export const ADDED_COLUMNS = [
   // assistant an address of its own (Telnyx: ai@<subdomain>.sip.telnyx.com).
   // Arranged by the sync and recorded here so the dialplan is a plain string.
   ['ai_receptionists', 'agent_sip_uri', "TEXT NOT NULL DEFAULT ''"],
+  // A reseller's own brand beyond name and colour (lib/brand.js): the logo
+  // they uploaded (its type; the file is in brand/ beside the database) and
+  // the web address their customers sign in at. Empty on every reseller
+  // until somebody sets them, which leaves every page as it was.
+  ['resellers', 'logo_type', "TEXT NOT NULL DEFAULT ''"],
+  ['resellers', 'logo_updated_at', 'TEXT'],
+  ['resellers', 'custom_domain', "TEXT NOT NULL DEFAULT ''"],
+  // Sites and departments (G35): where somebody works and which team, for the
+  // company directory and for finding people and phones. Neither has
+  // anything to do with 911, which is set on each phone and nowhere else.
+  ['users', 'site_id', 'INTEGER'],
+  ['users', 'department_id', 'INTEGER'],
+  ['users', 'job_title', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'site_id', 'INTEGER'],
   // The rest of what the agent at Telnyx can be told -- model, voice,
   // transcription, tools and the rest -- as JSON in Telnyx's shape.
   ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],
@@ -927,6 +945,23 @@ export const ADDED_COLUMNS = [
   ['tenants', 'monitoring_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   // A person who may monitor calls without being an account administrator.
   ['users', 'can_monitor', 'INTEGER NOT NULL DEFAULT 0'],
+  // Conditional forwarding, find-me and simultaneous ring, per line (see
+  // lib/forwarding.js). Empty is off, and a line with all of them empty is
+  // rendered for the switch exactly as before.
+  ['extensions', 'forward_busy', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'forward_noanswer', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'forward_unavailable', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'followme_to', "TEXT NOT NULL DEFAULT ''"],
+  ['extensions', 'followme_seconds', 'INTEGER NOT NULL DEFAULT 20'],
+  ['extensions', 'simring_to', "TEXT NOT NULL DEFAULT ''"],
+  // *72 / *73 / *78 / *79 from the phone. Off until the account switches
+  // them on.
+  ['tenants', 'star_codes_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // The account's own hold music for calls put on hold, and an announcement
+  // played before after-hours routing: '' (the switch's default / nothing)
+  // until somebody picks an uploaded file. See services/media.js.
+  ['tenants', 'moh_class', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'after_hours_prompt', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

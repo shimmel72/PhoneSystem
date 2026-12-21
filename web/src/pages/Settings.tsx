@@ -6,13 +6,16 @@ import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
-  Select, StatusDot, useToast,
+  Select, StatusDot, Toggle, useToast,
 } from '../components/ui';
 import { currentZone, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
+import { SsoCard } from '../components/sso';
+import { IntegrationsCard } from '../components/integrations';
+import { MediaLibrary } from '../components/media-picker';
 
 /**
  * Settings, in tabs.
@@ -59,7 +62,8 @@ export function Settings() {
     { id: 'you', label: 'You', show: true },
     { id: 'account', label: 'Account', show: !!tenant },
     { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser },
-    { id: 'branding', label: 'Branding', show: isReseller },
+    { id: 'integrations', label: 'Integrations', show: !!tenant && !isPlainUser && canEdit },
+    { id: 'branding', label: 'Branding', show: isReseller || isSuper },
     { id: 'system', label: 'System', show: !isPlainUser },
   ].filter((t) => t.show);
 
@@ -148,6 +152,8 @@ export function Settings() {
               </Card>
             )}
             <ContactsCard tenant={tenant} canEdit={canEdit} />
+            {/* The account's own identity provider: its administrators' to set up. */}
+            {canEdit && !isPlainUser && <SsoCard params={params} />}
           </>
         )}
 
@@ -167,10 +173,27 @@ export function Settings() {
               />
               <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
             </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Phone codes"
+                subtitle="Star codes anybody on the account can dial from a desk phone or the app"
+              />
+              <FeatureCodesCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="Hold music and prompts"
+                subtitle="Your own recordings for queues, menus, calls on hold and after hours. Converted to what the phones play when you upload them."
+              />
+              <MediaLibrary params={isCustomer ? {} : { tenantId: tenant.id }} canEdit={canEdit} />
+            </Card>
           </>
         )}
 
-        {active === 'branding' && <BrandingCard />}
+        {/* API keys and webhooks: the account's own administrators', or staff to revoke. */}
+        {active === 'integrations' && tenant && <IntegrationsCard params={params} />}
+
+        {active === 'branding' && (isSuper ? <PlatformBrandingCard /> : <BrandingCard />)}
 
         {active === 'system' && (
           <>
@@ -179,6 +202,7 @@ export function Settings() {
                 customer administrator was shown a card that could only fail. */}
             {canEdit && !isCustomer && <MailCard />}
             {isSuper && <SwitchCard />}
+            {isSuper && <PlatformOptionsCard />}
 
             {tenantId && (
               <Card className="lg:col-span-2">
@@ -1041,6 +1065,296 @@ function BrandingCard() {
         <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
           Save branding
         </Button>
+        <ResellerLogo resellerId={user!.reseller_id!} />
+      </div>
+    </Card>
+  );
+}
+
+/**
+ * Platform switches for what customers are sent and offered. Each is off
+ * until the operator turns it on, because each is something customers would
+ * start receiving.
+ */
+function PlatformOptionsCard() {
+  const { data } = useQuery({
+    queryKey: ['platform-options'],
+    queryFn: () =>
+      api<{ port_status_emails: boolean; signup_enabled: boolean; signup_reseller_id: number | null }>('/onboarding/options'),
+  });
+  const { data: resellers = [] } = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
+  const save = useAction({
+    request: (body: any) => put('/onboarding/options', body),
+    invalidate: [['platform-options']],
+    success: 'Saved',
+  });
+  if (!data) return null;
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title="Customer notices" subtitle="What customers are emailed. Off until you turn it on." />
+      <div className="space-y-3 p-5">
+        <Toggle
+          checked={data.port_status_emails}
+          onChange={(v) => save.mutate({ port_status_emails: v })}
+          label="Email an account's administrators each time a number transfer (port) changes stage"
+        />
+        <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-neutral-800">
+          <Field
+            label="New self-service sign-ups belong to"
+            hint="A business that opens an account itself is placed under this reseller, as a trial that cannot call outside numbers until you verify it under Traceback & trust."
+          >
+            <Select
+              value={data.signup_reseller_id ?? ''}
+              onChange={(e) => e.target.value && save.mutate({ signup_reseller_id: Number(e.target.value) })}
+            >
+              <option value="">Choose…</option>
+              {resellers.map((r: any) => (
+                <option key={r.id} value={r.id}>
+                  {r.brand_name || r.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Toggle
+            checked={data.signup_enabled}
+            onChange={(v) => save.mutate({ signup_enabled: v })}
+            label="Let businesses open an account themselves (an “Open an account” link on the sign-in page)"
+          />
+        </div>
+        <SupportOptions />
+        <ErrorNote error={save.error} />
+      </div>
+    </Card>
+  );
+}
+
+/** Where customers' requests for help go, and the public status page. */
+function SupportOptions() {
+  const { data } = useQuery({
+    queryKey: ['support-settings'],
+    queryFn: () => api<{ support_email: string; status_page_enabled: boolean }>('/support/settings'),
+  });
+  const [email, setEmail] = useState<string | null>(null);
+  const save = useAction({
+    request: (body: any) => put('/support/settings', body),
+    invalidate: [['support-settings']],
+    success: 'Saved',
+  });
+  if (!data) return null;
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
+      <Field
+        label="Support requests go to"
+        hint="One or more addresses, separated by commas. Empty means ALERT_EMAIL. A wholesale reseller's own support address is told as well, for its customers."
+      >
+        <div className="flex gap-2">
+          <Input value={email ?? data.support_email} onChange={(e) => setEmail(e.target.value)} placeholder="support@yourcompany.com" />
+          <Button disabled={email === null || save.isPending} onClick={() => save.mutate({ support_email: email ?? '' })}>
+            Save
+          </Button>
+        </div>
+      </Field>
+      <Toggle
+        checked={data.status_page_enabled}
+        onChange={(v) => save.mutate({ status_page_enabled: v })}
+        label="Public status page at /status (portal, calling and phones, with uptime, from the watchdog's checks)"
+      />
+      <ErrorNote error={save.error} />
+    </div>
+  );
+}
+
+/** A picked file as base64, for the JSON upload routes. */
+const fileAsBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/**
+ * A reseller's logo and the address their customers sign in at. The logo is
+ * theirs to change; the address needs a DNS record and a certificate on the
+ * server, so only the platform operator sets it.
+ */
+function ResellerLogo({ resellerId }: { resellerId: number }) {
+  const { data } = useQuery({
+    queryKey: ['reseller-brand', resellerId],
+    queryFn: () => api<{ logo_url: string | null; custom_domain: string }>(`/branding/resellers/${resellerId}`),
+  });
+  const upload = useAction({
+    request: async (file: File) => put(`/branding/resellers/${resellerId}/logo`, { data: await fileAsBase64(file) }),
+    invalidate: [['reseller-brand', resellerId], ['me']],
+    success: 'Logo uploaded',
+  });
+  const remove = useAction({
+    request: () => del(`/branding/resellers/${resellerId}/logo`),
+    invalidate: [['reseller-brand', resellerId], ['me']],
+    success: 'Logo removed',
+  });
+  return (
+    <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <Field label="Logo" hint="PNG or JPEG, up to 512 KB. Shown in the portal's corner and on your sign-in page.">
+        <div className="flex flex-wrap items-center gap-3">
+          {data?.logo_url && <img src={data.logo_url} alt="Your logo" className="h-10 max-w-[10rem] object-contain" />}
+          <input
+            type="file"
+            accept="image/png,image/jpeg"
+            onChange={(e) => e.target.files?.[0] && upload.mutate(e.target.files[0])}
+            className="text-sm"
+          />
+          {data?.logo_url && (
+            <Button size="sm" variant="ghost" onClick={() => remove.mutate(undefined)}>
+              Remove
+            </Button>
+          )}
+        </div>
+      </Field>
+      <ErrorNote error={upload.error || remove.error} />
+      <p className="text-xs text-slate-500 dark:text-neutral-400">
+        {data?.custom_domain
+          ? `Your customers can sign in at https://${data.custom_domain}, which shows your logo and name.`
+          : 'Your own sign-in address (for example portal.yourcompany.com) is set up by the platform operator; ask them.'}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The platform's own name, colour and tab icon -- one name for the portal,
+ * the sign-in page, the authenticator app and the emails -- and the address
+ * each reseller's customers sign in at.
+ */
+function PlatformBrandingCard() {
+  const { data } = useQuery({
+    queryKey: ['platform-brand'],
+    queryFn: () =>
+      api<{ name: string; shown_as: string; color: string; favicon: boolean; mfa_issuer_env: boolean; platform_name_env: string }>(
+        '/branding',
+      ),
+  });
+  const [form, setForm] = useState<{ name: string; color: string } | null>(null);
+  const values = form ?? { name: data?.name ?? '', color: data?.color ?? '' };
+  const save = useAction({
+    request: () => put('/branding', { name: values.name, ...(values.color ? { color: values.color } : {}) }),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Branding saved',
+    onDone: () => setForm(null),
+  });
+  const favicon = useAction({
+    request: async (file: File) => put('/branding/favicon', { data: await fileAsBase64(file) }),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Tab icon uploaded',
+  });
+  const noFavicon = useAction({
+    request: () => del('/branding/favicon'),
+    invalidate: [['platform-brand'], ['brand']],
+    success: 'Tab icon removed',
+  });
+  const { data: resellers = [] } = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
+  const [pick, setPick] = useState('');
+  const [domain, setDomain] = useState('');
+  const setDomainFor = useAction({
+    request: () => put(`/branding/resellers/${pick}/domain`, { domain }),
+    invalidate: [['resellers'], ['reseller-brand']],
+    success: (d: any) => (d?.custom_domain ? `Sign-in address set to ${d.custom_domain}` : 'Sign-in address removed'),
+  });
+  if (!data) return null;
+  const set = (p: Partial<{ name: string; color: string }>) => setForm({ ...values, ...p });
+
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader
+        title="Platform branding"
+        subtitle="One name for the portal, the sign-in page, the authenticator app and every email the platform sends"
+      />
+      <div className="space-y-4 p-5">
+        <ErrorNote error={save.error || favicon.error || noFavicon.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Platform name"
+            hint={
+              data.name
+                ? undefined
+                : `Not set, so the portal shows "${data.shown_as}" and emails ${
+                    data.platform_name_env ? `"${data.platform_name_env}" (PLATFORM_NAME)` : '"Cloud Pathway"'
+                  }, as before.`
+            }
+          >
+            <Input value={values.name} maxLength={60} onChange={(e) => set({ name: e.target.value })} placeholder={data.shown_as} />
+          </Field>
+          <Field label="Colour" hint="Used for the initial when there is no icon">
+            <div className="flex gap-2">
+              <input
+                type="color"
+                value={values.color || '#3b82f6'}
+                onChange={(e) => set({ color: e.target.value })}
+                className="h-9.5 w-12 rounded-lg border border-slate-300 dark:border-neutral-700"
+              />
+              <Input value={values.color} onChange={(e) => set({ color: e.target.value })} placeholder="#3b82f6" />
+            </div>
+          </Field>
+        </div>
+        {data.mfa_issuer_env && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            MFA_ISSUER is set in server/.env, so authenticator apps keep using that label instead of this name.
+          </p>
+        )}
+        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+          Save branding
+        </Button>
+
+        <Field label="Tab icon" hint="PNG or ICO, up to 256 KB, square. Shown in the browser tab and beside the name.">
+          <div className="flex flex-wrap items-center gap-3">
+            {data.favicon && <img src={`/api/brand/favicon?v=${Date.now()}`} alt="Tab icon" className="h-8 w-8 object-contain" />}
+            <input
+              type="file"
+              accept="image/png,image/x-icon,.ico"
+              onChange={(e) => e.target.files?.[0] && favicon.mutate(e.target.files[0])}
+              className="text-sm"
+            />
+            {data.favicon && (
+              <Button size="sm" variant="ghost" onClick={() => noFavicon.mutate(undefined)}>
+                Remove
+              </Button>
+            )}
+          </div>
+        </Field>
+
+        <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+          <p className="text-sm font-medium">A reseller&rsquo;s own sign-in address</p>
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Their customers sign in at this address and see the reseller&rsquo;s logo and name. It needs a DNS record and a
+            certificate on this server first: see docs/white-label.md. Leave it empty to remove it.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+            <Field label="Reseller">
+              <Select
+                value={pick}
+                onChange={(e) => {
+                  setPick(e.target.value);
+                  setDomain(resellers.find((r: any) => String(r.id) === e.target.value)?.custom_domain ?? '');
+                }}
+              >
+                <option value="">Choose…</option>
+                {resellers.map((r: any) => (
+                  <option key={r.id} value={r.id}>
+                    {r.brand_name || r.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Address">
+              <Input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="portal.reseller.com" />
+            </Field>
+            <Button disabled={!pick || setDomainFor.isPending} onClick={() => setDomainFor.mutate(undefined)}>
+              Save address
+            </Button>
+          </div>
+          <ErrorNote error={setDomainFor.error} />
+          {pick && <ResellerLogo resellerId={Number(pick)} />}
+        </div>
       </div>
     </Card>
   );
@@ -1080,6 +1394,57 @@ function BrandingCard() {
  * under a heading about billing addresses -- and meant changing the cap
  * re-sent every contact field with it.
  */
+/**
+ * The codes, and the switch for the forwarding and do-not-disturb ones,
+ * which are off until the account turns them on.
+ */
+function FeatureCodesCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
+  const { isCustomer } = useAuth();
+  const scoped = isCustomer ? {} : { tenantId: tenant.id };
+  const { data } = useQuery({
+    queryKey: ['feature-codes', tenant.id],
+    queryFn: () => api<{ star_codes_enabled: boolean; codes: { code: string; what: string; available: boolean; group: string }[] }>(
+      `/extensions/feature-codes${qs(scoped)}`,
+    ),
+  });
+  const save = useAction({
+    request: (on: boolean) => put(`/extensions/feature-codes${qs(scoped)}`, { star_codes_enabled: on }),
+    invalidate: [['feature-codes', tenant.id]],
+    success: (d: any) => (d.star_codes_enabled ? 'Forwarding and do-not-disturb codes are on' : 'Forwarding and do-not-disturb codes are off'),
+  });
+  if (!data) return <div className="p-5 text-sm text-slate-500">Loading…</div>;
+  return (
+    <div className="space-y-4 p-5">
+      <ErrorNote error={save.error} />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900">
+        <p className="text-sm text-slate-700 dark:text-neutral-300">
+          Forwarding (*72, *73) and do-not-disturb (*78, *79) codes are{' '}
+          <strong>{data.star_codes_enabled ? 'on' : 'off'}</strong>. A forward set from a phone goes to outside numbers
+          only, with the line&apos;s caller ID, and shows on the person&apos;s Forwarding tab.
+        </p>
+        {canEdit && (
+          <Button disabled={save.isPending} onClick={() => save.mutate(!data.star_codes_enabled)}>
+            {data.star_codes_enabled ? 'Turn them off' : 'Turn them on'}
+          </Button>
+        )}
+      </div>
+      <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+        {data.codes.map((c) => (
+          <div key={c.code} className="contents">
+            <dt className={`tnum font-medium ${c.available ? 'text-slate-800 dark:text-neutral-200' : 'text-slate-400 dark:text-neutral-600'}`}>
+              {c.code}
+            </dt>
+            <dd className={c.available ? 'text-slate-600 dark:text-neutral-400' : 'text-slate-400 dark:text-neutral-600'}>
+              {c.what}
+              {!c.available && ' (not switched on)'}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 function LoopProtectionCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
   const [form, setForm] = useState({
     max_hops: tenant.max_hops ?? 15,
