@@ -134,3 +134,28 @@ describe('the public status page', () => {
     assert.equal(res.body.data.overall, 'unknown');
   });
 });
+
+describe('what the first review found', () => {
+  test('a customer sees replies signed by the provider, not by a member of staff', async () => {
+    const made = await as('admin@copper.demo.com', '/support/requests', { method: 'POST', body: { subject: 'Hello there', body: 'A question' } });
+    await as(SUPER, `/support/requests/${made.body.data.id}/messages`, { method: 'POST', body: { body: 'An answer' } });
+    const seen = await as('admin@copper.demo.com', `/support/requests/${made.body.data.id}`);
+    const reply = seen.body.data.messages.find((m) => m.author === 'staff');
+    assert.equal(reply.author_email, '');
+    assert.ok(!JSON.stringify(seen.body).includes(SUPER));
+  });
+
+  test('silence, a skipped check and a clock in the future are not counted as up', async () => {
+    const file = stateFile;
+    const ahead = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    fs.writeFileSync(file, JSON.stringify({ ranAt: ahead, checks: [{ id: 'portal', level: 'ok' }, { id: 'asterisk', level: 'ok' }, { id: 'trunks', level: 'ok' }, { id: 'phones', level: 'ok' }], open: {} }));
+    assert.equal((await portal.call('/status')).body.data.overall, 'unknown');
+    fs.writeFileSync(file, JSON.stringify({ ranAt: new Date().toISOString(), checks: [{ id: 'portal', level: 'skip' }, { id: 'asterisk', level: 'ok' }, { id: 'trunks', level: 'ok' }, { id: 'phones', level: 'ok' }], open: {} }));
+    const skipped = await portal.call('/status');
+    assert.equal(skipped.body.data.components.find((c) => c.key === 'portal').status, 'unknown');
+    const future = portal.inDb(`return db.prepare('SELECT count(*) n FROM status_samples WHERE ran_at > ?').get(new Date(Date.now() + 3600000).toISOString()).n`);
+    assert.equal(future, 0);
+    assert.equal(skipped.body.data.uptime.days.length, 90);
+    assert.ok(skipped.body.data.uptime.last_24h < 100);
+  });
+});

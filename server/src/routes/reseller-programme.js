@@ -45,7 +45,10 @@ router.post(
       z.object({
         agreement: z.string().min(1).max(80),
         version: z.string().trim().min(1, 'Which version they signed').max(60),
-        signed_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'The date it was signed'),
+        signed_on: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, 'The date it was signed')
+          .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v, 'Not a real date'),
         signed_by: z.string().trim().min(2, 'Who signed it for them').max(120),
         signed_title: z.string().max(120).optional(),
         notes: z.string().max(1000).optional(),

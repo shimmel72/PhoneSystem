@@ -8,7 +8,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
 import {
-  addMessage, createRequest, listArticles, publicStatus, readArticle, recordStatusSample, requestWithMessages,
+  addMessage, createRequest, forCustomer, listArticles, publicStatus, readArticle, recordStatusSample, requestWithMessages,
   statusPageOn, uptime,
 } from '../services/support.js';
 
@@ -100,7 +100,8 @@ router.post(
 router.get(
   '/requests/:id',
   wrap(async (req, res) => {
-    res.json({ data: visible(req, req.params.id) });
+    const request = visible(req, req.params.id);
+    res.json({ data: req.scope.isCustomer ? forCustomer(request) : request });
   }),
 );
 
@@ -127,6 +128,7 @@ router.patch(
     res.json({ data: requestWithMessages(request.id) });
   }),
 );
+
 
 router.get(
   '/articles',

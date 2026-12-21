@@ -12,7 +12,7 @@ type Status = {
   overall: 'operational' | 'degraded' | 'outage' | 'unknown';
   components: { key: string; name: string; status: string }[];
   checked_at: string | null;
-  uptime: { last_24h: number | null; last_7d: number | null; last_30d: number | null; last_90d: number | null; days: { day: string; uptime: number; outage: boolean }[] };
+  uptime: { last_24h: number | null; last_7d: number | null; last_30d: number | null; last_90d: number | null; days: { day: string; uptime: number | null; outage: boolean }[] };
 };
 
 const WORDS: Record<string, [string, string]> = {
@@ -87,9 +87,17 @@ export function StatusPage() {
                 {data.uptime.days.map((d) => (
                   <span
                     key={d.day}
-                    title={`${d.day}: ${d.uptime}%`}
-                    className={`flex-1 rounded-sm ${d.outage ? 'bg-red-500' : d.uptime < 100 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                    style={{ height: `${Math.max(15, d.uptime)}%` }}
+                    title={d.uptime === null ? `${d.day}: no record` : `${d.day}: ${d.uptime}%`}
+                    className={`flex-1 rounded-sm ${
+                      d.uptime === null
+                        ? 'bg-slate-200 dark:bg-neutral-800'
+                        : d.outage
+                          ? 'bg-red-500'
+                          : d.uptime < 100
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                    }`}
+                    style={{ height: `${d.uptime === null ? 100 : Math.max(15, d.uptime)}%` }}
                   />
                 ))}
               </div>

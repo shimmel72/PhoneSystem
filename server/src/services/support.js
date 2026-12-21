@@ -101,6 +101,19 @@ export function addMessage({ request, author, user, body }) {
   return db.prepare('SELECT * FROM support_requests WHERE id = ?').get(request.id);
 }
 
+/**
+ * The request as a customer sees it: replies from staff are signed with the
+ * provider's name, never a member of staff's own name or login address -- a
+ * white-label reseller's customers must not meet the platform's people.
+ */
+export function forCustomer(request) {
+  const { brand } = brandForTenant(request.tenant_id);
+  return {
+    ...request,
+    messages: request.messages.map((m) => (m.author === 'staff' ? { ...m, author_email: '', author_name: `${brand.name} support` } : m)),
+  };
+}
+
 export function requestWithMessages(id) {
   const request = db.prepare(
     `SELECT s.*, t.name AS tenant_name FROM support_requests s LEFT JOIN tenants t ON t.id = s.tenant_id WHERE s.id = ?`,
@@ -165,8 +178,12 @@ export const statusPageOn = () => platformSetting('status_page_enabled') === '1'
 
 export function publicStatus(opts = {}) {
   const view = watchdogView(opts);
-  const stale = !view.ran_at || view.age_seconds > 20 * 60;
-  const byId = new Map(view.checks.map((c) => [c.id, c.level]));
+  const now = (opts.now ?? new Date()).getTime();
+  const ranAt = view.ran_at ? Date.parse(view.ran_at) : NaN;
+  // Old, missing, or dated ahead of now (a clock that was wrong): not known.
+  const stale = Number.isNaN(ranAt) || now - ranAt > 20 * 60_000 || ranAt - now > 5 * 60_000;
+  // A check that could not run ("skip") says nothing either way.
+  const byId = new Map(view.checks.filter((c) => c.level !== 'skip').map((c) => [c.id, c.level]));
   const components = COMPONENTS.map((c) => {
     const levels = c.checks.map((id) => byId.get(id)).filter(Boolean);
     const status = stale || !levels.length
@@ -193,7 +210,14 @@ export function recordStatusSample(opts = {}) {
   try {
     if (!statusPageOn()) return;
     const s = publicStatus(opts);
-    if (!s.checked_at || s.overall === 'unknown') return;
+    if (s.overall === 'unknown') {
+      // No fresh result is itself a finding: a stopped watchdog or a server
+      // that was down must not read as time the service was up. One sample
+      // per five minutes of silence, keyed to the slot.
+      const slot = new Date(Math.floor(Date.now() / 300_000) * 300_000).toISOString();
+      db.prepare('INSERT OR IGNORE INTO status_samples (ran_at, status) VALUES (?, ?)').run(slot, 'unknown');
+      return;
+    }
     db.prepare('INSERT OR IGNORE INTO status_samples (ran_at, status) VALUES (?, ?)').run(s.checked_at, s.overall);
     // A year is plenty for a status page.
     db.prepare("DELETE FROM status_samples WHERE ran_at < ?").run(new Date(Date.now() - 400 * 86_400_000).toISOString());
@@ -215,7 +239,15 @@ export function uptime({ now = new Date() } = {}) {
               sum(status = 'outage') AS down
          FROM status_samples WHERE ran_at >= ? GROUP BY day ORDER BY day`,
     )
-    .all(since(90))
-    .map((d) => ({ day: d.day, uptime: Math.round((d.up / d.n) * 1000) / 10, outage: d.down > 0 }));
-  return { last_24h: share(1), last_7d: share(7), last_30d: share(30), last_90d: share(90), days };
+    .all(since(90));
+  const byDay = new Map(days.map((d) => [d.day, d]));
+  // Every day of the window, so a day with no record shows as a gap rather
+  // than disappearing from the bar.
+  const all = [];
+  for (let i = 89; i >= 0; i--) {
+    const day = new Date(now.getTime() - i * 86_400_000).toISOString().slice(0, 10);
+    const d = byDay.get(day);
+    all.push(d ? { day, uptime: Math.round((d.up / d.n) * 1000) / 10, outage: d.down > 0 } : { day, uptime: null, outage: false });
+  }
+  return { last_24h: share(1), last_7d: share(7), last_30d: share(30), last_90d: share(90), days: all };
 }
