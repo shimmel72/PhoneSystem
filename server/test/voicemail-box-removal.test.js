@@ -99,6 +99,10 @@ describe('deleting a mailbox', () => {
          box.run(22,1,null,'600','Sales','4825');      // the ring group's
          box.run(23,1,null,'800','Main menu','4826');  // the menu's
          box.run(30,2,null,'700','Theirs','4827');     // another account's
+         // Parked calls nobody collects end up at the lobby's mailbox.
+         db.prepare(\`INSERT INTO park_groups (tenant_id,name,park_ext,start_slot,slots,return_type,return_id,no_answer_type,no_answer_id)
+                     VALUES (1,'Dock',     '45',4501,2,'voicemail',11,'operator',NULL),
+                            (1,'Warehouse','46',4601,2,'origin',  NULL,'voicemail',11)\`).run();
          db.prepare("INSERT INTO dids (id,reseller_id,tenant_id,e164,destination_type,destination_id) VALUES (1,1,1,'+12165550100','voicemail',20)").run();
          db.prepare("INSERT INTO dids (id,reseller_id,tenant_id,e164,destination_type,destination_id) VALUES (2,1,1,'+12165550101','extension',11)").run();
          db.prepare("UPDATE tenants SET after_hours_type='voicemail', after_hours_id=20 WHERE id=1").run();
@@ -162,6 +166,16 @@ describe('deleting a mailbox', () => {
     assert.ok(d.used_by.some((u) => /key 3 of the menu Main menu/.test(u)));
     // Never the PIN.
     assert.doesNotMatch(JSON.stringify(res.body), /4823/);
+  });
+
+  test('a parking lot sending calls to it is named, whichever way it does', async () => {
+    // Where a call left too long goes, and where one sent back to whoever
+    // parked it goes when they do not answer. Without the mailbox, either
+    // is a caller held for the whole parking time and then told nothing.
+    const d = (await api('/voicemail/boxes/11/removal', { token: tokens.admin })).body.data;
+    assert.ok(d.used_by.some((u) => /parking lot Dock when nobody collects a call/.test(u)), JSON.stringify(d.used_by));
+    assert.ok(d.used_by.some((u) => /parking lot Warehouse when a call sent back/.test(u)), JSON.stringify(d.used_by));
+    assert.equal(d.used_by.length, 2, JSON.stringify(d.used_by));
   });
 
   test('a line\'s mailbox is that line\'s voicemail', async () => {

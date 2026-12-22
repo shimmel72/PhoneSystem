@@ -287,6 +287,34 @@ describe('pickup, park and paging groups', () => {
     assert.match(plan.body, /dial 70 to park, 71-78 to collect/);
   });
 
+  test('a lot\'s hold music is a class name, and never one that stops res_parking.conf being written', async () => {
+    // One file for every lot on the switch. The tripwire refuses all of it for
+    // a line that reads like a program, and MONITOR_EXEC needs no parenthesis
+    // to read like one -- see config-injection.test.js.
+    for (const music_class of ['System (hold)', 'Monitor_Exec']) {
+      const refused = await api('/routing/park-groups?tenantId=1', {
+        method: 'POST',
+        body: { name: 'Music lot', park_ext: '45', start_slot: 4501, slots: 2, music_class },
+      });
+      assert.equal(refused.status, 422, `${music_class}: ${JSON.stringify(refused.body)}`);
+      assert.match(refused.body.error ?? '', /not a hold-music name/);
+    }
+    const made = await api('/routing/park-groups?tenantId=1', {
+      method: 'POST',
+      body: { name: 'Music lot', park_ext: '45', start_slot: 4501, slots: 2, music_class: 'jazz' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const changed = await api(`/routing/park-groups/${made.body.data.id}?tenantId=1`, {
+      method: 'PATCH',
+      body: { music_class: 'monitor_exec' },
+    });
+    assert.equal(changed.status, 422, JSON.stringify(changed.body));
+
+    const conf = await text('/system/config/parking');
+    const lot = conf.body.split(`[t1-park-${made.body.data.id}]`)[1] ?? '';
+    assert.match(lot, /^parkedmusicclass=jazz$/m);
+  });
+
   // ------------------------------------------------------------- paging ---
 
   test('a page is one call per phone, and no conference', async () => {

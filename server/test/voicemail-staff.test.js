@@ -191,4 +191,22 @@ describe('who may act as the account on its voicemail', () => {
     const asSuper = await api(`/voicemail/${message}`, { method: 'DELETE', token: tokens.super });
     assert.equal(asSuper.status, 200, JSON.stringify(asSuper.body));
   });
+
+  test('a time zone: the person may set one on their own mailbox, and it has to be one', async () => {
+    // Written at the start of a line of voicemail.conf, which every mailbox
+    // on the switch shares: "Exec (x)" there stopped the file being written
+    // for all of them. See config-injection.test.js.
+    // A person's own account signs in through the app's door; the portal's refuses it.
+    const dana = (await api('/auth/app/login', { method: 'POST', body: { email: 'd@x.com', password: 'test-password-1234' } })).body.token;
+    assert.ok(dana, 'Dana could not sign in');
+    for (const timezone of ['Exec (x)', 'externnotify', '+05:00', '']) {
+      const refused = await api(`/voicemail/boxes/${personal}`, { method: 'PUT', token: dana, body: { timezone } });
+      assert.equal(refused.status, 422, `${JSON.stringify(timezone)}: ${JSON.stringify(refused.body)}`);
+      assert.ok(refused.body.details?.timezone, JSON.stringify(refused.body));
+    }
+    // Stored the way the zone database spells it, which is how the switch opens it.
+    const saved = await api(`/voicemail/boxes/${personal}`, { method: 'PUT', token: dana, body: { timezone: 'america/chicago' } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.timezone, 'America/Chicago');
+  });
 });

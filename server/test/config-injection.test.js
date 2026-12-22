@@ -283,6 +283,95 @@ describe('an ordinary name is not mistaken for a program', () => {
     });
     assert.deepEqual(found, []);
   });
+
+  /** The entries of [zonemessages], as zone name -> the timezone it reads. */
+  const zoneEntries = (text) => {
+    const block = (text.split('[zonemessages]')[1] ?? '').split(/\n\s*\n/)[0].trim();
+    return new Map(block.split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).split('|')[0]]));
+  };
+
+  test('a mailbox time zone that is not a zone leaves voicemail.conf writable', async () => {
+    // The zone is written at the start of a line of [zonemessages], in the
+    // one file every mailbox on the switch shares, and a person may set it on
+    // their own mailbox. At the start of a line it needs no parenthesis to be
+    // refused, either: `externnotify=` is a program voicemail runs.
+    const { shellEscapes } = await import('../src/lib/config-tripwire.js');
+    const box = db.prepare("SELECT id FROM voicemail_boxes WHERE status = 'active' LIMIT 1").get();
+    assert.ok(box, 'the demo data should have a mailbox');
+    for (const zone of ['Exec (x)', 'System (Pacific)', 'Monitor_Exec', 'externnotify', '+05:00', '']) {
+      const text = undone(() => {
+        db.prepare('UPDATE voicemail_boxes SET timezone = ? WHERE id = ?').run(zone, box.id);
+        return A.renderVoicemailConf();
+      });
+      assert.deepEqual(shellEscapes(text), [], JSON.stringify(zone));
+      // Every entry is a zone, and every mailbox names one there is an entry for.
+      const entries = zoneEntries(text);
+      for (const tz of entries.values()) assert.match(tz, /^(?:[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+|UTC)$/, JSON.stringify(zone));
+      for (const [, name] of text.matchAll(/\btz=([a-z0-9_]+)/g)) assert.ok(entries.has(name), `${JSON.stringify(zone)}: tz=${name} has no entry`);
+    }
+  });
+
+  test('a mailbox time zone that is one is written as the zone database spells it', () => {
+    const box = db.prepare("SELECT id, mailbox FROM voicemail_boxes WHERE status = 'active' LIMIT 1").get();
+    const text = undone(() => {
+      db.prepare('UPDATE voicemail_boxes SET timezone = ? WHERE id = ?').run('america/chicago', box.id);
+      return A.renderVoicemailConf();
+    });
+    assert.equal(zoneEntries(text).get('america_chicago'), 'America/Chicago');
+    const line = text.split('\n').find((l) => l.startsWith(`${box.mailbox} => `) && l.includes('tz=america_chicago'));
+    assert.ok(line, 'the mailbox should name the zone it was given');
+  });
+
+  test('a parking lot whose name reads like an application, sent to a mailbox that has gone, leaves its dialplan writable', async () => {
+    // Both of a lot's ways into a mailbox: where a call left too long goes,
+    // and -- for a lot that rings whoever parked it -- where it goes when
+    // they do not answer. A mailbox that has gone is written as a warning
+    // naming the lot, and the name is whatever the account typed.
+    const { shellEscapes } = await import('../src/lib/config-tripwire.js');
+    const t = tenants[0];
+    const gone = db.prepare('SELECT coalesce(max(id), 0) + 1000 AS id FROM voicemail_boxes').get().id;
+    const text = undone(() => {
+      const lot = db.prepare(`INSERT INTO park_groups (tenant_id, name, park_ext, start_slot, slots, return_type, return_id, no_answer_type, no_answer_id)
+                              VALUES (?, ?, ?, ?, 2, ?, ?, ?, ?)`);
+      lot.run(t, 'Exec (Lobby)', '8801', 8802, 'voicemail', gone, 'operator', null);
+      lot.run(t, 'System (Dock)', '8811', 8812, 'origin', null, 'voicemail', gone);
+      return A.renderDialplan(t);
+    });
+    assert.deepEqual(shellEscapes(text), []);
+    assert.ok(text.includes('NoOp(WARNING parked call in Exec Lobby points at a mailbox that no longer exists)'), 'the warning should still name the lot');
+    assert.ok(text.includes('NoOp(WARNING parked call in System Dock points at a mailbox that no longer exists)'), 'the warning should still name the lot');
+  });
+
+  test('a parking lot\'s hold music that reads like a program leaves res_parking.conf writable', async () => {
+    // One file for every lot on the switch, so one lot's music stopping it
+    // being written stops parking changing for every account.
+    const { shellEscapes } = await import('../src/lib/config-tripwire.js');
+    const t = tenants[0];
+    /** The parkedmusicclass line of the lot made with `music`, and the whole file. */
+    const parked = (music) => undone(() => {
+      const { lastInsertRowid: id } = db
+        .prepare("INSERT INTO park_groups (tenant_id, name, park_ext, start_slot, slots, music_class) VALUES (?, 'Lobby (music)', '8821', 8822, 2, ?)")
+        .run(t, music);
+      const text = A.renderParkingConf();
+      const block = text.split(`[t${t}-park-${id}]`)[1] ?? '';
+      return { text, line: /^parkedmusicclass=.*$/m.exec(block)?.[0] };
+    });
+    for (const music of ['System (hold)', 'Exec (x)', 'Monitor_Exec', 'jazz-monitor_exec']) {
+      const { text, line } = parked(music);
+      assert.deepEqual(shellEscapes(text), [], music);
+      assert.equal(line, 'parkedmusicclass=default', music);
+    }
+    // And a class that is one is still that class.
+    assert.equal(parked('jazz').line, 'parkedmusicclass=jazz');
+    assert.equal(parked('').line, 'parkedmusicclass=default');
+  });
+
+  test('a hold-music name that would stop the file is refused when it is saved', async () => {
+    const { mediaRefProblem } = await import('../src/services/media.js');
+    const t = tenants[0];
+    for (const music of ['System (hold)', 'Monitor_Exec', 'jazz-monitor_exec']) assert.ok(mediaRefProblem(t, 'moh', music), music);
+    for (const music of ['default', 'jazz', 'Jazz_Trio-2', '']) assert.equal(mediaRefProblem(t, 'moh', music), null, music);
+  });
 });
 
 describe('what is decoded after it is read', () => {

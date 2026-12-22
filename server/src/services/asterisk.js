@@ -54,7 +54,7 @@ import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS }
 import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
-import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf } from './schedules.js';
+import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
@@ -4891,9 +4891,13 @@ function renderParkingConfUnguarded() {
       `parkpos=${lot.start_slot}-${last}`,
       `context=tenant-${lot.tenant_id}`,
       `parkingtime=${lot.timeout}`,
-      // An uploaded class is the lot's account's own (services/media-refs.js);
-      // anything else is written as it always was.
-      `parkedmusicclass=${String(lot.music_class ?? '').startsWith('moh:') || /^t\d+-/.test(String(lot.music_class ?? '')) ? mohClassFor(lot.tenant_id, lot.music_class) : lot.music_class || 'default'}`,
+      // An uploaded class is the lot's account's own (services/media-refs.js),
+      // and a stock one is written as it was typed -- if it is a class name.
+      // This file is every lot on the switch, so a value that is not one
+      // ("System (hold)") was a line the tripwire refuses the whole file for,
+      // and parking stopped changing for every account. mohClassFor writes
+      // anything that is not a class name as `default`.
+      `parkedmusicclass=${mohClassFor(lot.tenant_id, lot.music_class)}`,
       // What makes a slot watchable. res_parking defaults this to *no*, and
       // with it off there is no hint for a slot at all -- a phone subscribing
       // to 71 is answered "no such extension", the key stays dark whatever is
@@ -5478,6 +5482,23 @@ function renderTelnyxAiEndpoint(ai) {
 const zoneName = (tz) => String(tz || 'America/New_York').toLowerCase().replace(/[^a-z0-9]+/g, '_');
 
 /**
+ * A mailbox's timezone as the switch spells it, or the default.
+ *
+ * The stored value is written at the start of a line of [zonemessages], so
+ * one that is not a zone is not just a mailbox that says the wrong time.
+ * "Exec (x)" makes a line the tripwire (lib/config-tripwire.js) reads as a
+ * program, and it refuses the whole of voicemail.conf -- every mailbox on the
+ * switch, not only that one -- until somebody finds the row. The mailbox
+ * route refuses such a value now (routes/voicemail.js); this is for one saved
+ * before it did, or that arrived some other way.
+ *
+ * canonicalZone is the check opening-hours schedules use, for the same
+ * reason: Asterisk opens the zone file by name, so "america/chicago" -- which
+ * Intl accepts -- is written the way the zone database spells it.
+ */
+const mailboxZone = (tz) => canonicalZone(tz) ?? 'America/New_York';
+
+/**
  * voicemail.conf -- the mailboxes themselves.
  *
  * This did not exist, and its absence was invisible from every screen that
@@ -5605,8 +5626,14 @@ function renderVoicemailConfUnguarded() {
   // is app_voicemail's own default, spelled out rather than inherited: the
   // stock file's `eastern` entry is the only reason a default exists at all,
   // and this file replaces it.
+  //
+  // Resolved once per stored value, and the same answer is used for the
+  // mailbox's own `tz=` below: a mailbox naming a zone with no entry here
+  // would read its dates in the switch's own time.
+  const zoneByStored = new Map();
+  for (const b of boxes) if (!zoneByStored.has(b.timezone)) zoneByStored.set(b.timezone, mailboxZone(b.timezone));
   const zones = new Map();
-  for (const b of boxes) zones.set(zoneName(b.timezone), b.timezone || 'America/New_York');
+  for (const tz of zoneByStored.values()) zones.set(zoneName(tz), tz);
   if (!zones.size) zones.set(zoneName('America/New_York'), 'America/New_York');
   L.push('[zonemessages]');
   for (const [name, tz] of [...zones].sort(([a], [b]) => a.localeCompare(b))) {
@@ -5631,7 +5658,7 @@ function renderVoicemailConfUnguarded() {
       // they are built as a list and joined rather than written inline: a
       // stray comma in one of them would silently become a sixth field.
       const options = [
-        `tz=${zoneName(b.timezone)}`,
+        `tz=${zoneName(zoneByStored.get(b.timezone))}`,
         `attach=no`,
         `saycid=${b.say_caller_id ? 'yes' : 'no'}`,
         // Ring the caller back from inside the retrieval menu.
@@ -8172,11 +8199,17 @@ function didGoto(tenant, did) {
 // `dialled` is the number a caller pressed to get here -- a DID or an
 // extension -- and appears only in the warning, so whoever reads the log
 // knows which number is broken.
+//
+// Or what they reached instead: a parking lot passes its name, and a name is
+// whatever the account typed. Sanitized here rather than by each caller, so
+// that a lot called "Exec (Lobby)" whose mailbox has gone is a warning in the
+// log, not a line the tripwire (lib/config-tripwire.js) reads as Exec() and
+// refuses the account's whole dialplan for.
 function didVoicemail(tenant, boxId, dialled) {
   const box = db
     .prepare(`SELECT * FROM voicemail_boxes WHERE id = ? AND tenant_id = ? AND status = 'active'`)
     .get(boxId, tenant.id);
-  if (!box) return ` same => n,NoOp(WARNING ${dialled} points at a mailbox that no longer exists)`;
+  if (!box) return ` same => n,NoOp(WARNING ${sanitize(dialled)} points at a mailbox that no longer exists)`;
   return ` same => n,Answer()\n same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`;
 }
 

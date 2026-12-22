@@ -10,6 +10,7 @@ import { parseRange } from '../lib/media-token.js';
 import { mediaExists, mediaBytes, streamMedia, removeMedia } from '../lib/media-vault.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { settingsFor as recordingSettingsFor } from '../services/recording.js';
+import { canonicalZone } from '../services/schedules.js';
 import {
   boxFor, counts, holderOf, messageFilter, playbackDenial, playbackToken, verifyPlaybackToken,
   resolveFile, mimeFor, sweepExpired, syncBoxes,
@@ -102,7 +103,17 @@ const boxSchema = z.object({
   attach_audio: z.coerce.boolean().optional(),
   delete_after_email: z.coerce.boolean().optional(),
   say_caller_id: z.coerce.boolean().optional(),
-  timezone: z.string().max(64).optional(),
+  // A zone as the switch spells it, and stored that way -- see canonicalZone.
+  // It is written at the start of a line of voicemail.conf, a file every
+  // mailbox on the switch shares, and a person may set it on their own
+  // mailbox: "Exec (x)" here used to stop that file being written for all of
+  // them.
+  timezone: z
+    .string()
+    .max(64)
+    .refine((v) => canonicalZone(v) !== null, 'Not a time zone this server knows, such as America/Chicago')
+    .transform((v) => canonicalZone(v))
+    .optional(),
   max_messages: z.coerce.number().int().min(1).max(1000).optional(),
   max_seconds: z.coerce.number().int().min(10).max(1800).optional(),
   // 0 means keep them until the mailbox is full, which is what every mailbox

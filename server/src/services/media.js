@@ -29,6 +29,15 @@ import { HttpError } from '../lib/http.js';
 export const KINDS = { prompt: 'Prompt', moh: 'Hold music' };
 /** The switch's name for an uploaded class; never accepted as a typed name. */
 export const UPLOADED_CLASS = /^t\d+-/;
+/**
+ * A stock class name no file may hold: the one word the tripwire
+ * (lib/config-tripwire.js) refuses a generated file for without a
+ * parenthesis, and it fits the class-name pattern. res_parking.conf and the
+ * queue file are every account's, so one lot or queue saved with it would
+ * stop the file changing for everybody. Refused on the way in
+ * (mediaRefProblem) and written as `default` on the way out (mohClassFor).
+ */
+export const UNWRITABLE_CLASS = /monitor_exec/i;
 /** A sound that ships with the switch: letters, digits, `_ - . /`. */
 export const STOCK_SOUND = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,120}$/;
 export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -152,7 +161,9 @@ export function mediaRefProblem(tenantId, kind, value) {
     // t<account>-<name> is how uploaded music is named on the switch, so a
     // name of that shape typed in would play another account's upload.
     if (UPLOADED_CLASS.test(v)) return `"${v}" is not a name you can use. Pick hold music you uploaded from the list.`;
-    return /^[A-Za-z0-9_-]{1,60}$/.test(v) ? null : `"${v}" is not a hold-music name. Use "default" or pick one you uploaded.`;
+    return /^[A-Za-z0-9_-]{1,60}$/.test(v) && !UNWRITABLE_CLASS.test(v)
+      ? null
+      : `"${v}" is not a hold-music name. Use "default" or pick one you uploaded.`;
   }
   return STOCK_SOUND.test(v) && !v.includes('..') ? null : `"${v}" is not a sound name. Pick a prompt you uploaded.`;
 }

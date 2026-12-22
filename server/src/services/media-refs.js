@@ -1,4 +1,4 @@
-import { findMedia, mediaPath, mediaPresent, mohClassName } from './media.js';
+import { findMedia, mediaPath, mediaPresent, mohClassName, UNWRITABLE_CLASS } from './media.js';
 
 /**
  * What a sound or a hold-music name stored on a queue, a menu, a park group
@@ -32,6 +32,9 @@ export function mohClassFor(tenantId, value) {
   // t<account>-<name> is an uploaded class's name on the switch: reached only
   // through a moh: reference of the same account, never typed in.
   if (!v || !STOCK.test(v) || v.includes('/') || /^t\d+-/.test(v)) return 'default';
+  // A name that fits the pattern above and still stops the file being
+  // written: see UNWRITABLE_CLASS.
+  if (UNWRITABLE_CLASS.test(v)) return 'default';
   return v;
 }
 

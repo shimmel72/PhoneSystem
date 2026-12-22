@@ -846,7 +846,12 @@ const POINTERS = [
   { table: 'queues', type: 'overflow_type', id: 'overflow_id', say: (r) => `queue ${r.name || r.number} when it overflows` },
   { table: 'holidays', type: 'dest_type', id: 'dest_id', say: (r) => `the holiday ${r.name || ''}`.trim() },
   { table: 'schedules', type: 'closed_type', id: 'closed_id', say: (r) => `the opening-hours schedule ${r.name} while closed` },
-  { table: 'park_groups', type: 'no_answer_type', id: 'no_answer_id', say: (r) => `parking lot ${r.name || ''} when nobody collects a call`.replace('  ', ' ') },
+  // A lot has two: where a call left too long goes, and -- for a lot that
+  // sends it back to whoever parked it -- where it goes when they do not pick
+  // up. Either can be a mailbox, and a lot pointing at one that has gone
+  // leaves the caller with a warning in the log and nothing else.
+  { table: 'park_groups', type: 'return_type', id: 'return_id', say: (r) => `parking lot ${r.name || ''} when nobody collects a call`.replace('  ', ' ') },
+  { table: 'park_groups', type: 'no_answer_type', id: 'no_answer_id', say: (r) => `parking lot ${r.name || ''} when a call sent back to whoever parked it is not answered`.replace('  ', ' ') },
 ];
 const ACCOUNT_POINTERS = [
   { type: 'after_hours_type', id: 'after_hours_id', say: 'the account’s after-hours destination' },
