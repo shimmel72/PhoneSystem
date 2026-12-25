@@ -96,6 +96,8 @@ describe('Snom and Cisco clock and codecs', () => {
     assert.match(timeCisco('America/New_York', when), /start=3\/8\/7\/2;end=11\/1\/7\/2;save=1/);
     // No clock change: said so, not left to the phone's default.
     assert.match(timeCisco('Asia/Kolkata', when), /<Time_Zone>GMT\+05:30<\/Time_Zone>\n\s*<Daylight_Saving_Time_Enable>No/);
+    // Cisco's list has "GMT" and no "GMT+00:00".
+    assert.match(timeCisco('Europe/London', when), /<Time_Zone>GMT<\/Time_Zone>/);
   });
 
   test('codecs in the chosen order; what a vendor cannot name is said, not guessed', async () => {

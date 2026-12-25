@@ -2451,15 +2451,111 @@ const FANVIL_V3_SRTP_AP_CLOCK = swap(
   '{{time_fanvil_legacy}}\n{{autoprovision_fanvil_legacy}}\n',
 );
 
+/*
+ * The release that made every make say how it encrypts.
+ *
+ * Found by running each template against a virtual phone of every model it
+ * claims, with the line on TLS (services/virtual-phone.js). A line on TLS has
+ * to encrypt its audio: the switch requires SRTP there by default and refuses
+ * a phone offering plain audio with 488 Not Acceptable Here. The T58W, Fanvil,
+ * Snom and Cisco templates had each been given that setting. These had not:
+ *
+ *   Yealink desk phones, DECT bases and conference phones registered over TLS
+ *   and left account.1.srtp_encryption alone, which Yealink's guide gives as 0,
+ *   off. Registered, and refused every call.
+ *
+ *   Grandstream wrote neither a port, a transport nor an SRTP mode, so the
+ *   phone used UDP to port 5060 whatever the device was set to. All four
+ *   numbers below are in the configuration templates Grandstream publishes for
+ *   the GRP260x, GRP261x to 267x, GXP21xx and GXP2130 to 2170, with the same
+ *   meaning in every one.
+ *
+ *   Polycom wrote a port and no transport. Its default looks the transport up
+ *   in DNS, does not look when it is given a port, and uses UDP: UDP to the
+ *   TLS port, answered by nothing.
+ *
+ * And one that had nothing to do with TLS. A Polycom reads no device.* setting
+ * at all unless device.set is 1 as well as the setting's own .set, so the admin
+ * password, the time server and the address to fetch from next time were
+ * written in every file and applied by no phone. The time server had no .set
+ * either.
+ */
+const YEALINK_SRTP = [
+  '',
+  '## Encrypted audio (SRTP), matched to the transport: off on UDP, and on TLS',
+  '## what the switch requires. The phone\'s own default is off, and a phone that',
+  '## offers plain audio to a switch that requires SRTP registers perfectly and',
+  '## has every call refused with 488 Not Acceptable Here.',
+  'account.1.srtp_encryption = {{srtp_yealink}}',
+  '',
+].join('\n');
+const YEALINK_EXPIRES = 'account.1.sip_server.1.expires = 3600\n';
+const YEALINK_V11 = swap(YEALINK_V10, YEALINK_EXPIRES, YEALINK_EXPIRES + YEALINK_SRTP);
+const YEALINK_CP_V6 = swap(YEALINK_CP_V5, YEALINK_EXPIRES, YEALINK_EXPIRES + YEALINK_SRTP);
+const YEALINK_DECT_V5 = swap(YEALINK_DECT_V4, YEALINK_EXPIRES, YEALINK_EXPIRES + YEALINK_SRTP);
+
+const GRANDSTREAM_V7 = swap(
+  swap(
+    GRANDSTREAM_V6,
+    '    <P47>{{server}}</P47>\n',
+    `    <!-- The server with its port, and P130 the transport: 0 UDP, 1 TCP,
+         2 TLS. P183 is encrypted audio (SRTP), matched to the transport: off on
+         UDP, and on TLS what the switch requires. A phone that offers plain
+         audio to a switch that requires SRTP has every call refused with 488
+         Not Acceptable Here. These numbers are the same on the GXP and GRP
+         families. -->
+    <P47>{{server}}:{{port}}</P47>
+    <P130>{{transport_grandstream}}</P130>
+    <P183>{{srtp_grandstream}}</P183>
+`,
+  ),
+  '    <P3>{{display_name}}</P3>\n',
+  `    <P3>{{display_name}}</P3>
+    <!-- What the message key dials. -->
+    <P33>{{voicemail_number}}</P33>
+`,
+);
+
+const POLYCOM_V8 = swap(
+  swap(
+    swap(
+      POLYCOM_V7,
+      '    reg.1.server.1.expires="3600"\n',
+      `    reg.1.server.1.expires="3600"
+    reg.1.server.1.transport="{{transport_polycom}}"
+    reg.1.srtp.offer="{{srtp_offer_polycom}}"
+    reg.1.srtp.require="{{srtp_require_polycom}}"
+`,
+    ),
+    '    device.sntp.serverName="{{ntp_server}}"\n',
+    `    device.set="1"
+    device.sntp.serverName.set="1"
+    device.sntp.serverName="{{ntp_server}}"
+`,
+  ),
+  '  <ALL\n',
+  `  <!-- The transport is named, because the phone's own default is to look it
+       up in DNS and, given a port, to use UDP without looking. srtp.offer and
+       srtp.require are encrypted audio, matched to the transport: off on UDP,
+       and on TLS what the switch requires, or every call is refused with 488
+       Not Acceptable Here.
+
+       device.set is what makes the phone read any device setting at all; each
+       one's own .set is needed as well. -->
+  <ALL
+`,
+);
+
 const POLYCOM_AP = (text) => text.replace('{{codecs_polycom}}', '{{codecs_polycom}}\n{{autoprovision_polycom}}');
 export const LAST_RELEASE = {
-  // The release before the clock was set.
-  'Yealink T4x / T5x series': YEALINK_V9 + '{{autoprovision_yealink}}\n',
+  // The release before every make was told how to encrypt.
+  'Yealink T4x / T5x series': YEALINK_V10 + '{{autoprovision_yealink}}\n',
+  // Set the clock, and has not changed since.
   'Yealink T58W / T58W Pro': YEALINK_T58W_V8 + '{{autoprovision_yealink}}\n',
-  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
+  'Yealink DECT bases — W60B / W70B / W80B / W90B': YEALINK_DECT_V4 + '{{autoprovision_yealink}}\n',
   'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965':
-    YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
-  'Polycom VVX series': POLYCOM_AP(POLYCOM_V6),
+    YEALINK_CP_V5 + '{{autoprovision_yealink}}\n',
+  'Polycom VVX series': POLYCOM_AP(POLYCOM_V7),
   'Fanvil X / XU series': FANVIL_V7,
   'Fanvil X-S / X-G series (older firmware)': FANVIL_V3_SRTP_AP,
 };
@@ -2492,8 +2588,9 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_V7 + '{{autoprovision_yealink}}\n',
       YEALINK_V8 + '{{autoprovision_yealink}}\n',
       YEALINK_V9 + '{{autoprovision_yealink}}\n',
+      YEALINK_V10 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_V10 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_V11 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -2541,8 +2638,9 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_DECT_V1 + '{{autoprovision_yealink}}\n',
       YEALINK_DECT_V2 + '{{autoprovision_yealink}}\n',
       YEALINK_DECT_V3 + '{{autoprovision_yealink}}\n',
+      YEALINK_DECT_V4 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_DECT_V4 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_DECT_V5 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Yealink',
@@ -2565,16 +2663,19 @@ export const STARTER_PHONE_MODELS = [
       YEALINK_CP_V2 + '{{autoprovision_yealink}}\n',
       YEALINK_CP_V3 + '{{autoprovision_yealink}}\n',
       YEALINK_CP_V4 + '{{autoprovision_yealink}}\n',
+      YEALINK_CP_V5 + '{{autoprovision_yealink}}\n',
     ],
-    template: YEALINK_CP_V5 + '{{autoprovision_yealink}}\n',
+    template: YEALINK_CP_V6 + '{{autoprovision_yealink}}\n',
   },
   {
     vendor: 'Grandstream',
     model: 'GRP26xx / GXP21xx',
     file_pattern: 'cfg{mac}.xml',
     format: 'xml',
-    supersedes: [GRANDSTREAM_V1, GRANDSTREAM_V2, GRANDSTREAM_V3, GRANDSTREAM_V4, GRANDSTREAM_V5],
+    supersedes: [GRANDSTREAM_V1, GRANDSTREAM_V2, GRANDSTREAM_V3, GRANDSTREAM_V4, GRANDSTREAM_V5, GRANDSTREAM_V6],
     notes:
+      'Sets line 1, the server with its port, the transport, SRTP to match it (on TLS the switch ' +
+      'requires encrypted audio), the voicemail number, the clock and the codecs. ' +
       'The 12-hour clock, the missed-call pop-up, the phone\'s own web password and answering a ' +
       'page are all left alone here, and for one reason: ' +
       'Grandstream configures by numbered P-value, and the numbers are not the same across ' +
@@ -2586,7 +2687,7 @@ export const STARTER_PHONE_MODELS = [
       'against whatever setting that number happens to be. Set the config server path, username ' +
       'and password on the phone, or add the P-values from Grandstream’s own template for your ' +
       'model — otherwise the handset provisions once and never checks again.',
-    template: GRANDSTREAM_V6,
+    template: GRANDSTREAM_V7,
   },
   {
     vendor: 'Polycom',
@@ -2600,18 +2701,21 @@ export const STARTER_PHONE_MODELS = [
       // composed string has to be listed as well as the bare constant.
       POLYCOM_V5.replace('{{codecs_polycom}}', '{{codecs_polycom}}\n{{autoprovision_polycom}}'),
       POLYCOM_AP(POLYCOM_V6),
+      POLYCOM_AP(POLYCOM_V7),
     ],
     notes:
       'Sets a 12-hour clock, this handset\'s own generated web password, and the Alert-Info mapping ' +
       'that makes a page come out of the speaker rather than ring. The missed-call pop-up is left ' +
       'alone: Polycom\'s parameter for it is not one this project has verified, and a wrong name in ' +
       'an XML config is not ignored the way a wrong Yealink name is. ' +
-      'UC Software 5.x and 6.x. The transport is deliberately not set: Polycom names it ' +
-      '"UDPOnly", "TCPOnly", "TLS" or "DNSnaptr" rather than udp/tcp/tls, so a substituted ' +
-      'value would be silently rejected. Add reg.1.server.1.transport by hand if you are not ' +
-      'using the phone\'s default. A VVX also needs a master 000000000000.cfg on the server ' +
-      'listing which files to read.',
-    template: POLYCOM_AP(POLYCOM_V7),
+      'UC Software 5.x and 6.x. Sets the transport and SRTP to match the switch: on TLS the audio ' +
+      'is encrypted, which the switch requires by default; without it every call is refused with ' +
+      '488 Not Acceptable Here. Point the phone at your provisioning URL under Settings → ' +
+      'Provisioning Server, with HTTPS as the server type. A VVX reads a master file before its ' +
+      'configuration, and the portal answers it: asked for the phone\'s MAC address with .cfg on ' +
+      'the end, it sends a list naming the file above. There is no 000000000000.cfg here and none ' +
+      'is needed, because a name with no MAC in it does not say which phone is asking.',
+    template: POLYCOM_AP(POLYCOM_V8),
   },
   {
     vendor: 'Fanvil',

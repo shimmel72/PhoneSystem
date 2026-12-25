@@ -223,6 +223,14 @@ describe('telling a Grandstream', () => {
     const out = codecsGrandstream('opus,g722,ulaw,alaw,g729,g726,ilbc', { slots: 3 });
     assert.equal(out.match(/<P\d+>/g).length, 3);
   });
+
+  test('the seventh and eighth are P46 and P98, not the next two numbers', () => {
+    // P63 is the line's "Tel URI" setting, and was given a codec's number.
+    const out = codecsGrandstream('opus,g722,ulaw,alaw,g729,g726,ilbc');
+    assert.match(out, /<P62>2<\/P62>/);
+    assert.match(out, /<P46>98<\/P46>/);
+    assert.doesNotMatch(out, /P63|P64/);
+  });
 });
 
 describe('the catalogue itself', () => {

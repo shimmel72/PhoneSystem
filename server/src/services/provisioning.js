@@ -196,6 +196,15 @@ export const VARIABLES = [
   ['transport_snom', 'Snom’s transport, written after the registrar: udp, tcp or tls'],
   ['srtp_snom', 'Whether a Snom offers encrypted audio (SRTP), matched to this device’s transport: on or off'],
   ['savp_snom', 'Whether a Snom insists on it: off, optional or mandatory'],
+  ['transport_polycom', 'Polycom’s name for the transport: UDPOnly, TCPOnly or TLS'],
+  ['srtp_offer_polycom', 'Whether a Polycom offers encrypted audio (SRTP), matched to this device’s transport: 1 or 0'],
+  ['srtp_require_polycom', 'Whether a Polycom insists on it: 1 where the switch requires SRTP, otherwise 0'],
+  ['transport_grandstream', 'Grandstream’s numbering for the transport (P130): 0 UDP, 1 TCP, 2 TLS'],
+  [
+    'srtp_grandstream',
+    'Grandstream’s SRTP mode (P183), matched to this device’s transport: 0 off, 1 enabled but not ' +
+      'forced, 2 enabled and forced',
+  ],
   ['transport_cisco', 'Cisco multiplatform firmware’s transport: UDP, TCP or TLS'],
   ['srtp_cisco', 'Cisco multiplatform firmware’s secure-call option, matched to this device’s transport: Optional or Required'],
   ['domain', 'The account’s SIP domain'],
@@ -463,8 +472,6 @@ export function deviceVariables(deviceId) {
     .get(Number(deviceId));
   if (!device) return null;
 
-  const mac = (device.mac_address || '').toLowerCase();
-  const transport = transportProtocol(device.transport);
   const registrar = registrarHost();
   // Whose clock the phone shows: the person's own zone if they have set
   // one -- somebody working from another state than the office -- and the
@@ -499,153 +506,187 @@ export function deviceVariables(deviceId) {
   return {
     device,
     registrar,
-    vars: {
-      mac,
-      mac_upper: mac.toUpperCase(),
-      mac_colons: (mac.match(/.{1,2}/g) ?? []).join(':'),
-      sip_username: device.sip_username,
-      sip_password: decrypt(device.sip_password),
-      extension: device.extension_number ?? '',
-      display_name: device.extension_name || device.user_name || device.label,
-      label: device.label,
-      server,
-      port: String(sipPort(device.transport)),
-      transport,
-      // Yealink asks for a number here and a name is silently taken as 0,
-      // which is UDP -- so a TLS deployment quietly provisions itself
-      // unencrypted.
-      transport_yealink: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
-      // Fanvil numbers it identically, and it is a separate variable rather
-      // than the same one because that is a coincidence, not a shared rule. A
-      // Fanvil template reading transport_yealink would keep working right up
-      // until one of the two vendors renumbered, and then provision a TLS
-      // fleet over UDP without a word.
-      transport_fanvil: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
-      // The newer dialect renumbered TLS to 3 (2 is something else there), so
-      // a sysConf template reading transport_fanvil would provision a TLS
-      // fleet over whatever 2 means on that firmware.
-      transport_fanvil_sysconf: transport === 'tls' ? '3' : transport === 'tcp' ? '1' : '0',
-      // A Fanvil dials this in front of a flashing BLF's number to pick the
-      // call up, so it is written once on the line rather than per key.
-      pickup_prefix: FEATURE_CODES.pickup_direct,
-      // The same decision the endpoint makes, so the two sides of one call
-      // agree. renderPjsipConf() sets media_encryption=sdes only on a TLS
-      // endpoint -- SDES carries the media key inside the SDP, so on an
-      // unencrypted transport the key travels in clear beside the audio it
-      // protects, which is theatre -- and makes it compulsory only when
-      // SRTP_REQUIRED says so.
-      //
-      // A template with a fixed number here is wrong on one side of that:
-      // hardcode 0 and a TLS deployment provisions its handsets to answer an
-      // encrypted offer with plain RTP, which under optimistic encryption
-      // succeeds and downgrades the call in silence. Hardcode 2 and every UDP
-      // phone on the platform stops being able to make a call at all.
-      srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
-      // Fanvil numbers it the same way. Left out of the Fanvil template until
-      // an X303W on TLS was refused every call with 488 Not Acceptable Here:
-      // SRTP is required by default, and a phone that was never told to
-      // encrypt offers plain audio the switch will not take.
-      srtp_fanvil: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
-      // Snom puts the transport on the registrar address (";transport=tls")
-      // and takes SRTP as two settings: whether to offer it, and whether the
-      // audio may fall back to plain. Same decision as the endpoint's.
-      transport_snom: transport === 'tls' ? 'tls' : transport === 'tcp' ? 'tcp' : 'udp',
-      srtp_snom: sdesTransport(device.transport) ? 'on' : 'off',
-      savp_snom: sdesTransport(device.transport) ? (srtpRequired() ? 'mandatory' : 'optional') : 'off',
-      // Cisco's multiplatform (MPP / 3PCC) firmware names them in words. Its
-      // secure-call option has no "off"; Optional is what a line the switch
-      // does not require encryption on gets.
-      transport_cisco: transport === 'tls' ? 'TLS' : transport === 'tcp' ? 'TCP' : 'UDP',
-      srtp_cisco: sdesTransport(device.transport) && srtpRequired() ? 'Required' : 'Optional',
-      domain: device.sip_domain,
-      codecs: device.codecs,
-      codecs_yealink: codecsYealink(device.codecs),
-      codecs_polycom: codecsPolycom(device.codecs),
-      codecs_grandstream: codecsGrandstream(device.codecs),
-      codecs_fanvil: codecsFanvil(device.codecs),
-      codecs_snom: codecsSnom(device.codecs),
-      codecs_cisco: codecsCisco(device.codecs),
-      tenant_name: device.tenant_name,
-      timezone: zone,
-      // The same zone in each vendor's own terms. A phone given the name
-      // above keeps the zone it left the factory with.
-      time_yealink: timeYealink(zone),
-      time_fanvil: timeFanvil(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
-      time_fanvil_legacy: timeFanvilLegacy(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
-      time_polycom: timePolycom(zone),
-      time_grandstream: timeGrandstream(zone),
-      time_snom: timeSnom(zone),
-      time_cisco: timeCisco(zone),
-      voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
-      ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
-      // Where this handset fetches from next time, and what it presents when
-      // it does.
-      //
-      // Sending these *in the file* is what makes provisioning survive its own
-      // first success. A vendor cloud redirects a phone once -- that is what
-      // RPS and FDPS are for -- and after that the handset uses whatever it
-      // stored. A file that never wrote a server down leaves a phone that
-      // provisioned perfectly on day one and then never checks again: an
-      // extension change, a new key layout, a rotated SIP password, none of it
-      // reaches the fleet, and nothing reports a failure because nothing
-      // failed. The row just shows a "last fetched" date that stops moving.
-      //
-      // It is also the only way a phone set up by hand or by DHCP option 66
-      // ever gets a credential. Those arrive knowing a URL and nothing else,
-      // and the moment any handset on the account is registered the endpoint
-      // starts demanding Basic auth from all of them -- so without this they
-      // are answered 401 for ever, having worked the day before.
-      provisioning_url: provisioningUrl(device.provisioning_token),
-      // The device's own, not the account's. Both are accepted by the
-      // endpoint, and this one is the stronger: it is scoped to one handset
-      // and it names that handset in the audit trail. The account credential
-      // stays what the vendor's cloud is given, because a vendor server entry
-      // is one per URL and has nowhere to put a per-phone password.
-      provisioning_user: creds.user,
-      provisioning_password: creds.password,
-      autoprovision_yealink: autoProvisionYealink({
-        url: provisioningUrl(device.provisioning_token),
-        ...creds,
-      }),
-      autoprovision_polycom: autoProvisionPolycom({
-        url: provisioningUrl(device.provisioning_token),
-        ...creds,
-      }),
-      autoprovision_fanvil: autoProvisionFanvil({
-        url: provisioningUrl(device.provisioning_token),
-        ...creds,
-      }),
-      autoprovision_fanvil_legacy: autoProvisionFanvilLegacy({
-        url: provisioningUrl(device.provisioning_token),
-        ...creds,
-      }),
-      // This handset's own web-interface password, not one shared by the
-      // fleet.
-      //
-      // It used to be PHONE_ADMIN_PASSWORD: one value for the whole platform,
-      // which is why the starter templates deliberately never wrote it. A
-      // template that sets the admin password from a platform-wide setting
-      // puts the same password on every handset the platform provisions, in a
-      // file any device on that network can fetch -- so learning one phone's
-      // gives you every phone's.
-      //
-      // Per device removes both halves. Each file carries only its own, and
-      // the value is generated rather than typed, so nothing about one says
-      // anything about the next.
-      admin_password: readable(device.web_password),
-      park_ext: orbit ? String(orbit.park_ext) : '',
-      park_slots: orbit ? orbitSlots(orbit).join(',') : '',
-      park_slot_count: orbit ? String(orbit.slots) : '0',
-      park_keys_yealink: parkKeysYealink(orbit),
-      park_keys_polycom: parkKeysPolycom(orbit, { server }),
-      // The whole key wall: the keys somebody set for this phone, and nothing
-      // else -- a button nobody touched stays blank. `park_keys_*` above is
-      // the other half of that decision, for a template that wants the whole
-      // orbit on every handset without anybody placing it eight times.
-      keys_yealink: keysYealink(plan),
-      keys_polycom: keysPolycom(plan, { server }),
-      keys_fanvil: keysFanvil(plan),
-    },
+    vars: templateVariables({ device, zone, server, orbit, creds, plan, adminPassword: readable(device.web_password) }),
+  };
+}
+
+/**
+ * Every variable a template may name, worked out from facts already gathered.
+ *
+ * Reads no database, so a phone that exists nowhere can be given a file too:
+ * services/virtual-phone.js builds a sample one to try a template on. It is
+ * the only copy of these rules, so what a rehearsal renders is what a handset
+ * would be sent.
+ *
+ * `device` is a row as deviceVariables reads it, with its SIP password as
+ * stored (encrypted) or as plain text -- decrypt() takes either.
+ */
+export function templateVariables({
+  device, zone, server, orbit = null, creds = {}, plan = [], adminPassword = '',
+  url = provisioningUrl(device.provisioning_token),
+}) {
+  const mac = (device.mac_address || '').toLowerCase();
+  const transport = transportProtocol(device.transport);
+
+  return {
+    mac,
+    mac_upper: mac.toUpperCase(),
+    mac_colons: (mac.match(/.{1,2}/g) ?? []).join(':'),
+    sip_username: device.sip_username,
+    sip_password: decrypt(device.sip_password),
+    extension: device.extension_number ?? '',
+    display_name: device.extension_name || device.user_name || device.label,
+    label: device.label,
+    server,
+    port: String(sipPort(device.transport)),
+    transport,
+    // Yealink asks for a number here and a name is silently taken as 0,
+    // which is UDP -- so a TLS deployment quietly provisions itself
+    // unencrypted.
+    transport_yealink: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+    // Fanvil numbers it identically, and it is a separate variable rather
+    // than the same one because that is a coincidence, not a shared rule. A
+    // Fanvil template reading transport_yealink would keep working right up
+    // until one of the two vendors renumbered, and then provision a TLS
+    // fleet over UDP without a word.
+    transport_fanvil: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+    // The newer dialect renumbered TLS to 3 (2 is something else there), so
+    // a sysConf template reading transport_fanvil would provision a TLS
+    // fleet over whatever 2 means on that firmware.
+    transport_fanvil_sysconf: transport === 'tls' ? '3' : transport === 'tcp' ? '1' : '0',
+    // A Fanvil dials this in front of a flashing BLF's number to pick the
+    // call up, so it is written once on the line rather than per key.
+    pickup_prefix: FEATURE_CODES.pickup_direct,
+    // The same decision the endpoint makes, so the two sides of one call
+    // agree. renderPjsipConf() sets media_encryption=sdes only on a TLS
+    // endpoint -- SDES carries the media key inside the SDP, so on an
+    // unencrypted transport the key travels in clear beside the audio it
+    // protects, which is theatre -- and makes it compulsory only when
+    // SRTP_REQUIRED says so.
+    //
+    // A template with a fixed number here is wrong on one side of that:
+    // hardcode 0 and a TLS deployment provisions its handsets to answer an
+    // encrypted offer with plain RTP, which under optimistic encryption
+    // succeeds and downgrades the call in silence. Hardcode 2 and every UDP
+    // phone on the platform stops being able to make a call at all.
+    srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
+    // Fanvil numbers it the same way. Left out of the Fanvil template until
+    // an X303W on TLS was refused every call with 488 Not Acceptable Here:
+    // SRTP is required by default, and a phone that was never told to
+    // encrypt offers plain audio the switch will not take.
+    srtp_fanvil: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
+    // Snom puts the transport on the registrar address (";transport=tls")
+    // and takes SRTP as two settings: whether to offer it, and whether the
+    // audio may fall back to plain. Same decision as the endpoint's.
+    transport_snom: transport === 'tls' ? 'tls' : transport === 'tcp' ? 'tcp' : 'udp',
+    srtp_snom: sdesTransport(device.transport) ? 'on' : 'off',
+    savp_snom: sdesTransport(device.transport) ? (srtpRequired() ? 'mandatory' : 'optional') : 'off',
+    // Cisco's multiplatform (MPP / 3PCC) firmware names them in words. Its
+    // secure-call option has no "off"; Optional is what a line the switch
+    // does not require encryption on gets.
+    transport_cisco: transport === 'tls' ? 'TLS' : transport === 'tcp' ? 'TCP' : 'UDP',
+    srtp_cisco: sdesTransport(device.transport) && srtpRequired() ? 'Required' : 'Optional',
+    // Polycom names them, and takes "tls" for nothing at all. Named rather than
+    // left to the phone: its default looks the transport up in DNS, and given a
+    // port it does not look -- it uses UDP, so a phone meant for TLS sent UDP
+    // to the TLS port and never registered.
+    transport_polycom: transport === 'tls' ? 'TLS' : transport === 'tcp' ? 'TCPOnly' : 'UDPOnly',
+    // Polycom splits SRTP into offering it and insisting on it; answering an
+    // encrypted offer is on by default and is left alone.
+    srtp_offer_polycom: sdesTransport(device.transport) ? '1' : '0',
+    srtp_require_polycom: sdesTransport(device.transport) && srtpRequired() ? '1' : '0',
+    // Grandstream's own numbers, from the configuration templates it publishes
+    // for the GRP and GXP families, where these two are the same on all of them.
+    transport_grandstream: transport === 'tls' ? '2' : transport === 'tcp' ? '1' : '0',
+    srtp_grandstream: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
+    domain: device.sip_domain,
+    codecs: device.codecs,
+    codecs_yealink: codecsYealink(device.codecs),
+    codecs_polycom: codecsPolycom(device.codecs),
+    codecs_grandstream: codecsGrandstream(device.codecs),
+    codecs_fanvil: codecsFanvil(device.codecs),
+    codecs_snom: codecsSnom(device.codecs),
+    codecs_cisco: codecsCisco(device.codecs),
+    tenant_name: device.tenant_name,
+    timezone: zone,
+    // The same zone in each vendor's own terms. A phone given the name
+    // above keeps the zone it left the factory with.
+    time_yealink: timeYealink(zone),
+    time_fanvil: timeFanvil(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
+    time_fanvil_legacy: timeFanvilLegacy(zone, process.env.NTP_SERVER || 'pool.ntp.org'),
+    time_polycom: timePolycom(zone),
+    time_grandstream: timeGrandstream(zone),
+    time_snom: timeSnom(zone),
+    time_cisco: timeCisco(zone),
+    voicemail_number: process.env.VOICEMAIL_FEATURE_CODE || '*97',
+    ntp_server: process.env.NTP_SERVER || 'pool.ntp.org',
+    // Where this handset fetches from next time, and what it presents when
+    // it does.
+    //
+    // Sending these *in the file* is what makes provisioning survive its own
+    // first success. A vendor cloud redirects a phone once -- that is what
+    // RPS and FDPS are for -- and after that the handset uses whatever it
+    // stored. A file that never wrote a server down leaves a phone that
+    // provisioned perfectly on day one and then never checks again: an
+    // extension change, a new key layout, a rotated SIP password, none of it
+    // reaches the fleet, and nothing reports a failure because nothing
+    // failed. The row just shows a "last fetched" date that stops moving.
+    //
+    // It is also the only way a phone set up by hand or by DHCP option 66
+    // ever gets a credential. Those arrive knowing a URL and nothing else,
+    // and the moment any handset on the account is registered the endpoint
+    // starts demanding Basic auth from all of them -- so without this they
+    // are answered 401 for ever, having worked the day before.
+    provisioning_url: url,
+    // The device's own, not the account's. Both are accepted by the
+    // endpoint, and this one is the stronger: it is scoped to one handset
+    // and it names that handset in the audit trail. The account credential
+    // stays what the vendor's cloud is given, because a vendor server entry
+    // is one per URL and has nowhere to put a per-phone password.
+    provisioning_user: creds.user,
+    provisioning_password: creds.password,
+    autoprovision_yealink: autoProvisionYealink({
+      url,
+      ...creds,
+    }),
+    autoprovision_polycom: autoProvisionPolycom({
+      url,
+      ...creds,
+    }),
+    autoprovision_fanvil: autoProvisionFanvil({
+      url,
+      ...creds,
+    }),
+    autoprovision_fanvil_legacy: autoProvisionFanvilLegacy({
+      url,
+      ...creds,
+    }),
+    // This handset's own web-interface password, not one shared by the
+    // fleet.
+    //
+    // It used to be PHONE_ADMIN_PASSWORD: one value for the whole platform,
+    // which is why the starter templates deliberately never wrote it. A
+    // template that sets the admin password from a platform-wide setting
+    // puts the same password on every handset the platform provisions, in a
+    // file any device on that network can fetch -- so learning one phone's
+    // gives you every phone's.
+    //
+    // Per device removes both halves. Each file carries only its own, and
+    // the value is generated rather than typed, so nothing about one says
+    // anything about the next.
+    admin_password: adminPassword,
+    park_ext: orbit ? String(orbit.park_ext) : '',
+    park_slots: orbit ? orbitSlots(orbit).join(',') : '',
+    park_slot_count: orbit ? String(orbit.slots) : '0',
+    park_keys_yealink: parkKeysYealink(orbit),
+    park_keys_polycom: parkKeysPolycom(orbit, { server }),
+    // The whole key wall: the keys somebody set for this phone, and nothing
+    // else -- a button nobody touched stays blank. `park_keys_*` above is
+    // the other half of that decision, for a template that wants the whole
+    // orbit on every handset without anybody placing it eight times.
+    keys_yealink: keysYealink(plan),
+    keys_polycom: keysPolycom(plan, { server }),
+    keys_fanvil: keysFanvil(plan),
   };
 }
 

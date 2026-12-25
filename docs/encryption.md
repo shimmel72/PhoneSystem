@@ -9,8 +9,8 @@ them.** When Asterisk has a TLS transport (a `[transport-tls]` section in its
 pjsip configuration, see [deploy-centos10.md §7.9](deploy-centos10.md#79-before-live-traffic-sip-exposure)),
 every new device is issued SIP over TLS on port 5061, and the switch offers
 SRTP (encrypted audio) to it and, by default, insists on it. The provisioning
-files the portal generates for Yealink and Fanvil phones turn SRTP on to
-match. Until a TLS transport exists, new devices are issued plain UDP, because
+files the portal generates turn SRTP on to match, on every make it has a
+template for. Until a TLS transport exists, new devices are issued plain UDP, because
 a phone pointed at a port nothing listens on cannot register at all and says
 nothing about why.
 

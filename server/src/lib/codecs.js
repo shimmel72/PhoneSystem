@@ -377,7 +377,17 @@ export function codecsFanvil(names, { indent = '        ' } = {}) {
   return lines.join('\n');
 }
 
-export function codecsGrandstream(names, { first = 57, slots = 8 } = {}) {
+/**
+ * The eight preferred-vocoder choices, by P-value, in order.
+ *
+ * Not a run: the seventh is P46 and the eighth P98, on every GRP and GXP
+ * family Grandstream publishes a template for. P63 is the line's "Tel URI"
+ * setting, and counting on from P57 wrote a codec's number into it for anybody
+ * who had chosen all seven codecs.
+ */
+export const GRANDSTREAM_VOCODER_P = [57, 58, 59, 60, 61, 62, 46, 98];
+
+export function codecsGrandstream(names, { slots = GRANDSTREAM_VOCODER_P.length } = {}) {
   const chosen = renderable(names, 'grandstream').slice(0, slots);
   if (!chosen.length) return '';
 
@@ -389,7 +399,7 @@ export function codecsGrandstream(names, { first = 57, slots = 8 } = {}) {
   if (skipped.length) lines.push(`    <!-- No Grandstream vocoder id for: ${skipped.join(', ')} -->`);
 
   chosen.forEach((codec, i) => {
-    const p = first + i;
+    const p = GRANDSTREAM_VOCODER_P[i];
     lines.push(`    <P${p}>${codec.grandstream}</P${p}>`);
   });
   return lines.join('\n');

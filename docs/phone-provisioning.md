@@ -965,6 +965,8 @@ use are:
 | `{{display_name}}` | What shows on the called party's screen |
 | `{{mac}}`, `{{mac_upper}}`, `{{mac_colons}}` | The handset's MAC, three ways |
 | `{{srtp_yealink}}` | Media encryption in Yealink's numbering, matched to this device's transport |
+| `{{transport_polycom}}`, `{{srtp_offer_polycom}}`, `{{srtp_require_polycom}}` | The transport by Polycom's names, and whether to offer and to insist on encrypted audio |
+| `{{transport_grandstream}}`, `{{srtp_grandstream}}` | The transport and encrypted audio in Grandstream's numbering |
 | `{{park_ext}}` | What this account transfers a call to in order to park it |
 | `{{park_slots}}` | The orbit's slot numbers — `71,72,73…` |
 | `{{park_keys_yealink}}` | A BLF line key per park slot, in Yealink's syntax |
@@ -974,7 +976,7 @@ use are:
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, both ways the firmware reads it — by name (`account.1.codec.opus.enable`, V81 and later) and as the phone's own numbered slots (older firmware) — with every other codec turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
-| `{{codecs_grandstream}}` | Those codecs as preferred-vocoder P-values, `P57` onward |
+| `{{codecs_grandstream}}` | Those codecs as preferred-vocoder P-values: `P57` to `P62`, then `P46` and `P98` |
 | `{{codecs_fanvil}}` | Those codecs as a Fanvil `VoiceCodecMap` — the list *is* the preference, so nothing is ranked or zeroed |
 | `{{autoprovision_yealink}}` | **Where this phone fetches from next time**, and the credential it presents — as `static.auto_provision.*` parameters. Empty when the account has no credential, so nothing blank is ever written into a handset |
 | `{{autoprovision_polycom}}` | The same as `device.prov.*` attributes, each with the `.set="1"` companion it needs |
@@ -1162,6 +1164,36 @@ statements, and downloaded nothing — while the portal recorded a 200, moved
 factory default reboot, but it never grabbed the file"*, and there was nothing
 on any screen to disagree with.
 
+### A Polycom asks for a master file first
+
+The same idea with different names, and it caught this platform the same way.
+A VVX asks for `<mac>.cfg`, and that is **not** where its settings go: it is the
+phone's *master file*, a list of the files to read. If there is none it asks
+for the shared `000000000000.cfg`, and if that is missing too it starts with
+what it already had.
+
+The endpoint answers `0004f2aabbcc.cfg` with that list whenever the device's
+template is a Polycom one:
+
+```
+<APPLICATION APP_FILE_PATH="sip.ld" CONFIG_FILES="phone-0004f2aabbcc.cfg" … />
+```
+
+The phone then fetches `phone-0004f2aabbcc.cfg`, which is the device's
+configuration. There is nothing to configure. The list is behind the same
+password as the file, is not counted as a fetch, and is recorded as
+`provisioning.master_served`.
+
+- **Not `<mac>-phone.cfg`**, the name the template gives the file when you
+  download it: a Polycom keeps its user's own changes under that name.
+- **The shared `000000000000.cfg` is answered "not found".** A name with no MAC
+  address in it does not say which phone is asking.
+
+**Before this existed** a VVX asking for `<mac>.cfg` was given its settings
+where it looks only for a list, so it applied none of them, while the portal
+recorded a good fetch. If you serve the files yourself, the downloaded bundle
+does not include a master file: add one like the above for each phone.
+
 ### The file has to tell the phone where to come back to
 
 This is the one that is easy to leave out and expensive to leave out.
@@ -1339,12 +1371,17 @@ particularly:
   device at whichever starter matches. DSS keys are not written in the older
   dialect.
 - **Grandstream** configures by numbered `P` value and the numbers are not the
-  same across every family. Check them against the XML configuration template
-  Grandstream publishes for your exact model.
+  same across every family. The ones used here are the same in the templates
+  Grandstream publishes for the GRP260x, GRP261x to 267x and GXP213x to 217x,
+  and include the port, the transport, encrypted audio and the voicemail
+  number. Keys, and where to fetch from next time, are not written.
 - **Polycom** names transports `UDPOnly` / `TCPOnly` / `TLS` rather than
-  udp/tcp/tls, so the template leaves that attribute out rather than
-  substituting a value the phone would silently reject. A VVX also wants a
-  master `000000000000.cfg` on the server listing which files to read.
+  udp/tcp/tls, so the template reads `{{transport_polycom}}`, and says whether
+  to offer (`{{srtp_offer_polycom}}`) and insist on
+  (`{{srtp_require_polycom}}`) encrypted audio. Left out, a VVX given a port
+  uses UDP, so one meant for TLS never registered. A VVX reads a list of files
+  before its settings; the portal provides it, see
+  [above](#a-polycom-asks-for-a-master-file-first).
 
 #### What the T58W template leaves to the phone
 
@@ -1361,7 +1398,7 @@ one fails silently:
   device with its own credential, added to a copy of the template as
   `account.2.*`.
 
-What it does set, and the T4x/T5x template does not, is `account.1.srtp_encryption`
+What it does set, as every Yealink template does, is `account.1.srtp_encryption`
 — from `{{srtp_yealink}}`, so it matches the transport the device was issued.
 This is the same decision `pjsip.conf` makes, read from one place, and it is
 worth understanding why it is not a fixed number: the switch offers SDES only
@@ -1407,6 +1444,50 @@ replaces is kept in the activity log. `scripts/phone-doctor.mjs` reports the
 same standing for the model behind each phone.
 
 ---
+
+## Testing a phone you do not have
+
+A **virtual phone** does what a named make and model does when it is plugged
+in: asks for its files by the names and in the order its maker documents, reads
+them by that maker's rules, and says what the phone would then be and what is
+wrong with it. There are about eighty models, covering every shipped template.
+
+```bash
+npm run virtual-phone -- --all                      # every shipped template on every model
+npm run virtual-phone -- --model T46U               # one model, in full, on UDP and TLS
+npm run virtual-phone -- --device 805ec0112233      # a real device here: what it would get now
+npm run virtual-phone -- --device 805ec0112233 --model T54W
+npm run virtual-phone -- --list                     # the models there are
+```
+
+On a server, run `--device` as the service account, from the checkout the
+portal runs from, like the other scripts here. It is a rehearsal: it follows
+the same rules as the real address and records nothing, so *Last fetched* does
+not move and no refusal is written. Add `--http` to really fetch from the
+portal's public address, which does count as a visit, and `--file` to see the
+file with its passwords struck out. No password is printed.
+
+Each check has one of four answers:
+
+| | |
+| --- | --- |
+| **ok** | The file says it, the maker documents it, and the switch agrees |
+| **PROBLEM** | The phone would not work |
+| **warning** | It would work, but something is not as intended |
+| **not known** | We could not confirm it from what the maker publishes |
+
+*Not known* is never rounded up to *ok*. Fanvil publishes no list of the names
+in its files, so nearly everything about a Fanvil is *not known*, even though
+those templates came from working ones. The sources are listed at the top of
+`server/src/data/phone-parameters.js`.
+
+**What it cannot show.** It is a simulation built from the makers' published
+documentation, not their firmware, so it cannot show a firmware bug, how the
+screen really looks, or how the handset and speaker sound: try one real phone
+of each family before a large roll-out.
+
+The same check runs in the tests (`server/test/virtual-phone.test.js`), so a
+template change that breaks a model fails them.
 
 ## Phones behind a router's SIP ALG
 

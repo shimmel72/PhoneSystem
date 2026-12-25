@@ -341,10 +341,14 @@ export function timeSnom(zone, now) {
  * Cisco multiplatform firmware: the zone as "GMT-05:00", and the change as
  * start=month/day/weekday/hour -- a day of 8 meaning "on or after the 8th",
  * -1 the last one, Monday 1 and Sunday 7 -- with the saving in hours.
+ *
+ * The zone is a pick from Cisco's own list, where the one with no offset is
+ * plain "GMT". "GMT+00:00" is not on it, so London was given a zone the phone
+ * has no entry for.
  */
 export function timeCisco(zone, now) {
   const z = zoneRules(zone, now);
-  const gmt = (m) => `GMT${m < 0 ? '-' : '+'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`;
+  const gmt = (m) => (m === 0 ? 'GMT' : `GMT${m < 0 ? '-' : '+'}${String(Math.floor(Math.abs(m) / 60)).padStart(2, '0')}:${String(Math.abs(m) % 60).padStart(2, '0')}`);
   const lines = [`  <Time_Zone>${gmt(z.offset)}</Time_Zone>`];
   if (!z.dst) lines.push('  <Daylight_Saving_Time_Enable>No</Daylight_Saving_Time_Enable>');
   else {

@@ -9,6 +9,7 @@
   ],
   "scripts": {
     "doctor": "python3 scripts/doctor.py",
+    "virtual-phone": "node scripts/virtual-phone.mjs",
     "diagnose": "node scripts/diagnose.mjs",
     "provisioning-log": "node scripts/provisioning-log.mjs",
     "telnyx-profiles": "node scripts/telnyx-profiles.mjs",

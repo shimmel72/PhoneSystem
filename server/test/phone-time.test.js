@@ -190,10 +190,13 @@ describe('the starter templates set the clock', () => {
       // And the release that did is recorded, so a deployment holding it is
       // brought forward.
       assert.ok(m.supersedes.some((old) => /local_time\.time_zone_name = \{\{timezone\}\}/.test(old)), m.model);
-      const previous = m.supersedes.at(-1);
-      assert.match(previous, /local_time\.time_zone_name = \{\{timezone\}\}/, m.model);
+      // The last release that wrote the name, and the one that replaced it --
+      // which is the current template or a release since superseded.
+      const releases = [...m.supersedes, m.template];
+      const at = releases.findLastIndex((t) => /local_time\.time_zone_name = \{\{timezone\}\}/.test(t));
+      const previous = releases[at];
       assert.equal(
-        m.template.replace(/## The clock:[\s\S]*?\{\{time_yealink\}\}\n/, 'local_time.time_zone_name = {{timezone}}\n'),
+        releases[at + 1].replace(/## The clock:[\s\S]*?\{\{time_yealink\}\}\n/, 'local_time.time_zone_name = {{timezone}}\n'),
         previous,
         `${m.model}: the release differs from the last by more than the clock`,
       );
