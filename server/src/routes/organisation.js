@@ -51,7 +51,7 @@ function list(table, tenantId, { plain = false } = {}) {
   const rows = db
     .prepare(
       `SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.tenant_id AND u.${k.users} = t.id AND u.status = 'active') AS people
-         ${table === 'sites' ? ', (SELECT COUNT(*) FROM devices d WHERE d.tenant_id = t.tenant_id AND d.site_id = t.id) AS phones' : ''}
+         ${table === 'sites' ? ', (SELECT COUNT(*) FROM devices d WHERE d.tenant_id = t.tenant_id AND d.site_id = t.id AND d.kind != \'test_phone\') AS phones' : ''}
        FROM ${table} t WHERE t.tenant_id = ? ORDER BY t.name COLLATE NOCASE`,
     )
     .all(tenantId);

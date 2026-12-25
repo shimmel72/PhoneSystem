@@ -118,7 +118,7 @@ export async function agentsOf(group, { driver = null } = {}) {
     .all(group.tenant_id, ...numbers);
   const byNumber = new Map(rows.map((r) => [String(r.number), r]));
   const devicesFor = db.prepare(
-    `SELECT sip_username FROM devices WHERE extension_id = ? AND status = 'active'`,
+    `SELECT sip_username FROM devices WHERE extension_id = ? AND status = 'active' AND kind != 'test_phone'`,
   );
 
   const contacts = driver?.contacts instanceof Map ? driver.contacts : null;

@@ -306,7 +306,7 @@ async function linkCheck() {
       `SELECT d.id, d.label, d.mac_address, d.kind, d.redirect_status, d.redirect_error,
               d.tenant_id, t.name AS tenant, t.slug AS tenant_slug
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
-        WHERE d.kind != 'mobile' AND t.status = 'active'
+        WHERE d.kind NOT IN ('mobile', 'test_phone') AND t.status = 'active'
         ORDER BY d.redirect_status = 'registered', t.name, d.label`,
     )
     .all()

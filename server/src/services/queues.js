@@ -116,7 +116,8 @@ export function membersOf(queueId) {
       `SELECT m.*, e.number, e.display_name, e.status AS extension_status, e.user_id,
               u.name AS user_name,
               (SELECT count(*) FROM devices d
-                WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active') AS device_count
+                WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active'
+                  AND d.kind != 'test_phone') AS device_count
          FROM queue_members m
          JOIN extensions e ON e.id = m.extension_id
          LEFT JOIN users u ON u.id = e.user_id

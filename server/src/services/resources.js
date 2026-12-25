@@ -189,7 +189,7 @@ export function listResources(tenantId) {
       `SELECT e.*, b.mailbox, b.email AS mailbox_email,
               dev.id AS device_id, dev.label AS device_label,
               dev.vendor, dev.model, dev.mac_address, dev.status AS device_status,
-              (SELECT count(*) FROM devices d WHERE d.extension_id = e.id) AS device_count,
+              (SELECT count(*) FROM devices d WHERE d.extension_id = e.id AND d.kind != 'test_phone') AS device_count,
               (SELECT d.e164 FROM dids d
                 WHERE d.tenant_id = e.tenant_id AND d.destination_type = 'extension'
                   AND d.destination_id = e.id LIMIT 1) AS did_e164

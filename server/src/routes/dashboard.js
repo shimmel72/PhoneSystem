@@ -58,7 +58,7 @@ async function platformDashboard() {
         (SELECT count(*) FROM trunks WHERE status='registered') AS trunks_up,
         (SELECT count(*) FROM trunks)                           AS trunks,
         (SELECT count(*) FROM phone_models WHERE status='active') AS phone_models,
-        (SELECT count(*) FROM devices WHERE phone_model_id IS NOT NULL
+        (SELECT count(*) FROM devices WHERE phone_model_id IS NOT NULL AND kind != 'test_phone'
                                         AND mac_address != '')  AS provisionable`,
     )
     .get();
@@ -178,10 +178,10 @@ async function resellerDashboard(resellerId) {
         (SELECT count(*) FROM phone_models
           WHERE status='active' AND (reseller_id IS NULL OR reseller_id = @id))      AS phone_models,
         (SELECT count(*) FROM devices d JOIN tenants t ON t.id = d.tenant_id
-          WHERE t.reseller_id = @id AND d.phone_model_id IS NOT NULL
+          WHERE t.reseller_id = @id AND d.kind != 'test_phone' AND d.phone_model_id IS NOT NULL
             AND d.mac_address != '')                                                 AS provisionable,
         (SELECT count(*) FROM devices d JOIN tenants t ON t.id = d.tenant_id
-          WHERE t.reseller_id = @id AND d.status='active'
+          WHERE t.reseller_id = @id AND d.kind != 'test_phone' AND d.status='active'
             AND (d.phone_model_id IS NULL OR d.mac_address = ''))                    AS unprovisionable`,
     )
     .get({ id: resellerId });
@@ -327,14 +327,14 @@ async function customerDashboard(tenantId, req) {
       provisionable: db
         .prepare(
           `SELECT count(*) AS n FROM devices
-            WHERE tenant_id=? AND status='active' AND phone_model_id IS NOT NULL
+            WHERE tenant_id=? AND status='active' AND kind != 'test_phone' AND phone_model_id IS NOT NULL
               AND mac_address != ''`,
         )
         .get(tenantId).n,
       unprovisionable: db
         .prepare(
           `SELECT count(*) AS n FROM devices
-            WHERE tenant_id=? AND status='active'
+            WHERE tenant_id=? AND status='active' AND kind != 'test_phone'
               AND (phone_model_id IS NULL OR mac_address = '')`,
         )
         .get(tenantId).n,

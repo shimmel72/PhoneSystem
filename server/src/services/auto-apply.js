@@ -126,6 +126,10 @@ export const SKIP_PATHS = [
   '/webhooks',
   // Accepting the 911 notice or publishing the terms changes nothing on the switch.
   '/legal',
+  // Plugging a test phone in and trying a file. Adding or removing one does count.
+  '/provisioning/test-phones/sessions',
+  '/provisioning/test-phones/rehearse',
+  '/provisioning/test-phones/matrix',
 ];
 
 /** For tests and the doctor: what has happened so far. */

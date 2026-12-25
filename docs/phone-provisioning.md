@@ -1486,8 +1486,64 @@ documentation, not their firmware, so it cannot show a firmware bug, how the
 screen really looks, or how the handset and speaker sound: try one real phone
 of each family before a large roll-out.
 
-The same check runs in the tests (`server/test/virtual-phone.test.js`), so a
-template change that breaks a model fails them.
+### Plugging one in, from the portal
+
+**Phone provisioning > Test phones.** Open the account, choose a make, a model
+and a line, and press **Plug it in**. The page shows it ask for its files, read
+them, register with the switch and come ready, with a drawing of a phone whose
+screen and keys are what the file sets. Then:
+
+- **Ring its extension from any phone.** It shows who is calling. Press
+  **Answer**: it sends a tone and says whether sound arrived from the other
+  end, and whether it was encrypted.
+- **Call an extension, or \*97** for that line's voicemail, from the box under
+  its screen.
+- **Watch its lamps and voicemail light** change as they would on the desk.
+- **Results** has the four answers above, **What it ignored** the settings the
+  phone passes over or may pass over, and **Its files** the files themselves
+  with the passwords hidden.
+
+It unplugs itself after 10 minutes, or up to 30 if you choose. **Test** on a
+row of the Devices page does the same for a device that is there already, and
+**Test** beside Preview in the template editor tries the text on the screen
+before it is saved. **Test every model** runs every shipped template on every
+model and shows a table.
+
+**A test phone is a device of its own**, with its own account on the switch and
+a made-up MAC address. It is badged *Test phone* wherever it is listed. It is
+not counted or billed, is not rung as part of a ring group or a queue, is never
+sent to a maker's cloud, and is not offered for 911. It does ring when its own
+line is called, along with that line's real phones. It is removed by its
+**Remove** button, or by itself after 4 hours.
+
+**What it will not do**
+
+- *Take a real phone's place.* Plugging in a real device works only while that
+  phone is off. If it comes back, the virtual one steps aside. A test phone is
+  never in the way.
+- *Call anybody outside.* It calls an extension on its own account that does
+  not forward outside, or \*97. 911, 933, 988, 711 and every outside number are
+  refused before anything is sent.
+- *Register anywhere else.* If a template points at another server, or signs in
+  as somebody else, that is reported as a problem and it stops there.
+- *Pile up.* An account can have 5 test phones and 3 plugged in at once, and
+  the system 10. Restarting the portal unplugs them all.
+
+**What it cannot show**, besides what is said above: it runs on the server
+beside the switch, so it cannot find a fault in an office's internet, firewall
+or router. It speaks G.711 only, and says so where the real phone would have
+used something else. It cannot see forwarding somebody set on the handset
+itself.
+
+Administrators and technicians can test an account's phones; testing templates
+and *Test every model* is for resellers and the platform. Nothing has to be
+set up. If the switch is on another machine and cannot be reached at the
+address phones use, `VIRTUAL_PHONE_SWITCH` in `server/.env` names it. With the
+simulated switch, files are read and checked and nothing is plugged in.
+
+The same check of every template runs in the tests
+(`server/test/virtual-phone.test.js`), so a template change that breaks a model
+fails them.
 
 ## Phones behind a router's SIP ALG
 

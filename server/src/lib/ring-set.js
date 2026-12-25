@@ -73,6 +73,22 @@ export function ringColumns() {
   return `d.label, d.sip_username, d.kind, d.last_seen_at, ${deviceDnd()}, ${PUSH_STANDING}`;
 }
 
+/**
+ * The devices.kind of a test phone: the made-up phone the Test phones page
+ * plugs in (services/test-phones.js).
+ *
+ * It has a line, an account on the switch and a file like any other, and it is
+ * nobody's phone. So it rings when its own line is called, and is left out of
+ * everything that counts phones, sells them, sends them to a maker's cloud,
+ * asks where they stand for 911, or rings them as one of a group: a caller to
+ * the sales queue must not wait on a phone that is not there.
+ */
+export const TEST_PHONE = 'test_phone';
+export const isTestPhone = (d) => d.kind === TEST_PHONE;
+
+/** A line's devices without the test phones. */
+export const realDevices = (rows) => rows.filter((d) => !isTestPhone(d));
+
 /** An app whose own Do Not Disturb is on: it does not ring, and is not woken. */
 export function silenced(d) {
   return d.kind === 'mobile' && Number(d.dnd) === 1;
@@ -131,6 +147,7 @@ const KIND_WORDS = {
   fax_ata: 'fax adapter',
   paging: 'paging unit',
   conference: 'conference phone',
+  test_phone: 'test phone',
 };
 
 /** `the desk phone "Front desk"`, `the app "Dana's iPhone"`. */

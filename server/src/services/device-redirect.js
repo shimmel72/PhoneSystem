@@ -1,6 +1,8 @@
 import { db } from '../db/index.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { randomText } from '../lib/slug.js';
+import { isMadeUpMac } from '../lib/mac.js';
+import { isTestPhone } from '../lib/ring-set.js';
 import { withRedirectLock } from '../lib/redirect-lock.js';
 import {
   normaliseVendorDevice, redirectDriver, redirectDriverOverride, redirectFailure,
@@ -122,7 +124,7 @@ export function modelNeedsSerial(model) {
 
 /** The same question about a device, once it exists. */
 export function deviceNeedsSerial(device) {
-  if (!device || device.kind === 'mobile' || !device.phone_model_id) return false;
+  if (!device || device.kind === 'mobile' || isTestPhone(device) || !device.phone_model_id) return false;
   return modelNeedsSerial(
     db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id),
   );
@@ -181,6 +183,8 @@ export function redirectEligibility(deviceId) {
   // A softphone has no MAC and no cloud to be redirected by; it is configured
   // by signing in.
   if (device.kind === 'mobile') return ordinary('an app install is not redirected');
+  // A made-up phone with a made-up MAC. Its maker's cloud must never hear of it.
+  if (isTestPhone(device)) return ordinary('a test phone is never registered with its maker');
   if (!device.mac_address) return ordinary('no MAC address yet');
 
   const vendor = vendorOfDevice(device);
@@ -932,6 +936,9 @@ export function reconcileVendorDevices({
  */
 export function queueForget({ tenantId, vendor, mac }) {
   if (!mac || !REDIRECT_VENDORS.has(vendor)) return false;
+  // A test phone's address was never sent to anybody, so there is nobody to
+  // take it back from, and this is the last place that could tell a maker of it.
+  if (isMadeUpMac(mac)) return false;
   db.prepare(
     `INSERT INTO redirect_orphans (tenant_id, vendor, mac) VALUES (?,?,?)
        ON CONFLICT(tenant_id, vendor, mac) DO NOTHING`,
@@ -1235,7 +1242,7 @@ export async function sweepDeviceRedirects({ limit = 50 } = {}) {
   const rows = db
     .prepare(
       `SELECT id FROM devices
-        WHERE mac_address != '' AND kind != 'mobile'
+        WHERE mac_address != '' AND kind NOT IN ('mobile', 'test_phone')
           AND (redirect_status IS NULL OR redirect_status IN ('', 'failed', 'pending', 'blocked'))
         ORDER BY coalesce(redirect_at, created_at)
         LIMIT ?`,

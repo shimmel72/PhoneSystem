@@ -13,6 +13,7 @@ import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
+import { DeviceTest } from '../components/test-phone';
 
 type Device = {
   id: number;
@@ -91,6 +92,12 @@ const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' &&
  */
 const selfProvisions = (d: Device) => d.kind === 'mobile' || d.phone_model_id !== null;
 
+/** Software standing in for a phone, made on the Phone provisioning page. */
+const isTestPhone = (d: Device) => d.kind === 'test_phone';
+
+/** Whether a device reads its settings out of a file, so there is one to test. */
+const hasFile = (d: Device) => !['mobile', 'webrtc', 'softphone'].includes(d.kind) && (d.phone_model_id !== null || isTestPhone(d));
+
 const KINDS: Record<string, string> = {
   desk_phone: 'Desk phone',
   softphone: 'Softphone',
@@ -98,6 +105,7 @@ const KINDS: Record<string, string> = {
   webrtc: 'Browser phone',
   ata: 'ATA / analogue',
   conference: 'Conference phone',
+  test_phone: 'Test phone',
 };
 
 /**
@@ -113,6 +121,7 @@ export function Devices() {
   const [creating, setCreating] = useState(false);
   const [credentials, setCredentials] = useState<Device | null>(null);
   const [keys, setKeys] = useState<Device | null>(null);
+  const [testing, setTesting] = useState<Device | null>(null);
   const [search, setSearch] = useState('');
   /**
    * Narrowed to one person, or one line, by clicking their name on a row.
@@ -311,11 +320,13 @@ export function Devices() {
 
   const filtered = Boolean(needle || userFilter || extFilter);
 
-  const stranded = devices.filter((d) => d.user_id && !d.extension_id).length;
+  // A test phone is not a phone anybody owns, so none of these count one.
+  const real = devices.filter((d) => !isTestPhone(d));
+  const stranded = real.filter((d) => d.user_id && !d.extension_id).length;
 
   // How many people hold more than one — the reason this page exists.
   const multiDevice = new Set(
-    devices
+    real
       .filter((d) => d.user_id)
       .map((d) => d.user_id)
       .filter((id, _, all) => all.filter((x) => x === id).length > 1),
@@ -330,6 +341,11 @@ export function Devices() {
           <p className="font-medium text-slate-900 dark:text-neutral-100">
             {d.label}
             {d.is_mine && <span className="ml-2 text-xs text-slate-400">yours</span>}
+            {isTestPhone(d) && (
+              <Badge tone="info" className="ml-2" title="Not a real phone. It is not counted or billed, and it removes itself.">
+                Test phone
+              </Badge>
+            )}
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {KINDS[d.kind] ?? d.kind}
@@ -506,9 +522,18 @@ export function Devices() {
                 registers, which is as useful for a phone that provisions
                 itself as for one somebody types into. It just no longer hands
                 out a password for the ones that never needed it read. */}
-            <Button size="sm" onClick={() => setCredentials(d)}>
-              {selfProvisions(d) ? 'SIP details' : 'SIP setup'}
-            </Button>
+            {!isTestPhone(d) && (
+              <Button size="sm" onClick={() => setCredentials(d)}>
+                {selfProvisions(d) ? 'SIP details' : 'SIP setup'}
+              </Button>
+            )}
+            {/* Reads the file as the phone would, with no phone: only for
+                something that fetches one, and only for administrators. */}
+            {canEdit && hasFile(d) && (
+              <Button size="sm" onClick={() => setTesting(d)}>
+                Test
+              </Button>
+            )}
             {/* Not for an app install: the keys are line keys beside a
                 screen, and a softphone has none to program. */}
             {!isAppInstall(d) && canEdit && (
@@ -516,9 +541,11 @@ export function Devices() {
                 Keys
               </Button>
             )}
-            <Button size="sm" onClick={() => setEditing(d)}>
-              Edit
-            </Button>
+            {!isTestPhone(d) && (
+              <Button size="sm" onClick={() => setEditing(d)}>
+                Edit
+              </Button>
+            )}
             {canEdit && (
               <Button
                 size="sm"
@@ -563,7 +590,7 @@ export function Devices() {
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatTile label="Devices" value={String(devices.length)} sub="Everything that registers" />
+        <StatTile label="Devices" value={String(real.length)} sub="Everything that registers" />
         <StatTile
           label="People with several"
           value={String(multiDevice)}
@@ -571,7 +598,7 @@ export function Devices() {
         />
         <StatTile
           label="Unassigned"
-          value={String(devices.filter((d) => !d.user_id).length)}
+          value={String(real.filter((d) => !d.user_id).length)}
           sub="Shared handsets nobody owns"
         />
         {/* A shared handset with no line is a lobby phone, which is a real
@@ -673,6 +700,7 @@ export function Devices() {
       {locating && <LocationModal target={locating} onClose={() => setLocating(null)} />}
       {credentials && <CredentialsModal device={credentials} onClose={() => setCredentials(null)} />}
       {keys && <KeysModal device={keys} onClose={() => setKeys(null)} />}
+      {testing && <DeviceTest device={{ ...testing, tenant: params }} onClose={() => setTesting(null)} />}
     </>
   );
 }
@@ -1530,7 +1558,7 @@ const KEY_GRID =
   'grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2 gap-y-1.5 ' +
   'sm:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1.15fr)_7rem] sm:items-center sm:gap-y-0';
 
-function KeysModal({ device, onClose }: { device: Device; onClose: () => void }) {
+export function KeysModal({ device, onClose }: { device: Device; onClose: () => void }) {
   const { data, isLoading } = useQuery({
     queryKey: ['device-keys', device.id],
     queryFn: () => api<any>(`/devices/${device.id}/keys`, { envelope: true }),

@@ -94,6 +94,7 @@ export const DEVICE_KINDS: Record<string, string> = {
   webrtc: 'Browser phone',
   ata: 'ATA / analogue',
   conference: 'Conference phone',
+  test_phone: 'Test phone',
 };
 
 type Tone = 'good' | 'warning' | 'critical' | 'neutral';

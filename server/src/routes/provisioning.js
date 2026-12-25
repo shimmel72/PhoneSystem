@@ -34,6 +34,7 @@ import {
   registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
 import { withRedirectLock } from '../lib/redirect-lock.js';
+import { isTestPhone } from '../lib/ring-set.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
 export const router = Router();
@@ -80,7 +81,7 @@ function visibleModels(scope) {
   return db
     .prepare(
       `SELECT m.*, r.name AS reseller_name,
-              (SELECT count(*) FROM devices d WHERE d.phone_model_id = m.id) AS devices
+              (SELECT count(*) FROM devices d WHERE d.phone_model_id = m.id AND d.kind != 'test_phone') AS devices
          FROM phone_models m
          LEFT JOIN resellers r ON r.id = m.reseller_id
         WHERE ${where.sql}
@@ -260,7 +261,7 @@ router.delete(
   wrap(async (req, res) => {
     const model = mineOrFail(req);
     const inUse = db
-      .prepare('SELECT count(*) AS n FROM devices WHERE phone_model_id = ?')
+      .prepare("SELECT count(*) AS n FROM devices WHERE phone_model_id = ? AND kind != 'test_phone'")
       .get(model.id).n;
     if (inUse) {
       // Deleting would set those devices' model to NULL and leave a fleet that
@@ -998,7 +999,7 @@ router.get(
            JOIN tenants t ON t.id = d.tenant_id
            LEFT JOIN resellers s ON s.id = t.reseller_id
            LEFT JOIN phone_models m ON m.id = d.phone_model_id
-          WHERE d.kind != 'mobile' AND d.mac_address != ''
+          WHERE d.kind NOT IN ('mobile', 'test_phone') AND d.mac_address != ''
             AND lower(coalesce(m.vendor, d.vendor)) LIKE ?`,
       )
       .all(`${vendor}%`);
@@ -1128,6 +1129,7 @@ router.get(
 function inTurnForDevice(req, handler) {
   const asked = loadDevice(req);
   requireCustomerAdmin(req);
+  if (isTestPhone(asked)) throw new HttpError(422, 'This is a test phone. It exists only here, so its maker is never told about it.');
   return withRedirectLock(asked.mac_address, () => {
     const device = loadDevice(req);
     if (device.mac_address !== asked.mac_address) {
@@ -1334,7 +1336,7 @@ router.post(
     const url = `${base}/prov/${tenant.provisioning_token}/`;
 
     const rows = db
-      .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status = 'active' AND mac_address != ''`)
+      .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status = 'active' AND mac_address != '' AND kind != 'test_phone'`)
       .all(tenant.id);
 
     // One credential for the whole account, taken once outside the loop --
@@ -1845,7 +1847,7 @@ router.post(
     const affected = db
       .prepare(
         `SELECT count(*) AS n FROM devices
-          WHERE phone_model_id = ? AND status = 'active' AND provisioned_at IS NOT NULL`,
+          WHERE phone_model_id = ? AND status = 'active' AND provisioned_at IS NOT NULL AND kind != 'test_phone'`,
       )
       .get(model.id).n;
 

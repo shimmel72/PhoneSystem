@@ -24,6 +24,7 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const NOT_A_CHANGE = [
   /\/routing\/ai-receptionists\/\d+\/chat$/, // a test conversation with the agent
   /\/provisioning\/preview$/, // what a phone's file would look like
+  /\/provisioning\/test-phones\/(rehearse\/|matrix$)/, // what a phone would make of its file
   /\/greetings\/[^/]+\/playback-token$/, // a link to listen to a greeting
   /\/e911\/[^/]+\/validate$/, // is this address deliverable
   /\/porting\/\d+\/refresh$/, // what does the carrier say now

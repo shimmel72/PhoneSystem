@@ -75,6 +75,7 @@ import { router as deviceRoutes } from './routes/devices.js';
 import { router as mobileRoutes } from './routes/mobile.js';
 import { router as wakeReceiptRoutes } from './routes/wake-receipt.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
+import { router as testPhoneRoutes } from './routes/test-phones.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
@@ -94,6 +95,7 @@ import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
+import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
@@ -478,6 +480,8 @@ secured.use('/devices', deviceRoutes);
 // wake it. Call history, voicemail and the directory are the same APIs the
 // portal uses, scoped to whoever is signed in.
 secured.use('/mobile', mobileRoutes);
+// Ahead of the router whose path it sits under, which would otherwise be asked first.
+secured.use('/provisioning/test-phones', testPhoneRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
@@ -931,6 +935,19 @@ async function runHotDeskSweep() {
 const hotdeskTimer = setInterval(leaderOnly('runHotDeskSweep', runHotDeskSweep), 60_000);
 hotdeskTimer.unref?.();
 
+// Test phones taken off an account when their few hours are up. The first pass
+// is soon after a start, so one left by a restart does not sit in the list.
+async function runTestPhoneSweep() {
+  try {
+    const n = await sweepTestPhones();
+    if (n) console.log(`[test-phones] removed ${n} test phone(s) whose time was up`);
+  } catch (err) {
+    console.error(`[test-phones] sweep failed: ${err.message}`);
+  }
+}
+const testPhoneTimer = setInterval(leaderOnly('runTestPhoneSweep', runTestPhoneSweep), 60_000);
+testPhoneTimer.unref?.();
+
 // Somewhere between fax and CNAM. A voicemail notification that arrives three
 // minutes late is fine; one that arrives an hour late has been overtaken by
 // the person ringing back. The cost of a pass is a directory walk over the
@@ -1211,6 +1228,10 @@ function shutdown(signal) {
   clearInterval(faxTimer);
   clearInterval(knownAddressesTimer);
 
+  // Virtual phones hang up and unregister, so the switch does not go on
+  // ringing one that is not there. Bounded, well inside the grace period.
+  const unplugged = unplugAll().catch(() => {});
+
   // Hand the lease back rather than letting it time out. Without this a
   // planned restart leaves the other node waiting a full lease period before
   // it takes over, which is a self-inflicted gap in exactly the situation
@@ -1234,7 +1255,7 @@ function shutdown(signal) {
     process.exit(code);
   };
 
-  server.close(() => finish(0));
+  server.close(() => unplugged.then(() => finish(0)));
   // Keep-alives that are between requests can go immediately; there is
   // nothing to lose by hanging them up.
   server.closeIdleConnections?.();

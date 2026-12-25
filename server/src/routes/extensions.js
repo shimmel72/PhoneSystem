@@ -51,7 +51,7 @@ router.get(
                 u.status AS user_status,
                 -- What actually rings when this number is dialled.
                 (SELECT count(*) FROM devices d
-                  WHERE d.extension_id = e.id AND d.status = 'active') AS device_count,
+                  WHERE d.extension_id = e.id AND d.status = 'active' AND d.kind != 'test_phone') AS device_count,
                 -- The outside numbers that reach this line, so assigning one
                 -- is visible where the line is. Without it a number can be
                 -- pointed at somebody and nothing on the screen they did it

@@ -10,6 +10,8 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
+import { TemplateTest } from '../components/test-phone';
+import { TestPhones } from './TestPhones';
 
 /**
  * Phone provisioning.
@@ -94,7 +96,7 @@ export function Provisioning() {
   // Sub-tabs. The console is a platform-admin screen -- it reads across every
   // reseller's account at once -- so the tab itself does not exist for anybody
   // else rather than being a tab that answers 403.
-  const [tab, setTab] = useState<'phones' | 'console'>('phones');
+  const [tab, setTab] = useState<'phones' | 'test' | 'console'>('phones');
 
   const { data: catalogue, isLoading } = useQuery({
     queryKey: ['phone-models'],
@@ -548,11 +550,12 @@ export function Provisioning() {
         }
       />
 
-      {isSuper && (
+      {canEdit && (
         <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
           {([
             { id: 'phones', label: 'Phones & templates' },
-            { id: 'console', label: 'Vendor console' },
+            { id: 'test', label: 'Test phones' },
+            ...(isSuper ? [{ id: 'console', label: 'Vendor console' } as const] : []),
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -572,7 +575,9 @@ export function Provisioning() {
 
       {isSuper && tab === 'console' && <VendorConsole />}
 
-      {!(isSuper && tab === 'console') && (
+      {canEdit && tab === 'test' && <TestPhones key={current?.id ?? 'none'} templates={models as any} />}
+
+      {tab !== 'test' && !(isSuper && tab === 'console') && (
         <>
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Phone models" value={String(models.length)} sub="Makes and models with a template" />
@@ -1362,6 +1367,10 @@ function ModelModal({
   const [preview, setPreview] = useState<any>(null);
   const [restored, setRestored] = useState(false);
   const drifted = model?.standing === 'edited' && !restored;
+  // Testing is open to whoever may write templates, and to somebody reading a
+  // platform one too: it changes nothing.
+  const { isSuper, isResellerAdmin } = useAuth();
+  const [testing, setTesting] = useState(false);
 
   const save = useAction({
     request: (body: any) =>
@@ -1431,6 +1440,11 @@ function ModelModal({
       footer={
         <>
           <Button onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</Button>
+          {(isSuper || isResellerAdmin) && (
+            <Button disabled={!form.template} aria-expanded={testing} onClick={() => setTesting((v) => !v)}>
+              {testing ? 'Hide test' : 'Test'}
+            </Button>
+          )}
           {!readOnly && (
             <>
               {drifted && (
@@ -1595,6 +1609,8 @@ function ModelModal({
             </Select>
           </Field>
         )}
+
+        {testing && <TemplateTest form={form} />}
 
         {preview && (
           <div>

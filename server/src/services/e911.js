@@ -608,7 +608,7 @@ export function coverage(tenantId) {
          LEFT JOIN extensions e     ON e.id = d.extension_id
          LEFT JOIN users lu         ON lu.id = e.user_id
          LEFT JOIN e911_locations l ON l.device_id = d.id
-        WHERE d.tenant_id = ?
+        WHERE d.tenant_id = ? AND d.kind != 'test_phone'
         ORDER BY e.number, d.label`,
     )
     .all(Number(tenantId));

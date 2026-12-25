@@ -709,7 +709,7 @@ CREATE TABLE IF NOT EXISTS devices (
   user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
   extension_id   INTEGER REFERENCES extensions(id) ON DELETE SET NULL,
   label          TEXT    NOT NULL DEFAULT '',      -- "Dana's desk phone"
-  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|fax_ata|paging|conference
+  kind           TEXT    NOT NULL DEFAULT 'desk_phone', -- desk_phone|softphone|mobile|ata|fax_ata|paging|conference|test_phone
   -- How fax travels on this device, for an ATA with a fax machine on it.
   -- Empty for anything that carries speech.
   --
@@ -760,6 +760,11 @@ CREATE TABLE IF NOT EXISTS devices (
   -- ADDED_COLUMNS, for databases made before they existed.
   contact_ip     TEXT    NOT NULL DEFAULT '',
   app_seen_ip    TEXT    NOT NULL DEFAULT '',
+  -- For a test phone (kind test_phone, services/test-phones.js): which phone it
+  -- is standing in for, from data/virtual-phones.js, and when it is taken away
+  -- again. Empty on everything else.
+  virtual_phone  TEXT    NOT NULL DEFAULT '',
+  virtual_until  TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 -- ------------------------------------------------------ the keys on a phone
@@ -3421,8 +3426,10 @@ CREATE VIEW ast_queue_members AS
    AND (d.user_id IS NULL OR u.status = 'active')
    -- Only the devices that ring for the line, which is ringable() in
    -- lib/ring-set.js said in SQL: every device but an app whose own Do Not
-   -- Disturb is on.
-   AND NOT (d.kind = 'mobile' AND d.dnd = 1);
+   -- Disturb is on. Nor a test phone, which is nobody's and rings only for
+   -- its own line.
+   AND NOT (d.kind = 'mobile' AND d.dnd = 1)
+   AND d.kind != 'test_phone';
 
 -- An account's API keys (G34). Only a hash of the key is kept: it is shown
 -- once, when made, and cannot be read back. A key acts as the administrator

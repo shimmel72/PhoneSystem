@@ -1014,6 +1014,10 @@ export const ADDED_COLUMNS = [
   ['devices', 'hotdesk', 'INTEGER NOT NULL DEFAULT 0'],
   ['devices', 'hotdesk_extension_id', 'INTEGER REFERENCES extensions(id) ON DELETE SET NULL'],
   ['devices', 'hotdesk_signed_in_at', 'TEXT'],
+  // Test phones (services/test-phones.js): which phone the row stands in for,
+  // and when it is taken away again. Empty on every device that is a phone.
+  ['devices', 'virtual_phone', "TEXT NOT NULL DEFAULT ''"],
+  ['devices', 'virtual_until', 'TEXT'],
   // Opening-hours schedules (services/schedules.js): which named schedule a
   // site, department, number, menu or queue follows. NULL is "none of its
   // own", which is what every existing row has, so nothing changes until a

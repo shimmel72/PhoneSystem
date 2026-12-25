@@ -139,7 +139,7 @@ const PHONES = `SELECT d.id, d.tenant_id, d.label, d.kind, u.name AS user_name, 
 export function testsFor(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(Number(tenantId));
   const phones = db
-    .prepare(`${PHONES} WHERE d.tenant_id = ? ORDER BY u.name, d.label`)
+    .prepare(`${PHONES} WHERE d.tenant_id = ? AND d.kind != 'test_phone' ORDER BY u.name, d.label`)
     .all(tenant.id)
     .map((d) => phoneState(d, tenant, historyOf(tenant.id, d.id)));
   return {

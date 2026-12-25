@@ -151,7 +151,7 @@ async function sendExport(req, res, tenant) {
   const devices = capped(
     `SELECT d.*, e.number AS extension_number, u.email AS holder_email FROM devices d
        LEFT JOIN extensions e ON e.id = d.extension_id LEFT JOIN users u ON u.id = d.user_id
-      WHERE d.tenant_id = ? ORDER BY d.id`,
+      WHERE d.tenant_id = ? AND d.kind != 'test_phone' ORDER BY d.id`,
     [t],
   );
   const numbers = capped('SELECT * FROM dids WHERE tenant_id = ? ORDER BY e164', [t]);

@@ -1,6 +1,6 @@
 import { db } from '../db/index.js';
 import { serviceNumber } from './service-numbers.js';
-import { devicesOnLine, ringable } from './ring-set.js';
+import { devicesOnLine, realDevices, ringable } from './ring-set.js';
 
 /**
  * Where an account's on-site 911 alert goes, and whether it can get there.
@@ -57,7 +57,7 @@ export function alertLine(tenantId, target) {
     .get(Number(tenantId), number);
   if (!line) return nothing(`there is no extension ${number} on the account`);
   if (line.status !== 'active') return nothing(`extension ${number} is disabled`);
-  const devices = ringable(devicesOnLine(Number(tenantId), number));
+  const devices = ringable(realDevices(devicesOnLine(Number(tenantId), number)));
   if (!devices.length) return nothing(`extension ${number} has no phone on it that rings`);
   return { number, devices, problem: '' };
 }
@@ -113,7 +113,8 @@ export function accountsWithoutNotice() {
   const rows = db
     .prepare(
       `SELECT t.id, t.name, t.emergency_notify,
-              (SELECT count(*) FROM devices d WHERE d.tenant_id = t.id AND d.status = 'active') AS phones
+              (SELECT count(*) FROM devices d
+                WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone') AS phones
          FROM tenants t
         WHERE t.status != 'cancelled'
         ORDER BY t.id`,

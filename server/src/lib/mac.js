@@ -28,3 +28,14 @@ export function normalizeMac(value) {
   }
   return hex;
 }
+
+/**
+ * What a made-up phone's MAC address starts with (services/test-phones.js).
+ *
+ * The 2 in the first byte is the bit set aside for addresses nobody was
+ * issued, so no phone in a box carries one. That makes it safe to act on the
+ * address alone in the one place that has nothing else left to go by: telling
+ * a maker's cloud to forget a phone after its row has gone.
+ */
+export const MADE_UP_MAC = '02005e';
+export const isMadeUpMac = (mac) => String(mac ?? '').toLowerCase().startsWith(MADE_UP_MAC);

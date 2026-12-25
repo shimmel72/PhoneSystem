@@ -10,6 +10,7 @@ import {
 import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { isTestPhone } from '../lib/ring-set.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
 import { leftoversFor, noteLeftAtCarrier, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
@@ -223,7 +224,7 @@ router.get(
            LEFT JOIN extensions e     ON e.id = d.extension_id
            LEFT JOIN users lu         ON lu.id = e.user_id
            LEFT JOIN e911_locations l ON l.device_id = d.id
-          WHERE d.tenant_id = ?
+          WHERE d.tenant_id = ? AND d.kind != 'test_phone'
           ORDER BY u.name, d.label`,
       )
       .all(tenant.id);
@@ -606,6 +607,11 @@ function loadDevice(req, { write }) {
 
   if (req.user.role === 'customer_user' && device.user_id !== req.user.id) {
     throw new HttpError(403, write ? 'You can only change the location of your own devices' : 'That is not your device');
+  }
+  // Looked at, it is a device like any other. Changed, it would put an address
+  // on file, or register one at the carrier, for a phone that is nowhere.
+  if (write && isTestPhone(device)) {
+    throw new HttpError(422, 'This is a test phone. It is nowhere, it is gone in a few hours, and it cannot call 911, so it has no emergency address.');
   }
   return device;
 }

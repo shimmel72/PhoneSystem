@@ -24,6 +24,8 @@ import {
 import { withRedirectLock } from '../lib/redirect-lock.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
+import { isTestPhone } from '../lib/ring-set.js';
+import { removeTestPhone } from '../services/test-phones.js';
 import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
@@ -76,7 +78,7 @@ router.get(
                 d.model, d.mac_address, d.site_id, d.serial_number, d.transport, d.codecs, d.max_contacts,
                 d.status, d.disabled_by,
                 d.last_seen_at, d.created_at, d.sip_username, d.phone_model_id,
-                d.install_id, d.app_seen_at,
+                d.install_id, d.app_seen_at, d.virtual_phone, d.virtual_until,
                 u.name AS user_name, u.email AS user_email,
                 e.number AS extension_number, e.display_name AS extension_name,
                 pm.vendor || ' ' || pm.model AS phone_model_name,
@@ -397,6 +399,12 @@ router.patch(
   wrap(async (req, res) => {
     const device = loadDevice(req);
     assertOwnsDevice(req, device);
+    // Made for one model, one template and one line, and gone in a few hours.
+    // Given a real MAC address or a person here, it would be half a phone that
+    // disappears by itself.
+    if (isTestPhone(device)) {
+      throw new HttpError(422, 'A test phone cannot be changed. Remove it, and make another the way you want it under Phone provisioning, Test phones.');
+    }
     const body = parse(deviceSchema.partial(), req.body);
 
     // A browser phone belongs to the person who set it up and is made by the
@@ -655,6 +663,12 @@ router.delete(
   wrap(async (req, res) => {
     const device = loadDevice(req);
     requireCustomerAdmin(req);
+    // Unplugged first, and no maker or carrier was ever told of it.
+    if (isTestPhone(device)) {
+      await removeTestPhone(device, { by: req });
+      res.json({ ok: true });
+      return;
+    }
     // Before the row goes, while there is still something to read the MAC and
     // the make off. A handset removed here and left pointing at us would be
     // sent this account's configuration the next time it was plugged in

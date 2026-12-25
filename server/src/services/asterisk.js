@@ -23,7 +23,7 @@ import { AmiClient } from './ami.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { scheduleTollCheck, tollKind } from './toll-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
-import { devicesOnLine, ringColumns, ringable, silenced } from '../lib/ring-set.js';
+import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164 } from './e911.js';
@@ -93,9 +93,13 @@ const endpointId = (tenantSlug, number) => `${tenantSlug}-${number}`;
  *
  * Read at render time, like the extension's own list: the dialplan is
  * regenerated whenever a device changes.
+ *
+ * A test phone is not one of them (see TEST_PHONE in lib/ring-set.js): it
+ * rings when its own line is called, which that line's block sees to, and
+ * never as a member of a group or a queue, or for a click-to-call.
  */
 export function lineDevices(tenantId, number) {
-  return devicesOnLine(tenantId, number).map((d) => d.sip_username);
+  return realDevices(devicesOnLine(tenantId, number)).map((d) => d.sip_username);
 }
 
 /*
@@ -108,7 +112,7 @@ export { ringable };
 
 /** The devices that ring for a line: lineDevices, narrowed by ringable. */
 export function ringingDevices(tenantId, number) {
-  return ringable(devicesOnLine(tenantId, number)).map((d) => d.sip_username);
+  return ringable(realDevices(devicesOnLine(tenantId, number))).map((d) => d.sip_username);
 }
 
 /**
@@ -3759,7 +3763,9 @@ function appLines(tenantId) {
       apps: apps.map((d) => ({ id: d.device_id, sip: d.sip_username })),
       // A desk phone (or any handset) rings beside the app on this line. The
       // line's own call then does not wait for the app -- see renderAppLegs.
-      hasHandset: rings.some((d) => d.kind !== 'mobile'),
+      // A test phone is not one: how an app is woken must not change because
+      // somebody is trying a template out.
+      hasHandset: rings.some((d) => d.kind !== 'mobile' && !isTestPhone(d)),
     });
   }
   return byNumber;
@@ -6049,7 +6055,8 @@ export function emergencyRouteAccounts() {
   return db
     .prepare(
       `SELECT t.id, t.name,
-              (SELECT count(*) FROM devices d WHERE d.tenant_id = t.id AND d.status = 'active') AS phones
+              (SELECT count(*) FROM devices d
+                WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone') AS phones
          FROM tenants t
         WHERE t.status != 'cancelled'
         ORDER BY t.id`,
@@ -9468,7 +9475,7 @@ function renderDialplanUnguarded(tenantId) {
     // for it, so the desk phone rings at once rather than after the wake --
     // see renderAppLegs. Only while the switch can wake an app at all;
     // without push, an app rings when it happens to be registered.
-    const besideHandset = hasApp && onLine.some((d) => d.kind !== 'mobile') && wakingApps();
+    const besideHandset = hasApp && onLine.some((d) => d.kind !== 'mobile' && !isTestPhone(d)) && wakingApps();
     const ringTargets = besideHandset
       ? onLine.map((d) => (d.kind === 'mobile' ? `Local/${d.id}@${APP_LEG(tenant.id)}` : `PJSIP/${d.sip_username}`))
       : targets;

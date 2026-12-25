@@ -165,7 +165,7 @@ export function transportFor(tenantId) {
   const devices = db
     .prepare(
       `SELECT transport, count(*) AS n FROM devices
-        WHERE tenant_id = ? AND status = 'active' GROUP BY transport`,
+        WHERE tenant_id = ? AND status = 'active' AND kind != 'test_phone' GROUP BY transport`,
     )
     .all(tenantId);
   const encrypted = devices

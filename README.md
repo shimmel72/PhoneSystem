@@ -110,7 +110,10 @@ covers moving the data to PostgreSQL, which is what realtime needs.
 Handing somebody a phone that configures itself:
 [docs/phone-provisioning.md](docs/phone-provisioning.md) covers the templates,
 the file each vendor asks for, and how to serve them without publishing every
-SIP password on the account.
+SIP password on the account. Phone provisioning > Test phones tries a make and
+model with no phone on the desk: software that reads the file by that maker's
+rules, registers with the switch and takes a call. It is a simulation, so try
+one real phone of each family before a large roll-out.
 
 Card payments — Pay now, cards on file, autopay, refunds — are
 [docs/payments.md](docs/payments.md). No card processor is built in at the
