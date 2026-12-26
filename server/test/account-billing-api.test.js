@@ -204,6 +204,18 @@ describe('charges, credits and usage over the API', () => {
     assert.match(refused.body.error, /Void that invoice/);
   });
 
+  test('an invoice tells the account what it owes, not what it costs its provider', async () => {
+    const mine = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.acme })).body.data;
+    assert.doesNotMatch(JSON.stringify(mine), /wholesale|margin|discount_pct|provisioning|processor_customer|telnyx/);
+    assert.equal(mine.tenant.name, 'Acme');
+    assert.equal(mine.reseller.name, 'R1');
+    assert.equal(mine.items[0].amount_cents, 2500);
+    const theirs = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.r1 })).body.data;
+    assert.equal(theirs.items[0].wholesale_cents, 1500);
+    const tech = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.tech })).body.data;
+    assert.equal('wholesale_cents' in tech.items[0], false, 'nor to staff without the pricing permission');
+  });
+
   test('credit: issued by whoever bills, read by the account, applied to an issued invoice like a payment', async () => {
     const issued = await api('/billing/credits', { token: tokens.super, method: 'POST', body: { tenant_id: 1, amount_cents: 1000, reason: 'Outage on Feb 2' } });
     assert.equal(issued.status, 201, JSON.stringify(issued.body));
@@ -214,7 +226,15 @@ describe('charges, credits and usage over the API', () => {
 
     const mine = (await api('/billing/credits', { token: tokens.acme })).body.data;
     assert.equal(mine.balance_cents, 1250);
-    assert.equal(mine.credits.some((c) => 'funded_by' in c), false);
+    // Who paid for it, and what it takes off the buy price, are between the
+    // platform and the reseller. Named one by one, so a figure added to a
+    // credit later is not handed to the account by default.
+    for (const c of mine.credits) {
+      assert.deepEqual(Object.keys(c).sort(), ['amount_cents', 'created_at', 'id', 'reason', 'remaining_cents', 'used_cents']);
+    }
+    for (const body of [issued.body, theirs.body, (await api('/billing/credits?tenantId=1', { token: tokens.tech })).body]) {
+      assert.doesNotMatch(JSON.stringify(body), /buy_cents/);
+    }
     assert.equal((await api('/billing/credits?tenantId=1', { token: tokens.other })).body.data.balance_cents, 0);
 
     const before = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.r1 })).body.data;

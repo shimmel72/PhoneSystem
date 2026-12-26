@@ -565,10 +565,18 @@ router.get(
   '/invoices/:id',
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
-    const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(invoice.id);
+    // An item's buy price follows the same rule as a charge's (chargeFor), and
+    // the account is told who it is billed by, not their terms or its own
+    // settings.
+    const items = db.prepare('SELECT * FROM invoice_items WHERE invoice_id = ?').all(invoice.id).map((i) => chargeFor(req, i));
     const payments = db.prepare('SELECT * FROM payments WHERE invoice_id = ?').all(invoice.id);
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(invoice.tenant_id);
-    const reseller = db.prepare('SELECT * FROM resellers WHERE id = ?').get(invoice.reseller_id);
+    const own = req.scope.isCustomer;
+    const tenant = db
+      .prepare(`SELECT ${own ? 'id, name, slug, status, billing_email, phone, address, timezone' : '*'} FROM tenants WHERE id = ?`)
+      .get(invoice.tenant_id);
+    const reseller = db
+      .prepare(`SELECT ${own ? 'id, name, slug, brand_name, brand_color, support_email, support_phone' : '*'} FROM resellers WHERE id = ?`)
+      .get(invoice.reseller_id);
     // The taxes and surcharges as they were charged, line by line. Empty on
     // an invoice from before they were itemised, which shows its one figure.
     const surcharges = invoiceSurcharges(invoice.id);
@@ -1289,15 +1297,28 @@ router.delete(
   }),
 );
 
+/**
+ * A credit as this caller may see it. Who paid for one, and what it takes off
+ * the buy price, are between the platform and the reseller, so the account is
+ * given named fields rather than what is left after taking some away. The buy
+ * price is for working out the next invoice and is nobody's to read here.
+ */
+function creditFor(req, credit) {
+  if (req.scope.isCustomer) {
+    const { id, reason, amount_cents, used_cents, remaining_cents, created_at } = credit;
+    return { id, reason, amount_cents, used_cents, remaining_cents, created_at };
+  }
+  const { buy_cents, ...rest } = credit;
+  return rest;
+}
+
 /** An account's credits, each with what is left, and the total still to use. */
 router.get(
   '/credits',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const credits = creditsFor(tenant.id);
-    // Who paid for a credit is between the platform and the reseller.
-    const shown = req.scope.isCustomer ? credits.map(({ funded_by, ...c }) => c) : credits;
-    res.json({ data: { credits: shown, balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0) } });
+    res.json({ data: { credits: credits.map((c) => creditFor(req, c)), balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0) } });
   }),
 );
 
@@ -1333,7 +1354,7 @@ router.post(
       tenantId: tenant.id,
       detail: { amount_cents: credit.amount_cents, reason: credit.reason, funded_by: credit.funded_by },
     });
-    res.status(201).json({ data: credit });
+    res.status(201).json({ data: creditFor(req, credit) });
   }),
 );
 
