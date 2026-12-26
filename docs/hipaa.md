@@ -75,7 +75,7 @@ is reasonable. "We did not get round to it" is not that documentation.
 | Safeguard | State | Where |
 |---|---|---|
 | §164.312(a)(2)(i) Unique user identification **(R)** | **Done** — one login per person, no shared accounts | `users`, `middleware/auth.js` |
-| §164.312(a)(2)(ii) Emergency access **(R)** | **Partly** — platform operator can reach any account; no documented break-glass procedure | `middleware/scope.js` |
+| §164.312(a)(2)(ii) Emergency access **(R)** | **Partly** — the platform operator can reach any account, and what they open is recorded. The written procedure is a [draft](break-glass.md): it counts once the owner has filled it in, adopted it and rehearsed it | `middleware/scope.js` |
 | §164.312(a)(2)(iii) Automatic logoff **(A)** | **Done on the portal for everyone; off for handsets by default** — a session row per sign-in carries an idle clock and an absolute ceiling. Idle: 15 minutes for anyone who can reach a PHI account (`PHI_IDLE_MINUTES`), an hour for everyone else (`IDLE_MINUTES`), the stricter of the two winning. Ceiling: 12 hours (`SESSION_MAX_HOURS`) whether or not anything was idle — a console clicked once an hour is never idle, so the idle clock alone leaves that session open indefinitely, and the token's own expiry was holding the line by accident rather than by decision. Neither reaches the mobile app: an idle clock on a phone expires while it sits in a pocket doing exactly what a phone does, and the consequence is a missed call rather than a locked screen. Set `APP_IDLE_MINUTES` to apply one to handsets, knowing that. The device's own lock screen is the control for an unattended handset, and revoking the install, disabling the account or changing the password all end an app session on its next request | `lib/sessions.js` |
 | §164.312(a)(2)(iv) Encryption at rest **(A)** | **Done** — recordings, voicemail and faxes are AES-256-GCM on disk for accounts that carry PHI (`MEDIA_ENCRYPTION`, default `phi`), decrypted only on the way to an authenticated, audited read. One caveat, in §6a | `lib/media-vault.js` |
 | §164.312(b) Audit controls **(R)** | **Done, and better than most** — reads are logged, not just writes: `recording.played`, `recording.downloaded`, `voicemail.played`, `voicemail.downloaded`, `voicemail.pin_read`. Every change any signed-in person makes is logged, including ones a route does not record itself; entries are append-only, kept in the database and in `audit.log` for seven years by default (`AUDIT_LOG_RETENTION_YEARS`, never less than the six years §164.316(b)(2) expects), and size-capped (`AUDIT_LOG_MAX_MB`) with the trim recorded — a trim that would remove entries younger than the retention is reported so the limit can be raised. Account administrators export their account's log as CSV, and the whole account's data as a zip. Erasure and retention: `docs/privacy-erasure.md`. See `docs/security.md` | `lib/audit.js`, `middleware/audit-all.js`, `routes/recordings.js`, `routes/voicemail.js` |
@@ -147,6 +147,12 @@ from somewhere else next month.
   account. Every disposal leaves the row behind carrying the date and the
   reason, because a file that vanishes with no record is indistinguishable from
   one that never arrived.
+- **Key rotation.** `scripts/rotate-key.mjs` makes a new key and re-encrypts
+  every stored credential and every sealed file under it. It takes a backup
+  first, runs with the portal stopped, carries on where it was if interrupted,
+  and proves a stored credential opens before it finishes. Backups from before
+  still open only with the old key, so keep that key bundle for as long as you
+  keep them. How and when: [encryption.md §2](encryption.md#rotating-the-key).
 - **Integrity.** A SHA-256 taken when the switch finishes writing; checked on
   every download, and over the estate by a sweep and by a button on the report.
   A file that no longer matches is refused, and the discrepancy is audited.
@@ -161,11 +167,10 @@ from somewhere else next month.
 1. **Full-disk encryption under Asterisk**, which is the only thing that closes
    the window in §6a. A deployment decision rather than code: LUKS on the
    volume holding `/var/spool/asterisk`.
-2. **Key rotation.** `SECRET_KEY` can be changed today only by unsealing
-   everything first. A rotation that re-seals in place, with both keys accepted
-   during the pass, is a day's work and nobody has needed it yet.
-3. **A break-glass procedure** for §164.312(a)(2)(ii), which is currently "the
-   platform operator can reach any account" and is not written down anywhere.
+2. **Adopt the emergency access procedure** for §164.312(a)(2)(ii). There is a
+   draft in [break-glass.md](break-glass.md), for the owner to fill in, adopt and
+   rehearse. The emergency login and the sealed envelope it needs have to exist
+   before the emergency does.
 
 None of that makes you compliant on its own. It makes the software stop being
 the reason you are not.
@@ -201,6 +206,8 @@ backup. The portal warns about this at boot.
   subcontractor in §2.
 - A written risk analysis (§164.308(a)(1)(ii)(A)) and the risk management plan
   that follows from it. This document is an input to that, not a substitute.
+  A blank one, with what the software does already written in, is
+  [risk-analysis-template.md](risk-analysis-template.md).
 - Workforce training and sanctions, access authorisation and termination
   procedures.
 - A breach notification procedure (§164.410) — as a Business Associate you
