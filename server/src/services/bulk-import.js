@@ -307,6 +307,14 @@ export function preview(tenant, text) {
           errors.push(`serial_number is needed for a ${r.phone_model}: it is on the sticker under the phone, and in its status menu as the Machine ID`);
         }
         dup('serial number', r.serial_number);
+        const twin = r.serial_number
+          ? db.prepare('SELECT label FROM devices WHERE tenant_id = ? AND lower(serial_number) = lower(?) LIMIT 1').get(tenant.id, r.serial_number)
+          : null;
+        if (twin) {
+          errors.push(`serial number ${r.serial_number} is already on the phone "${twin.label}" on this account: check the sticker, or correct the row to match that phone`);
+        }
+        // As the Devices page's own save has it.
+        if (r.device_label.length < 2) errors.push('device_label must be at least 2 characters');
       }
       steps.push(
         !r.device_exists
@@ -345,6 +353,9 @@ function rowState(tenant, r) {
     person,
     lines: ids('extensions'),
     devices: ids('devices'),
+    // Being listed as somebody who may have a line here, which giving them
+    // one adds and taking it away removes.
+    listed: person ? db.prepare('SELECT * FROM endpoint_users WHERE user_id = ? AND tenant_id = ?').get(person.id, tenant.id) : null,
     did: r.did_id ? db.prepare('SELECT id, tenant_id FROM dids WHERE id = ?').get(r.did_id) : null,
     service_start: db.prepare('SELECT service_start FROM tenants WHERE id = ?').get(tenant.id).service_start,
   };
@@ -366,6 +377,15 @@ async function undoRow(call, tenant, r, was) {
     for (const id of rowState(tenant, r).devices) if (!kept.has(id)) await call('DELETE', `/devices/${id}${q}`);
     // Removing service also takes the plan off; one they already had stays.
     if (was.person.plan_id !== null) db.prepare('UPDATE users SET plan_id = ? WHERE id = ?').run(was.person.plan_id, now.person.id);
+    // It takes them off the list of who may have a line as well, whether or
+    // not this row put them there.
+    const { listed, lines } = rowState(tenant, r);
+    if (was.listed && !listed) {
+      const columns = Object.keys(was.listed);
+      db.prepare(`INSERT INTO endpoint_users (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(...Object.values(was.listed));
+    } else if (listed && !was.listed && !lines.length) {
+      db.prepare('DELETE FROM endpoint_users WHERE id = ?').run(listed.id);
+    }
   }
   // Losing the line made the number spare on the account. One that came out
   // of the reseller's stock goes back there. Only a number nothing rings: if

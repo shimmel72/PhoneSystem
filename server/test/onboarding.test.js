@@ -210,6 +210,18 @@ describe('a phone that needs its serial number', () => {
     assert.equal(phones().length, 1);
   });
 
+  test('a phone name too short to save, and a serial another phone has, are said at the check', async () => {
+    spare('+12165559024', '+12165559025');
+    const [short, taken, again] = await check(
+      'Short Name,shortname@acme.example,user,4124,+12165559024,,D,desk_phone,,,',
+      'Same Serial,sameserial@acme.example,user,4125,+12165559025,,Desk,desk_phone,00:15:65:21:00:05,Yealink T4x / T5x series,3146010101234567',
+      'Yea Two,yea2@acme.example,user,4122,+12165559022,,Desk,desk_phone,00:15:65:21:00:02,Yealink T4x / T5x series,3146010101234567',
+    );
+    assert.ok(short.errors.some((e) => /device_label/.test(e)), short.errors.join());
+    assert.ok(taken.errors.some((e) => /serial number 3146010101234567 is already on/.test(e)), taken.errors.join());
+    assert.equal(again.ok, true, again.errors.join());
+  });
+
   test('a person and line an earlier import left without a phone get it from the same file', async () => {
     // As the old import left them: no phone but the one a line comes with.
     const csv = [HEAD, 'Yea One,yea1@acme.example,user,4121,+12165559021,,,,,,'].join('\n');
@@ -244,19 +256,24 @@ describe('a phone that needs its serial number', () => {
     // one person already there with no line.
     portal.inDb(`
       db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (NULL, 1, '+12165559042', 'active', 'unrouted')").run();
-      db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('half2@acme.example', 'Half Two', 'x', 'customer_user', 1, 1)").run(); return 1;`);
-    spare('+12165559041');
+      db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('half2@acme.example', 'Half Two', 'x', 'customer_user', 1, 1)").run();
+      // One more with no line, who is already listed as able to have one.
+      const three = db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('half3@acme.example', 'Half Three', 'x', 'customer_user', 1, 1)").run().lastInsertRowid;
+      db.prepare("INSERT INTO endpoint_users (tenant_id, user_id, display_name, created_at) VALUES (1, ?, 'Front desk', '2026-01-02 03:04:05')").run(three); return 1;`);
+    spare('+12165559041', '+12165559043');
     const csv = [
       HEAD,
       'Half One,half1@acme.example,user,4141,+12165559041,,Desk,desk_phone,00:15:65:41:00:01,,',
       'Half Two,half2@acme.example,user,4142,+12165559042,,Desk,desk_phone,00:15:65:41:00:02,,',
+      'Half Three,half3@acme.example,user,4143,+12165559043,,Desk,desk_phone,00:15:65:41:00:03,,',
     ].join('\n');
     const state = () =>
       portal.inDb(`return {
         people: db.prepare("SELECT email, plan_id FROM users WHERE email LIKE 'half%' ORDER BY email").all(),
-        lines: db.prepare("SELECT number FROM extensions WHERE number IN ('4141','4142')").all(),
+        listed: db.prepare("SELECT e.* FROM endpoint_users e JOIN users u ON u.id = e.user_id WHERE u.email LIKE 'half%'").all(),
+        lines: db.prepare("SELECT number FROM extensions WHERE number IN ('4141','4142','4143')").all(),
         phones: db.prepare("SELECT count(*) n FROM devices WHERE label LIKE 'Half%' OR mac_address LIKE '0015654100%'").get().n,
-        numbers: db.prepare("SELECT e164, tenant_id, destination_id FROM dids WHERE e164 IN ('+12165559041','+12165559042') ORDER BY e164").all() }`);
+        numbers: db.prepare("SELECT e164, tenant_id, destination_id FROM dids WHERE e164 IN ('+12165559041','+12165559042','+12165559043') ORDER BY e164").all() }`);
     const before = state();
 
     // The portal, with something in front of it that loses the phone step.
@@ -288,7 +305,7 @@ describe('a phone that needs its serial number', () => {
         },
       ).toString().split('OUT').pop(),
     );
-    assert.equal(out.failed, 2, JSON.stringify(out.results));
+    assert.equal(out.failed, 3, JSON.stringify(out.results));
     for (const r of out.results) {
       assert.match(r.detail, /the phone step was lost/);
       assert.match(r.detail, /Nothing from this line was kept/);
@@ -296,8 +313,8 @@ describe('a phone that needs its serial number', () => {
     assert.deepEqual(state(), before);
 
     const whole = await runImport(ADMIN, csv);
-    assert.equal(whole.body.data.done, 2, JSON.stringify(whole.body.data.results));
-    assert.equal(state().phones, 2);
+    assert.equal(whole.body.data.done, 3, JSON.stringify(whole.body.data.results));
+    assert.equal(state().phones, 3);
   });
 });
 
