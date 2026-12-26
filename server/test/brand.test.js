@@ -11,7 +11,7 @@ import { demoPortal, SUPER, ADMIN } from './helpers/demo.js';
  * "Skyway"); once one is chosen, all of them use it; only the operator can
  * change it; uploaded pictures are raster only and size-limited; a reseller
  * changes only its own logo; and the sign-in page on a reseller's address
- * shows that reseller.
+ * shows that reseller, where the reseller is its customers' provider.
  */
 
 const RESELLER = 'admin@northwind.demo.com'; // reseller 1
@@ -123,7 +123,14 @@ describe("a reseller's own sign-in address", () => {
     assert.equal(set.body.data.custom_domain, 'portal.northwind.example');
     assert.equal((await as(SUPER, '/branding/resellers/2/domain', { method: 'PUT', body: { domain: 'portal.northwind.example' } })).status, 409);
 
+    // On revenue share the platform is the customers' provider, and their
+    // emails, their bills and this page all say so.
+    const terms = (model) =>
+      portal.inDb(`db.prepare("UPDATE resellers SET reseller_plan_id = (SELECT id FROM reseller_plans WHERE model = '${model}') WHERE id = 1").run()`);
+    assert.equal((await brandAt('portal.northwind.example:443')).reseller, null);
+    terms('markup');
     const there = await brandAt('portal.northwind.example:443');
+    terms('revshare');
     assert.equal(there.reseller.id, 1);
     assert.match(there.reseller.logo_url, /^\/api\/brand\/reseller-logo\/1\?v=/);
     const elsewhere = await brandAt('portal.other.example');

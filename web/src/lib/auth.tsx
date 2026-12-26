@@ -41,6 +41,8 @@ export type User = {
     logo_updated_at?: string | null;
     code: string;
   } | null;
+  /** Whose name the portal shows this person: their reseller's only where the reseller is their provider. */
+  brand?: { platform: boolean; name: string; color: string; logo_url: string | null };
   tenant?: { id: number; name: string; slug: string; status: string; timezone?: string } | null;
   /** The zone this person reads times in: their own, or their account's. */
   timezone?: string;

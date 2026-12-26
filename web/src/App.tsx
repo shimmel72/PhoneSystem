@@ -63,7 +63,7 @@ import { OpeningHours } from './pages/OpeningHours';
 export function App() {
   const { user, loading } = useAuth();
   // The tab's title and icon follow the brand the operator chose, if any.
-  useDocumentBrand();
+  useDocumentBrand(user?.brand);
 
   if (loading) {
     return (

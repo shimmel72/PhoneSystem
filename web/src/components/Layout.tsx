@@ -228,15 +228,11 @@ export function Layout() {
 
   if (!user) return null;
 
-  // Whether a reseller has actually put their own name on this. `brand` used
-  // to fall back to 'Skyway' and then get rendered through the reseller's
-  // initial-and-colour treatment, so the platform's own name arrived as a
-  // letter S in a coloured square -- a white label of itself.
-  // An uploaded logo counts as putting their own brand on it, with or without
-  // a brand name typed beside it.
-  const branded = Boolean(user.reseller?.brand_name || user.reseller?.logo_updated_at);
-  const brand = user.reseller?.brand_name || user.reseller?.name || 'Skyway';
-  const brandColor = user.reseller?.brand_color || '#3b82f6';
+  // Whose name is over the door. The server decides, by the rule the emails
+  // follow: the reseller's where the reseller is this person's provider, the
+  // platform's everywhere else -- including under Co-Op and revenue share,
+  // whatever brand name the reseller has typed.
+  const own = user.brand && !user.brand.platform ? user.brand : null;
 
   // Two shells, one app. Staff see their own console -- customers, quotes,
   // pricing, reports -- until they enter a customer, and then they see that
@@ -283,13 +279,8 @@ export function Layout() {
         )}
       >
         {/*
-          Whose name is over the door.
-
-          A reseller who has set a brand gets theirs -- their name, their
-          colour, their initial -- because to their customers this portal is
-          theirs and Skyway is nobody they have heard of. Everyone else gets
-          the Skyway mark. So the logo appears where it is the truth and not
-          anywhere else, which is the whole point of the white label.
+          Their reseller's logo or initial, where the reseller is their
+          provider; the platform's mark for everyone else.
         */}
         {/*
           And the way home.
@@ -306,25 +297,25 @@ export function Layout() {
           aria-label="Home"
           className="flex items-center gap-2.5 rounded-lg px-5 py-4 transition hover:bg-slate-50 dark:hover:bg-neutral-800/60"
         >
-          {branded ? (
+          {own ? (
             <>
-              {user.reseller?.logo_updated_at ? (
+              {own.logo_url ? (
                 // The reseller's uploaded logo, when they have one.
                 <img
-                  src={`/api/brand/reseller-logo/${user.reseller.id}?v=${encodeURIComponent(user.reseller.logo_updated_at)}`}
+                  src={own.logo_url}
                   alt=""
                   className="h-8 w-8 shrink-0 rounded object-contain"
                 />
               ) : (
                 <span
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-white"
-                  style={{ background: brandColor }}
+                  style={{ background: own.color || '#3b82f6' }}
                 >
-                  {brand.slice(0, 1)}
+                  {own.name.slice(0, 1).toUpperCase()}
                 </span>
               )}
               <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{brand}</p>
+                <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-50">{own.name}</p>
                 <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
                   {ROLE_LABEL[user.role]}
                 </p>
@@ -481,7 +472,7 @@ export function Layout() {
             )}
             {user.reseller?.code && (
               <span
-                title={user.reseller.name}
+                title={user.is_staff ? user.reseller.name : user.brand?.name}
                 className="hidden rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600 sm:inline dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300"
               >
                 {user.reseller.code}

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
+import { logoUrl, providerBrand, resellerAt } from '../services/branding.js';
+import { initialIcon, pageBrand } from '../lib/brand-page.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
@@ -32,24 +34,12 @@ const logoName = (id) => `reseller-${Number(id)}`;
 const MAX_FAVICON = 256 * 1024;
 const MAX_LOGO = 512 * 1024;
 
-/** The reseller whose sign-in address this request came in on, if any. */
-function resellerForHost(req) {
-  const host = hostname(req.headers.host);
-  if (!host) return null;
-  try {
-    return db.prepare("SELECT * FROM resellers WHERE custom_domain != '' AND custom_domain = ?").get(host) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-const logoUrl = (r) => (r?.logo_type && r.logo_updated_at ? `/api/brand/reseller-logo/${r.id}?v=${encodeURIComponent(r.logo_updated_at)}` : null);
-
 publicRouter.get(
   '/',
   wrap(async (req, res) => {
     const favicon = platformSetting('favicon_type') ? platformSetting('favicon_updated_at') : '';
-    const r = resellerForHost(req);
+    const r = resellerAt(req.headers.host);
+    const theirs = r ? providerBrand({ reseller_id: r.id }) : null;
     res.set('Cache-Control', 'no-cache');
     res.json({
       data: {
@@ -59,8 +49,8 @@ publicRouter.get(
         custom: Boolean(chosenName()),
         color: brandColor() || null,
         favicon_url: favicon ? `/api/brand/favicon?v=${encodeURIComponent(favicon)}` : null,
-        reseller: r
-          ? { id: r.id, name: r.brand_name || r.name, color: hexColor(r.brand_color) || null, logo_url: logoUrl(r) }
+        reseller: theirs && !theirs.platform
+          ? { id: r.id, name: theirs.name, color: theirs.color || null, logo_url: theirs.logo_url }
           : null,
       },
     });
@@ -83,6 +73,17 @@ function sendImage(res, name, type) {
 publicRouter.get(
   '/favicon',
   wrap(async (_req, res) => sendImage(res, FAVICON, platformSetting('favicon_type'))),
+);
+
+/** The initial in a square, for a brand with no picture of its own. */
+publicRouter.get(
+  '/icon.svg',
+  wrap(async (req, res) => {
+    const brand = pageBrand(req);
+    if (!brand) return res.redirect(302, '/favicon.svg');
+    res.set({ 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-cache', 'Content-Security-Policy': "default-src 'none'" });
+    res.send(initialIcon(brand));
+  }),
 );
 
 publicRouter.get(

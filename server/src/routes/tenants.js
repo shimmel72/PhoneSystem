@@ -28,6 +28,7 @@ import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
 import { knownZone } from '../lib/phone-time.js';
+import { portalBrand } from '../services/branding.js';
 import { noticeOfBillingEmailChange, noticeOfAddressChange } from '../services/account-notices.js';
 
 /**
@@ -148,6 +149,7 @@ router.get(
     // the dialplan after a complaint.
     res.json({
       data: asSeenBy(req, {
+        provider_name: portalBrand({ tenant_id: tenant.id }).name,
         ...detail,
         outbound_ceiling: outboundCeiling(detail),
         subscriptions_held: subscriptionsHeld(db, tenant.id),

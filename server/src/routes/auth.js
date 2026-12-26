@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { mfaIssuer, portalName } from '../lib/brand.js';
+import { portalName } from '../lib/brand.js';
 import { isCoop } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -33,7 +33,7 @@ import { throttle, countHit } from '../middleware/throttle.js';
 import { verifySetupToken, resetLink, spendResetToken, RESET_TTL_SECONDS } from '../lib/setup-token.js';
 import { mailer } from '../services/mailer.js';
 import { passwordResetEmail } from '../services/email-templates.js';
-import { brandForTenant, brandForReseller } from '../services/branding.js';
+import { brandForTenant, brandForReseller, portalBrand, providerBrand, signInName } from '../services/branding.js';
 import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 import { closedAccountMessage } from '../services/account-closure.js';
@@ -291,7 +291,7 @@ router.post(
       // What a QR code would encode. Shown as text as well, because a phone
       // photographing a screen is not always available and every authenticator
       // accepts a typed secret.
-      uri: otpauthUri({ secret, account: req.user.email, issuer: mfaIssuer() }),
+      uri: otpauthUri({ secret, account: req.user.email, issuer: signInName(req.user) }),
     });
   }),
 );
@@ -1319,7 +1319,13 @@ router.get(
     }
     // `reset` so the page says "choose a new password" to somebody who asked
     // for one, rather than welcoming them to an account they have had for years.
-    res.json({ data: { valid: true, name: check.account.name, email: check.account.email, reset: !!check.reset } });
+    // Whose account it is, so the page is headed by the name the email was,
+    // whatever address the link was opened at.
+    res.json({
+      data: {
+        valid: true, name: check.account.name, email: check.account.email, reset: !!check.reset, brand: providerBrand(check.account),
+      },
+    });
   }),
 );
 
@@ -1618,6 +1624,9 @@ export function publicUser(u) {
     tenant_id: u.tenant_id,
     reseller,
     tenant,
+    // Whose name the portal shows them, which is not always their reseller's:
+    // see services/branding.js.
+    brand: portalBrand(u),
     // What zone this person reads times in, and whether they picked it.
     //
     // Two fields rather than one because the screen has to be able to say

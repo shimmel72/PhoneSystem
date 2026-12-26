@@ -1,12 +1,15 @@
 import { db } from '../db/index.js';
 import { PLATFORM_BRAND, brandFrom } from '../lib/email-layout.js';
 import { resellerAgreement } from './billing.js';
+import { brandColor, hexColor, hostname, mfaIssuer, portalName } from '../lib/brand.js';
 
 /**
  * Whose name goes on an email.
  *
+ * And on the portal itself, which has to agree with it (portalBrand below).
+ *
  * The platform's, almost always. Every message the portal sends carries
- * the Skyway template -- the operator is the provider, and the email says
+ * the platform's template -- the operator is the provider, and the email says
  * so -- except for the customers of a wholesale reseller. A wholesale
  * reseller is its customers' provider: it contracts with them, bills them,
  * supports them and carries the compliance (docs/legal, the wholesale
@@ -56,4 +59,77 @@ export function brandForTenant(tenantId) {
 export function brandForReseller(resellerId) {
   const row = resellerId ? db.prepare(RESELLER_BY_ID).get(Number(resellerId)) : null;
   return row && isWholesale(row) ? brandFrom(row, { fallback: row.name }) : PLATFORM_BRAND;
+}
+
+export const logoUrl = (r) => (r.logo_type && r.logo_updated_at ? `/api/brand/reseller-logo/${r.id}?v=${encodeURIComponent(r.logo_updated_at)}` : null);
+
+const platformBrand = () => ({ platform: true, name: portalName(), color: brandColor(), logo_url: null });
+
+/**
+ * The name on a person's emails, in the form the web app draws.
+ *
+ * `account` is anybody with a tenant_id, a reseller_id or neither.
+ */
+export function providerBrand(account) {
+  const row = account?.tenant_id
+    ? db.prepare(RESELLER_FOR_TENANT).get(Number(account.tenant_id))
+    : account?.reseller_id
+      ? db.prepare(RESELLER_BY_ID).get(Number(account.reseller_id))
+      : null;
+  if (row && isWholesale(row)) {
+    const brand = brandFrom(row, { fallback: row.name });
+    const logo = logoUrl(row);
+    // The house reseller is often called by the platform's own name, and is
+    // the platform -- unless it has a picture of its own to show.
+    if (!brand.platform || logo) {
+      return { platform: false, name: brand.platform ? row.brand_name || row.name : brand.name, color: hexColor(row.brand_color), logo_url: logo };
+    }
+  }
+  return platformBrand();
+}
+
+/**
+ * Whose name the portal wears for a person.
+ *
+ * For a customer's people, whoever their emails are from. It used to be the
+ * reseller whenever the reseller had typed a brand name, so somebody whose
+ * contract and bill come from the platform read the platform's name in their
+ * inbox and the reseller's in the corner of the page.
+ *
+ * A reseller's own staff keep the name and logo they put on their own
+ * console, whatever their terms: nobody is misled about who they work for.
+ */
+export function portalBrand(account) {
+  if (account?.tenant_id || !account?.reseller_id) return providerBrand(account);
+  const row = db.prepare(RESELLER_BY_ID).get(Number(account.reseller_id));
+  const logo = row ? logoUrl(row) : null;
+  if (!row || !(row.brand_name || logo)) return platformBrand();
+  return { platform: false, name: row.brand_name || row.name, color: hexColor(row.brand_color), logo_url: logo };
+}
+
+/**
+ * The reseller whose own address a request came in on, when they are their
+ * customers' provider. Under Co-Op and revenue share the platform is, so
+ * their address shows the platform's name, as the emails do.
+ */
+export function resellerAt(host) {
+  const name = hostname(host);
+  if (!name) return null;
+  try {
+    const row = db.prepare("SELECT * FROM resellers WHERE custom_domain != '' AND custom_domain = ?").get(name);
+    return row && isWholesale(row) ? row : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What an authenticator app, and the text that carries a code, call this
+ * sign-in for one person. MFA_ISSUER, where the operator has set it, is an
+ * answer they have already given for everybody.
+ */
+export function signInName(account) {
+  if (String(process.env.MFA_ISSUER ?? '').trim()) return mfaIssuer();
+  const brand = providerBrand(account);
+  return brand.platform ? mfaIssuer() : brand.name;
 }

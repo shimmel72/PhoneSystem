@@ -126,6 +126,7 @@ describe('what answers without a session', () => {
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
     'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
     'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
+    'GET /api/brand/icon.svg': "the first letter of the name above, drawn as a picture",
     'GET /api/brand/reseller-logo/:id': "a reseller's uploaded logo, shown on their sign-in page; a picture only",
     'GET /api/signup/': 'whether self-service sign-up is open; nothing else',
     'GET /api/status/': 'the public status page: 404 until the operator turns it on; three components and uptime, nothing about how the server is built',

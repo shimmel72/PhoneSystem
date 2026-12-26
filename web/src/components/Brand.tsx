@@ -131,23 +131,30 @@ export function useBrand() {
   });
 }
 
+/** The brand of the person signed in, as the server decides it: the same one their emails carry. */
+export type OwnBrand = { platform: boolean; name: string; color: string; logo_url: string | null };
+
 /**
- * Keeps the tab's title and icon on the chosen brand. The page loads with
+ * Keeps the tab's title and icon on the chosen brand: that of the person
+ * signed in, or of the address the page was opened at. The page loads with
  * the built-in ones, so nothing changes where nothing was chosen.
  */
-export function useDocumentBrand() {
+export function useDocumentBrand(own?: OwnBrand | null) {
   const { data } = useBrand();
   useEffect(() => {
     if (!data) return;
-    const name = data.reseller?.name || (data.custom ? data.name : '');
+    const theirs = own ? (own.platform ? null : own) : data.reseller;
+    const name = theirs?.name || (data.custom ? data.name : '');
     if (name) document.title = `${name} — Cloud PBX Portal`;
-    if (data.favicon_url && !data.reseller) {
-      for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]'))) {
-        link.href = data.favicon_url;
+    const icon = theirs ? theirs.logo_url : data.favicon_url;
+    if (icon) {
+      for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="apple-touch-icon"]'))) {
+        link.href = icon;
         link.removeAttribute('type');
+        link.removeAttribute('sizes');
       }
     }
-  }, [data]);
+  }, [data, own]);
 }
 
 /** A chosen name, set as text in the chosen colour. */
@@ -175,8 +182,10 @@ function NameMark({ name, color, logo, className = '' }: { name: string; color: 
  * own address, the chosen platform name once there is one, and the built-in
  * mark otherwise.
  */
-export function SignInBrand() {
+export function SignInBrand({ own }: { own?: OwnBrand | null }) {
   const { data } = useBrand();
+  if (own && !own.platform) return <NameMark name={own.name} color={own.color} logo={own.logo_url} />;
+  if (own && data?.reseller) return data.custom ? <NameMark name={data.name} color={data.color} logo={data.favicon_url} /> : <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />;
   if (data?.reseller) return <NameMark name={data.reseller.name} color={data.reseller.color} logo={data.reseller.logo_url} />;
   if (data?.custom) return <NameMark name={data.name} color={data.color} logo={data.favicon_url} />;
   return <SkywayLockup markClass="h-9 w-9" textClass="text-lg" />;

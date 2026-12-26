@@ -112,7 +112,7 @@ const PDF = Buffer.from(
 const { telnyxBody } = await import('../server/src/lib/telnyx-mail.js');
 const body = telnyxBody({
   to,
-  subject: 'Skyway test message',
+  subject: 'Test message from your phone system portal',
   text:
     'If you are reading this, the portal can send mail through Telnyx.\n\n' +
     'Sent by scripts/telnyx-email.mjs.\n',

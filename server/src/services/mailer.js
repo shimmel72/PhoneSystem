@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { chosenName } from '../lib/email-layout.js';
+import { chosenName, platformName } from '../lib/email-layout.js';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { signRequest } from '../lib/aws-sig.js';
@@ -119,7 +119,7 @@ export function nextDeliveryState({ attempts, error, driver }) {
 export const envelopeFrom = () => {
   const set = String(process.env.MAIL_FROM ?? '').trim();
   const name = chosenName().replace(/["<>\r\n\\]/g, '').trim();
-  if (!set) return `${name || 'Skyway'} <no-reply@localhost>`;
+  if (!set) return `${name || platformName()} <no-reply@localhost>`;
   if (name && !set.includes('<') && /^[^@\s]+@[^@\s]+$/.test(set)) return `"${name}" <${set}>`;
   return set;
 };
