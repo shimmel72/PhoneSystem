@@ -72,7 +72,9 @@ export function LiveCalls() {
     tone: (d: any) => (d?.ok ? 'good' : 'warning'),
   });
 
-  const online = registrations.filter((r) => r.state === 'Reachable').length;
+  // A test phone is on the switch like any other and is nobody's phone.
+  const phones = registrations.filter((r) => r.kind !== 'test_phone');
+  const online = phones.filter((r) => r.state === 'Reachable').length;
 
   return (
     <>
@@ -99,8 +101,8 @@ export function LiveCalls() {
           sub={status?.driver === 'mock' ? 'Simulated PBX driver' : 'Live from Asterisk AMI'}
         />
         <StatTile label="Calls in progress" value={Math.max(1, Math.ceil(channels.length / 2)) * (channels.length ? 1 : 0)} sub="Two channels per bridged call" />
-        <StatTile label="Phones registered" value={`${online}/${registrations.length}`}
-          tone={online === registrations.length ? 'good' : 'warning'} sub="Endpoints reachable right now" />
+        <StatTile label="Phones registered" value={`${online}/${phones.length}`}
+          tone={online === phones.length ? 'good' : 'warning'} sub="Endpoints reachable right now" />
         {/* The version, or why it is not known. A switch that reports
             "unknown" with no reason looks like one that cannot be reached,
             and sends somebody to check a switch that is working fine. */}

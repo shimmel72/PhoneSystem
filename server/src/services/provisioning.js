@@ -23,6 +23,7 @@ import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol 
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
 import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
+import { isTestPhone } from '../lib/ring-set.js';
 import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 
 /**
@@ -728,6 +729,9 @@ export function selfProvisions(device) {
       yes: true,
       how: 'This is a browser phone. The portal gives its credential only to the person it belongs to, when they connect.',
     };
+  }
+  if (isTestPhone(device)) {
+    return { yes: true, how: 'This is a test phone. Only this portal plugs one in, so there is nowhere to type its password.' };
   }
   const model = device.phone_model_id
     ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id)

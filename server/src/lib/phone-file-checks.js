@@ -25,10 +25,10 @@ import { zoneRules } from './phone-time.js';
  * comparison. The other side is the file and only the file, read by
  * lib/phone-state.js, which is never shown `expect`:
  *
- *   { transport, port, srtp: 'off'|'optional'|'required', server, user, codecs,
- *     zone, voicemail, fetch_url, mac, keys: [key plan] }
+ *   { transport, port, srtp: 'off'|'optional'|'required', server, user, password,
+ *     codecs, zone, voicemail, fetch_url, mac, keys: [key plan] }
  *
- * No message here repeats a password.
+ * No message here repeats a password, the file's or the switch's.
  */
 
 export const RESULTS = ['pass', 'not_known', 'warning', 'problem'];
@@ -89,6 +89,7 @@ export function checkFile({ read, model = null, expect = {} }) {
   const unknown = [];
   const misspelt = [];
   const unvalued = [];
+  const replaced = [];
   let confirmed = 0;
   const doubtful = new Set();
   for (const s of read.settings) {
@@ -108,6 +109,10 @@ export function checkFile({ read, model = null, expect = {} }) {
       unvalued.push(s.name);
       continue;
     }
+    if (model && entry.replaced?.on.test(model.name)) {
+      replaced.push({ name: s.name, line: s.line, by: entry.replaced.by });
+      continue;
+    }
     // A value still holding a placeholder has been reported already.
     const wrong = s.value.includes('{{') ? null : valueProblem(entry, s.value);
     if (wrong) {
@@ -115,15 +120,32 @@ export function checkFile({ read, model = null, expect = {} }) {
         `Line ${s.line}: ${wrong}.`, { parameters: [s.name], source: entry.source });
     } else confirmed += 1;
   }
-  for (const m of misspelt) {
+  const fanvil = read.dialect.startsWith('fanvil');
+  const last = (path) => path.split('.').at(-1);
+  for (const m of fanvil ? misspelt : []) {
+    // Not a problem: Fanvil publishes no list, so the name may be a real one.
+    add('misspelt', 'warning', `${last(m.name)} is not a name this system has seen in a Fanvil file`,
+      `Line ${m.line}. Close to ${last(m.nearest)}. Fanvil publishes no list to look it up in, and a phone ignores a name it does not know, without saying so.`,
+      { parameters: [m.name], source: SOURCES[read.dialect.replace('-legacy', '')] });
+  }
+  for (const m of fanvil ? [] : misspelt) {
     add('misspelt', 'problem', `${m.name} looks misspelt`,
       `Line ${m.line}: the maker documents "${m.nearest}" and nothing called this. A phone ignores a name it does not know, without saying so.`,
       { parameters: [m.name], source: SOURCES[read.dialect] });
   }
-  if (unknown.length) {
+  if (unknown.length && fanvil) {
+    add('unknown', 'not_known', `${unknown.length === 1 ? 'A name' : `${unknown.length} names`} this system has not seen in a Fanvil file`,
+      `${list(unknown.map(last))}. Fanvil publishes no list to look ${unknown.length === 1 ? 'it' : 'them'} up in. If the phone does not know a name it ignores it, without saying so.`,
+      { parameters: unknown, source: SOURCES.fanvil });
+  } else if (unknown.length) {
     add('unknown', 'not_known', `${unknown.length === 1 ? 'A setting is' : `${unknown.length} settings are`} not in the maker’s documents`,
       `${list(unknown)}. If the phone does not know a name it ignores it, without saying so.`,
       { parameters: unknown, source: SOURCES[read.dialect] });
+  }
+  for (const old of replaced) {
+    add('replaced', 'warning', `The ${model.name} no longer reads ${old.name}`,
+      `Line ${old.line}: on this model Snom replaced it with ${old.by}. The phone’s own web page keeps the login it had.`,
+      { parameters: [old.name], source: SOURCES.snom });
   }
   for (const [why, names] of unsure) {
     add('unconfirmed', 'not_known', `${names.length === 1 ? names[0] : `${names.length} settings`} could not be confirmed`,
@@ -135,7 +157,7 @@ export function checkFile({ read, model = null, expect = {} }) {
       { parameters: unvalued, source: SOURCES[read.dialect] });
   }
   if (confirmed) {
-    add('settings', 'pass', `${confirmed} settings are documented by the maker`,
+    add('settings', 'pass', `${confirmed} settings are documented by the maker${model && !model.in_guide ? ', for other models of its range' : ''}`,
       'Each is a name the maker publishes, with a value it allows.', { source: SOURCES[read.dialect] });
   }
 
@@ -167,7 +189,7 @@ export function checkFile({ read, model = null, expect = {} }) {
 
   /* ----------------------------------------------- what the phone becomes -- */
 
-  const { state } = interpret(read);
+  const { state, secrets } = interpret(read);
   // The same file with everything unconfirmed taken out. Whatever still reads
   // the same is known from documented settings alone; whatever changes was
   // resting on one that is not, and cannot be called a pass.
@@ -186,7 +208,24 @@ export function checkFile({ read, model = null, expect = {} }) {
   const firmLine = firm.lines.find((l) => l.index === line.index) ?? {};
   const sure = (...fields) => fields.every((f) => same(line[f], firmLine[f]));
 
-  if (line.enabled === false) {
+  /* Lines the phone does not have. A file can write line 99 as easily as line
+     1, and everything about it reads perfectly well. */
+  const most = model?.lines ?? null;
+  const absent = (l) => l.index < 1 || (most !== null && l.index > most);
+  const noSuchLine = (id, l) => {
+    const modules = model?.lines_with_modules ?? 0;
+    const it = `The ${model?.name ?? 'phone'}`;
+    const source = model?.lines_source ?? model?.source;
+    if (l.index >= 1 && l.index <= modules) {
+      add(id, 'warning', `Line ${l.index} needs an expansion module`, `${it} has ${most} lines by itself, and up to ${modules} with expansion modules.`, { source });
+    } else {
+      add(id, 'problem', `${it} has no line ${l.index}`,
+        `${l.index < 1 ? 'Lines are counted from 1.' : `It has ${most === 1 ? 'one line' : `${most} lines`}.`} The phone ignores what the file says about line ${l.index}.`, source && { source });
+    }
+  };
+
+  if (absent(line)) noSuchLine('enabled', line);
+  else if (line.enabled === false) {
     add('enabled', 'problem', 'The line is switched off', `Line ${line.index} is in the file and is not turned on.`);
   } else if (line.enabled === null) {
     // Yealink documents the default as off; nobody else's was found.
@@ -196,6 +235,28 @@ export function checkFile({ read, model = null, expect = {} }) {
       add('enabled', 'not_known', 'The file does not say the line is on', 'It relies on how the phone left the factory.');
     }
   } else good('enabled', sure('enabled'), 'The line is on', `Line ${line.index} is switched on.`);
+
+  // Every other line the file turns on. Yealink documents that one it does not
+  // mention turning on is off; for the rest that is not known, so it is said.
+  const others = state.lines.filter((l) => l !== line && (l.user || l.server) && (l.enabled || (l.enabled === null && read.dialect !== 'yealink')));
+  for (const other of others) {
+    if (absent(other)) {
+      noSuchLine('other_line', other);
+      continue;
+    }
+    const who = other.user ? ` as "${other.user}"` : '';
+    if (other.server && expect.server && other.server.toLowerCase() !== expect.server.toLowerCase()) {
+      add('other_line', 'warning', `Line ${other.index} registers somewhere else`,
+        `The file also sets up line ${other.index}${who} on ${other.server}, which is not this switch. Its calls would go that way, and nothing here would know of them.`);
+    } else {
+      add('other_line', 'warning', `Line ${other.index} is set up as well`,
+        `The file also sets up line ${other.index}${who}. The portal gives a phone one line, so nothing else here is about this one.`);
+    }
+  }
+  if (model && most === null && [line, ...others].some((l) => l.index > 1)) {
+    add('lines', 'not_known', `How many lines the ${model.name} has is not known`,
+      `The file sets up line ${Math.max(...[line, ...others].map((l) => l.index))}. No document of the maker’s giving a count was found.`);
+  }
 
   const missing = [
     ['the SIP username', line.user],
@@ -211,7 +272,10 @@ export function checkFile({ read, model = null, expect = {} }) {
   } else if (expect.user && line.auth_user && line.auth_user !== expect.user) {
     add('credentials', 'problem', 'The sign-in name is not the switch’s',
       `It proves itself as "${line.auth_user}", and the switch expects "${expect.user}".`);
-  } else {
+  } else if (expect.password && secrets.lines[line.index] !== expect.password) {
+    add('credentials', 'problem', 'The password in the file is not this phone’s password',
+      'The switch would refuse the phone every time it tried. Put {{sip_password}} back where the line’s password goes.');
+  } else if (!absent(line)) {
     good('credentials', sure('user', 'auth_user', 'has_password', 'server'), 'It has what it needs to register',
       `Username, sign-in name, password and server (${line.server}).`);
   }
@@ -221,9 +285,10 @@ export function checkFile({ read, model = null, expect = {} }) {
   }
 
   /* transport, port and SRTP, which only work as a set */
+  const unsaid = (f) => (line.not_understood.includes(f) ? 'The file has a value this phone does not know' : 'The file does not say');
   const guessed = (f) => (line.assumed.includes(f) ? ' (the file does not say, so that is the phone’s own default)' : '');
   if (line.transport === null) {
-    add('transport', 'not_known', 'What the phone connects over is not known', 'The file does not say, and the phone’s default is not documented.');
+    add('transport', 'not_known', 'What the phone connects over is not known', `${unsaid('transport')}, and the phone’s default is not documented.`);
   } else if (expect.transport && line.transport !== expect.transport) {
     add('transport', 'problem', 'The phone and the switch would not meet',
       `The phone would use ${transportName(line.transport)}${guessed('transport')}, and this line is on ${transportName(expect.transport)}.`);
@@ -239,7 +304,7 @@ export function checkFile({ read, model = null, expect = {} }) {
 
   const wants = expect.srtp;
   if (line.srtp === null) {
-    add('srtp', 'not_known', 'Whether calls are encrypted is not known', 'The file does not say, and the phone’s default is not documented.');
+    add('srtp', 'not_known', 'Whether calls are encrypted is not known', `${unsaid('srtp')}, and the phone’s default is not documented.`);
   } else if (wants === 'required' && line.srtp === 'off') {
     add('srtp', 'problem', 'Every call would be refused',
       `The switch requires encrypted audio on this line and the phone would offer it plain${guessed('srtp')}: 488 Not Acceptable Here.`);
@@ -323,7 +388,11 @@ export function checkFile({ read, model = null, expect = {} }) {
 
   /* where it goes next time */
   const trim = (u) => String(u ?? '').trim().replace(/\/(\$MA|\{mac\}|[^/]*\$MA[^/]*)?$/i, '').toLowerCase();
-  if (!state.fetch.url) {
+  if (state.fetch.never) {
+    add('next_fetch', 'problem', 'It would never fetch its settings again',
+      'update_policy is never_update, which is Snom’s setting for fetching nothing at all. No later change here would reach the phone. settings_only fetches the settings and leaves the firmware alone.',
+      { parameters: ['update_policy'], source: SOURCES.snom });
+  } else if (!state.fetch.url) {
     add('next_fetch', 'warning', 'The file does not say where to fetch from next time',
       'The phone goes on using whatever address it was set up with. If that came from a one-time redirection it may never ask again.');
   } else if (expect.fetch_url && trim(state.fetch.url) !== trim(expect.fetch_url)) {

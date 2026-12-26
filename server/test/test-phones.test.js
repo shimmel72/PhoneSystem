@@ -161,6 +161,64 @@ describe('a test phone on an account', () => {
     assert.ok(!(status.body?.data?.ready ?? status.body?.ready ?? []).some((p) => p.device_id === phone.id));
   });
 
+  test('changes no count on the customer’s own pages, registered or not', async () => {
+    const counts = async () => {
+      const { counts: c } = (await admin('GET', '/dashboard')).body.data;
+      const line = (await admin('GET', '/extensions')).body.data.find((e) => e.number === '1014');
+      return { registered: c.registered, total: c.total_endpoints, line: Boolean(line.registered), handsets: portal.inDb(`
+        const { targetsFor } = await import('./src/lib/key-kinds.js');
+        return targetsFor(1, 'user').find((e) => e.number === '1014').handsets;`) };
+    };
+    // The line's real phones are off, so only the test phone could say
+    // otherwise. The simulated switch goes by the id, and counts this one in.
+    const real = portal.inDb(`
+      const rows = db.prepare("SELECT id, status FROM devices WHERE extension_id = ${phone.extension_id} AND kind != 'test_phone'").all();
+      db.prepare("UPDATE devices SET status = 'disabled' WHERE extension_id = ${phone.extension_id} AND kind != 'test_phone'").run();
+      db.prepare('UPDATE devices SET id = 90000 WHERE id = ?').run(${phone.id});
+      return rows;`);
+    try {
+      const listed = portal.inDb(`
+        const { asterisk } = await import('./src/services/asterisk.js');
+        return (await asterisk().listRegistrations([1])).filter((r) => r.kind === 'test_phone');`);
+      const withOne = await counts();
+      assert.equal((await admin('DELETE', `${BASE}/90000`)).status, 200);
+      assert.deepEqual(withOne, await counts());
+      assert.equal(withOne.line, false);
+      assert.equal(withOne.handsets, 0);
+      assert.deepEqual(listed.map((r) => r.registered), [true], 'the live list does say that it is there, and what it is');
+    } finally {
+      portal.inDb(`for (const r of ${JSON.stringify(real)}) db.prepare('UPDATE devices SET status = ? WHERE id = ?').run(r.status, r.id);`);
+      phone = await make(phone.extension_id);
+    }
+  });
+
+  test('its password is shown nowhere, and its file is not served over the network', async () => {
+    const at = `/provisioning/devices/${phone.id}`;
+    const preview = await admin('GET', at);
+    assert.equal(preview.status, 200, preview.text);
+    assert.match(preview.body.data.body, /account\.1\.password = \*{8}/);
+    const { mac, token, real } = portal.inDb(`return {
+      mac: db.prepare('SELECT mac_address AS m FROM devices WHERE id = ${phone.id}').get().m,
+      token: db.prepare('SELECT provisioning_token AS t FROM tenants WHERE id = 1').get().t,
+      real: db.prepare("SELECT id FROM devices WHERE tenant_id = 1 AND kind = 'desk_phone' AND phone_model_id IS NOT NULL AND mac_address != '' LIMIT 1").get()?.id }`);
+    for (const where of [at, `${at}/file`, `/devices/${phone.id}/credentials`]) {
+      const res = await admin('GET', where);
+      assert.equal(res.status, 200, where);
+      assert.ok(!res.text.includes(phone.password), where);
+    }
+    // With the credential its file is fetched with, as well as without.
+    const basic = portal.inDb(`
+      const { deviceAuthorization } = await import('./src/services/virtual-phone.js');
+      return deviceAuthorization(${phone.id});`);
+    for (const headers of [{}, { authorization: basic }]) {
+      const res = await fetch(`${portal.origin}/prov/${token}/${mac}.cfg`, { headers: { ...headers, 'x-forwarded-proto': 'https' } });
+      assert.equal(res.status, 404);
+      assert.ok(!(await res.text()).includes(phone.password));
+    }
+    // A real phone's is what somebody sets one up by hand from.
+    if (real) assert.doesNotMatch((await admin('GET', `/provisioning/devices/${real}`)).body.data.body ?? '', /password = \*{8}/);
+  });
+
   test('cannot be edited into a real one, or given a 911 address, or sent to its maker', async () => {
     assert.equal((await admin('PATCH', `/devices/${phone.id}`, { kind: 'desk_phone', label: 'x' })).status, 422);
     assert.equal((await as(SUPER, 'POST', `/provisioning/devices/${phone.id}/redirect`, {})).status, 422);
@@ -276,6 +334,23 @@ describe('a real phone', () => {
       return d.id;
     `);
     ({ sip } = await introduce(id));
+  });
+
+  test('takes calls and never makes one: its account can reach 911', async () => {
+    const s = await plug(id);
+    assert.equal(s.status, 'ready', steps(s));
+    const before = sw.methods().filter((m) => m === 'INVITE').length;
+    for (const number of ['1004', '*97', '911']) {
+      const res = await admin('POST', `${BASE}/sessions/${s.id}/dial`, { number });
+      assert.equal(res.status, 422, number);
+      assert.match(res.body.error, /make a test phone/);
+    }
+    assert.equal(sw.methods().filter((m) => m === 'INVITE').length, before, 'something was dialled');
+    const call = await sw.ring(sip);
+    const ringing = await until('it to ring', async () => (await session(s.id)).live.calls.find((c) => c.state === 'ringing'));
+    await admin('POST', `${BASE}/sessions/${s.id}/answer`, { call: ringing.id });
+    assert.equal((await call.answer).status, 200);
+    await admin('POST', `${BASE}/sessions/${s.id}/unplug`, {});
   });
 
   test('is never displaced: while it is registered, the virtual one stays off', async () => {

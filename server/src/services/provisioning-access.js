@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { db } from '../db/index.js';
+import { isTestPhone } from '../lib/ring-set.js';
 import { decrypt } from '../lib/secrets.js';
 import { renderForDevice } from './provisioning.js';
 
@@ -229,8 +230,14 @@ const refuse = (outcome, extra = {}) => ({
   ...extra,
 });
 
-/** The decision. Reads only: see the note at the top of this file. */
-export function decideFetch({ token = '', file = '', authorization = '' }) {
+/**
+ * The decision. Reads only: see the note at the top of this file.
+ *
+ * `visitor` is a request that came in over the network. A test phone is only
+ * ever read from inside the portal, so to a visitor it does not exist: its file
+ * would be a working account on the switch for whoever has the address.
+ */
+export function decideFetch({ token = '', file = '', authorization = '', visitor = false }) {
   // Length-checked first so a short guess never reaches the database, and the
   // lookup is by an indexed exact match -- there is nothing to walk.
   if (!/^[0-9a-f]{32}$/i.test(token)) return refuse('unknown_token');
@@ -252,7 +259,7 @@ export function decideFetch({ token = '', file = '', authorization = '' }) {
   const device = db
     .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND mac_address = ?`)
     .get(tenant.id, mac);
-  if (!device || device.status !== 'active') {
+  if (!device || device.status !== 'active' || (visitor && isTestPhone(device))) {
     return refuse('unknown_device', {
       audit: { action: 'provisioning.unknown_device', tenantId: tenant.id, detail: { file, mac } },
     });

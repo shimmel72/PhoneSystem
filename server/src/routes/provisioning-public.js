@@ -274,7 +274,7 @@ router.get('/:token/:file', (req, res) => {
   if (!assertEncrypted(req, res)) return;
 
   const { token, file } = req.params;
-  const answer = decideFetch({ token, file, authorization: req.get('authorization') });
+  const answer = decideFetch({ token, file, authorization: req.get('authorization'), visitor: true });
 
   // What the visit leaves behind, before the answer goes out.
   //

@@ -1476,6 +1476,10 @@ Each check has one of four answers:
 | **warning** | It would work, but something is not as intended |
 | **not known** | We could not confirm it from what the maker publishes |
 
+Among the things it catches: a password that is not that phone's own, a line
+number the model does not have, a second account pointed at another server, and
+a setting that stops the phone ever fetching again.
+
 *Not known* is never rounded up to *ok*. Fanvil publishes no list of the names
 in its files, so nearly everything about a Fanvil is *not known*, even though
 those templates came from working ones. The sources are listed at the top of
@@ -1497,7 +1501,9 @@ screen and keys are what the file sets. Then:
   **Answer**: it sends a tone and says whether sound arrived from the other
   end, and whether it was encrypted.
 - **Call an extension, or \*97** for that line's voicemail, from the box under
-  its screen.
+  its screen. It rings that line's own phones and nothing more: no forwarding,
+  no voicemail, no recording. That is for a test phone; plugged in as a real
+  device it takes calls and does not make them.
 - **Watch its lamps and voicemail light** change as they would on the desk.
 - **Results** has the four answers above, **What it ignored** the settings the
   phone passes over or may pass over, and **Its files** the files themselves
@@ -1523,17 +1529,27 @@ line is called, along with that line's real phones. It is removed by its
   never in the way.
 - *Call anybody outside.* It calls an extension on its own account that does
   not forward outside, or \*97. 911, 933, 988, 711 and every outside number are
-  refused before anything is sent.
+  refused before anything is sent. The switch refuses them again: a test
+  phone's account has a short dialplan of its own (`[testphone-N]`) with those
+  extensions and \*97 in it and a recording for anything else. If the phone it
+  rings has forwarding set on itself, the call is not followed there.
+- *Work anywhere else.* Its SIP password is not shown, its file is not served
+  over the network, and, where the switch is on the portal's own machine, the
+  switch lets it sign in from that machine only. With the switch on another
+  machine the portal cannot tell which address to allow, so that last part is
+  left out.
 - *Register anywhere else.* If a template points at another server, or signs in
   as somebody else, that is reported as a problem and it stops there.
+- *Stay out of the call history.* Test calls are listed like any other, and a
+  call to a line that records its calls is recorded.
 - *Pile up.* An account can have 5 test phones and 3 plugged in at once, and
   the system 10. Restarting the portal unplugs them all.
 
 **What it cannot show**, besides what is said above: it runs on the server
 beside the switch, so it cannot find a fault in an office's internet, firewall
 or router. It speaks G.711 only, and says so where the real phone would have
-used something else. It cannot see forwarding somebody set on the handset
-itself.
+used something else. A colleague's phone with forwarding set on the handset
+itself shows here as busy.
 
 Administrators and technicians can test an account's phones; testing templates
 and *Test every model* is for resellers and the platform. Nothing has to be

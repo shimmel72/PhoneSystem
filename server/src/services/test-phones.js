@@ -3,16 +3,15 @@ import dgram from 'node:dgram';
 import { randomBytes } from 'node:crypto';
 import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
-import { FORWARD_FIELDS } from '../lib/forwarding.js';
 import { HttpError } from '../lib/http.js';
 import { MADE_UP_MAC } from '../lib/mac.js';
-import { holderOf } from '../lib/numbering.js';
 import { effective, readPhoneFile } from '../lib/phone-file-readers.js';
 import { TEST_PHONE, isTestPhone } from '../lib/ring-set.js';
 import { randomText, sipSecret, webSecret } from '../lib/slug.js';
 import { encrypt } from '../lib/secrets.js';
 import { deviceCodecs, registrarHost, sipPort, switchKnowsEndpoint } from '../lib/sip.js';
 import { formatMessage, token } from '../lib/sip-message.js';
+import { LOOPBACK, ownAddresses } from '../lib/test-phone-calls.js';
 import { asterisk, driverKind } from './asterisk.js';
 import { configurationTouched } from './auto-apply.js';
 import { ensureDeviceCredentials } from './device-redirect.js';
@@ -42,9 +41,13 @@ import { SAMPLE_MAC, findVirtualPhone, rehearseDevice } from './virtual-phone.js
  *
  *   It registers only as the device it was started for, whatever the file says.
  *
- *   It calls nobody but an extension on its own account or that account's
- *   voicemail: see allowedCall. The list is of what is allowed, so a number
- *   nobody thought of is refused.
+ *   It calls nobody but an extension on its own account or its line's own
+ *   voicemail: see lib/test-phone-calls.js. The portal refuses anything else
+ *   before a packet is sent, and the switch refuses it again, because its
+ *   account on the switch would otherwise work in any SIP program, and because
+ *   the phone it calls can send the call on somewhere by itself. A virtual
+ *   phone standing in for a real device has no such limits on the switch, so
+ *   it takes calls and never makes one.
  *
  *   It stops by itself. Nothing about a running phone is stored, so a restart
  *   leaves none, and registrations are short enough to be gone in two minutes
@@ -129,62 +132,6 @@ export async function sweepTestPhones(now = new Date()) {
   return gone;
 }
 
-/* ------------------------------------------------------- who it may call -- */
-
-const NEVER = new Set(['911', '933', '988', '711', '112', '999', '000']);
-
-/** Why a call to this line could leave the building, or ''. */
-function leadsOutside(tenantId, number, seen = new Set()) {
-  if (seen.has(number)) return '';
-  seen.add(number);
-  const line = db.prepare('SELECT * FROM extensions WHERE tenant_id = ? AND number = ?').get(Number(tenantId), number);
-  if (!line) return `${number} is not an extension.`;
-  if (line.assigned_type !== 'user') return `${number} sends its calls somewhere else instead of ringing a phone.`;
-  for (const field of ['call_forward', ...FORWARD_FIELDS]) {
-    const to = String(line[field] ?? '').trim();
-    if (!to) continue;
-    // Only another extension can be followed to its end from here. A group, a
-    // queue or a menu can lead anywhere, so it counts as outside.
-    if (!/^\d{2,6}$/.test(to) || holderOf(tenantId, to)?.table !== 'extensions') return `${number} forwards its calls on, to somewhere that may be outside.`;
-    const why = leadsOutside(tenantId, to, seen);
-    if (why) return `${number} forwards to ${to}. ${why}`;
-  }
-  return '';
-}
-
-/**
- * The number a virtual phone may dial, or an error saying why not.
- *
- * A list of what is allowed and not of what is forbidden: an extension on the
- * phone's own account that rings phones and forwards nowhere outside, or *97,
- * the line's own voicemail. Asked before a single packet is sent.
- */
-export function allowedCall(device, typed) {
-  const number = String(typed ?? '').trim();
-  const digits = number.replace(/\D/g, '');
-  if (NEVER.has(digits) || /^[2-9]11$/.test(digits) || /^[019]*(911|933|988)$/.test(digits)) {
-    throw new HttpError(422, `A virtual phone never calls emergency or three-digit service numbers, so ${number} was not dialled. To test 911 from a phone, dial 933 on the real one.`);
-  }
-  if (number === '*97') return number;
-  if (!/^\d{2,6}$/.test(number)) {
-    throw new HttpError(422, 'A virtual phone only calls an extension on this account, or *97 for voicemail. It never calls outside numbers.');
-  }
-  const own = device.extension_id ? db.prepare('SELECT number FROM extensions WHERE id = ?').get(device.extension_id)?.number : null;
-  if (number === String(own)) throw new HttpError(422, `${number} is this phone’s own line. Call another extension.`);
-  const holder = holderOf(device.tenant_id, number);
-  if (holder?.table !== 'extensions') {
-    throw new HttpError(422, holder
-      ? `${number} is ${holder.description}. A virtual phone only calls an extension, because the others can lead outside.`
-      : `${number} is not an extension on this account.`);
-  }
-  const line = db.prepare('SELECT status, kind FROM extensions WHERE id = ?').get(holder.id);
-  if (line.status !== 'active') throw new HttpError(422, `${number} is out of service.`);
-  if (!['user', 'virtual'].includes(line.kind)) throw new HttpError(422, `${number} is not a line for talking on.`);
-  const outside = leadsOutside(device.tenant_id, number);
-  if (outside) throw new HttpError(422, `${outside} A virtual phone never makes a call that could leave the account.`);
-  return number;
-}
-
 /* --------------------------------------------------- pages and intercom -- */
 
 /**
@@ -236,18 +183,18 @@ export function liveReady() {
   return { ok: false, reason: 'This portal is running with a simulated switch, so there is nothing to register with. The phone’s file is still read and checked.' };
 }
 
-const LOOPBACK = /^(localhost|127\.|::1$|\[::1\]$)/i;
-
 /**
  * Where the switch is from here, best first. Beside the portal, on almost every
  * install, and asked for at 127.0.0.1 so that nothing depends on the machine
- * being able to reach itself by its public name. Never from a phone's file.
+ * being able to reach itself by its public name; then at its network address,
+ * for a switch that listens only there. Never from a phone's file.
  */
 function switchHosts() {
   const set = String(process.env.VIRTUAL_PHONE_SWITCH ?? '').trim();
   if (set) return [set];
   const registrar = registrarHost().host;
-  return [...new Set([LOOPBACK.test(process.env.AMI_HOST || '127.0.0.1') ? '127.0.0.1' : '', registrar].filter(Boolean))];
+  const here = LOOPBACK.test(process.env.AMI_HOST || '127.0.0.1') ? ['127.0.0.1', ...ownAddresses().filter(net.isIPv4)] : [];
+  return [...new Set([...here, registrar].filter(Boolean))];
 }
 
 /** Whether anything answers SIP there. An OPTIONS over UDP; a connection for the others. */
@@ -328,6 +275,8 @@ const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').
 function accountIn(report, device) {
   const line = report.state?.lines.find((l) => l.enabled !== false && l.user);
   if (!line) return { problem: 'The phone’s file sets up no line, so there is nothing to register.', advice: 'Look at the results above for what the file is missing.' };
+  const missing = report.checks.find((c) => c.id === 'enabled' && c.result === 'problem');
+  if (missing) return { problem: `${missing.title}. ${missing.detail} So there is nothing to register.`, advice: 'Write the line’s settings under a line number the phone has, normally 1.' };
   const { vars } = deviceVariables(device.id);
   const wrong = [
     [line.user, vars.sip_username, 'registers as', 'this device is'],

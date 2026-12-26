@@ -421,6 +421,10 @@ function Handling({ session, onSession }: { session: Session; onSession: (s: Ses
             </p>
           )}
         </>
+      ) : !session.test_phone ? (
+        <p className="text-center text-xs leading-relaxed text-slate-600 dark:text-neutral-400">
+          On a real phone’s account it takes calls and does not make them. To try a call from it, make a test phone like it.
+        </p>
       ) : (
         <form
           className="flex gap-2"
@@ -591,7 +595,8 @@ export function Bench({
           )}
           {session?.status === 'ready' && !session.live?.calls.length && (
             <p className="mt-3 rounded-lg bg-brand-50 px-3 py-2.5 text-xs leading-relaxed text-brand-700 dark:bg-brand-950 dark:text-brand-300">
-              Ring {session.extension || 'its extension'} from any phone to see it ring here.
+              Ring {session.extension || 'its extension'} from any phone to see it ring here. Test calls appear in the call history
+              like any other, and a call to a line that records is recorded.
             </p>
           )}
         </div>

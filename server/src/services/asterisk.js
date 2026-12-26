@@ -24,6 +24,7 @@ import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { scheduleTollCheck, tollKind } from './toll-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silenced } from '../lib/ring-set.js';
+import { hasTestPhones, testCallable, testPhoneAddresses } from '../lib/test-phone-calls.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
 import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164 } from './e911.js';
@@ -240,7 +241,8 @@ class MockDriver {
    *
    * Returns a Set of extension numbers. A line with several handsets counts as
    * registered if any one of them is, which is the same rule the hint uses:
-   * one line ringing in two places is reachable while either answers.
+   * one line ringing in two places is reachable while either answers. A test
+   * phone is not a handset: nobody is at it.
    */
   registeredExtensions(tenantId) {
     const rows = db
@@ -248,7 +250,7 @@ class MockDriver {
         `SELECT d.id, d.status, e.number
            FROM devices d
            JOIN extensions e ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id)
-          WHERE d.tenant_id = ?`,
+          WHERE d.tenant_id = ? AND d.kind != 'test_phone'`,
       )
       .all(tenantId);
     // The same deterministic rule listRegistrations() uses, so the simulated
@@ -278,6 +280,7 @@ class MockDriver {
         endpoint: r.sip_username,
         tenant_id: r.tenant_id,
         device_id: r.id,
+        kind: r.kind,
         device_label: r.label,
         extension: r.number ?? '',
         display_name: r.display_name ?? r.label,
@@ -2143,7 +2146,8 @@ export class AmiDriver {
    *
    * Returns a Set of extension numbers. A line with several handsets counts as
    * registered if any one of them is, which is the same rule the hint uses:
-   * one line ringing in two places is reachable while either answers.
+   * one line ringing in two places is reachable while either answers. A test
+   * phone is not a handset: nobody is at it.
    */
   registeredExtensions(tenantId) {
     const rows = db
@@ -2151,7 +2155,7 @@ export class AmiDriver {
         `SELECT d.sip_username, e.number
            FROM devices d
            JOIN extensions e ON (d.extension_id = e.id OR d.hotdesk_extension_id = e.id)
-          WHERE d.tenant_id = ? AND d.status = 'active'`,
+          WHERE d.tenant_id = ? AND d.status = 'active' AND d.kind != 'test_phone'`,
       )
       .all(tenantId);
     const live = new Set();
@@ -2176,7 +2180,7 @@ export class AmiDriver {
     const set = tenantIds ? new Set(tenantIds) : null;
     const devices = db
       .prepare(
-        `SELECT d.id, d.tenant_id, d.sip_username, d.label, d.status, d.last_seen_at,
+        `SELECT d.id, d.tenant_id, d.sip_username, d.label, d.kind, d.status, d.last_seen_at,
                 e.number AS extension, e.display_name
            FROM devices d
            LEFT JOIN extensions e ON e.id = d.extension_id
@@ -2192,6 +2196,7 @@ export class AmiDriver {
         endpoint: d.sip_username,
         device_id: d.id,
         device_label: d.label,
+        kind: d.kind,
         tenant_id: d.tenant_id,
         extension: d.extension ?? '',
         display_name: d.display_name || d.label || d.sip_username,
@@ -2646,6 +2651,92 @@ const tenantIdFromAccount = (code) => {
  */
 const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 
+/** Where a test phone's calls start. See renderTestPhones. */
+const TEST_CONTEXT = (tenantId) => `testphone-${tenantId}`;
+
+/**
+ * What a test phone's endpoint has that a phone's does not.
+ *
+ * Its calls start in a context of their own. The three variables, inherited by
+ * every channel its calls make, keep them there: where a call goes when the
+ * phone that is rung forwards it, where it goes when somebody transfers it,
+ * and which calls are a test phone's, for the voicemail menus that can ring an
+ * extension. The lamps are still the account's own.
+ *
+ * And it signs in from this machine only, where that is where the switch is:
+ * see testPhoneAddresses in lib/test-phone-calls.js.
+ */
+function testEndpoint(tenant) {
+  const from = testPhoneAddresses();
+  return [
+    `subscribe_context=tenant-${tenant.id}`,
+    `set_var=__FORWARD_CONTEXT=${TEST_CONTEXT(tenant.id)}`,
+    `set_var=__TRANSFER_CONTEXT=${TEST_CONTEXT(tenant.id)}`,
+    'set_var=__TEST_PHONE=1',
+    ...(from ? ['deny=0.0.0.0/0', 'deny=::/0', ...from.map((a) => `permit=${a}/${a.includes(':') ? 128 : 32}`)] : []),
+  ];
+}
+
+/**
+ * Everything a test phone can call, on an account that has one.
+ *
+ * A test phone (services/test-phones.js) is an account on the switch like any
+ * other, so in the account's own context it was a phone nobody had counted, on
+ * no 911 list, that could dial 911, outside numbers and everything a menu
+ * leads to, from any program given its password. It has this context instead:
+ * the extensions of lib/test-phone-calls.js, its line's voicemail, and for
+ * anything else a recording. There is no 911 here on purpose. It is not a
+ * phone anybody is standing at, it is refused aloud, and the page says so.
+ *
+ * An extension's phones are rung from here and not by going to the extension's
+ * own block, because that block is made to get a caller somewhere: on to a
+ * forward, to voicemail, to an operator, to wherever the person who answers
+ * sends them. Here the phones ring or they do not, and the caller is told
+ * which. `i` is the option that matters: a phone with forwarding set on itself
+ * answers with another number, and with `i` that is an answer of no. Asking
+ * for the forward to be looked up in this context is not enough by itself,
+ * since a phone can answer with a channel to dial instead of a number.
+ */
+function renderTestPhones(tenant, lines) {
+  const context = TEST_CONTEXT(tenant.id);
+  const L = [`[${context}]  ; the account's test phones, and nothing that leaves the account`];
+  for (const { number, ringing, wake } of lines) {
+    L.push(`exten => ${number},1,NoOp(test call to ${number})`);
+    if (wake) L.push(wakeMobile(tenant));
+    L.push(
+      ...(ringing.length ? [` same => n,Dial(${ringing.join('&')},30,ri)`] : [' same => n,NoOp(no phone on it to ring)']),
+      // Busy, or not available. Never a recording, which would answer the call
+      // and have the page say that somebody had.
+      ' same => n,Hangup(${IF($["${DIALSTATUS}" = "BUSY"]?17:20)})',
+      '',
+    );
+  }
+  L.push(
+    'exten => *97,1,NoOp(test call to voicemail)',
+    ' same => n,Answer()',
+    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
+    ' same => n,Hangup()',
+    '',
+    ...['_X!', '_*!', '_#!', '_+!'].map((pattern) => `exten => ${pattern},1,Goto(refused,1)`),
+    'exten => refused,1,NoOp(a test phone only calls extensions on its own account)',
+    // Early media, as on an account that may not call out: the caller hears
+    // it and nothing is recorded as answered. T, E, S, T comes first because
+    // there is no stock recording that says it.
+    ' same => n,Progress()',
+    ' same => n,Playback(letters/t&letters/e&letters/s&letters/t&cannot-complete-as-dialed,noanswer)',
+    ' same => n,Hangup(21)',
+    '',
+  );
+  return L;
+}
+
+/**
+ * Sends a test phone's caller back to its own context before a voicemail menu
+ * rings an extension. Nothing at all on an account without a test phone.
+ */
+const testCallsStay = (tenant, number) =>
+  (hasTestPhones(tenant.id) ? [`GotoIf($["\${TEST_PHONE}" = "1"]?${TEST_CONTEXT(tenant.id)},${number},1)`] : []);
+
 function renderPjsipConfUnguarded(tenantId) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
   if (!tenant) return '';
@@ -2699,12 +2790,16 @@ function renderPjsipConfUnguarded(tenantId) {
   for (const d of devices) {
     const id = d.sip_username;
     const recording = d.call_recording ?? 'off';
-    const pickup = pickupByExtension.get(String(d.number)) ?? [];
+    const test = isTestPhone(d);
+    // Not a test phone: *8 is answered by the switch before the dialplan is
+    // looked at, so in a group it could take a customer's ringing call.
+    const pickup = test ? [] : pickupByExtension.get(String(d.number)) ?? [];
     out.push(
       `; ${d.label || d.kind}${d.number ? ` -- extension ${d.number}` : ' -- no extension assigned'}`,
       `[${id}]`,
       'type=endpoint',
-      `context=tenant-${tenant.id}`,
+      `context=${test ? TEST_CONTEXT(tenant.id) : `tenant-${tenant.id}`}`,
+      ...(test ? testEndpoint(tenant) : []),
       // Which account this call belongs to, stamped on the channel itself.
       //
       // The context used to be the only answer, and it is the wrong one for
@@ -7220,6 +7315,7 @@ function renderVoicemail(tenant) {
     ...(operator
       ? [
           'exten => o,1,NoOp(caller pressed 0 for an operator)',
+          ...testCallsStay(tenant, operator).map((line) => ` same => n,${line}`),
           ` same => n,Goto(tenant-${tenant.id},${operator},1)`,
         ]
       : [
@@ -7280,7 +7376,8 @@ function renderVoicemail(tenant) {
    */
   L.push(`[vm-callback-${tenant.id}]`);
   for (const e of exts) {
-    L.push(`exten => ${e.number},1,Goto(tenant-${tenant.id},${e.number},1)`);
+    const [first, ...rest] = [...testCallsStay(tenant, e.number), `Goto(tenant-${tenant.id},${e.number},1)`];
+    L.push(`exten => ${e.number},1,${first}`, ...rest.map((line) => ` same => n,${line}`));
   }
   L.push(
     // Anything else -- which is every outside number. Said out loud, because
@@ -9464,6 +9561,11 @@ function renderDialplanUnguarded(tenantId) {
 
   L.push(...renderVoicemailAccess(tenant));
 
+  // What a test phone may call, gathered on the way past each line, so that it
+  // rings exactly the phones the line does. Null without one.
+  const callable = hasTestPhones(tenant.id) ? testCallable(tenant.id) : null;
+  const testLines = [];
+
   for (const e of exts) {
     const onLine = ringable(devicesFor.all(e.id, e.id));
     const targets = onLine.map((d) => `PJSIP/${d.sip_username}`);
@@ -9552,6 +9654,10 @@ function renderDialplanUnguarded(tenantId) {
         '',
       );
       continue;
+    }
+
+    if (callable?.has(String(e.number))) {
+      testLines.push({ number: e.number, ringing: e.dnd ? [] : ringTargets, wake: !e.dnd && hasApp && wakingApps() });
     }
 
     // Do-not-disturb: straight to the mailbox without ringing anything.
@@ -10395,6 +10501,7 @@ function renderDialplanUnguarded(tenantId) {
    * -------------------------------------------------------------------------
    */
   L.push(...renderMobileWake(tenant, { lines: appOnLine, groups, queues, queueMembers }));
+  if (callable) L.push(...renderTestPhones(tenant, testLines));
   // Always, not only when the account has a paging group: an overhead paging
   // adapter is an extension rather than a group, and both Gosub here. A Gosub
   // into a context that does not exist is a runtime error on a live page,

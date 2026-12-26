@@ -62,7 +62,7 @@ export const TARGETS = {
       db
         .prepare(
           `SELECT e.id, e.number, coalesce(u.name, e.display_name) AS name,
-                  (SELECT count(*) FROM devices d WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status='active') AS handsets
+                  (SELECT count(*) FROM devices d WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status='active' AND d.kind != 'test_phone') AS handsets
              FROM extensions e
              LEFT JOIN users u ON u.id = e.user_id
             WHERE e.tenant_id = ? AND e.status = 'active'

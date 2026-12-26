@@ -954,7 +954,7 @@ export class SipPhone extends EventEmitter {
 
   /**
    * Places a call. Who may be called is not decided here -- see allowedCall in
-   * services/test-phones.js -- but the shape of the number is, so that nothing
+   * lib/test-phone-calls.js -- but the shape of the number is, so that nothing
    * can be slipped into the address.
    */
   async dial(number) {

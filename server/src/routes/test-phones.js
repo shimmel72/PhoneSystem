@@ -6,10 +6,11 @@ import { HttpError, parse, wrap } from '../lib/http.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { assertTenantServed } from '../lib/service.js';
 import { defaultTransport, switchHasTransport } from '../lib/sip.js';
+import { allowedCall } from '../lib/test-phone-calls.js';
 import { requireRole } from '../middleware/auth.js';
 import { LIMITS, VIRTUAL_PHONES, findVirtualPhone, phonesFor, rehearseAll, rehearseDevice, rehearseTemplate } from '../services/virtual-phone.js';
 import {
-  LIVE_LIMIT, LIVE_LIMITS, TEST_PHONE_HOURS, allowedCall, createTestPhone, findSession, hangUp, liveReady, newTestSipUsername, onTheLine,
+  LIVE_LIMIT, LIVE_LIMITS, TEST_PHONE_HOURS, createTestPhone, findSession, hangUp, liveReady, newTestSipUsername, onTheLine,
   removeTestPhone, sessionView, sessionsOf, startSession, stopSession, testPhones,
 } from '../services/test-phones.js';
 
@@ -41,7 +42,7 @@ const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls'];
 const phoneId = z.string().max(80).refine((v) => findVirtualPhone(v), 'There is no virtual phone of that model');
 
 /** What a report holds that the page does not need sent for every phone. */
-const phoneView = ({ id, vendor, name, starter, line_keys, codecs, in_guide }) => ({ id, vendor, name, starter, line_keys, codecs, in_guide });
+const phoneView = ({ id, vendor, name, starter, lines, line_keys, codecs, in_guide }) => ({ id, vendor, name, starter, lines, line_keys, codecs, in_guide });
 const reportView = (report) => ({ ...report, phone: phoneView(report.phone) });
 
 /** Errors from the phone itself are answers for whoever pressed the button. */

@@ -20,10 +20,11 @@ import { effective } from './phone-file-readers.js';
  *   state = {
  *     label, lines: [{
  *       index, enabled, user, auth_user, has_password, display_name, label,
- *       server, port, transport, srtp, expires, codecs, voicemail, assumed }],
+ *       server, port, transport, srtp, expires, codecs, voicemail, assumed,
+ *       not_understood }],
  *     clock: { offset_minutes, dst, ntp_server, hours },
  *     keys: [{ position, type, label, target, pickup, line, code }],
- *     fetch: { url, user, has_password, every_minutes },
+ *     fetch: { url, user, has_password, every_minutes, never },
  *     admin_password_set }
  *
  *   transport   udp | tcp | tls | dns
@@ -34,6 +35,9 @@ import { effective } from './phone-file-readers.js';
  *   assumed     names of the line's settings the file did not give, where the
  *               value shown is the phone's own documented default. A setting
  *               with no documented default is null instead.
+ *   not_understood   names of the ones the file gives a value this phone has
+ *               no meaning for, where nothing published says what it does then
+ *   never       the file tells the phone not to fetch anything again
  */
 
 const byVendorName = (field) =>
@@ -45,13 +49,14 @@ const int = (value) => (/^\d+$/.test(String(value ?? '')) ? Number(value) : null
 const blankLine = (index) => ({
   index, enabled: null, user: '', auth_user: '', has_password: false, display_name: '', label: '',
   server: '', port: null, transport: null, srtp: null, expires: null, codecs: [], voicemail: '', assumed: [],
+  not_understood: [],
 });
 const blankState = () => ({
   label: '',
   lines: [],
   clock: { offset_minutes: null, dst: null, ntp_server: '', hours: null },
   keys: [],
-  fetch: { url: '', user: '', has_password: false, every_minutes: null },
+  fetch: { url: '', user: '', has_password: false, every_minutes: null, never: false },
   admin_password_set: false,
 });
 
@@ -249,6 +254,9 @@ function posixZone(value) {
   return { offset, dst: { saving_minutes: summer - offset, start: rule(8), end: rule(12) } };
 }
 
+/** "Account Active" of accounts 2 to 16; the server, user, sign-in name and password follow it at fixed distances. */
+const GRANDSTREAM_ACCOUNTS = [401, 501, 601, 1701, 1801, 50601, 50701, 50801, 50901, 51001, 51101, 51201, 51301, 51401, 51501];
+
 function grandstream(map, state, secrets) {
   const get = (p) => map.get(`P${p}`)?.value;
   const line = blankLine(1);
@@ -271,6 +279,18 @@ function grandstream(map, state, secrets) {
   const names = byVendorName('grandstream');
   line.codecs = [...new Set(GRANDSTREAM_VOCODER_P.map((p) => names.get(get(p))).filter(Boolean))];
   state.lines.push(line);
+  // The other accounts, only where the file sets one up: a template from
+  // somewhere else may name all sixteen and leave them empty.
+  GRANDSTREAM_ACCOUNTS.forEach((on, i) => {
+    const other = blankLine(i + 2);
+    other.enabled = get(on) === undefined ? null : get(on) === '1';
+    other.server = address(get(on + 1)).host;
+    other.user = get(on + 3) ?? '';
+    other.auth_user = get(on + 4) ?? '';
+    other.has_password = Boolean(get(on + 5));
+    if (get(on + 5)) secrets.lines[i + 2] = get(on + 5);
+    if (other.server || other.user) state.lines.push(other);
+  });
 
   const zone = get(64) === 'customize' ? posixZone(get(246)) : null;
   if (zone) Object.assign(state.clock, { offset_minutes: zone.offset, dst: zone.dst });
@@ -357,6 +377,7 @@ const fanvil = (dialect) => (map, state, secrets) => {
     // No documented default for either, so a file that leaves one out leaves it unknown.
     line.transport = at.transport[l('transport')] ?? null;
     line.srtp = { 0: 'off', 1: 'optional', 2: 'required' }[l('srtp')] ?? null;
+    line.not_understood = ['transport', 'srtp'].filter((f) => l(f) && line[f] === null);
     line.expires = int(l('expires'));
     line.voicemail = l('voicemail') ?? '';
     line.codecs = (l('codecs') ?? '').split(',').map((c) => codecs.get(c.trim().toLowerCase())).filter(Boolean);
@@ -451,6 +472,8 @@ function snom(map, state, secrets) {
   }
 
   state.fetch.url = get('setting_server') ?? '';
+  // "do not load any settings or updates from settings server at all".
+  state.fetch.never = get('update_policy') === 'never_update';
   state.fetch.user = get('http_user') ?? '';
   secrets.fetch = '';
   secrets.admin = get('admin_mode_password') ?? '';

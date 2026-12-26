@@ -3249,7 +3249,9 @@ CREATE VIEW ps_endpoints AS
     d.sip_username                  AS id,
     d.sip_username                  AS aors,
     d.sip_username                  AS auth,
-    'tenant-' || d.tenant_id        AS context,
+    -- A test phone may call its account's extensions and nothing else: see
+    -- renderTestPhones in services/asterisk.js.
+    CASE d.kind WHEN 'test_phone' THEN 'testphone-' ELSE 'tenant-' END || d.tenant_id AS context,
     d.codecs                        AS allow,
     'all'                           AS disallow,
     coalesce(e.display_name, d.label) AS callerid,

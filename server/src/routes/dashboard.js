@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
 import { ownCallsFilter, isPlainUser, tenantForPlainUser } from '../lib/own-lines.js';
+import { realDevices } from '../lib/ring-set.js';
 import { asterisk } from '../services/asterisk.js';
 import {
   usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
@@ -294,7 +295,7 @@ async function customerDashboard(tenantId, req) {
     )
     .all(tenantId, ...own.params);
 
-  const registrations = await asterisk().listRegistrations([tenantId]);
+  const registrations = realDevices(await asterisk().listRegistrations([tenantId]));
   const openInvoices = plain
     ? []
     : db

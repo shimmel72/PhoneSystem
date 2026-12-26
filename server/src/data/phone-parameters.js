@@ -1,6 +1,7 @@
 import { YEALINK_PARAMETER_NAMES } from './yealink-parameter-names.js';
 import { CISCO_PARAMETER_NAMES } from './cisco-parameter-names.js';
 import { hasPValue } from './grandstream-p-values.js';
+import { FANVIL_PARAMETER_NAMES } from './fanvil-parameter-names.js';
 
 /**
  * What each phone setting may say, and which document says so.
@@ -63,6 +64,22 @@ export const SOURCES = {
     title: 'Fanvil Auto Provision Specification (C series, 2013) and V64/V65 user manual',
     url: 'https://www.fanvil.com/upload/files/20240716/1538z2rxvd.pdf',
   },
+  snom_compare: {
+    title: 'Snom desk phone comparison list and datasheets',
+    url: 'https://service.snom.com/spaces/wiki/pages/234329288/Deskphone+Comparison+List',
+  },
+  cisco_7800: {
+    title: 'Cisco IP Phone 7800 Series with Multiplatform Phone Firmware Data Sheet',
+    url: 'https://www.cisco.com/c/en/us/products/collateral/collaboration-endpoints/unified-ip-phone-7800-series/datasheet-c78-738031.html',
+  },
+  cisco_6800: {
+    title: 'Cisco IP Phone 6800 Series with Multiplatform Phone Firmware Data Sheet',
+    url: 'https://www.cisco.com/c/en/us/products/collateral/collaboration-endpoints/ip-phone-6800-series-multiplatform-firmware/ip-phone-6800-multiplatform-firmware-ds.html',
+  },
+  cisco_8800: {
+    title: 'Cisco IP Phone 8800 Series with Multiplatform Phone Firmware Data Sheet',
+    url: 'https://www.cisco.com/c/en/us/products/collateral/collaboration-endpoints/unified-ip-phone-8800-series/ip-phone_8800-multiplatform-firmware-ds.html',
+  },
   yealink_compare: {
     title: 'Yealink product comparison pages',
     url: 'https://www.yealink.com/en/product-campare/ip-phone-t31_ip-phone-t44w_ip-phone-t58w',
@@ -85,7 +102,7 @@ const unconfirmed = (why, extra = {}) => ({ kind: 'any', unconfirmed: why, ...ex
 
 /* -------------------------------------------------------------- Yealink -- */
 
-const OLD_YEALINK = 'It is the spelling firmware before version 81 reads; the guide for that firmware could not be reached to check it. Newer firmware ignores it.';
+const OLD_YEALINK = 'It is the spelling firmware before version 81 reads; the guide for that firmware could not be reached to check it. Newer firmware ignores it. This is normal: every Yealink file from here has both spellings.';
 const CODEC_SPELLING = 'Yealink’s guide spells the iLBC names differently (ilbc_13_33kpbs, ilbc_15_2kpbs), so this one could not be confirmed.';
 
 const YEALINK = {
@@ -282,6 +299,7 @@ const SNOM_CODECS = [
   'telephone-event-0-16', 'telephone-event-no-fmtp', 'cn', 'cn-wb', 'amrwb',
   ...Array.from({ length: 8 }, (_, i) => `amr-${i}`), ...Array.from({ length: 9 }, (_, i) => `amrwb-${i}`),
 ];
+const NEW_WEB_LOGIN = /^D8[69]/;
 const SNOM = {
   user_active: oneOf({ on: 'on', off: 'off' }),
   user_realname: text(null),
@@ -300,9 +318,18 @@ const SNOM = {
   timezone: text(null),
   language: text(null),
   setting_server: text(null),
-  update_policy: text(null),
-  http_user: text(null),
-  http_pass: text(null, secret),
+  update_policy: oneOf({
+    auto_update: 'fetch settings and firmware', ask_for_update: 'fetch settings, and ask before new firmware',
+    settings_only: 'fetch settings and no firmware', never_update: 'fetch nothing at all',
+  }),
+  // The login of the phone's own web page. Its pages say which names took over
+  // on the D86x and D89x.
+  http_user: text(null, { replaced: { on: NEW_WEB_LOGIN, by: 'webserver_user_name and webserver_admin_name' } }),
+  http_pass: text(null, { ...secret, replaced: { on: NEW_WEB_LOGIN, by: 'webserver_user_password and webserver_admin_password' } }),
+  webserver_user_name: text(null, { only: NEW_WEB_LOGIN }),
+  webserver_admin_name: text(null, { only: NEW_WEB_LOGIN }),
+  webserver_user_password: text(null, { ...secret, only: NEW_WEB_LOGIN }),
+  webserver_admin_password: text(null, { ...secret, only: NEW_WEB_LOGIN }),
   admin_mode: oneOf({ on: 'on', off: 'off' }),
   admin_mode_password: text(null, secret),
   fkey: like(
@@ -432,7 +459,11 @@ export function lookUp(dialect, name, { model } = {}) {
   }
   if (dialect === 'snom') {
     const key = name.replace(/\[\d+\]$/, '');
-    if (SNOM[key]) return found(SNOM[key], 'snom');
+    const known = SNOM[key];
+    if (known?.only && model && !known.only.test(model.name)) {
+      return found(unconfirmed('Snom’s pages name it for the D86x and D89x, and do not say that other models read it.'), 'snom');
+    }
+    if (known) return found(known, 'snom');
     return { entry: null, nearest: nearestOf(key, Object.keys(SNOM)) };
   }
   if (dialect === 'cisco') {
@@ -441,7 +472,13 @@ export function lookUp(dialect, name, { model } = {}) {
     if (ciscoNames.has(key)) return found({ kind: 'any', unchecked: true }, 'cisco');
     return { entry: null, nearest: nearestOf(key, new Set([...Object.keys(CISCO), ...ciscoNames])) };
   }
-  // Fanvil, both dialects: nothing published to look a name up in.
+  // Fanvil, both dialects: nothing published to look a name up in. What is
+  // known is what a Fanvil file from here has in it, which confirms nothing
+  // and does show up a typing mistake.
+  const key = name.replace(/\[\d+\]/g, '[]');
+  if (!FANVIL_PARAMETER_NAMES[dialect].includes(key)) {
+    return { entry: null, nearest: nearestOf(key, FANVIL_PARAMETER_NAMES[dialect]) };
+  }
   return found(unconfirmed(NO_FANVIL_LIST), 'fanvil');
 }
 

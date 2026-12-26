@@ -286,8 +286,11 @@ const sampleFetcher = ({ result, mac, label }) => async (file) => {
 
 /* ----------------------------------------------------- putting it together -- */
 
-/** A file as it may be shown to anybody: every password in it struck out. */
-export function withoutPasswords(dialect, text, { model } = {}) {
+/**
+ * A file as it may be shown to anybody: every password in it struck out, and
+ * anything in `also`, which are passwords wherever a template has put them.
+ */
+export function withoutPasswords(dialect, text, { model, also = [] } = {}) {
   const lines = String(text).split('\n');
   const strike = (at, value) => {
     // As written in the file, where XML has its own spelling of five characters.
@@ -311,7 +314,7 @@ export function withoutPasswords(dialect, text, { model } = {}) {
   // And anywhere else the same value turns up: a comment, a setting this
   // project does not know to be a password. Short ones are left, because
   // striking every "1" out of a file would leave nothing to read.
-  const values = hidden.map((s) => s.value.replace(/^admin:/, '')).filter((v) => v.length >= 6);
+  const values = [...hidden.map((s) => s.value.replace(/^admin:/, '')), ...also].filter((v) => v.length >= 6);
   return [...new Set(values)].reduce((out, v) => out.replaceAll(v, '********'), lines.join('\n'));
 }
 
@@ -347,6 +350,8 @@ const expectation = ({ vars, transport, keys }) => ({
   srtp: sdesTransport(transport) ? (srtpRequired() ? 'required' : 'optional') : 'off',
   server: vars.server,
   user: vars.sip_username,
+  // For comparing with the one in the file, and never part of a report.
+  password: vars.sip_password,
   codecs: parseCodecs(vars.codecs),
   zone: vars.timezone,
   voicemail: vars.voicemail_number,
@@ -354,6 +359,17 @@ const expectation = ({ vars, transport, keys }) => ({
   mac: vars.mac,
   keys,
 });
+
+/**
+ * A report with the line's password struck out of it wherever it is. A
+ * template can put {{sip_password}} where the name goes, and then the file,
+ * what the phone became and "it registers as ..." would all repeat it.
+ */
+function struck(report, password) {
+  if (!password || password.length < 6) return report;
+  const written = JSON.stringify(password).slice(1, -1);
+  return JSON.parse(JSON.stringify(report).replaceAll(written, '********'));
+}
 
 /** Boot, read, interpret, check. The one path every rehearsal goes down. */
 async function rehearse({ phone, mac, fetcher, expect, extra = [], ...about }) {
@@ -395,14 +411,16 @@ async function rehearse({ phone, mac, fetcher, expect, extra = [], ...about }) {
     phone,
     ...about,
     mac,
-    steps: boot.steps,
-    files: boot.files.map((f) => ({
-      name: f.name,
-      kind: f.kind,
-      text: f.kind === 'config' ? withoutPasswords(phone.dialect, f.body, { model: phone }) : f.body,
-    })),
-    state,
-    checks,
+    ...struck({
+      steps: boot.steps,
+      files: boot.files.map((f) => ({
+        name: f.name,
+        kind: f.kind,
+        text: f.kind === 'config' ? withoutPasswords(phone.dialect, f.body, { model: phone }) : f.body,
+      })),
+      state,
+      checks,
+    }, expect.password),
     ...tally(checks),
     limits: LIMITS,
   };

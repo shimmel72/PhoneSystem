@@ -197,6 +197,109 @@ describe('it finds what is wrong', () => {
     assert.ok(found(await yealink('account.1.user_name = {{sip_username}}', 'account.1.user_name = {{extension}}'), 'credentials', 'problem'));
   });
 
+  test('a password that is not this phone’s, in every make’s file, and neither one is shown', async () => {
+    const mine = 'sample-line-password';
+    for (const [m, phone] of [
+      [T, 'T54W'], [starter('Polycom'), 'VVX 411'], [starter('Grandstream'), 'GRP2614'], [starter('Fanvil', 'X / XU'), 'X5U'],
+      [starter('Fanvil', 'X-S'), 'X3S'], [starter('Snom'), 'D735'], [starter('Cisco'), '7841'],
+    ]) {
+      assert.ok(!found(await rehearseTemplate({ ...m, phone }), 'credentials', 'problem'), `${phone} as shipped`);
+      // The password the file is fetched with, and one somebody typed.
+      for (const wrong of ['{{provisioning_password}}', 'Typed-By-Hand-77']) {
+        const r = await rehearseTemplate({ ...m, template: altered(m.template, '{{sip_password}}', wrong), phone });
+        const said = found(r, 'credentials');
+        assert.equal(said.result, 'problem', `${phone} with ${wrong}`);
+        assert.match(said.title, /not this phone’s password/);
+        assert.match(said.detail, /\{\{sip_password\}\}/);
+        assert.doesNotMatch(JSON.stringify(r), new RegExp(`${mine}|sample-fetch-password|Typed-By-Hand-77`), phone);
+      }
+    }
+  });
+
+  test('a password where the name goes is not repeated in the report', async () => {
+    const r = await yealink('account.1.user_name = {{sip_username}}', 'account.1.user_name = {{sip_password}}');
+    assert.match(found(r, 'credentials', 'problem').detail, /registers as "\*{8}"/);
+    assert.doesNotMatch(JSON.stringify(r), /sample-line-password/);
+  });
+
+  test('a line the phone does not have', async () => {
+    const snom = starter('Snom');
+    const cisco = starter('Cisco');
+    const moved = (m, from, to) => ({ ...m, template: m.template.replaceAll(from, to) });
+    for (const [m, phone, says] of [
+      [moved(snom, 'idx="1"', 'idx="99"'), 'D735', /D735 has no line 99.*It has 12 lines/],
+      [moved(snom, 'idx="1"', 'idx="0"'), 'D735', /no line 0.*counted from 1/],
+      [moved(cisco, '_1_>', '_9_>'), '7841', /7841 has no line 9.*It has 4 lines/],
+      [moved(cisco, '_1_>', '_2_>'), '7811', /7811 has no line 2.*It has one line/],
+      [moved(starter('Polycom'), 'reg.1.', 'reg.3.'), 'VVX 201', /VVX 201 has no line 3/],
+    ]) {
+      const r = await rehearseTemplate({ ...m, phone });
+      const said = found(r, 'enabled');
+      assert.equal(said.result, 'problem', phone);
+      assert.match(`${said.title} ${said.detail}`, says);
+      assert.ok(!r.checks.some((c) => c.result === 'pass' && /Line \d+ is switched on|needs to register/.test(c.title + c.detail)), phone);
+    }
+    // Whose count was found nowhere, and whose count depends on what is plugged in.
+    const unknown = await rehearseTemplate({ ...moved(snom, 'idx="1"', 'idx="3"'), phone: 'D785' });
+    assert.match(found(unknown, 'lines', 'not_known').title, /How many lines the D785 has/);
+    const module = await rehearseTemplate({ ...moved(starter('Polycom'), 'reg.1.', 'reg.9.'), phone: 'VVX 301' });
+    assert.match(found(module, 'enabled', 'warning').title, /expansion module/);
+  });
+
+  test('a second account is mentioned, and one on another server by name', async () => {
+    const second = (n, server = '{{server}}', on = 1) =>
+      yealink('account.1.enable = 1', `account.1.enable = 1\naccount.${n}.enable = ${on}\naccount.${n}.user_name = extra\naccount.${n}.sip_server.1.address = ${server}`, { phone: 'T46U' });
+    const past = found(await second(20), 'other_line');
+    assert.equal(past.result, 'problem');
+    assert.match(past.title + past.detail, /T46U has no line 20.*16 lines/);
+    const away = found(await second(2, 'sip.elsewhere.example'), 'other_line');
+    assert.equal(away.result, 'warning');
+    assert.match(away.detail, /line 2 as "extra" on sip\.elsewhere\.example, which is not this switch/);
+    assert.match(found(await second(2), 'other_line', 'warning').title, /Line 2 is set up as well/);
+    assert.equal(found(await second(2, 'sip.elsewhere.example', 0), 'other_line'), undefined, 'it is switched off');
+    // Grandstream numbers its accounts in P-values far apart.
+    const g = starter('Grandstream');
+    const r = await rehearseTemplate({ ...g, template: altered(g.template, '</config>', '<P401>1</P401><P402>sip.elsewhere.example</P402><P404>extra</P404></config>'), phone: 'GRP2614' });
+    assert.match(found(r, 'other_line', 'warning').detail, /line 2 as "extra" on sip\.elsewhere\.example/);
+  });
+
+  test('a misspelt Fanvil name, though Fanvil publishes no list', async () => {
+    for (const [start, phone, name, close] of [['X / XU', 'X5U', 'RegisterUser', 'RegisterUser'], ['X-S', 'X3S', 'Register_User', 'Register_User']]) {
+      const m = starter('Fanvil', start);
+      const r = await rehearseTemplate({ ...m, template: altered(m.template, `<${name}>{{sip_username}}</${name}>`, `<${name}r>{{sip_username}}</${name}r><MakeTheTea>1</MakeTheTea>`), phone });
+      const said = found(r, 'misspelt', 'warning');
+      assert.match(said.title, new RegExp(`^${name}r is not a name this system has seen in a Fanvil file$`));
+      assert.match(said.detail, new RegExp(`Close to ${close}\\.`));
+      assert.match(found(r, 'unknown', 'not_known').detail, /^MakeTheTea\./);
+    }
+  });
+
+  test('a Fanvil value nobody knows is not called a missing one', async () => {
+    const m = starter('Fanvil', 'X / XU');
+    const line = /<Transport>.*<\/Transport>/.exec(m.template)[0];
+    assert.match(found(await rehearseTemplate({ ...m, template: altered(m.template, line, '<Transport>9</Transport>'), phone: 'X5U' }), 'transport', 'not_known').detail, /a value this phone does not know/);
+    assert.match(found(await rehearseTemplate({ ...m, template: altered(m.template, line, ''), phone: 'X5U' }), 'transport', 'not_known').detail, /does not say/);
+  });
+
+  test('a Snom told never to fetch again, or given a word that is not one of the four', async () => {
+    const m = starter('Snom');
+    const with_ = (extra, phone = 'D735') => rehearseTemplate({ ...m, template: altered(m.template, '    <ntp_server', `    <setting_server perm="">{{provisioning_url}}</setting_server>\n${extra}\n    <ntp_server`), phone });
+    assert.equal(found(await with_('<update_policy perm="">settings_only</update_policy>'), 'next_fetch').result, 'pass');
+    const never = await with_('<update_policy perm="">never_update</update_policy>');
+    assert.match(found(never, 'next_fetch', 'problem').title, /never fetch/);
+    assert.ok(!never.checks.some((c) => c.id === 'next_fetch' && c.result === 'pass'));
+    assert.match(found(await with_('<update_policy perm="">sometimes</update_policy>'), 'value', 'problem').title, /update_policy/);
+    // The web login's names changed on the D86x.
+    const login = '<http_user perm="">admin</http_user><http_pass perm="">Web-Login-Pw-1</http_pass>';
+    const old = (await with_(login, 'D865')).checks.filter((c) => c.id === 'replaced');
+    assert.deepEqual(old.map((c) => [c.result, c.parameters[0]]), [['warning', 'http_user'], ['warning', 'http_pass']]);
+    assert.match(old[1].detail, /webserver_user_password/);
+    assert.equal(found(await with_(login), 'replaced'), undefined);
+    const fresh = '<webserver_admin_name perm="">admin</webserver_admin_name>';
+    assert.equal(found(await with_(fresh, 'D862'), 'unconfirmed'), undefined);
+    assert.deepEqual(found(await with_(fresh), 'unconfirmed', 'not_known').parameters, ['webserver_admin_name']);
+  });
+
   test('no codec the switch would take', async () => {
     const r = await yealink('{{codecs_yealink}}', 'account.1.codec.g729.enable = 1\naccount.1.codec.g729.priority = 1');
     assert.ok(found(r, 'codecs', 'problem'));

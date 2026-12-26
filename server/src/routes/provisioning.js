@@ -34,6 +34,7 @@ import {
   registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
 import { withRedirectLock } from '../lib/redirect-lock.js';
+import { dialectOf, withoutPasswords } from '../services/virtual-phone.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
@@ -467,6 +468,22 @@ router.patch(
 // ----------------------------------------------------------------- devices --
 
 /**
+ * A device's file as this portal shows it: whole, except a test phone's.
+ *
+ * A person needs a real phone's password to set one up by hand. Nobody needs a
+ * test phone's: only this portal plugs one in, and typed into another program
+ * it is a phone nobody has counted.
+ */
+function shownFile(device, result) {
+  if (!isTestPhone(device)) return result.body;
+  const dialect = dialectOf(result.body);
+  // Written in some way this does not know, so there is no telling where the
+  // passwords in it are.
+  if (!dialect) return '(Not shown: this file is not in a form whose passwords could be found and hidden.)';
+  return withoutPasswords(dialect, result.body, { also: [decrypt(device.sip_password)] });
+}
+
+/**
  * What would be provisioned for one device, and what stops it.
  *
  * The file holds this device's SIP password, so reading it is the same act as
@@ -496,7 +513,7 @@ router.get(
     res.json({
       data: {
         filename: result.filename,
-        body: result.body,
+        body: shownFile(device, result),
         format: result.model.format,
         model: { id: result.model.id, vendor: result.model.vendor, model: result.model.model },
         unknown: result.unknown,
@@ -525,7 +542,7 @@ router.get(
     res
       .type(result.contentType)
       .set('content-disposition', `attachment; filename="${result.filename}"`)
-      .send(result.body);
+      .send(shownFile(device, result));
   }),
 );
 
