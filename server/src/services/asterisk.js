@@ -8570,10 +8570,12 @@ function assignedTarget(tenant, ext) {
  *
  * The prompt is the operator's own recording when there is one --
  * custom/vm-welcome under the switch's sounds directory, recorded however
- * they like ("Welcome to Cloud Pathway voicemail") -- and otherwise three
- * stock prompts that say the same thing plainly: "please enter your
- * extension, then press pound". Looked for at render time, so recording
- * one and re-applying the configuration is all it takes to use it.
+ * they like ("Welcome to Cloud Pathway voicemail") -- and otherwise stock
+ * prompts that say the same thing plainly: "please enter your extension, then
+ * press pound", where the switch has all three. "Please enter your" is one of
+ * Asterisk's *extra* sounds; without them it is "extension, then press pound".
+ * Looked for at render time, so recording one and re-applying the
+ * configuration is all it takes to use it.
  */
 function renderMailboxLogin(tenant) {
   return [
@@ -8584,7 +8586,8 @@ function renderMailboxLogin(tenant) {
 }
 
 /** The operator's own welcome, or the stock words. */
-export const STOCK_LOGIN_PROMPT = 'please-enter-your&vm-extension&vm-then-pound';
+export const STOCK_LOGIN_PROMPT = 'vm-extension&vm-then-pound';
+export const EXTRA_LOGIN_PROMPT = 'please-enter-your&vm-extension&vm-then-pound';
 export const CUSTOM_LOGIN_PROMPT = 'custom/vm-welcome';
 
 export function mailboxLoginPrompt() {
@@ -8601,7 +8604,18 @@ export function mailboxLoginPrompt() {
       // No such folder, or not readable from here: the stock prompt.
     }
   }
-  return STOCK_LOGIN_PROMPT;
+  return soundRecorded('please-enter-your', [path.join(root, 'en'), root]) ? EXTRA_LOGIN_PROMPT : STOCK_LOGIN_PROMPT;
+}
+
+/** Whether any of these folders of the switch's holds this recording, in any format it plays. */
+function soundRecorded(name, dirs) {
+  return dirs.some((dir) => {
+    try {
+      return fs.readdirSync(dir).some((f) => f.startsWith(`${name}.`) && /\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f));
+    } catch {
+      return false; // No such folder, or not readable from here.
+    }
+  });
 }
 
 /**
@@ -8624,15 +8638,8 @@ export const CUSTOM_RESTRICTED_PROMPT = 'custom/calling-restricted';
 
 export function restrictedPrompt() {
   const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
-  const recorded = (name, dirs) => dirs.some((dir) => {
-    try {
-      return fs.readdirSync(dir).some((f) => f.startsWith(`${name}.`) && /\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f));
-    } catch {
-      return false; // No such folder, or not readable from here.
-    }
-  });
-  if (recorded('calling-restricted', [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return CUSTOM_RESTRICTED_PROMPT;
-  if (recorded(EXTRA_RESTRICTED_PROMPT, [path.join(root, 'en'), root])) return EXTRA_RESTRICTED_PROMPT;
+  if (soundRecorded('calling-restricted', [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return CUSTOM_RESTRICTED_PROMPT;
+  if (soundRecorded(EXTRA_RESTRICTED_PROMPT, [path.join(root, 'en'), root])) return EXTRA_RESTRICTED_PROMPT;
   return STOCK_RESTRICTED_PROMPT;
 }
 

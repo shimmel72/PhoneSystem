@@ -300,7 +300,7 @@ describe('the mailbox a ring group owns', () => {
     // for, in this account's context and no other.
     assert.match(
       m,
-      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,Playback\(please-enter-your&vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,Set\(RGOUTCOME_12=menu\)\n same => n,Playback\(vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m,
     );
     // The PIN is skipped only on the mailbox VMAuthenticate just verified,
     // never on one pre-filled by the dialplan.

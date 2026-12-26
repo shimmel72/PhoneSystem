@@ -280,7 +280,7 @@ describe('pressing 0, calling back, and the directory', () => {
     // No `s`: the PIN is the whole of the access control from any phone in
     // the world, and skipping it would make every greeting a door into
     // somebody's messages.
-    assert.match(ctx, /^exten => a,1,NoOp\([^\n]*\*[^\n]*\)\n same => n,Playback\(please-enter-your&vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m);
+    assert.match(ctx, /^exten => a,1,NoOp\([^\n]*\*[^\n]*\)\n same => n,Playback\(vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m);
     // Not app_voicemail's own "Comedian Mail" prompt: ours, then its login
     // with the prompt silenced, then the mailbox it verified. The PIN is
     // skipped only there, never on a mailbox pre-filled by the dialplan.
