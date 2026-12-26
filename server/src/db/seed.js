@@ -5,6 +5,7 @@ import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/
 import { rateCall, defaultDeckFor, taxPctFor } from '../services/rating.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import fs from 'node:fs';
+import path from 'node:path';
 import { settingsFor, storageRoot } from '../services/recording.js';
 import { decide, recordSimulated, resolveExtension } from '../services/recording-store.js';
 import { storageRoot as voicemailRoot, syncBoxes } from '../services/voicemail.js';
@@ -20,6 +21,10 @@ import { sipSecret } from '../lib/slug.js';
  *
  *   npm run seed          -- only if the database is empty
  *   npm run seed -- --force  -- wipe and rebuild
+ *
+ * --force refuses a database that holds anybody but the demo's own people.
+ * The guides say not to run this on a real install; this is for the day
+ * somebody does.
  */
 
 const FORCE = process.argv.includes('--force');
@@ -34,13 +39,37 @@ const between = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
 
 migrate();
 
-const existing = db.prepare('SELECT count(*) AS n FROM users').get().n;
+// Both sign-in tables: a new server's only account is its administrator, who is
+// in `staff`, and counting `users` alone called that an empty database.
+const existing = db
+  .prepare('SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM staff) AS n')
+  .get().n;
 if (existing && !FORCE) {
   console.log(`[seed] ${existing} users already exist -- pass --force to rebuild`);
   process.exit(0);
 }
 
 if (FORCE) {
+  // The demo's people are at *.demo.com and *.example, an ending reserved so
+  // that nobody can own an address there. Both tables: migrate() moves the
+  // platform's and resellers' own sign-ins into `staff`, and on a new server
+  // the owner's may be the only one there is.
+  const real = db
+    .prepare(
+      `SELECT count(*) AS n FROM (SELECT email FROM users UNION ALL SELECT email FROM staff)
+        WHERE lower(email) NOT LIKE '%.demo.com' AND lower(email) NOT LIKE '%.example'`,
+    )
+    .get().n;
+  if (real && !process.argv.includes('--delete-real-accounts')) {
+    console.error(
+      `[seed] Nothing was changed. ${DB_PATH} holds ${real} sign-in(s) that are not demo accounts, `
+      + 'so rebuilding the demo would delete a real system: its accounts, numbers, invoices and call history.\n'
+      + '[seed] To build a demo beside it, set DB_PATH to a new file. If every account in this one really '
+      + 'should be deleted, add --delete-real-accounts.',
+    );
+    process.exit(1);
+  }
+
   const tables = [
     'audit_log', 'billing_notices', 'mail_bounces', 'billing_settings',
     'tax_exemption_certificates', 'tax_exemptions',
@@ -49,7 +78,7 @@ if (FORCE) {
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
-    'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'tenants',
+    'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'staff', 'tenants',
     'plans', 'resellers',
     // Last: emptying `users` writes a row here for every seat it removes.
     'seat_events',
@@ -70,12 +99,27 @@ if (FORCE) {
   // Foreign keys are off for the truncation above, so nothing cascades --
   // every table with rows has to be named, or a re-seed leaves them pointing
   // at accounts that no longer exist.
+  //
+  // Only the audio that belongs to THIS database, though. DB_PATH can name a
+  // new practice file while the folders still come from server/.env, and on a
+  // real server VOICEMAIL_DIR there is every customer's voicemail. So: nothing
+  // is removed when the database was empty (it seeded no audio), nor from a
+  // folder that is not kept beside it. Two seeds of separate databases also no
+  // longer empty the shared folder under each other.
+  const besideDatabase = (dir) => {
+    const inside = path.relative(path.dirname(DB_PATH), dir);
+    return inside !== '' && !inside.startsWith('..') && !path.isAbsolute(inside);
+  };
   for (const [label, dir] of [
     ['recordings', storageRoot()],
     ['voicemail', voicemailRoot()],
     ['faxes', faxRoot()],
   ]) {
-    if (!fs.existsSync(dir)) continue;
+    if (!existing || !fs.existsSync(dir)) continue;
+    if (!besideDatabase(dir)) {
+      console.log(`[seed] left the ${label} in ${dir} alone: that folder is not kept with this database`);
+      continue;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     console.log(`[seed] removed previously seeded ${label}`);
   }
