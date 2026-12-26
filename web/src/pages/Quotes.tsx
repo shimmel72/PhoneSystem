@@ -831,21 +831,21 @@ function Proposal({ id, onClose }: { id: number; onClose: () => void }) {
             <thead>
               <tr className="border-b border-slate-200 text-left text-xs text-slate-500 uppercase dark:border-neutral-800 dark:text-neutral-400">
                 <th className="py-2">Item</th>
-                <th className="py-2 text-right">Qty</th>
-                <th className="py-2 text-right">Unit</th>
-                <th className="py-2 text-right">Amount</th>
+                <th className="py-2 pl-3 text-right">Qty</th>
+                <th className="py-2 pl-3 text-right">Unit</th>
+                <th className="py-2 pl-3 text-right">Amount</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-neutral-800">
               {data.items.map((i: any, n: number) => (
                 <tr key={n}>
                   <td className="py-2 text-slate-700 dark:text-neutral-300">{i.description}</td>
-                  <td className="tnum py-2 text-right">{i.quantity}</td>
-                  <td className="tnum py-2 text-right">
+                  <td className="tnum py-2 pl-3 text-right">{i.quantity}</td>
+                  <td className="tnum py-2 pl-3 text-right">
                     {money(i.unit_cents)}
                     {i.recurring ? <span className="text-xs text-slate-400">/mo</span> : null}
                   </td>
-                  <td className="tnum py-2 text-right font-medium">{money(i.amount_cents)}</td>
+                  <td className="tnum py-2 pl-3 text-right font-medium">{money(i.amount_cents)}</td>
                 </tr>
               ))}
             </tbody>

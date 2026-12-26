@@ -174,6 +174,14 @@ export function resetFaxProvider() {
 }
 
 /**
+ * How much of a PDF is looked at. The file came from outside and is counted
+ * while every other request waits, so one built to unpack without end, or
+ * from millions of scraps, is given up on. A real 500-page document stays far
+ * inside all of these.
+ */
+const PDF_LIMITS = { streams: 5000, unreadable: 20, perStream: 8 * 1024 * 1024, unpacked: 16 * 1024 * 1024, marks: 500_000 };
+
+/**
  * How many pages a PDF says it has.
  *
  * Most PDFs written since 2003 keep the objects that say so inside compressed
@@ -183,24 +191,47 @@ export function resetFaxProvider() {
  */
 export function pdfPages(buf) {
   const raw = buf.toString('latin1');
-  let text = raw;
-  for (const m of raw.matchAll(/\/Type\s*\/ObjStm\b[\s\S]{0,400}?stream\r?\n/g)) {
-    const from = m.index + m[0].length;
+  const opened = [];
+  let room = PDF_LIMITS.unpacked;
+  let streams = 0;
+  let unreadable = 0;
+  for (const m of raw.matchAll(/\/Type\s*\/ObjStm\b/g)) {
+    if (++streams > PDF_LIMITS.streams || unreadable >= PDF_LIMITS.unreadable || room <= 0) break;
+    const head = m.index + m[0].length;
+    const start = /stream\r?\n/.exec(raw.slice(head, head + 410));
+    if (!start) continue;
+    const from = head + start.index + start[0].length;
     const to = raw.indexOf('endstream', from);
     if (to < 0) break;
     try {
-      // Bounded, because the file came from outside: a small stream can
-      // unpack to a very large one.
-      text += zlib.inflateSync(buf.subarray(from, to), { maxOutputLength: 8 * 1024 * 1024 }).toString('latin1');
+      const inside = zlib.inflateSync(buf.subarray(from, to), { maxOutputLength: Math.min(PDF_LIMITS.perStream, room) });
+      room -= inside.length;
+      opened.push(inside.toString('latin1'));
     } catch {
-      // Encrypted, or packed another way. The rest of the file is still counted.
+      // Encrypted, packed another way, or too large. The rest of the file is
+      // still counted.
+      unreadable++;
     }
-    if (text.length > raw.length + 64 * 1024 * 1024) break;
   }
-  const totals = [...text.matchAll(/<<(?:[^<>]|<[^<>]*>)*>>/g)]
-    .filter(([dict]) => /\/Type\s*\/Pages\b/.test(dict))
-    .map(([dict]) => Number(/\/Count\s+(\d+)/.exec(dict)?.[1] ?? 0));
-  const total = totals.reduce((most, n) => Math.max(most, n), 0);
+  const text = [raw, ...opened].join('\n');
+
+  // Each dictionary, from its << to its >>, and whether it is a page tree
+  // with a total. Read mark by mark rather than matched whole: a pattern for
+  // a whole dictionary runs out of stack on a long enough one.
+  let total = 0;
+  let marks = 0;
+  const within = [];
+  for (const [mark, count] of text.matchAll(/<<|>>|\/Type\s*\/Pages\b|\/Count\s+(\d+)/g)) {
+    if (++marks > PDF_LIMITS.marks) break;
+    const dict = within.at(-1);
+    if (mark === '<<') within.push({ tree: false, count: 0 });
+    else if (mark === '>>') {
+      if (dict?.tree) total = Math.max(total, dict.count);
+      within.pop();
+    } else if (!dict) continue;
+    else if (count === undefined) dict.tree = true;
+    else dict.count = Number(count);
+  }
   return total || (text.match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? []).length || 1;
 }
 

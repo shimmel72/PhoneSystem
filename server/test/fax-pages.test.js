@@ -33,6 +33,8 @@ test('a PDF is counted however it was written', () => {
   assert.equal(pdfPages(plain(1)), 1);
   assert.equal(pdfPages(plain(4)), 4);
   assert.equal(pdfPages(packed(12)), 12);
+  // What the pages share can sit in the page tree, as a dictionary within it.
+  assert.equal(pdfPages(Buffer.from('%PDF-1.4\n2 0 obj << /Type /Pages /Resources << /Font << >> >> /Kids [3 0 R] /Count 7 >> endobj', 'latin1')), 7);
 });
 
 test('a PDF that cannot be read is one page, not none and not an error', () => {
@@ -41,4 +43,25 @@ test('a PDF that cannot be read is one page, not none and not an error', () => {
   broken.fill(0x41, 120, 150);
   assert.equal(pdfPages(broken), 1);
   assert.equal(pdfPages(Buffer.from('%PDF-1.7\n<< /Type /ObjStm >>\nstream\n')), 1);
+});
+
+test('a PDF made to be slow to count does not hold the portal up', () => {
+  // Small in the file, and each opens out to megabytes of nothing: every
+  // other request waits while they are read.
+  const bomb = zlib.deflateSync(Buffer.alloc(7 * 1024 * 1024, '<< /A <<>> '));
+  const stream = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n', 'latin1'), bomb, Buffer.from('\nendstream\n', 'latin1')]);
+  // Streams that open out to nothing much, but tens of thousands of them.
+  const crumb = Buffer.from('<< /Type /ObjStm >>\nstream\nx\nendstream\n', 'latin1');
+  for (const hostile of [
+    Buffer.concat([Buffer.from('%PDF-1.7\n'), ...Array(40).fill(stream)]),
+    Buffer.concat([Buffer.from('%PDF-1.7\n'), ...Array(200_000).fill(crumb)]),
+    Buffer.from('%PDF-1.7\n' + '<<'.repeat(5_000_000), 'latin1'),
+    Buffer.from('%PDF-1.7\n<<' + '<a>'.repeat(3_000_000), 'latin1'),
+    Buffer.from('%PDF-1.7\n' + '/Type /ObjStm '.repeat(700_000), 'latin1'),
+  ]) {
+    const from = process.hrtime.bigint();
+    assert.ok(pdfPages(hostile) >= 1);
+    const ms = Number(process.hrtime.bigint() - from) / 1e6;
+    assert.ok(ms < 1000, `took ${Math.round(ms)} ms`);
+  }
 });
