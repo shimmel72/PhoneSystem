@@ -192,7 +192,7 @@ describe('dial permissions', () => {
     process.env.OUTBOUND_DIAL_FORMAT = 'raw';
     try {
       const c = entry(contextFor(asterisk.renderOutbound(), 1), '_X.');
-      assert.match(c, /Set\(WHERENUM=\$\{FILTER\(0-9\+,\$\{EXTEN\}\)\}\)/);
+      assert.match(c, /Set\(WHERENUM=\$\{FILTER\(0-9\+,\$\{CUT\(EXTEN,\\;,1\)\}\)\}\)/);
       assert.match(c, /WHERENUM:0:2\}" != "\+1"\]\?intl,1\)/);
       assert.match(c, /\?premium,1\)/);
       // What is sent is what was dialled, and is set once.
@@ -256,7 +256,7 @@ describe('dial permissions', () => {
 
   test('only what a number is made of is dialled', () => {
     for (const p of ['_X.', '_+X.']) {
-      assert.match(entry(contextFor(asterisk.renderOutbound(), 3), p), /^exten => \S+,1,Set\(DIALNUM=\$\{FILTER\(0-9\+\*#,\$\{EXTEN\}\)\}\)$/m);
+      assert.match(entry(contextFor(asterisk.renderOutbound(), 3), p), /^exten => \S+,1,Set\(DIALNUM=\$\{FILTER\(0-9\+\*#,\$\{CUT\(EXTEN,\\;,1\)\}\)\}\)$/m);
     }
   });
 

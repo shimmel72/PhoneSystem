@@ -215,7 +215,11 @@ Cause **21, call rejected** — a deliberate refusal by policy. Not 34
 number that will never be allowed.
 
 The caller hears "your call cannot be completed as dialed", from Asterisk's
-core sounds, as early media: the call is never answered, so it is never billed.
+core sounds. It is early media, so the call is not answered and not billed. The
+exception is an account whose calls are answered by its recording notice before
+the check is made: the caller's own phone then shows a short answered call, but
+nothing went to the carrier, and the call record says `FAILED`, no seconds, no
+charge. The record has the number that was dialled, not the name of the refusal.
 The refusal is in the account's activity log as `call.refused`, with the number,
 the phone and the reason — the same phone and number once in ten minutes, and at
 most sixty an hour per account, so a stolen password does not fill it.
@@ -227,6 +231,39 @@ dialplan loses its backslash). The daily-limit block below relied on the same
 gates and did not block either. `server/test/dial-permissions-switch.test.js`
 rings the numbers on a real switch, by every route a call can leave.
 
+#### Before the update that makes these work
+
+An account with international off that has been ringing Canada every day will
+find those calls refused. The call records already say which accounts those are:
+
+    sudo node /opt/phonesystem/app/scripts/newly-refused.mjs
+
+`update.sh` prints the same list before it pushes the configuration, and the
+doctor shows it as *Calls now refused* for as long as there are such calls in
+the last 60 days and the account is still not allowed to make them. For each
+account: turn international on (*Switching it on later*, below), add the area
+code to `NANP_ALLOWED` for everybody, or leave it and tell the customer.
+
+To see it **before** updating, run the new script from a copy beside the live
+code. It reads the live database and changes nothing:
+
+    cd /opt/phonesystem/app
+    sudo git fetch origin main
+    sudo mkdir -p /tmp/ps-look
+    sudo git archive origin/main server/src server/package.json scripts | sudo tar -x -C /tmp/ps-look
+    sudo ln -sfn /opt/phonesystem/app/server/node_modules /tmp/ps-look/server/node_modules
+    sudo ln -sfn /opt/phonesystem/app/node_modules /tmp/ps-look/node_modules
+    sudo ln -sfn /opt/phonesystem/app/server/.env /tmp/ps-look/server/.env
+    sudo node /tmp/ps-look/scripts/newly-refused.mjs
+    sudo rm -r /tmp/ps-look
+
+If it says there is no database, `DB_PATH` is set by the service rather than in
+`server/.env`, or not at all: put `DB_PATH=/the/path/phonesystem.db` before
+`node` in that line.
+
+Also refused now is a `+` followed by ten digits: `+2125550123` is a number in
+Morocco, not New York. The `+` belongs in front of the `1`.
+
 Every way out goes through the same check: a desk phone, the app, a browser
 phone, a shared desk, forwarding and find-me, a menu option, an extension
 pointed at an outside number, a transfer, click-to-call, and forwarding set on
@@ -235,14 +272,25 @@ through the switch, so the portal applies the same rules before handing it
 over, and says why when it refuses.
 
 **911, 933, 988 and 711 have entries of their own on every account**, plain and
-with the `+` or `+1` some phones add, which go straight to the carrier. No
-check, ceiling or block is in their way.
+with the `+` or `+1` some phones add, on accounts whose calling is on hold as
+well. `+911` and `+1911` jump to the entry for `911`, so they take the emergency
+route with the phone's registered address and the on-site notice, exactly as
+`911` does. (Until December 2026 `+911` left like an ordinary call, with
+neither.) So does `1911`, unless the account has something on that number or
+numbers its lines around it (1910, 1912), where it would be one wrong key from
+a colleague. No check, ceiling or block is in their way.
+
+What follows a semicolon is not part of a number: `+12125550123;ext=123`, which
+some softphones make out of a link, rings `+12125550123`.
 
 A handset may forward its calls to a number and to nothing else. Asterisk also
 accepts a dial string in a phone's redirect (`PJSIP/18765551212@trunk-1`),
 which would go round every check; such a call is cancelled as soon as it is
 placed and recorded as `call.refused` with the advice to change that phone's
 password. It cannot be stopped from being placed, only taken back at once.
+That holds for a phone rung by another caller, and for one the switch rings by
+itself: click-to-call, a page, a supervisor listening in, and the 911 alert,
+where the other phones go on ringing.
 
 Premium has its own flag on purpose: those are US numbers, and turning
 international on later must not quietly turn 1-900 on with it.

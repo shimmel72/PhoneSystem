@@ -464,7 +464,7 @@ describe('the on-site 911 notice', () => {
       }
       // The phones on extension 100, directly: Do Not Disturb and a forward
       // must not turn an emergency alert away.
-      assert.match(ring, /^ same => n,Dial\(PJSIP\/birch-100,25\)$/m);
+      assert.match(ring, /^ same => n,Dial\(PJSIP\/birch-100,25,b\(redirpre-2\^s\^1\)\)$/m);
       assert.doesNotMatch(ring, /tenant-2|Voice[Mm]ail/);
       // Shown as a 911 call from the extension that dialled, and calling the
       // missed call back reaches that extension -- never 911.
@@ -474,7 +474,7 @@ describe('the on-site 911 notice', () => {
       assert.doesNotMatch(ring, /CALLERID\(num\)=911/);
       // Shorter than the thirty seconds the Asterisk command line allows a
       // call it originates, so an unanswered alert ends here and is reported.
-      assert.ok(Number(/Dial\(PJSIP\/birch-100,(\d+)\)/.exec(ring)[1]) < 30);
+      assert.ok(Number(/Dial\(PJSIP\/birch-100,(\d+),/.exec(ring)[1]) < 30);
       // Not a call anybody made, so not in anybody's call history.
       assert.equal(ring.match(/^ same => n,Set\(CDR_PROP\(disable\)=1\)$/gm).length, 2);
       assert.equal(say.match(/^ same => n,Set\(CDR_PROP\(disable\)=1\)$/gm).length, 2);
@@ -525,14 +525,14 @@ describe('the on-site 911 notice', () => {
         // the leg that waits for it to wake.
         let plan = pbx.renderDialplan(2);
         let ring = context(plan, 'e911-alert-2');
-        assert.match(ring, /^ same => n,Gosub\(mobwake-2,100,1\)\n same => n,Dial\(PJSIP\/birch-100&Local\/202@mobleg-2,25\)$/m);
+        assert.match(ring, /^ same => n,Gosub\(mobwake-2,100,1\)\n same => n,Dial\(PJSIP\/birch-100&Local\/202@mobleg-2,25,b\(redirpre-2\^s\^1\)\)$/m);
         assert.match(context(plan, 'mobwake-2'), /^exten => 100,1,/m);
         assert.match(context(plan, 'mobleg-2'), /^exten => 202,1,/m);
         // On its own: woken first, then dialled.
         db.prepare("UPDATE devices SET status = 'disabled' WHERE id = 201").run();
         plan = pbx.renderDialplan(2);
         ring = context(plan, 'e911-alert-2');
-        assert.match(ring, /^ same => n,Gosub\(mobwake-2,100,1\)\n same => n,Dial\(PJSIP\/birch-app,25\)$/m);
+        assert.match(ring, /^ same => n,Gosub\(mobwake-2,100,1\)\n same => n,Dial\(PJSIP\/birch-app,25,b\(redirpre-2\^s\^1\)\)$/m);
         assert.match(context(plan, 'mobwake-2'), /^exten => 100,1,/m);
         // With no way to wake an app there is no wake context to call into.
         delete process.env.PUSH_PROVIDER;
@@ -561,7 +561,7 @@ describe('the on-site 911 notice', () => {
       );
       assert.match(
         context(plan, 'e911-alert-2'),
-        /Dial\(PJSIP\/birch-100,25\)\n same => n,UserEvent\(EmergencyAlert,ETenant: 2,EKind: 911,EId: \S+,EResult: \$\{DIALSTATUS\}\)/,
+        /Dial\(PJSIP\/birch-100,25,b\(redirpre-2\^s\^1\)\)\n same => n,UserEvent\(EmergencyAlert,ETenant: 2,EKind: 911,EId: \S+,EResult: \$\{DIALSTATUS\}\)/,
       );
     });
 

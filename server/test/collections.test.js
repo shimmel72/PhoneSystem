@@ -564,7 +564,8 @@ describe('restricted calling', () => {
     // anything not starting +1 to the international refusal -- so with
     // international calling off, "911" arriving here was refused.
     const dials = dialsByExten(out);
-    assert.deepEqual(Object.keys(dials).sort(), ['211', '311', '511', '711', '811', '911', '933', '988']);
+    const plussed = ['911', '933', '988', '711'].flatMap((n) => [`+${n}`, `+1${n}`]);
+    assert.deepEqual(Object.keys(dials).sort(), ['211', '311', '511', '711', '811', '911', '933', '988', ...plussed].sort());
     for (const n of ['911', '933', '988', '711']) {
       const body = exten(out, n);
       assert.match(body, new RegExp(`Dial\\(PJSIP/\\$\\{DIALNUM\\}@trunk-${trunk},60,`), n);

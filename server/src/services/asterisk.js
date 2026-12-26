@@ -1430,7 +1430,6 @@ export class AmiDriver {
     }
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const deck = tenant && defaultDeckFor(tenant);
-    const billsec = Number(e.BillableSeconds || 0);
     // What the dialplan recorded, when it did. The fallback is the old guess
     // -- how many digits were dialled -- which cannot tell an inbound call
     // from an internal one, because both are answered on a short number. A
@@ -1445,7 +1444,23 @@ export class AmiDriver {
     // that is the DID the caller dialled, carried by the dialplan, because
     // Asterisk's own Destination is the last extension the channel reached --
     // "s" for anything that ends in a menu.
-    const dst = (direction === 'inbound' && e.DialedNumber) || e.Destination || '';
+    //
+    // And on a call that was refused, the number that was dialled: Destination
+    // is then the name of the refusal, "intl" or "ceiling". See keepDialled.
+    const refusal = REFUSED_AT.has(e.Destination);
+    // A call taken back after it rang somebody has one more record, closed in
+    // the moment between the two and so before the number could be put on it.
+    // The record of the ring is already here and has it.
+    const rang = () => db
+      .prepare('SELECT dst FROM cdrs WHERE id > (SELECT MAX(id) FROM cdrs) - 500 AND tenant_id = ? AND uniqueid = ? AND dst <> ? ORDER BY id DESC')
+      .get(tenantId, e.UniqueID || '', e.Destination)?.dst;
+    const dst = ((direction === 'inbound' || refusal) && e.DialedNumber) || (refusal && rang()) || e.Destination || '';
+    // Nobody was reached, whatever the record says. An account that plays a
+    // notice before it records has its caller answered by the notice, so a call
+    // refused a moment later was filed as answered -- and, now that it has its
+    // number, would count towards the very limit that refused it.
+    const wentNowhere = refusal && direction === 'outbound' && !e.DestinationChannel;
+    const billsec = wentNowhere ? 0 : Number(e.BillableSeconds || 0);
     const r = deck
       ? // Rated on what was actually dialled out, never on the substitute
         // above: an inbound call is not a call to its own DID.
@@ -1508,7 +1523,7 @@ export class AmiDriver {
         dst,
         direction,
         e.Channel || '',
-        e.Disposition || 'ANSWERED',
+        wentNowhere ? 'FAILED' : e.Disposition || 'ANSWERED',
         Number(e.Duration || 0),
         billsec,
         r.millicentsPerMin,
@@ -2395,6 +2410,7 @@ export class AmiDriver {
       Exten: to,
       Priority: 1,
       CallerID: from,
+      Variable: REDIRECT_WATCH_VARIABLE(tenantId),
       Async: 'true',
     });
     return { success: /success/i.test(res.Response || ''), message: res.Message };
@@ -2454,7 +2470,7 @@ export class AmiDriver {
       Exten: `${letter}${targetNumber}`,
       Priority: 1,
       CallerID: `"${mode} ${targetNumber}" <${targetNumber}>`,
-      Variable: 'CDR_PROP(disable)=1',
+      Variable: `CDR_PROP(disable)=1,${REDIRECT_WATCH_VARIABLE(tenantId)}`,
       Async: 'true',
     });
     return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
@@ -3096,20 +3112,24 @@ function renderSpam(tenant) {
   // rather than a code change.
   for (const h of verstatHeaders()) {
     L.push(
-      ` same => n,ExecIf($["\${VERSTAT}" = ""]?Set(VERSTAT=\${PJSIP_HEADER(read,${sanitize(h)})}))`,
+      ` same => n,ExecIf($["\${VERSTAT}" = ""]?Set(VERSTAT=${keep('name', `\${PJSIP_HEADER(read,${sanitize(h)})}`)}))`,
     );
   }
-  // The parameter form, which is where it belongs and where Telnyx puts it.
+  // The parameter form, which is where it belongs and where Telnyx puts it:
+  // everything after the first semicolon, since it need not be the first
+  // parameter. The semicolon is escaped, because on its own it starts a
+  // comment: the rest of this line was one, and no result was ever read here.
   L.push(
-    ' same => n,ExecIf($["${VERSTAT}" = ""]?Set(PAI=${PJSIP_HEADER(read,P-Asserted-Identity)}))',
-    ' same => n,ExecIf($["${VERSTAT}" = ""]?Set(VERSTAT=${CUT(PAI,;,2)}))',
+    ' same => n,Set(PAI=${PJSIP_HEADER(read,P-Asserted-Identity)})',
+    ` same => n,ExecIf($["\${VERSTAT}" = ""]?Set(VERSTAT=${keep('name', '${CUT(PAI,\\;,2-)}')}))`,
   );
 
   L.push(
     // Failed verification. Not "unverified" -- failed. The distinction is the
-    // whole reason this level exists.
-    ' same => n,GotoIf($["${VERSTAT}" : "*Validation-Failed*"]?fraud,1)',
-    ' same => n,GotoIf($["${VERSTAT}" : "*validation-failed*"]?fraud,1)',
+    // whole reason this level exists. Not `*Validation-Failed*`, which is how a
+    // file name is matched and is no expression at all: the switch said so in
+    // its log and answered "no match".
+    ' same => n,GotoIf($[${REGEX("[Vv]alidation-[Ff]ailed" ${VERSTAT})} = 1]?fraud,1)',
   );
 
   // The carrier's own verdict, where one is sent. Read and never depended on:
@@ -3138,8 +3158,7 @@ function renderSpam(tenant) {
     'exten => s,n(unattested),NoOp(no verdict -- checking attestation)',
     // Nothing vouches for the caller ID. Not evidence of anything, which is
     // why this is the softest level and rings by default.
-    ' same => n,GotoIf($["${VERSTAT}" : "*No-TN-Validation*"]?possible,1)',
-    ' same => n,GotoIf($["${VERSTAT}" = ""]?clean,1)',
+    ' same => n,GotoIf($[${REGEX("[Nn]o-TN-[Vv]alidation" ${VERSTAT})} = 1]?possible,1)',
     ' same => n,Goto(clean,1)',
     '',
     'exten => clean,1,Return()',
@@ -3389,11 +3408,22 @@ function renderQos(tenant) {
   ];
 }
 
-/** On the caller, before a Dial or Queue whose legs are watched below. */
-const legsFor = () => ' same => n,Set(__LEGS_FOR=${CHANNEL})';
+/**
+ * On the caller, before a Dial or Queue whose legs are watched below: who is
+ * calling, for their phones to find, and what they dialled, for the record of
+ * a call that is taken back.
+ */
+const legsFor = () => ' same => n,MSet(__LEGS_FOR=${CHANNEL},LEGS_TO=${EXTEN})';
 
 /** For Dial's and Queue's b(): the watch on its own, where nothing else is run on the leg. */
 const REDIRECT_WATCH = (tenantId) => `b(redirpre-${tenantId}^s^1)`;
+
+/**
+ * The same watch, on a phone the portal rings itself. Given as a variable of
+ * the Originate, because its PreDialGoSub is ignored when the Originate is
+ * asynchronous, as these are. Quoted: a comma there begins another variable.
+ */
+const REDIRECT_WATCH_VARIABLE = (tenantId) => `CHANNEL(hangup_handler_push)="redirected-${Number(tenantId)},s,1"`;
 
 /**
  * A handset may send its calls to a number, and to nothing else.
@@ -3412,6 +3442,13 @@ const REDIRECT_WATCH = (tenantId) => `b(redirpre-${tenantId}^s^1)`;
  * hangup handler looks at where it sent the caller, and moves the caller out
  * of the Dial, which cancels everything the Dial had ringing.
  *
+ * A phone the switch or the portal rings for its own reasons has no caller to
+ * move: click-to-call, a page, the 911 alert, a supervisor listening in. There
+ * the new call itself is found and hung up, by the name of the phone that
+ * asked for it, which Asterisk writes on it as FORWARDERNAME. Only the calls
+ * that can cost money are looked through, because the switch gives a list of
+ * names no longer than about 170 of them.
+ *
  * Not Dial's `i` option, which ignores every redirect: people do set
  * forwarding on the handset, and that has to go on working.
  */
@@ -3426,9 +3463,17 @@ function renderRedirected(tenant) {
     'exten => s,1,GotoIf($[${REGEX("[@&/,|]" ${REDIRECTING(to-num)})} = 0]?done)',
     ' same => n,Set(DIALNUM=${REDIRECTING(to-num)})',
     ...refusedRecord(tenant, 'redirect', 'a phone tried to send its call to something that is not a number'),
-    ' same => n,ExecIf($["${LEGS_FOR}" != ""]?ChannelRedirect(${LEGS_FOR},redirected-' + `${tenant.id},refused,1))`,
+    ' same => n,GotoIf($["${LEGS_FOR}" = ""]?alone)',
+    ` same => n,ChannelRedirect(\${LEGS_FOR},redirected-${tenant.id},refused,1)`,
     ' same => n(done),Return()',
+    ' same => n(alone),Set(NEWLEGS=${CHANNELS(^PJSIP/trunk|^PJSIP/telnyx|^PJSIP/ai|^Local/)})',
+    ' same => n(next),GotoIf($["${NEWLEGS}" = ""]?done)',
+    ' same => n,Set(NEWLEG=${CUT(NEWLEGS, ,1)})',
+    ' same => n,Set(NEWLEGS=${CUT(NEWLEGS, ,2-)})',
+    ' same => n,ExecIf($["${IMPORT(${NEWLEG},FORWARDERNAME)}" = "${CHANNEL}"]?SoftHangup(${NEWLEG}))',
+    ' same => n,Goto(next)',
     'exten => refused,1,NoOp(the phone sent this call to something that is not a number)',
+    keepDialled('${LEGS_TO}'),
     ...refusedSaid(),
     '',
   ];
@@ -6717,7 +6762,7 @@ function renderEmergencyAlert(tenant, appOnLine) {
       // Under the thirty seconds the Asterisk command line gives a call it
       // originates, so that when the script placed this one the ringing ends
       // here, where it is reported, rather than by the call being dropped.
-      ` same => n,Dial(${targets.join('&')},${ALERT_RING_SECONDS})`,
+      ` same => n,Dial(${targets.join('&')},${ALERT_RING_SECONDS},${REDIRECT_WATCH(id)})`,
       // Only reached when nobody picked up: an answered call ends with the
       // announcement, on the other end of it.
       outcome(kind, '${DIALSTATUS}'),
@@ -9178,11 +9223,14 @@ function whereLines(tenant) {
   const label = checks.length ? 'where' : 'dial';
   if (checks.length) checks[0] = checks[0].replace(' same => n,', ` same => n(${label}),`);
   return [
-    ...(raw ? [' same => n,Set(WHERENUM=${FILTER(0-9+,${EXTEN})})'] : []),
+    ...(raw ? [` same => n,Set(WHERENUM=\${FILTER(0-9+,${NUMBER_PART})})`] : []),
     ...normaliseLines(label, name),
     ...checks,
   ];
 }
+
+/** What was dialled, up to any `;name=value` a program put after it. */
+const NUMBER_PART = '${CUT(EXTEN,\\;,1)}';
 
 /**
  * The first line of an ordinary outbound call: what will be dialled.
@@ -9193,6 +9241,10 @@ function whereLines(tenant) {
  * second destination of the caller's choosing, by any trunk on the switch and
  * past every check below. A real number comes through unchanged.
  *
+ * Only what is before a semicolon, too. A tel: link and some softphones put
+ * parameters there -- `+12125550123;ext=123` -- and once the punctuation was
+ * gone the 123 was three more digits of the number.
+ *
  * In raw mode, where what was dialled is sent as it is, a number carrying one
  * of the characters Dial() acts on is refused instead.
  */
@@ -9202,7 +9254,7 @@ const dialledLines = (pattern) =>
         `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
         ' same => n,GotoIf($[${REGEX("[@&/,|]" ${EXTEN})} = 1]?malformed,1)',
       ]
-    : [`exten => ${pattern},1,Set(DIALNUM=\${FILTER(0-9+*#,\${EXTEN})})`];
+    : [`exten => ${pattern},1,Set(DIALNUM=\${FILTER(0-9+*#,${NUMBER_PART})})`];
 
 /**
  * A refusal: said to the caller, written down, and never an answer.
@@ -9219,6 +9271,7 @@ const dialledLines = (pattern) =>
  */
 const refusalLines = (tenant, reason, said) => [
   `exten => ${reason},1,NoOp(${said})`,
+  keepDialled('${DIALNUM}'),
   ...refusedRecord(tenant, reason, said),
   ...refusedSaid(),
   '',
@@ -9229,6 +9282,18 @@ const refusalLines = (tenant, reason, said) => [
  * can start a header or a line of its own.
  */
 const refusedArg = (variable) => keep('dialled', `\${${variable}}`);
+
+/**
+ * The number, kept for the call history. A refusal is an extension with a name,
+ * and the switch's record of the call has that name where the number belongs:
+ * somebody looking for the call they could not make found "intl". The field is
+ * the one that already carries the number an outside caller rang, and on such a
+ * call it is left as it is. See REFUSED_AT.
+ */
+const keepDialled = (value) => ` same => n,ExecIf($["\${CDR(did)}" = ""]?Set(CDR(did)=${keep('dialled', value)}))`;
+
+/** Where a refused call ends in the dialplan: names, never something anybody dialled. */
+const REFUSED_AT = new Set(['intl', 'premium', 'malformed', 'ceiling', 'dno', 'refused']);
 
 function refusedRecord(tenant, reason, said) {
   return [
@@ -9338,6 +9403,7 @@ function dnoLines(active) {
 function dnoRefusal(tenant) {
   return [
     `exten => dno,1,NoOp(Caller ID \${CALLERID(num)} is on the do-not-originate list)`,
+    keepDialled('${DIALNUM}'),
     ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried to present ` +
       'do-not-originate number ${CALLERID(num)} dialling ${DIALNUM} - refused)',
     // 21, call rejected: a refusal by policy, not a fault worth retrying.
@@ -9355,7 +9421,7 @@ function renderOutboundForTenant(tenant) {
     for (const pattern of DIALLED_PATTERNS) {
       L.push(
         `exten => ${pattern},1,NoOp(No carrier trunk on this account -- outbound refused)`,
-        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has no trunk; outbound \${EXTEN} refused)`,
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has no trunk -- outbound \${EXTEN} refused)`,
         // 38 is "network out of order": a fault at this end, which is what
         // this is, rather than a busy or an invalid number worth redialling.
         ' same => n,Hangup(38)',
@@ -9442,7 +9508,7 @@ function renderOutboundForTenant(tenant) {
     for (const pattern of DIALLED_PATTERNS) {
       L.push(
         `exten => ${pattern},1,NoOp(Outbound \${EXTEN} for ${sanitize(tenant.name)} refused: calling is restricted on this account)`,
-        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted; outbound \${EXTEN} refused)`,
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted -- outbound \${EXTEN} refused)`,
         // As in the tenant context: early media, a recording, and 21 "call
         // rejected", so nothing is connected, billed or invited to redial.
         ' same => n,Progress()',
@@ -9450,7 +9516,7 @@ function renderOutboundForTenant(tenant) {
         ' same => n,Hangup(21)',
       );
     }
-    for (const number of NEVER_CHECKED) dialled(number);
+    for (const number of withPlus(NEVER_CHECKED)) dialled(number);
   } else {
     // The same exact entries on every other account, because every other
     // account has a gate that a number not starting +1 does not pass. Only an
@@ -9484,6 +9550,7 @@ function renderOutboundForTenant(tenant) {
     '',
     `; ${cap.reason}`,
     `exten => ceiling,1,NoOp(Outbound ceiling of ${cap.ceiling} reached for ${sanitize(tenant.name)})`,
+    keepDialled('${DIALNUM}'),
     // Loud on purpose. Hitting this is either fraud in progress or a ceiling
     // set too low, and both want somebody looking at it today -- a refusal
     // that only shows up as a customer complaint is how the limit gets
@@ -9585,7 +9652,7 @@ function renderOutboundUnguarded() {
   L.push(
     '',
     'exten => unknown,1,NoOp(Outbound call with no account -- refused)',
-    ' same => n,Verbose(1,Skyway: outbound ${EXTEN} from ${CHANNEL(endpoint)} has no accountcode; refused)',
+    ' same => n,Verbose(1,Skyway: outbound ${EXTEN} from ${CHANNEL(endpoint)} has no accountcode -- refused)',
     ' same => n,Hangup(38)',
     '',
   );
@@ -10633,6 +10700,24 @@ function renderDialplanUnguarded(tenantId) {
   const passedThrough = SERVICE_NUMBERS.filter((s) => s.handling === 'through');
   const notOffered = SERVICE_NUMBERS.filter((s) => s.handling === 'refused');
 
+  // +911 and +1911, from a phone or program set to put a + or a +1 in front of
+  // whatever it is given, and the same of 933, 988 and 711: the number itself,
+  // through its own entry. The outside pattern for a + used to take them, and a
+  // 911 call went to the carrier like any other, with no address and nobody on
+  // site told -- or, on an account on hold, was refused.
+  //
+  // 1911 has no plus and four digits, so an account may well have an extension
+  // there, and that keeps it -- one out of service too, or whoever still dials
+  // it would ring 911. Nor on an account that numbers its lines 1910, 1912 and
+  // so on, where 1911 is one wrong key from a colleague.
+  const nearby = (number) => [...answered].some((n) => n.length === 4 && n.startsWith(number.slice(0, 3)));
+  for (const number of NEVER_CHECKED.filter((n) => answered.has(n))) {
+    const long = `1${number}`;
+    L.push(`exten => +${number},1,Goto(${number},1)`, `exten => +${long},1,Goto(${number},1)`);
+    if (unclaimed({ number: long }) && !nearby(long) && !holderOf(tenant.id, long)) L.push(`exten => ${long},1,Goto(${number},1)`);
+  }
+  L.push('');
+
   L.push('; ---- outbound');
   for (const s of [...passedThrough, ...notOffered].filter((s) => !unclaimed(s))) {
     L.push(`; ${s.number} is left to what this account already has on that number.`);
@@ -10652,7 +10737,7 @@ function renderDialplanUnguarded(tenantId) {
       L.push(
         `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)} refused: calling is restricted on this account)`,
         ' same => n,Set(CDR(direction)=outbound)',
-        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted; outbound \${EXTEN} refused)`,
+        ` same => n,Verbose(1,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) has calling restricted -- outbound \${EXTEN} refused)`,
         // Early media rather than an answer: the caller hears the words, and
         // the call is not recorded as answered -- nothing was connected and
         // nothing should be rated or billed as if it had been.

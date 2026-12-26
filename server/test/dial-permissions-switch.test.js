@@ -291,9 +291,13 @@ describe('on a real switch', { skip: why }, () => {
       assert.deepEqual(none.out, []);
       assert.equal(none.each[5551234].status, 404);
     }
-    // With the + a phone set to E.164 puts in front of everything: sent as it was sent.
+    // With the + a phone set to E.164 puts in front of everything: the same
+    // numbers, by the same entries. calls-out-switch.test.js has the rest.
+    const from = emergencyCarrier.rung.length;
     const plus = await to(CLOSED, ['+911', '+1911', '+988']);
-    assert.deepEqual(plus.out.sort(), ['+1911', '+911', '+988']);
+    const reached = [...plus.out, ...emergencyCarrier.rung.slice(from).map(user)];
+    assert.ok(reached.includes('911') && reached.includes('988'), String(reached));
+    assert.ok(!reached.some((n) => n.startsWith('+')), String(reached));
   });
 
   test('911 brought to the outbound context by a menu passes no check, on any account', async () => {

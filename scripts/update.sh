@@ -1741,6 +1741,22 @@ if [ -d "$BACKUP_UNITS" ] && [ -f "$BACKUP_SRC/phonesystem-backup.service" ] && 
   fi
 fi
 
+# ---- who will notice
+#
+# An account's international and premium switches stopped nothing until the
+# configuration pushed below. A customer who has been ringing Canada with
+# international off finds out by a call that fails, unless whoever runs this
+# is told first. It is the last thing said before the push, it asks nothing,
+# and an update never waits on it or fails because of it.
+if [ -z "${ROLLBACK:-}" ] && [ -n "${NODE:-}" ] && [ -f "$APP/scripts/newly-refused.mjs" ]; then
+  REFUSED="$(timeout 60 "$NODE" "$APP/scripts/newly-refused.mjs" --if-any 2>/dev/null || true)"
+  if [ -n "$REFUSED" ]; then
+    say "$REFUSED"
+    say "The same list, at any time: sudo node $APP/scripts/newly-refused.mjs"
+    say ""
+  fi
+fi
+
 # ---- push to the switch
 #
 # The last step, and the one that makes any of the above visible on a phone.

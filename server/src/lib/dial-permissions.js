@@ -211,7 +211,8 @@ export const premiumRegex = (codes = PREMIUM_AREA_CODES) => `^[+]1(${codes.join(
  */
 export function dialRefusal(tenant, dialled) {
   if (Number(tenant?.calling_restricted)) return 'restricted';
-  const text = String(dialled ?? '');
+  // As the switch reads it: what follows a semicolon is not part of the number.
+  const text = String(dialled ?? '').split(';')[0];
   const digits = text.replace(/\D/g, '');
   if (digits.length < 10) return null;
   const number = digits.startsWith('011') ? `+${digits.slice(3)}`

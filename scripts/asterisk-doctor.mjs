@@ -165,6 +165,7 @@ const { callbackReport } = await import('../server/src/services/e911.js');
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { misfiledVoicemail } = await import('../server/src/services/misfiled-voicemail.js');
+const { newlyRefused, sayRefused, REFUSED_ADVICE } = await import('../server/src/services/newly-refused.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
@@ -2000,6 +2001,18 @@ function isKnownWebProxy(address) {
       'Add a number to an account under Phone numbers in the portal.');
   } else {
     ok('Inbound numbers', `${dids} number(s) routed`);
+  }
+}
+
+// Customers whose everyday calls the international and premium switches stop,
+// now that those switches do something: see services/newly-refused.js.
+{
+  const refused = sayRefused(newlyRefused());
+  if (refused.length) {
+    warn('Calls now refused',
+      `these accounts have been ringing places their settings do not allow, and those calls no longer go through: ${refused.slice(0, 10).join('; ')}` +
+        (refused.length > 10 ? `; and ${refused.length - 10} more (scripts/newly-refused.mjs lists them all)` : ''),
+      REFUSED_ADVICE);
   }
 }
 

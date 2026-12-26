@@ -111,9 +111,12 @@ describe('the spam filter', () => {
     const dp = await plan();
 
     // Failed: somebody signed it and the signature did not check out.
-    assert.match(dp, /GotoIf\(\$\["\$\{VERSTAT\}" : "\*Validation-Failed\*"\]\?fraud,1\)/);
+    // The words themselves; calls-out-switch.test.js puts them in a call. As
+    // `"*Validation-Failed*"` it was not an expression the switch could read.
+    assert.match(dp, /GotoIf\(\$\[\$\{REGEX\("\[Vv\]alidation-\[Ff\]ailed" \$\{VERSTAT\}\)\} = 1\]\?fraud,1\)/);
     // Absent: nobody vouched for it, which describes plenty of real calls.
-    assert.match(dp, /GotoIf\(\$\["\$\{VERSTAT\}" : "\*No-TN-Validation\*"\]\?possible,1\)/);
+    assert.match(dp, /GotoIf\(\$\[\$\{REGEX\("\[Nn\]o-TN-\[Vv\]alidation" \$\{VERSTAT\}\)\} = 1\]\?possible,1\)/);
+    assert.doesNotMatch(dp, /"\*[A-Za-z]/);
   });
 
   test('the verification result is looked for in more than one place', async () => {
@@ -125,6 +128,9 @@ describe('the spam filter', () => {
     assert.match(dp, /PJSIP_HEADER\(read,X-Verstat\)/);
     assert.match(dp, /PJSIP_HEADER\(read,X-Telnyx-Verstat\)/);
     assert.match(dp, /PJSIP_HEADER\(read,P-Asserted-Identity\)/);
+    // The parameters after the address, the semicolon escaped: bare, it is a
+    // comment, and what is left of the line reads nothing.
+    assert.match(dp, /CUT\(PAI,\\;,2-\)/);
   });
 
   test('every level labels the call, whatever the action', async () => {

@@ -14,7 +14,8 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *   sipHandset({ port, user, password, reply })
  *     reply(message)   -> { status, reason, contact?, body? } for a call that comes in
  *     .register(from)  -> the final status
- *     .dial(number)    -> { status, seen, call } once it is refused, or answered
+ *     .dial(number, headers) -> { status, seen, call } once it is refused, or answered;
+ *                         `headers` are [name, value] pairs to send with it
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
  *
@@ -142,7 +143,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   });
 
   state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
-  state.dial = (number) => ask('INVITE', `sip:${number}@${domain}`, [['Content-Type', 'application/sdp']], sdp(address, speaks));
+  state.dial = (number, headers = []) => ask('INVITE', `sip:${number}@${domain}`, [...headers, ['Content-Type', 'application/sdp']], sdp(address, speaks));
   state.close = () => socket.close();
   return state;
 }

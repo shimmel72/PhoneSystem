@@ -87,22 +87,34 @@ const US = {
 /** Toll-free and US pay-per-call: in the United States, in no state. Reported as interstate. */
 const NON_GEOGRAPHIC = new Set(['800', '833', '844', '855', '866', '877', '888', '900']);
 
-/** NANP area codes outside the United States: Canada, Bermuda and the Caribbean. */
-const ABROAD = new Set([
-  // Canada
+const CANADA = [
   '204', '226', '236', '249', '250', '257', '263', '273', '289', '306', '343', '354', '365', '367', '368', '382',
   '387', '403', '416', '418', '428', '431', '437', '438', '450', '460', '468', '474', '506', '514', '519', '548',
   '568', '579', '581', '584', '587', '600', '604', '613', '639', '647', '672', '683', '705', '709', '742', '753',
   '778', '780', '782', '807', '819', '825', '851', '867', '873', '879', '902', '905', '942',
-  // Bermuda and the Caribbean
+];
+const CARIBBEAN = [
   '242', '246', '264', '268', '284', '345', '441', '473', '649', '658', '664', '721', '758', '767', '784', '809', '829',
   '849', '868', '869', '876',
-]);
+];
+
+/** NANP area codes outside the United States: Canada, Bermuda and the Caribbean. */
+const ABROAD = new Set([...CANADA, ...CARIBBEAN]);
 
 const STATE_OF = new Map(Object.entries(US).flatMap(([state, codes]) => codes.map((c) => [c, state])));
 
 /** The state or territory an area code belongs to, or null. */
 export const stateOfAreaCode = (npa) => STATE_OF.get(String(npa)) ?? null;
+
+const TERRITORY = { PR: 'Puerto Rico', GU: 'Guam', MP: 'the Northern Mariana Islands', AS: 'American Samoa', VI: 'the US Virgin Islands' };
+
+/** An area code outside the 50 states, named for a person: "Canada", or '' for one this does not know. */
+export const placeOfAreaCode = (npa) => {
+  const code = String(npa);
+  if (CANADA.includes(code)) return 'Canada';
+  if (CARIBBEAN.includes(code)) return 'Bermuda or the Caribbean';
+  return TERRITORY[stateOfAreaCode(code)] ?? '';
+};
 
 /**
  * Where a dialled or calling number is: { where: 'us', state } for a number
