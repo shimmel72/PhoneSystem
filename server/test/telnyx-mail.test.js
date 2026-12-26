@@ -196,7 +196,7 @@ describe('sending through Telnyx', () => {
 
     const [file] = sent().attachments;
     assert.equal(file.filename, 'fax.pdf');
-    assert.equal(file.type, 'application/pdf');
+    assert.equal(file.content_type, 'application/pdf');
     assert.equal(Buffer.from(file.content, 'base64').toString(), '%PDF-1.1');
   });
 

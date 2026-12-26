@@ -45,7 +45,10 @@ export function telnyxAttachment(attachment) {
   return {
     content: content.toString('base64'),
     filename: attachment.filename ?? 'attachment',
-    type: attachment.contentType ?? 'application/octet-stream',
+    // `content_type`, not the `type` nodemailer-like APIs take: under a name
+    // Telnyx does not know, every fax and voicemail went out as a file of no
+    // particular kind, which a mail reader will not open or play.
+    content_type: attachment.contentType ?? 'application/octet-stream',
   };
 }
 
@@ -58,7 +61,8 @@ export function telnyxBody(message, from) {
     to: [].concat(message.to ?? []),
     ...(message.cc ? { cc: [].concat(message.cc) } : {}),
     ...(message.bcc ? { bcc: [].concat(message.bcc) } : {}),
-    ...(message.replyTo ? { reply_to: [].concat(message.replyTo) } : {}),
+    // One address, not a list: the only field here that is.
+    ...(message.replyTo ? { reply_to: [].concat(message.replyTo)[0] } : {}),
     subject: message.subject ?? '',
     // `text_body` and `html_body`, which is what Telnyx documents -- not
     // the `text` and `html` nodemailer uses. Getting this wrong sends a

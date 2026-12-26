@@ -23,6 +23,7 @@ import {
   carrierRegistrations, closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
 } from '../services/account-closure.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
+import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -1247,6 +1248,7 @@ router.delete(
       ...(r.left_at_carrier ? { device_deleted_earlier: true } : {}),
     }));
 
+    const portPapers = documentsOfAccount(tenant.id);
     db.transaction(() => {
       db.prepare('DELETE FROM e911_carrier_leftovers WHERE tenant_id = ?').run(tenant.id);
       // Anything the carrier would not let go of stays a row somebody can see
@@ -1263,6 +1265,10 @@ router.delete(
       db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
       db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
     })();
+    // The customer's bill and signature. Its port orders stay as the
+    // reseller's record of what was filed; these are not part of that. After
+    // the delete, because a file cannot be rolled back.
+    for (const paper of portPapers) removeDocument(paper.order_id, paper.id);
 
     const numbers = ours;
 

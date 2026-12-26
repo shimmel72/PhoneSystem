@@ -286,8 +286,25 @@ export const dailyLimit = (tenant) => Math.max(0, Number(tenant?.texting_daily_l
 
 // ------------------------------------------------------------------- media ---
 
-export const textingRoot = () =>
-  path.resolve(process.env.TEXTING_MEDIA_DIR || path.join(storageRoot(), '..', 'texting'));
+/**
+ * Where pictures are kept: TEXTING_MEDIA_DIR, or a `texting` folder beside
+ * the recordings, or -- where the recordings are in Asterisk's own directory,
+ * which the portal's service may only read -- one beside the database.
+ *
+ * The first of those that is there or can be made. On a server set up as the
+ * deployment guide says, only the last can be, and every picture anybody
+ * sent was lost for want of a place to put it.
+ */
+export function textingRoot() {
+  if (process.env.TEXTING_MEDIA_DIR) return path.resolve(process.env.TEXTING_MEDIA_DIR);
+  const beside = path.resolve(storageRoot(), '..', 'texting');
+  try {
+    fs.mkdirSync(beside, { recursive: true });
+    return beside;
+  } catch {
+    return path.join(path.dirname(path.resolve(db.name)), 'texting');
+  }
+}
 
 export function resolveMedia(relative) {
   const root = textingRoot();

@@ -195,6 +195,10 @@ app.use(['/api/texting', '/api/mobile/texting'], express.json({ limit: '2mb' }))
 // sender reads the route's sentence rather than the parser's.
 app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12mb' }));
 
+// A port's signed LOA or bill copy: 10 MB at most, said by the route, with the
+// same headroom.
+app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
+
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
 // one that still works.

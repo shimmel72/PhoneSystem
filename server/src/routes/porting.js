@@ -3,9 +3,13 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import {
-  porting, applyStatus, recordEvent, missingForSubmission, isFinal,
+  porting, applyStatus, followCarrier, recordEvent, missingForSubmission, isFinal, isClosed,
 } from '../services/porting.js';
+import {
+  KINDS, documentSent, documentsFor, documentsToSend, openDocument, removeDocument, storeDocument,
+} from '../services/port-documents.js';
 
 export const router = Router();
 
@@ -188,8 +192,11 @@ router.post(
     const orders = db
       .prepare(
         `SELECT * FROM port_orders p
-          WHERE ${where} AND p.status NOT IN ('completed','cancelled','rejected')
-                         AND p.provider_order_id <> ''
+          WHERE ${where} AND p.provider_order_id <> ''
+                         AND (p.status NOT IN ('completed','cancelled','rejected')
+                              -- The carrier can lift a rejection itself, so a
+                              -- recent one is still asked about.
+                              OR (p.status = 'rejected' AND p.updated_at >= datetime('now', '-60 days')))
                          ${scoped.length ? 'AND p.tenant_id = ?' : ''}
           ORDER BY p.created_at LIMIT 50`,
       )
@@ -204,14 +211,10 @@ router.post(
       try {
         const result = await provider.status(order);
         markChecked.run(order.id);
-        if (!result?.status || result.status === order.status) continue;
-        applyStatus(order, result.status, {
-          message: result.message ?? '',
-          source: 'provider',
-          focDate: result.focDate,
-          error: result.error,
-        });
-        changed.push({ reference: order.reference, from: order.status, to: result.status });
+        const updated = followCarrier(order, result ?? {});
+        if (updated && updated.status !== order.status) {
+          changed.push({ reference: order.reference, from: order.status, to: updated.status });
+        }
       } catch (err) {
         // One carrier error must not abandon the rest of the board. The
         // order keeps its last known status and says why it is stale.
@@ -272,10 +275,26 @@ router.get(
         // re-derived in the UI, so the form and the submit check agree.
         blockers: missingForSubmission(order, numbers),
         can_submit: order.status === 'draft' && !missingForSubmission(order, numbers).length,
+        documents: documentsFor(order.id),
+        loa_available: loaAvailable(req, order, numbers),
+        // A rejection is where an order waits for somebody to put it right.
+        can_reopen: order.status === 'rejected' && !req.scope.isCustomer,
       },
     });
   }),
 );
+
+/**
+ * Whether the Letter of Authorization can be downloaded now. The carrier
+ * makes it from its own copy of the order, so there has to be one, or somebody
+ * who may set one up (POST /:id/prepare) and the details to do it with.
+ */
+function loaAvailable(req, order, numbers) {
+  if (isClosed(order.status)) return false;
+  if (order.provider_order_id) return true;
+  if (porting().name === 'simulated') return true;
+  return !req.scope.isCustomer && order.status === 'draft' && !missingForSubmission(order, numbers).length;
+}
 
 const E164 = /^\+?[1-9]\d{7,14}$/;
 
@@ -330,7 +349,7 @@ router.post(
           porting().name,
           body.losing_carrier ?? '',
           body.account_number ?? '',
-          body.account_pin ?? '',
+          encrypt(body.account_pin ?? ''),
           body.authorized_name ?? '',
           body.business_name ?? '',
           body.service_street ?? '',
@@ -354,7 +373,7 @@ router.post(
       tenantId,
       detail: { reference, numbers: (body.numbers ?? []).length },
     });
-    res.status(201).json({ data: db.prepare('SELECT * FROM port_orders WHERE id=?').get(id) });
+    res.status(201).json({ data: redact(req)(db.prepare('SELECT * FROM port_orders WHERE id=?').get(id)) });
   }),
 );
 
@@ -366,7 +385,11 @@ router.patch(
     // Once it is with the carrier, changing the details underneath it would
     // put the record here out of step with the order they are working.
     if (order.status !== 'draft') {
-      throw new HttpError(409, `A ${order.status} port can no longer be edited — cancel it and raise a new one`);
+      throw new HttpError(409, `${
+        order.status === 'rejected'
+          ? 'This port was rejected. Choose "Correct and resubmit" first, then change its details'
+          : `A ${order.status} port can no longer be edited — cancel it and raise a new one`
+      }`);
     }
     const body = parse(orderSchema.omit({ numbers: true }).partial(), req.body);
 
@@ -379,14 +402,15 @@ router.patch(
     for (const key of fields) {
       if (body[key] === undefined) continue;
       sets.push(`${key} = ?`);
-      params.push(key === 'requested_date' ? body[key] || null : body[key]);
+      if (key === 'requested_date') params.push(body[key] || null);
+      else params.push(key === 'account_pin' ? encrypt(body[key]) : body[key]);
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
     params.push(order.id);
     db.prepare(`UPDATE port_orders SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...params);
 
     audit(req, { action: 'port.updated', entity: 'port_order', entityId: order.id, tenantId: order.tenant_id });
-    res.json({ data: db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id) });
+    res.json({ data: redact(req)(db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id)) });
   }),
 );
 
@@ -488,6 +512,54 @@ router.post(
   }),
 );
 
+/** The driver's way of writing down the carrier's id the moment there is one. */
+const keepId = (order) => (id) => {
+  db.prepare('UPDATE port_orders SET provider_order_id = ?, provider = ? WHERE id = ?').run(id, porting().name, order.id);
+};
+
+/**
+ * Orders being worked on with the carrier right now.
+ *
+ * Two people pressing Submit, or one pressing it twice, would each make an
+ * order at the carrier for the same numbers.
+ */
+const busy = new Set();
+async function oneAtATime(order, work) {
+  if (busy.has(order.id)) {
+    throw new HttpError(409, `${order.reference} is already being sent to the carrier. Wait a moment, then look at its status.`);
+  }
+  busy.add(order.id);
+  try {
+    return await work();
+  } finally {
+    busy.delete(order.id);
+  }
+}
+
+/**
+ * Sets a draft up at the carrier without filing it, which is what its Letter
+ * of Authorization is made from. The customer has to sign that before there
+ * is anything to submit, so waiting for the submission would be too late.
+ */
+router.post(
+  '/:id/prepare',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    requirePortingOperator(req);
+    if (order.status !== 'draft') throw new HttpError(409, 'Only a draft is set up with the carrier; this order has already been sent');
+    const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
+    await oneAtATime(order, () => porting().prepare(order, numbers, { keep: keepId(order) }));
+    audit(req, {
+      action: 'port.prepared',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference },
+    });
+    res.json({ data: redact(req)(db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id)) });
+  }),
+);
+
 /**
  * The Letter of Authorisation, pre-filled by the carrier from the order --
  * so the details on the form are the ones the losing carrier matches
@@ -535,7 +607,94 @@ router.post(
     params.push(order.id);
     db.prepare(`UPDATE port_orders SET ${sets.join(', ')}, updated_at=datetime('now') WHERE id = ?`).run(...params);
     recordEvent(order.id, order.status, 'Documents attached', 'portal');
-    res.json({ data: db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id) });
+    res.json({ data: redact(req)(db.prepare('SELECT * FROM port_orders WHERE id=?').get(order.id)) });
+  }),
+);
+
+const uploadSchema = z.object({
+  // The file, base64, as a fax is sent: one request, authorised like every other.
+  document: z.string().min(1, 'Choose the file to upload'),
+  filename: z.string().max(200).optional(),
+});
+
+/**
+ * Stores the signed LOA or the losing carrier's bill. They are sent to the
+ * carrier with the order, not now: it deletes a file that is not attached to
+ * an order within half an hour (see services/port-documents.js).
+ */
+router.post(
+  '/:id/documents/:kind',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    requirePortingOperator(req);
+    const { kind } = req.params;
+    if (!Object.hasOwn(KINDS, kind)) throw new HttpError(404, 'A port has two documents: loa and invoice');
+    if (order.status !== 'draft') {
+      throw new HttpError(
+        409,
+        order.status === 'rejected'
+          ? 'This port was rejected. Choose "Correct and resubmit" first, then upload the document'
+          : 'Documents go with the order when it is submitted, and this one already has been',
+      );
+    }
+    const body = parse(uploadSchema, req.body ?? {});
+    const buffer = Buffer.from(body.document.replace(/^data:[^,]*,/, ''), 'base64');
+    const stored = storeDocument(order, { kind, buffer, filename: body.filename ?? '', by: req.user.email });
+    recordEvent(order.id, order.status, `Uploaded the ${KINDS[kind]}`, 'portal');
+    audit(req, {
+      action: 'port.document_uploaded',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference, kind, filename: stored.filename, bytes: stored.bytes, sha256: stored.sha256 },
+    });
+    res.status(201).json({ data: stored });
+  }),
+);
+
+/**
+ * One of those documents, back again. For whoever may read the order, and
+ * always as a download, so nothing in it runs as a page of the portal.
+ */
+router.get(
+  '/:id/documents/:documentId',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    const file = openDocument(order.id, req.params.documentId);
+    if (!file) throw new HttpError(404, 'That document is not on this order');
+    audit(req, {
+      action: 'port.document_opened',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference, kind: file.kind, filename: file.filename },
+    });
+    res
+      .type(file.content_type)
+      .set('content-disposition', `attachment; filename="${file.filename.replace(/"/g, '')}"`)
+      .set('x-content-type-options', 'nosniff')
+      .set('cache-control', 'private, no-store')
+      .send(file.buffer);
+  }),
+);
+
+router.delete(
+  '/:id/documents/:documentId',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    requirePortingOperator(req);
+    if (order.status !== 'draft') throw new HttpError(409, 'Documents can only be changed while the order is a draft');
+    const removed = removeDocument(order.id, req.params.documentId);
+    if (!removed) throw new HttpError(404, 'That document is not on this order');
+    recordEvent(order.id, order.status, `Removed the ${KINDS[removed.kind]}`, 'portal');
+    audit(req, {
+      action: 'port.document_removed',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference, kind: removed.kind, filename: removed.filename },
+    });
+    res.json({ ok: true });
   }),
 );
 
@@ -547,18 +706,26 @@ router.post(
   wrap(async (req, res) => {
     const order = loadOrder(req);
     requirePortingOperator(req);
+    if (order.status !== 'draft') {
+      throw new HttpError(409, `A ${order.status} port cannot be submitted${order.status === 'rejected' ? ' until it is reopened: choose "Correct and resubmit"' : ''}`);
+    }
     const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
 
-    const result = await porting().submit(order, numbers);
-    if (result.provider_order_id) {
-      db.prepare('UPDATE port_orders SET provider_order_id = ? WHERE id = ?').run(
-        result.provider_order_id,
-        order.id,
-      );
-    }
-    const updated = applyStatus(order, result.status ?? 'submitted', {
-      message: result.message ?? 'Submitted to the carrier',
-      source: 'provider',
+    const updated = await oneAtATime(order, async () => {
+      const keep = keepId(order);
+      const result = await porting().submit(order, numbers, {
+        keep,
+        documents: documentsToSend(order),
+        sent: (kind, id) => documentSent(order, kind, id),
+      });
+      if (result.provider_order_id) keep(result.provider_order_id);
+      // The carrier can answer a moment later, or be further on already. What
+      // happened here is a submission, and that is recorded either way.
+      const fresh = db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id);
+      const submitted = fresh.status === 'draft'
+        ? applyStatus(fresh, 'submitted', { message: result.message ?? 'Submitted to the carrier', source: 'provider' })
+        : fresh;
+      return followCarrier(submitted, { ...result, message: `The carrier reports it as ${result.status}` }) ?? submitted;
     });
 
     audit(req, {
@@ -568,7 +735,32 @@ router.post(
       tenantId: order.tenant_id,
       detail: { reference: order.reference, numbers: numbers.length },
     });
-    res.json({ data: updated });
+    res.json({ data: redact(req)(updated) });
+  }),
+);
+
+/**
+ * Takes a rejected order back to a draft, to be corrected and sent again.
+ *
+ * The same order, not a new one: the carrier is still holding it with its
+ * reason, and answers a correction sooner than it starts over.
+ */
+router.post(
+  '/:id/reopen',
+  wrap(async (req, res) => {
+    const order = loadOrder(req);
+    requirePortingOperator(req);
+    if (order.status !== 'rejected') throw new HttpError(409, `Only a rejected port is corrected and sent again; this one is ${order.status}`);
+    // Kept on the page: it is what has to be put right.
+    const updated = applyStatus(order, 'draft', { message: 'Reopened to correct and resubmit', error: order.last_error });
+    audit(req, {
+      action: 'port.reopened',
+      entity: 'port_order',
+      entityId: order.id,
+      tenantId: order.tenant_id,
+      detail: { reference: order.reference, rejected_for: order.last_error },
+    });
+    res.json({ data: redact(req)(updated) });
   }),
 );
 
@@ -582,26 +774,17 @@ router.post(
   '/:id/refresh',
   wrap(async (req, res) => {
     const order = loadOrder(req);
-    if (isFinal(order.status)) return res.json({ data: order, changed: false });
+    if (isClosed(order.status)) return res.json({ data: redact(req)(order), changed: false });
 
     const result = await porting().status(order);
     // Stamped whether or not anything moved: "asked ten seconds ago and it
     // has not budged" is a different answer from "nobody has asked in a week".
     db.prepare(`UPDATE port_orders SET last_checked_at = datetime('now') WHERE id = ?`).run(order.id);
-    if (!result?.status || result.status === order.status) {
-      return res.json({
-        data: db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id),
-        changed: false,
-      });
-    }
-
-    const updated = applyStatus(order, result.status, {
-      message: result.message ?? '',
-      source: 'provider',
-      focDate: result.focDate,
-      error: result.error,
+    const updated = followCarrier(order, result ?? {});
+    res.json({
+      data: redact(req)(updated ?? db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id)),
+      changed: Boolean(updated),
     });
-    res.json({ data: updated, changed: true });
   }),
 );
 
@@ -612,15 +795,15 @@ router.post(
     requirePortingOperator(req);
     const { reason } = parse(z.object({ reason: z.string().optional() }), req.body ?? {});
 
-    // A draft was never with anybody, so it just stops. Anything already
-    // submitted has to be withdrawn through the carrier, and stays in
+    // A draft was never with anybody, so it just stops -- unless the carrier
+    // holds a draft of it too, which is taken back. Anything already submitted has to be withdrawn through the carrier, and stays in
     // cancel_pending until they confirm -- ports do occasionally complete
     // after a cancellation request, and showing "cancelled" while numbers are
     // still moving is a lie somebody then has to unpick.
     let next = 'cancelled';
     let message = reason || 'Cancelled in the portal';
-    if (order.status !== 'draft') {
-      const result = await porting().cancel(order);
+    if (order.status !== 'draft' || order.provider_order_id) {
+      const result = await oneAtATime(order, () => porting().cancel(order));
       next = result.status ?? 'cancel_pending';
       message = result.message ?? message;
     }
@@ -632,7 +815,7 @@ router.post(
       tenantId: order.tenant_id,
       detail: { reference: order.reference, reason: reason ?? '' },
     });
-    res.json({ data: updated });
+    res.json({ data: redact(req)(updated) });
   }),
 );
 
@@ -685,8 +868,9 @@ function visibleOrders(req) {
 
 function redact(req) {
   return (order) => {
-    if (!req.scope.isCustomer) return order;
-    return { ...order, account_pin: order.account_pin ? '****' : '' };
+    if (req.scope.isCustomer) return { ...order, account_pin: order.account_pin ? '****' : '' };
+    // Stored encrypted, and read here by the person who has to check it.
+    return { ...order, account_pin: decrypt(order.account_pin) };
   };
 }
 

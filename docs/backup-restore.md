@@ -178,7 +178,9 @@ leaves room for the next database backup (twice the size of the database,
 on top of the free-space floor) and skips the recordings rather than take it.
 
 Each night makes a dated directory there holding everything in `RECORDINGS_DIR`,
-`RECORDINGS_ARCHIVE_DIR`, `VOICEMAIL_DIR` and `FAX_DIR`. A file that has not
+`RECORDINGS_ARCHIVE_DIR`, `VOICEMAIL_DIR` and `FAX_DIR`, with the pictures sent
+by text (`TEXTING_MEDIA_DIR`) and the signed papers of number ports
+(`PORTING_DIR`). A file that has not
 changed since the night before takes no more room (it is a hard link), so a
 night's copy costs the size of that day's new recordings, not the size of all
 of them. Old dated directories are removed on the same count as the bundles —
@@ -470,7 +472,7 @@ sudo chown -R asterisk:asterisk /var/spool/asterisk/monitor /var/spool/asterisk/
 
 and then the `chmod` lines under *Spool permissions* in §6. The directory
 names on the right are the ones in `server/.env` (`RECORDINGS_DIR`,
-`VOICEMAIL_DIR`, `FAX_DIR`). Then `sudo systemctl start phonesystem-sync` puts
+`VOICEMAIL_DIR`, `FAX_DIR`, `TEXTING_MEDIA_DIR`, `PORTING_DIR`). Then `sudo systemctl start phonesystem-sync` puts
 each mailbox's PIN file back.
 
 **11. What the carrier needs.** With the same names in DNS, almost nothing:

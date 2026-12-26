@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
 import { verifyTelnyxSignature } from '../lib/telnyx-signature.js';
-import { applyStatus, recordEvent, fromTelnyxStatus, isFinal } from '../services/porting.js';
+import { applyStatus, followCarrier, recordEvent, reportOf, isClosed } from '../services/porting.js';
 import { reconcileForCarrierEvent } from '../services/number-sync.js';
 import { recordReceipt, fromTelnyxDeliveryStatus } from '../services/sms.js';
 import { receiveText, firstSighting } from '../services/texting.js';
@@ -286,43 +286,27 @@ function handlePortStatus(record) {
     return;
   }
 
-  const status = fromTelnyxStatus(record?.status?.value ?? record?.status);
-  if (!status) {
-    recordEvent(order.id, order.status, `Carrier reported an unmapped status: ${record?.status?.value}`, 'webhook');
+  const report = reportOf(record);
+  const said = record?.status?.value ?? record?.status;
+  if (!report.status) {
+    recordEvent(order.id, order.status, `Carrier reported an unmapped status: ${said}`, 'webhook');
     return;
   }
-  if (status === order.status || isFinal(order.status)) return;
-
-  const focDate = (record?.activation_settings?.foc_datetime_actual ?? '').slice(0, 10) || undefined;
-  const error = Array.isArray(record?.status?.details)
-    ? record.status.details.map((d) => d.description).filter(Boolean).join('; ')
-    : undefined;
-
-  try {
-    applyStatus(order, status, {
-      source: 'webhook',
-      message: `Telnyx reports ${record?.status?.value ?? status}`,
-      focDate,
-      error,
-    });
-    // A completed port reconciles too, but that lives in `applyStatus` rather
-    // than here: the portal polls the provider as well, and a completion
-    // learned that way has to close the same gap.
-  } catch (err) {
-    // An illegal transition means the carrier and we disagree about where
-    // this order is. That is worth recording loudly rather than forcing.
-    recordEvent(
-      order.id,
-      order.status,
-      `Carrier reported ${status}, which does not follow ${order.status}: ${err.message}`,
-      'webhook',
-    );
-  }
+  // A completed port reconciles too, but that lives in `applyStatus` rather
+  // than here: the portal polls the provider as well, and a completion
+  // learned that way has to close the same gap.
+  if (!isClosed(order.status)) followCarrier(order, { ...report, message: `Telnyx reports ${said}` }, 'webhook');
 }
 
 function handlePortDeleted(record) {
   const order = db.prepare('SELECT * FROM port_orders WHERE provider_order_id = ?').get(record?.id);
-  if (!order || isFinal(order.status)) return;
+  if (!order || isClosed(order.status)) return;
+  if (order.status === 'draft') {
+    // Telnyx clears out drafts nobody finished within thirty days. Ours is
+    // still a draft too, and the next submission makes theirs again.
+    db.prepare(`UPDATE port_orders SET provider_order_id = '' WHERE id = ?`).run(order.id);
+    return;
+  }
   try {
     applyStatus(order, 'cancelled', { source: 'webhook', message: 'Carrier deleted the order' });
   } catch {

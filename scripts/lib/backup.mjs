@@ -129,6 +129,16 @@ export function backupSettings({ env = process.env, serverDir }) {
       'recordings-archive': dir('RECORDINGS_ARCHIVE_DIR', path.join(recordings, '..', 'recordings-archive')),
       voicemail: dir('VOICEMAIL_DIR', path.join(serverDir, 'data', 'voicemail')),
       fax: dir('FAX_DIR', path.join(recordings, '..', 'fax')),
+      // Pictures sent by text, and the papers of number ports. Encrypted with
+      // the same key, so replacing the key has to find them as well: one left
+      // behind can never be opened again.
+      texting: dir(
+        'TEXTING_MEDIA_DIR',
+        fs.existsSync(path.join(recordings, '..', 'texting'))
+          ? path.join(recordings, '..', 'texting')
+          : path.join(path.dirname(dbPath), 'texting'),
+      ),
+      porting: dir('PORTING_DIR', path.join(path.dirname(dbPath), 'porting')),
     },
   };
 }

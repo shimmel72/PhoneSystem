@@ -79,7 +79,8 @@ reliably). The file's own bytes are checked, not its name. Telnyx fetches an
 outbound picture from the portal by a link signed for that one picture, good
 for an hour, so **`PUBLIC_BASE_URL` must be set** for pictures (texts without
 pictures do not need it). Inbound pictures are fetched and kept, under
-`TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings),
+`TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings, or
+beside the database where the portal may not write there),
 encrypted at rest where the account's media is. A picture that could not be
 fetched shows as "an attachment that could not be kept here". The portal only
 fetches over https, follows no redirects, refuses private and local network
