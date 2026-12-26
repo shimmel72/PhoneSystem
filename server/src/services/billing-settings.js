@@ -73,7 +73,10 @@ function clean(key, value) {
     case 'auto_restrict':
       return bool(value);
     case 'remittance':
-      return typeof value === 'string' ? value.slice(0, 2000) : d;
+      // Lines, because it is an address: a payee, a street, a town. One kind
+      // of line break, whatever the browser or a paste brought with it, so the
+      // PDF and the emails break it where the person did.
+      return typeof value === 'string' ? value.replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n').slice(0, 2000) : d;
     case 'reminder_days': {
       if (!Array.isArray(value)) return d;
       const days = [...new Set(value.filter((n) => Number.isInteger(n) && n >= 1 && n <= 365))].sort((a, b) => a - b);
