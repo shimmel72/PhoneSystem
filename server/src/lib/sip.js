@@ -12,12 +12,11 @@ const ASTERISK_ETC = process.env.ASTERISK_ETC || '/etc/asterisk';
  * that will not register, with nothing in the log to say why, because the
  * packets never arrive on a port anybody is listening to.
  *
- * The default is deliberately UDP on 5060. That is what a stock Asterisk
- * offers and changing the default under an existing deployment would
- * un-register every phone on it. A new deployment should set
- * SIP_DEFAULT_TRANSPORT=transport-tls before issuing its first device: on TLS
- * the signalling is encrypted, and 5060 can then be firewalled to the carrier
- * so the continuous background scanning has nothing to reach.
+ * What a new phone is given is defaultTransport() below: TLS once the switch
+ * has it, and UDP on 5060, which is what a stock Asterisk offers, until then. A
+ * phone already issued keeps what it has. With every phone on TLS, 5060 can be
+ * firewalled to the carrier so the continuous background scanning has nothing
+ * to reach.
  */
 const TRANSPORTS = ['transport-udp', 'transport-tcp', 'transport-tls', 'transport-wss', 'transport-udp-alt'];
 

@@ -41,7 +41,8 @@ import dns from 'node:dns/promises';
 // from the empty one: "needs schema this database does not have yet", on a
 // deployment whose database had it all along.
 import '../server/src/lib/env.js';
-import { srtpRequired } from '../server/src/lib/sip.js';
+import { switchHasTls } from '../server/src/lib/sip.js';
+import { weakenedSettings } from '../server/src/lib/weakened-settings.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
 import {
@@ -1963,9 +1964,12 @@ function isKnownWebProxy(address) {
   if (!total) {
     // The best possible moment to choose: moving handsets later means
     // reprovisioning every one of them.
-    warn('Handset transport', 'no devices issued yet -- set SIP_DEFAULT_TRANSPORT=transport-tls now and ' +
-      'the move costs nothing',
-      'See §9 of docs/deploy-centos10.md');
+    if (switchHasTls() === true) ok('Handset transport', 'no devices issued yet, and the switch has an encrypted line to give them');
+    else {
+      warn('Handset transport', 'no devices issued yet, and the switch has no encrypted (TLS) transport -- set one up ' +
+        'before the first phone and every phone is issued on it by itself',
+        'See §7.9 of docs/deploy-centos10.md');
+    }
   } else if (plainCount) {
     warn('Handset transport', `${plainCount} of ${total} device(s) are on an unencrypted transport, ` +
       'so 5060 has to stay open to the internet',
@@ -2079,11 +2083,11 @@ function isKnownWebProxy(address) {
     const wss = count(`transport = 'transport-wss'`);
     const tls = count(`transport LIKE '%tls%'`);
     const plain = count(`transport NOT LIKE '%tls%' AND transport != 'transport-wss'`);
-    // Read from the policy rather than derived again here. This line used to
-    // spell out `=== 'true'`, which was the old default's logic -- and when the
-    // default flipped it went on reporting the opposite of what the switch was
-    // actually generating. One decision, one place: see lib/sip.js.
-    const required = srtpRequired();
+
+    // Settings in server/.env that make this worse than it would be by itself.
+    for (const { detail, fix } of weakenedSettings({ hasTls: switchHasTls(), tlsPhones: tls })) {
+      warn('Less private than the default', detail, fix);
+    }
 
     // Say how many are covered rather than by which mechanism: the distinction
     // between DTLS-SRTP and SDES matters to this file and not to the reader.
@@ -2103,22 +2107,8 @@ function isKnownWebProxy(address) {
         `all ${plain} device(s) are on an unencrypted transport, so both the signalling and the ` +
           'audio are readable by anything on the path',
         'docs/deploy-centos10.md 7.9 covers moving handsets to TLS on 5061.');
-    } else if (tls && !required) {
-      // Only the TLS half can be optimistic, so only it gets the caveat --
-      // naming SRTP_REQUIRED against an estate of WebRTC clients would be
-      // advice for a setting that cannot change anything about them.
-      //
-      // A warning rather than an ok, now that this is something somebody chose
-      // rather than the default they were given. Optimistic means the switch
-      // accepts plain RTP when a handset answers with it: the call connects,
-      // sounds normal, and is not encrypted, and nothing anywhere reports it.
-      warn('Media encryption',
-        `${encrypted} device(s) encrypted (${how}), but SRTP_REQUIRED=false, so the ${tls} on ` +
-          'TLS will carry audio in the clear for any handset that answers without SRTP',
-        'Remove SRTP_REQUIRED to insist on it. Any handset that then loses audio is one that ' +
-          'was never encrypting it.');
     } else if (encrypted) {
-      ok('Media encryption', `all ${encrypted} device(s) encrypted (${how})`);
+      ok('Media encryption', `all ${encrypted} device(s) on an encrypted line (${how})`);
     }
   }
 

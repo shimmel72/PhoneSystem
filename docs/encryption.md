@@ -15,7 +15,12 @@ a phone pointed at a port nothing listens on cannot register at all and says
 nothing about why.
 
 Nothing needs setting for this. `SIP_DEFAULT_TRANSPORT` in `server/.env`
-overrides it only when you have a reason.
+overrides it only when you have a reason: `transport-udp` there gives every new
+phone an unencrypted line whatever the switch can do. **Servers set up before
+January 2027 probably have that line**, and `SRTP_REQUIRED=false`, because the
+example settings file had both switched on. Nothing changes them for you;
+`sudo node scripts/asterisk-doctor.mjs` says when either is set, and what
+taking it out does.
 
 **Phones that already exist keep the transport they were issued.** To move
 one, open it in the portal (Devices → the phone → Transport → TLS), save, and

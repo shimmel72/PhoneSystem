@@ -3049,6 +3049,10 @@ what is still wrong in plain words; run it first and last.
    itself, and handsets on SIP over TLS with SRTP:
    [§5](docs/deploy-centos10.md#5-nginx-tls-selinux-and-the-firewall) and
    [§7.9](docs/deploy-centos10.md#79-before-live-traffic-sip-exposure).
+   Look for `SIP_DEFAULT_TRANSPORT=transport-udp` and `SRTP_REQUIRED=false` in
+   `server/.env`: older copies of the example file had both, and they keep new
+   phones unencrypted. Unless you chose them, take them out; the doctor says so
+   under "Less private than the default".
 7. **Backups leave the building.** Set `BACKUP_OFFSITE_RSYNC` or
    `BACKUP_OFFSITE_RCLONE`, and `BACKUP_MEDIA_DIR`, keep a copy of
    `data/secret.key` somewhere other than the server, and run

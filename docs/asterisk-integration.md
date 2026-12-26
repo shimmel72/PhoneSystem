@@ -704,7 +704,7 @@ A call has more than one leg and each is answered separately:
 
 | Leg | Encrypted by | Turned on where | Falls back? |
 |---|---|---|---|
-| Desk phone ↔ switch | TLS + SDES-SRTP | `SIP_DEFAULT_TRANSPORT=transport-tls` on the device | yes, unless `SRTP_REQUIRED=true` |
+| Desk phone ↔ switch | TLS + SDES-SRTP | by itself for new phones once the switch has `transport-tls`; on the Devices page for the rest | no, unless `SRTP_REQUIRED=false` |
 | App / WebRTC ↔ switch | WSS + DTLS-SRTP | automatic on `transport-wss` (`webrtc=yes`) | no — a WebRTC stack refuses a call without it |
 | Switch ↔ carrier | TLS + SDES-SRTP | the trunk's transport, `transport-tls-carrier` | **no** — the call fails instead |
 | Phone ↔ phone | n/a — `direct_media=no`, so there is no such leg | | |

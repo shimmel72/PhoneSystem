@@ -2935,10 +2935,8 @@ function renderPjsipConfUnguarded(tenantId) {
       // unencrypted transport the key travels in clear next to the audio it
       // protects, which is theatre. A phone on UDP is left alone.
       //
-      // Optimistic by default, because forcing it turns a handset that cannot
-      // do SRTP into a phone with no audio, and this ships to estates already
-      // in service. Set SRTP_REQUIRED=true once the fleet is known good --
-      // asterisk-doctor reports which side each device ended up on.
+      // Insisted on unless SRTP_REQUIRED=false: see srtpRequired() in
+      // lib/sip.js for why, and what a phone that cannot do it is like.
       ...(isWebSocket(d.transport)
         ? [
             // A softphone over WebSocket is a WebRTC client, and WebRTC does
