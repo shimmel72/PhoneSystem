@@ -522,14 +522,14 @@ describe('setting a password from a welcome link', () => {
 
     const set = await api('/auth/set-password', {
       method: 'POST',
-      body: { token, password: 'chosen-by-the-owner' },
+      body: { token, password: 'gravel-oboe-chosen-1' },
     });
     assert.equal(set.status, 200, JSON.stringify(set.body));
 
     // And it is a staff login that works at the front door.
     const login = await api('/auth/login', {
       method: 'POST',
-      body: { email, password: 'chosen-by-the-owner' },
+      body: { email, password: 'gravel-oboe-chosen-1' },
     });
     assert.equal(login.status, 200, JSON.stringify(login.body));
     assert.equal(login.body.user.role, 'reseller_admin');
@@ -554,7 +554,7 @@ describe('setting a password from a welcome link', () => {
 
     const set = await api('/auth/set-password', {
       method: 'POST',
-      body: { token: linkFrom(email), password: 'chosen-by-the-tech' },
+      body: { token: linkFrom(email), password: 'gravel-oboe-chosen-2' },
     });
     assert.equal(set.status, 200, JSON.stringify(set.body));
   });
@@ -1118,12 +1118,12 @@ describe('portal logins and phone accounts are separate', () => {
     const made = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { name: 'No Line', email: 'noline@acme.demo.com', password: 'demo1234-long', role: 'customer_admin', tenant_id: 1 },
+      body: { name: 'No Line', email: 'noline@acme.demo.com', password: 'gravel-oboe-long-1', role: 'customer_admin', tenant_id: 1 },
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const res = await api('/auth/app/login', {
       method: 'POST',
-      body: { email: 'noline@acme.demo.com', password: 'demo1234-long' },
+      body: { email: 'noline@acme.demo.com', password: 'gravel-oboe-long-1' },
     });
     assert.equal(res.status, 403);
     assert.match(res.body.error, /Endpoint users/);
