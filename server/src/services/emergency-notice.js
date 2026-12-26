@@ -431,14 +431,16 @@ async function alertOperatorOfFailedCall(tenant, call, failure, { retried = fals
  * fixed names from the two callers above, never anything that arrived on an
  * event. With `cooldown`, nothing is sent while an earlier message of the
  * same kind, for the same account and the same sort of call (real or test),
- * is younger than the cooldown.
+ * is younger than the cooldown. A late notice about an old call
+ * (late-emergency.js) does not count: the one owed for a call happening now
+ * is not to be held back by it.
  */
 async function tellOperator(tenant, call, { stamp, error: errorColumn, cooldown, about, compose }) {
   if (cooldown) {
     const recent = db
       .prepare(
         `SELECT max(${stamp}) AS last FROM emergency_calls
-          WHERE tenant_id = ? AND kind = ? AND ${stamp} IS NOT NULL`,
+          WHERE tenant_id = ? AND kind = ? AND ${stamp} IS NOT NULL AND recorded_late_at IS NULL`,
       )
       .get(tenant.id, call.kind);
     if (recent?.last) {
@@ -1010,10 +1012,11 @@ export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
       `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location, callback_number,
               notify_target, notify_path, notify_status, notify_error,
               operator_alerted_at, operator_alert_error,
-              call_outcome, call_status, call_cause, call_reason, call_alerted_at, call_alert_error
+              call_outcome, call_status, call_cause, call_reason, call_alerted_at, call_alert_error,
+              recorded_late_at
          FROM emergency_calls
         WHERE tenant_id = ?
-        ORDER BY id DESC LIMIT ?`,
+        ORDER BY at DESC, id DESC LIMIT ?`,
     )
     .all(Number(tenantId), Math.min(100, Math.max(1, Math.floor(Number(limit)) || 20)))
     .map((r) => ({

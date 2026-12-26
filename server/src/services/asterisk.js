@@ -15,6 +15,7 @@ import { recordCeilingHit } from './ceiling-alerts.js';
 import {
   recordEmergencyCall, recordAlertOutcome, recordEmergencyCallFailure, recordEmergencyCallRetry, deviceFor,
 } from './emergency-notice.js';
+import { noteEmergencyRecord, recordLateEmergencies } from './late-emergency.js';
 import { NOTIFY_TARGET, notifyTarget, alertLine } from '../lib/emergency-notify.js';
 import { EMERGENCY_ENDPOINT, companionOf } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
@@ -1377,6 +1378,14 @@ export class AmiDriver {
     // The same for a queue agent button and a supervisor listening in (see
     // services/queue-dialplan.js): neither is a call anybody made.
     if (/^(?:qctl|spy)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return 'not a call';
+    // A 911 call that nobody here was told about as it was placed. Looked at
+    // before the check for a record already filed: the record of a call can
+    // have reached the portal and its announcement not.
+    try {
+      if (noteEmergencyRecord(e) && !backfill) this.#lateEmergenciesSoon();
+    } catch (err) {
+      console.error(`[e911] could not check a call record for a 911 call: ${err.message}`);
+    }
     // Accountcode first: it is stamped on the channel by the endpoint (or by
     // from-pstn on the way in) and survives leaving the tenant context, which
     // the context itself does not. The context is kept as a fallback so a
@@ -1570,12 +1579,28 @@ export class AmiDriver {
           console.warn(`[asterisk] call records were not read back from the switch's file: ${r.error}`);
         }
         this.lastBackfillError = r.error;
+        // Asked every time, found something or not: a late notice the mail
+        // server refused last time is owed another try.
+        this.#lateEmergenciesSoon();
       } while (this.reconcileAgain);
     } catch (err) {
       console.warn(`[asterisk] reading back call records failed: ${err.message}`);
     } finally {
       this.reconciling = false;
     }
+  }
+
+  /**
+   * Lists the 911 calls nobody was told about, two seconds from now.
+   *
+   * Not at once: one call is several records, one for each road it was
+   * offered to, and a live call's announcement may still be on its way
+   * through the same connection.
+   */
+  #lateEmergenciesSoon() {
+    clearTimeout(this.lateEmergencyTimer);
+    this.lateEmergencyTimer = setTimeout(() => recordLateEmergencies(), 2000);
+    this.lateEmergencyTimer.unref?.();
   }
 
   /** The display name out of a CDR's `"Name" <number>`, or nothing. */

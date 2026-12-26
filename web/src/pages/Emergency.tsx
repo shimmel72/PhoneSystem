@@ -88,6 +88,12 @@ type EmergencyCall = {
   /** Why, in plain words. */
   call_reason?: string;
   call_alerted_at?: string | null;
+  /**
+   * Set on a call the portal was not told about when it was placed and found
+   * later in the phone switch's own records. Its address is the one on file
+   * when it was found, not one the call is known to have carried.
+   */
+  recorded_late_at?: string | null;
 };
 
 /**
@@ -104,6 +110,7 @@ const NOTICE: Record<string, { label: string; tone: 'good' | 'warning' | 'critic
   unanswered: { label: 'rang, not answered', tone: 'warning' },
   no_target: { label: 'nobody told', tone: 'critical' },
   failed: { label: 'not delivered', tone: 'critical' },
+  late: { label: 'emailed late', tone: 'warning' },
 };
 
 const KINDS = DEVICE_KINDS;
@@ -159,6 +166,11 @@ export function Emergency() {
         <div>
           <p className="text-sm text-slate-800 dark:text-neutral-200">{c.at_local}</p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">{relative(c.at)}</p>
+          {c.recorded_late_at && (
+            <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+              Added late, {relative(c.recorded_late_at)}. The portal was not listening when this was dialled.
+            </p>
+          )}
         </div>
       ),
     },
@@ -189,8 +201,15 @@ export function Emergency() {
         <div>
           {c.location && c.location !== 'UNREGISTERED' ? (
             <span className="text-xs text-slate-700 dark:text-neutral-300">{c.location}</span>
+          ) : c.recorded_late_at ? (
+            <span className="text-xs text-slate-700 dark:text-neutral-300">none on file</span>
           ) : (
             <span className="text-xs font-medium text-red-600 dark:text-red-400">none registered</span>
+          )}
+          {c.recorded_late_at && (
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              On file when this was added. What the call sent is not known.
+            </p>
           )}
           {/* What the carrier's 933 recording should have read back. Worked
               out from the portal's record when the call was placed: the
@@ -243,9 +262,11 @@ export function Emergency() {
           <div>
             <p className="text-xs font-medium text-slate-600 dark:text-neutral-300">not known</p>
             <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
-              {c.test
-                ? 'No failure was reported. What the carrier said on the call is the result.'
-                : 'No failure was reported.'}
+              {c.recorded_late_at && c.call_reason
+                ? c.call_reason
+                : c.test
+                  ? 'No failure was reported. What the carrier said on the call is the result.'
+                  : 'No failure was reported.'}
             </p>
           </div>
         ),

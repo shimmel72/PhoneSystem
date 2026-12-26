@@ -1104,6 +1104,24 @@ test is emailed once per account per cooldown, counted apart from the notice
 emails above, so a morning spent testing a broken route is one message and
 the real call that follows is still told.
 
+**A 911 call placed while the portal was not listening is added late.** The
+event is sent once, so a call placed while the portal was restarting,
+updating or cut off from the switch is one nobody told it about. When it
+reconnects it reads the switch's own call records back
+([Call records survive an outage](#call-records-survive-an-outage)), and any
+911 or 933 call in them that is not on the Emergency page is added there, once,
+at the time it was dialled and marked *Added late*. For a 911 call the account's
+alert address, when it is an email, and the people who run the platform are each
+sent one message whose subject starts with `LATE NOTICE` and which says that
+this is not happening now; several calls are one message. The alert extension is
+not rung for an old call, and a 933 test is listed without a message. The
+switch's own script does not need the portal and may have told the site at the
+time. The address shown is the one on file when the call was added, because the
+record does not say what the call carried. A notice that could not be sent is
+tried again at each reconnection for a day. Needs the switch's local copy of the
+records; without it, only a call that ends after the portal is back is found
+(`server/src/services/late-emergency.js`).
+
 **Testing it.** Dial **933** from any phone on the account. The carrier reads
 back the address it holds, and the portal sends the same notice it would send
 for 911 with `TEST ONLY` at the front of the subject (the alert extension

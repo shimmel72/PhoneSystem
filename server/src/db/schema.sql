@@ -452,7 +452,13 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   -- number when the call is offered again as an unregistered caller. Empty on
   -- every row written before it was recorded. caller_id above is the NAME the
   -- call carried, whatever it is called.
-  callback_number  TEXT NOT NULL DEFAULT ''
+  callback_number  TEXT NOT NULL DEFAULT '',
+  -- A call the portal was not told about as it was placed, found afterwards in
+  -- the switch's own records: when it was listed, and when its late notice was
+  -- sent. at is still when the call was placed. NULL on every other row. See
+  -- services/late-emergency.js.
+  recorded_late_at TEXT,
+  late_notified_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
 

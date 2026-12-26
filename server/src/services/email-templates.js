@@ -1410,6 +1410,78 @@ export function emergencyCallFailedEmail({
   };
 }
 
+/**
+ * 911 calls the portal was not told about when they were placed, found later
+ * in the switch's own records (services/late-emergency.js). To the account's
+ * alert address, and with `operator` to the people who run the platform.
+ *
+ * It must not read as a call happening now, so LATE NOTICE and the time of
+ * the call come first everywhere. One message for all of an account's calls.
+ */
+export function lateEmergencyEmail({ account = '', tenantId, calls = [], operator = false, brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const one = calls.length === 1 ? calls[0] : null;
+  const from = (c) => (c.extension ? `extension ${c.extension}` : 'a phone the portal cannot name');
+  const about = operator ? `${account}: ` : '';
+  const subject = one
+    ? `LATE NOTICE: ${about}911 was dialled from ${from(one)} on ${one.when}`
+    : `LATE NOTICE: ${about}911 was dialled ${calls.length} times while the portal was not listening`;
+  const opening =
+    `This is not happening now. 911 was dialled ${one ? '' : `${calls.length} times `}from ` +
+    `${operator ? account : 'your phone system'}${one ? ` on ${one.when}` : ''}, and the phone system portal was not listening ` +
+    `to the phone switch at the time, so it sent no notice. It found ${one ? 'the call' : 'the calls'} afterwards in the switch's own records.`;
+  const action = operator
+    ? 'Check with the account that whoever dialled got the help they needed. The address shown is the one on file now; the ' +
+      'record does not say which address went to the 911 centre.'
+    : 'If you already know about this, there is nothing to do: the phone switch sends a notice of its own where it can, and may ' +
+      'have told you at the time. If you do not, find out who dialled and whether they got the help they needed.';
+  const shown = calls.slice(0, 20);
+  const more = calls.length > shown.length ? `And ${calls.length - shown.length} more, on the Emergency page.` : '';
+  const rows = (c) => [
+    ['Time', c.when],
+    ['Who', c.who],
+    ['Extension', c.extension],
+    ['Phone', c.device],
+    ['Address on file', c.location || 'none'],
+    ['The call', c.outcome],
+  ];
+  const link = operator ? `${base}/customers/${tenantId}` : `${base}/emergency`;
+
+  const lines = [opening, ''];
+  for (const c of shown) {
+    lines.push(...rows(c).filter((r) => r[1]).map(([label, value]) => `  ${`${label}:`.padEnd(18)}${value}`), '');
+  }
+  if (more) lines.push(more, '');
+  lines.push(action);
+  if (base) lines.push('', `${operator ? 'Account' : 'Emergency calling in the portal'}: ${link}`);
+
+  const body = [
+    callout('warning', escapeHtml(opening), { title: 'Late notice' }),
+    ...shown.map((c) => facts(rows(c))),
+    more ? p(escapeHtml(more)) : '',
+    p(escapeHtml(action)),
+    base ? button(link, operator ? 'Open the account' : 'Open Emergency calling', { color: brand.color }) : '',
+  ].join('');
+
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: 'This is not happening now. The portal found the call afterwards.',
+      eyebrow: '911 call, late notice',
+      tone: 'warning',
+      title: one ? `911 was dialled from ${from(one)}` : `911 was dialled ${calls.length} times`,
+      context: account,
+      body,
+      footer: operator
+        ? 'Sent to the reseller support address and the platform alert address.'
+        : `Sent to the on-site 911 alert address for ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
 // ------------------------------------------------------------------- test ---
 
 // ------------------------------------------------------------- invoices ---

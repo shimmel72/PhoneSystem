@@ -122,7 +122,7 @@ function phoneState(device, tenant, { lastCall, results }) {
 function historyOf(tenantId, deviceId) {
   return {
     lastCall: db
-      .prepare(`SELECT * FROM emergency_calls WHERE tenant_id = ? AND device_id = ? AND kind = '933' ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT * FROM emergency_calls WHERE tenant_id = ? AND device_id = ? AND kind = '933' ORDER BY at DESC, id DESC LIMIT 1`)
       .get(tenantId, deviceId),
     results: db
       .prepare('SELECT * FROM e911_tests WHERE tenant_id = ? AND device_id = ? ORDER BY id DESC LIMIT 50')

@@ -16,6 +16,7 @@ import {
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
+  lateEmergencyEmail,
   invoiceEmail,
   paymentFailedEmail,
   invoiceReminderEmail,
@@ -174,6 +175,12 @@ export const SAMPLE_TEMPLATES = [
     title: '911 dialled, nobody on site told',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'A 911 call (or a 933 test) on an account with no alert target, or whose notice could not be delivered.',
+  },
+  {
+    slug: 'e911-late',
+    title: '911 call found late',
+    audience: 'The account’s on-site alert address, and in other words the reseller’s support address and the platform alert address',
+    when: 'A 911 call was placed while the portal was not listening to the phone switch, and was found afterwards in the switch’s own records. Once for each call, and one message for all of an account’s calls.',
   },
   {
     slug: 'e911-call-failed',
@@ -493,6 +500,24 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           reason: 'No on-site alert is set, so a 911 call from it tells nobody at the site.',
           fix: 'Open Emergency (E911) for the account and fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of its phones to prove the alert arrives.',
           cooldownMinutes: 60,
+        }),
+      };
+    case 'e911-late':
+      return {
+        to: 'frontdesk@acme.example',
+        ...lateEmergencyEmail({
+          account: tenant.name,
+          calls: [
+            {
+              when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
+              who: 'Dana Reeves',
+              extension: '1001',
+              device: 'Desk phone',
+              location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
+              outcome: "The switch's record of this call says it was answered and lasted 3 min 5 s.",
+            },
+          ],
+          brand: customerBrand,
         }),
       };
     case 'e911-call-failed':

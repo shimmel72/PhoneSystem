@@ -915,6 +915,10 @@ export const ADDED_COLUMNS = [
   ['e911_locations', 'registered_callback', "TEXT NOT NULL DEFAULT ''"],
   ['e911_locations', 'registered_name', "TEXT NOT NULL DEFAULT ''"],
   ['emergency_calls', 'callback_number', "TEXT NOT NULL DEFAULT ''"],
+  // A 911 call found late in the switch's own records, because the portal was
+  // not listening when it was placed. See services/late-emergency.js.
+  ['emergency_calls', 'recorded_late_at', 'TEXT'],
+  ['emergency_calls', 'late_notified_at', 'TEXT'],
   // Cancelling an account instead of deleting it: the day it took effect,
   // why, when it was recorded and by whom. Empty on every account that has
   // not been cancelled, which is every account until somebody presses
