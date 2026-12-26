@@ -13,8 +13,9 @@ import {
 import { toE164 } from '../services/sms.js';
 import {
   ensureBrand, brandGaps, campaignGaps, submitBrand, refreshBrand, setBrandManually, submitCampaign, refreshCampaign,
-  setCampaignManually, assignNumber, refreshAssignment, refreshTollFree, telnyxReady,
+  setCampaignManually, assignNumber, refreshAssignment, refreshTollFree, telnyxReady, awaitingCode, brandLocked, sendBrandCode, confirmBrandCode,
 } from '../services/tendlc.js';
+import { messagingProfiles, checkMessagingProfile, setMessagingProfile, undoCarrierOptOut } from '../services/messaging-carrier.js';
 
 export const router = Router();
 
@@ -193,6 +194,7 @@ function setupOf(tenant, req) {
         texting: Boolean(d.sms_enabled),
         campaign_id: d.sms_campaign_id ?? null,
         assignment: d.sms_assignment_status,
+        messaging_profile: { id: d.messaging_profile_id, checked_at: d.messaging_profile_checked_at },
         tollfree: { status: d.tollfree_status, reason: d.tollfree_reason, request_id: d.tollfree_request_id, mode: d.tollfree_mode, checked_at: d.tollfree_checked_at },
         people: access.all(d.id).map((r) => r.user_id),
         can_send: can.ok,
@@ -210,6 +212,8 @@ function setupOf(tenant, req) {
     is_platform: Boolean(req.scope.isSuper),
     brand: brand ?? { ...ensureBlankBrand(), status: 'not_started' },
     brand_gaps: brandGaps(brand ?? {}),
+    brand_awaiting_code: awaitingCode(brand),
+    brand_locked: brandLocked(brand),
     campaigns: campaigns.map((c) => ({ ...c, gaps: campaignGaps(c), numbers: numbers.filter((n) => n.campaign_id === c.id).length })),
     numbers,
     people,
@@ -279,7 +283,7 @@ router.put(
     const tenant = setupTenant(req);
     const body = parse(brandSchema, req.body);
     const brand = ensureBrand(tenant.id);
-    if (brand.status === 'pending' || brand.status === 'approved') {
+    if (brandLocked(brand)) {
       throw new HttpError(409, `The brand is ${brand.status === 'pending' ? 'waiting for the registry' : 'approved'}, so its details cannot be changed here.`);
     }
     for (const phoneField of ['phone', 'mobile_phone']) {
@@ -294,8 +298,43 @@ router.put(
       db.prepare(`UPDATE sms_brands SET ${fields.map((f) => `${f} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`)
         .run(...fields.map((f) => body[f]), brand.id);
     }
+    // Corrected into another kind of business, no code will come: it has to be
+    // submitted again, as what it now is.
+    if (awaitingCode(brand) && body.entity_type && body.entity_type !== brand.entity_type) {
+      db.prepare("UPDATE sms_brands SET status = 'not_started', reason = '' WHERE id = ?").run(brand.id);
+    }
     // EIN is a business identifier, not a secret, but it has no place in a log line.
     audit(req, { action: 'texting.brand_edited', entity: 'sms_brand', entityId: brand.id, tenantId: tenant.id, detail: { fields } });
+    res.json({ data: setupOf(tenant, req) });
+  }),
+);
+
+/**
+ * The code a sole proprietor is texted to prove who they are. Theirs to ask
+ * for and theirs to type in: it goes to their own mobile, not to the platform.
+ */
+router.post(
+  '/brand/code',
+  throttle({ name: 'texting-brand-code', limit: 5, windowMs: 15 * 60_000 }),
+  wrap(async (req, res) => {
+    const tenant = setupTenant(req);
+    const brand = await sendBrandCode(tenant.id);
+    audit(req, { action: 'texting.brand_code_sent', entity: 'sms_brand', entityId: brand.id, tenantId: tenant.id, detail: { to: brand.mobile_phone } });
+    res.json({ data: setupOf(tenant, req) });
+  }),
+);
+
+router.post(
+  '/brand/code/confirm',
+  throttle({ name: 'texting-brand-code-confirm', limit: 10, windowMs: 15 * 60_000 }),
+  wrap(async (req, res) => {
+    const tenant = setupTenant(req);
+    const body = parse(
+      z.object({ code: z.string().trim().regex(/^[A-Za-z0-9]{4,12}$/, 'Type the code from the text message, without spaces') }),
+      req.body,
+    );
+    const brand = await confirmBrandCode(tenant.id, body.code);
+    audit(req, { action: 'texting.brand_code_confirmed', entity: 'sms_brand', entityId: brand.id, tenantId: tenant.id, detail: { status: brand.status } });
     res.json({ data: setupOf(tenant, req) });
   }),
 );
@@ -432,7 +471,8 @@ router.get(
 
 /**
  * Somebody who asked, some other way, not to be texted. Only ever added
- * here: taking a person off the list is theirs to do, by texting START.
+ * here: taking a person off the list is theirs to do, by texting START. (A
+ * block nobody asked for is undone by the platform, below.)
  */
 router.post(
   '/opt-outs',
@@ -441,7 +481,7 @@ router.post(
     const body = parse(z.object({ number: z.string().min(1).max(40) }), req.body);
     const p = toE164(body.number);
     if (!p.ok) throw new HttpError(422, p.reason);
-    if (!optOutOf(tenant.id, p.number)) recordOptOut(tenant.id, p.number, { keyword: '', source: 'admin' });
+    if (!optOutOf(tenant.id, p.number) || optOutOf(tenant.id, p.number).source === 'carrier') recordOptOut(tenant.id, p.number, { keyword: '', source: 'admin' });
     audit(req, { action: 'texting.opted_out', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: { number: p.number, by: 'administrator' } });
     res.status(201).json({ data: { number: p.number } });
   }),
@@ -468,6 +508,36 @@ router.put(
       detail: body,
     });
     res.json({ data: setupOf(tenantRow(tenant.id), req) });
+  }),
+);
+
+/** Takes off somebody who was put on the list by a carrier refusal that was not a STOP. */
+router.post(
+  '/platform/opt-outs/undo',
+  wrap(async (req, res) => {
+    platformOnly(req);
+    const tenant = req.scope.resolveTenant(req);
+    const body = parse(z.object({ number: z.string().min(1).max(40) }), req.body);
+    const p = toE164(body.number);
+    if (!p.ok) throw new HttpError(422, p.reason);
+    const was = await undoCarrierOptOut(tenant.id, p.number);
+    audit(req, {
+      action: 'texting.opt_out_undone',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { number: p.number, recorded_at: was.opted_out_at, why: 'The carrier holds no STOP from this number' },
+    });
+    res.json({ data: { number: p.number } });
+  }),
+);
+
+/** The messaging profiles on the platform's carrier account, to choose one for a number. */
+router.get(
+  '/platform/messaging-profiles',
+  wrap(async (req, res) => {
+    platformOnly(req);
+    res.json({ data: await messagingProfiles() });
   }),
 );
 
@@ -561,6 +631,17 @@ router.post(
         detail = body;
         break;
       }
+      case 'profile': {
+        const body = parse(z.object({ profile_id: z.string().trim().min(1, 'Choose a messaging profile').max(100) }), req.body);
+        const set = await setMessagingProfile(did, body.profile_id);
+        did = set.did;
+        detail = { profile_id: did.messaging_profile_id, profile: set.name };
+        break;
+      }
+      case 'profile-refresh':
+        did = await checkMessagingProfile(did);
+        detail = { profile_id: did.messaging_profile_id };
+        break;
       case 'tollfree-refresh':
         did = await refreshTollFree(did);
         detail = { status: did.tollfree_status };

@@ -1041,6 +1041,13 @@ export const ADDED_COLUMNS = [
   ['dids', 'tollfree_checked_at', 'TEXT'],
   // The carrier's answer to "send this number's texts under that campaign".
   ['dids', 'sms_assignment_status', "TEXT NOT NULL DEFAULT ''"],
+  // The messaging profile the carrier has the number on, as last read from
+  // it. '' with a checked time is "on none", which cannot send; '' without
+  // one is "nobody has asked yet".
+  ['dids', 'messaging_profile_id', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'messaging_profile_checked_at', 'TEXT'],
+  // When a sole proprietor's one-time code was last texted to them.
+  ['sms_brands', 'code_sent_at', 'TEXT'],
   // The outbox learns to hold both halves of a conversation. Every existing
   // row is something this platform sent, so 'out' is right for all of them.
   ['sms_messages', 'direction', "TEXT NOT NULL DEFAULT 'out'"],

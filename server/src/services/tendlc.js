@@ -2,6 +2,8 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
 import { isTollFree } from './texting.js';
+import { toE164 } from './sms.js';
+import { brandForTenant } from './branding.js';
 
 /**
  * 10DLC brand and campaign registration, and toll-free verification.
@@ -38,13 +40,24 @@ const call = (method, path, body) =>
  * registration went through, and whether it could verify the business -- and
  * a brand it could not verify is as good as rejected: campaigns under it are
  * refused.
+ *
+ * A sole proprietor is verified another way: by typing back a code texted to
+ * their mobile. Until they have, the registry has nothing against them -- it
+ * is waiting -- so that is pending, not rejected. `was` is where the brand
+ * stands here: one already in use is not taken out of use because the
+ * registry words an old verification differently.
  */
-export function brandVerdict(b) {
+export function brandVerdict(b, { entityType = '', was = '' } = {}) {
   const status = String(b?.status ?? '').toUpperCase();
   const identity = String(b?.identityStatus ?? '').toUpperCase();
   const reason = reasonsOf(b?.failureReasons);
   if (status === 'REGISTRATION_FAILED') return { status: 'rejected', reason: reason || 'The registry refused the brand registration.' };
   if (status === 'REGISTRATION_PENDING' || !status) return { status: 'pending', reason: '' };
+  if (String(b?.entityType || entityType).toUpperCase() === 'SOLE_PROPRIETOR') {
+    if (['VERIFIED', 'VETTED_VERIFIED'].includes(identity)) return { status: 'approved', reason: '' };
+    if (was === 'approved' && identity !== 'UNVERIFIED') return { status: 'approved', reason: '' };
+    return { status: 'pending', reason: '' };
+  }
   if (identity === 'UNVERIFIED') {
     return {
       status: 'rejected',
@@ -139,10 +152,60 @@ export function brandGaps(b) {
   return gaps;
 }
 
+/**
+ * Whether what stands between a sole proprietor and an approved brand is the
+ * code. Includes one marked rejected here before that was understood.
+ */
+export const awaitingCode = (b) =>
+  b?.entity_type === 'SOLE_PROPRIETOR' && b.mode === 'telnyx' && Boolean(b.provider_id) &&
+  (b.status === 'pending' || (b.status === 'rejected' && /UNVERIFIED/.test(b.provider_status)));
+
+/** Details can be corrected while only the code is missing: a wrong mobile number is why it never came. */
+export const brandLocked = (b) =>
+  b?.status === 'approved' || (b?.status === 'pending' && !(awaitingCode(b) && !/REGISTRATION_PENDING/.test(b.provider_status)));
+
+function brandForCode(tenantId) {
+  const b = ensureBrand(tenantId);
+  if (b.entity_type !== 'SOLE_PROPRIETOR') throw new HttpError(409, 'Only a sole proprietor is checked with a code. This business is checked against its EIN.');
+  if (b.status === 'approved') throw new HttpError(409, 'This brand is already approved, so no code is needed.');
+  if (!awaitingCode(b)) throw new HttpError(409, 'The brand has to be submitted to the registry before the code can be sent.');
+  if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so the code cannot be sent from here. Use the Telnyx portal.');
+  return b;
+}
+
+/** Has the registry text a sole proprietor their one-time code. Again, if it is asked again. */
+export async function sendBrandCode(tenantId) {
+  const b = brandForCode(tenantId);
+  const { brand } = brandForTenant(tenantId);
+  await call('POST', `/10dlc/brand/${encodeURIComponent(b.provider_id)}/smsOtp`, {
+    // The registry puts the code where @OTP_PIN@ is, and refuses the text without it.
+    pinSms: `Your ${brand.name} business texting code is @OTP_PIN@. It works for 24 hours.`,
+    successSms: `Thank you. Your business is now registered for texting with ${brand.name}.`,
+  });
+  return db
+    .prepare(
+      `UPDATE sms_brands SET status = 'pending', reason = '', code_sent_at = datetime('now'), updated_at = datetime('now')
+        WHERE id = ? RETURNING *`,
+    )
+    .get(b.id);
+}
+
+/** Hands the code back, then reads where that leaves the brand. */
+export async function confirmBrandCode(tenantId, code) {
+  const b = brandForCode(tenantId);
+  try {
+    await call('PUT', `/10dlc/brand/${encodeURIComponent(b.provider_id)}/smsOtp`, { otpPin: code });
+  } catch (err) {
+    if (![400, 422].includes(err.providerStatus)) throw err;
+    throw new HttpError(422, `The registry did not accept that code (${err.message}). Check it, or have a new one sent.`);
+  }
+  return refreshBrand(tenantId);
+}
+
 export async function submitBrand(tenantId) {
   const b = ensureBrand(tenantId);
   if (b.status === 'approved') throw new HttpError(409, 'The brand is already approved');
-  if (b.status === 'pending' && b.provider_id) throw new HttpError(409, 'The brand is already submitted and waiting for the registry');
+  if (b.provider_id && brandLocked(b)) throw new HttpError(409, 'The brand is already submitted and waiting for the registry');
   const gaps = brandGaps(b);
   if (gaps.length) throw new HttpError(422, `Fill in ${gaps.join(', ')} before submitting the brand.`);
   if (!telnyxReady()) {
@@ -163,7 +226,7 @@ export async function submitBrand(tenantId) {
     vertical: b.vertical,
     ...(b.website ? { website: b.website } : {}),
     ...(sole
-      ? { firstName: b.first_name, lastName: b.last_name, mobilePhone: b.mobile_phone }
+      ? { firstName: b.first_name, lastName: b.last_name }
       : { companyName: b.company_name, ein: b.ein }),
     ...(b.entity_type === 'PUBLIC_PROFIT'
       ? { stockSymbol: b.stock_symbol, stockExchange: b.stock_exchange, businessContactEmail: b.email }
@@ -174,10 +237,17 @@ export async function submitBrand(tenantId) {
   // corrected -- is updated where it is, not registered a second time: each
   // registration is billed, and a second brand for the same business is one
   // more thing for the registry to refuse.
-  const res = b.provider_id
-    ? await call('PUT', `/10dlc/brand/${encodeURIComponent(b.provider_id)}`, body)
-    : await call('POST', '/10dlc/brand', body);
-  const verdict = brandVerdict(res);
+  //
+  // Except for a sole proprietor's mobile number, which the registry takes
+  // only when a brand is made. The code goes to that number, so one with a
+  // wrong number can never be finished and has to be registered again.
+  const at = `/10dlc/brand/${encodeURIComponent(b.provider_id)}`;
+  const theirs = b.provider_id && sole ? toE164((await call('GET', at))?.mobilePhone) : null;
+  const wrongMobile = Boolean(theirs?.ok) && theirs.number !== b.mobile_phone;
+  const res = b.provider_id && !wrongMobile
+    ? await call('PUT', at, body)
+    : await call('POST', '/10dlc/brand', sole ? { ...body, mobilePhone: b.mobile_phone } : body);
+  const verdict = brandVerdict(res, { entityType: b.entity_type, was: b.status });
   return db
     .prepare(
       `UPDATE sms_brands SET mode = 'telnyx', provider_id = ?, provider_status = ?, status = ?, reason = ?,
@@ -197,7 +267,7 @@ export async function refreshBrand(tenantId) {
 }
 
 function applyBrand(b, res) {
-  const verdict = brandVerdict(res);
+  const verdict = brandVerdict(res, { entityType: b.entity_type, was: b.status });
   noteChange(b.tenant_id, 'sms_brand', b.id, b.status, verdict, 'texting.brand_status');
   return db
     .prepare(
