@@ -1,0 +1,21 @@
+# On both servers of a pair: keeps the active one's claim renewed, starts the
+# portal there, and stops it on a server that has lost the claim. Installed by
+# deploy/ha/install-ha.sh --failover. What it does is in scripts/lib/ha.mjs.
+[Unit]
+Description=Keep exactly one PhoneSystem server active
+Documentation=file:///opt/phonesystem/app/docs/multi-node.md
+After=network-online.target remote-fs.target
+Wants=network-online.target
+# Stopping and starting is never rationed: a server that gave up trying would
+# leave nobody active.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/ha.mjs guard
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -22,7 +22,9 @@ SQLite-specific. A SQLite file is a single-machine thing, so two nodes cannot
 what active/passive is: the standby has no database until it is promoted, and
 [Litestream](https://litestream.io) keeps its copy current to the second.
 
-So **failover is available now**. Active/active is what waits on the port —
+So **failover needs no port**. The parts for it are in this repo, and one of
+them has never met a second machine: see [What has actually been
+run](#what-has-actually-been-run). Active/active is what waits on the port —
 and at ten to a hundred seats it is a throughput answer to an availability
 question.
 
@@ -123,7 +125,7 @@ implying calls survive.
 |---|---|---|
 | 1 | The database | **Active/passive works now.** Active/active needs the Postgres port |
 | 2 | Shared media | **Checked at boot** — it is a mount, not a driver (below) |
-| 3 | Asterisk failover | **Configs shipped** in `deploy/ha/` |
+| 3 | Asterisk failover | **Installed by** `deploy/ha/install-ha.sh`; not yet run on two real machines |
 | 4 | Per-process rate limiter | **Done** — shared in the database when clustered |
 | 5 | Session affinity | **Already fine** — sessions are rows, so round-robin works |
 
@@ -152,10 +154,12 @@ SQLite is fine when exactly one process has the database open, which is what
 active/passive *is*. [Litestream](https://litestream.io) streams the WAL to
 object storage continuously; the standby restores from it on promotion.
 `deploy/ha/litestream.yml` is the config, with `sync-interval: 1s`, so a
-failover loses at most a second of writes.
+failover loses about a second of writes.
 
-The lease already built supports this exactly: the standby boots, finds the
-lease held, stays a follower, and takes over when the primary stops renewing.
+The lease above does not decide this. It is a row in the database, and the
+standby has no database until it takes over. Who is active is decided by a
+claim in the shared directory: see [Only one server
+serves](#only-one-server-serves).
 
 At ten to a hundred seats, active/passive is the right architecture anyway.
 Load balancing two nodes is a throughput answer, and throughput is not your
@@ -196,7 +200,8 @@ moves**, not the name. `deploy/ha/keepalived.conf` holds a floating IP on the
 healthy node.
 
 The health check is what makes it work rather than decorate.
-`deploy/ha/ha-check.sh` tests two things and nothing else:
+`deploy/ha/ha-check.sh` tests two things and nothing else (on the standby only
+the second, because it has no portal until it takes over):
 
 - the portal answers `/api/health` — not "the port is open", because a Node
   process wedged on a stalled disk holds its listener and answers nothing;
@@ -230,6 +235,70 @@ defeats the point.
 
 ---
 
+## Only one server serves
+
+The standby's database is a copy, restored when it takes over. If both
+servers served at once there would be two databases, each taking changes the
+other never sees, and no way to put them back together. That is worse than the
+portal being down, so everything here errs the same way: **when it is not
+certain that the other server has stopped, nothing starts.**
+
+Both servers mount one shared directory. In `phonesystem-ha/` under it is a
+claim saying which of them is active, which that server renews every five
+seconds. `phonesystem-ha.service` runs on both (`scripts/ha.mjs guard`):
+
+- The active one **stops its own portal** if it finds the claim is the other's,
+  or if it has not been able to renew it for twenty seconds.
+- The standby takes over when the active one says it has stopped, or when it has
+  not been heard from for thirty seconds. After taking the claim it waits
+  forty-five more, for a server that was only slow to notice.
+- systemd asks before every start of the portal, the copier, the sync, the
+  backup and the watchdog whether this server is the active one. A repaired
+  server that boots with its old database does not serve it.
+
+Taking over restores the replicated database to a file beside the old one, and
+refuses it if SQLite finds it damaged, if this server's encryption key does not
+open it, or if it lacks changes the other server is known to have made. What
+was there before is moved aside, not deleted.
+
+| What happens | What follows | Roughly |
+|---|---|---|
+| The active server dies | the address moves, the standby waits, restores, serves | 90 s for the portal, plus the restore |
+| Asterisk or the portal fails on it, and the server is up | it loses the address, stops, sends its last changes, and hands over | 30 s, plus the restore |
+| The two cannot see each other, and both can see the shared directory | the standby is refused, lets the address go, and tries again in a minute | nothing changes |
+| The active server loses the shared directory | its portal stops. Asterisk goes on | until it is back |
+
+**On a single server none of this exists.** Without `/etc/phonesystem/ha.json`
+every command here says so and does nothing.
+
+### On the day
+
+```bash
+node scripts/ha.mjs status                  # who is active, and what this server is
+
+sudo node scripts/ha.mjs release            # a planned move: on the active server,
+sudo node scripts/ha.mjs promote            #   and then this on the other
+
+sudo node scripts/ha.mjs pause              # before updating the active server
+sudo node scripts/ha.mjs resume             #   and after
+```
+
+A planned move moves the portal. The address follows when keepalived is
+restarted on the server that has it (`sudo systemctl restart keepalived`).
+
+If `promote` refuses, it says why. Two options go past a refusal, and each is a
+statement that you are making:
+
+- `--other-server-is-off`: you have seen that the other server is switched off,
+  or have switched it off. It is taken over from at once.
+- `--accept-older-copy`: the changes that are missing from the copy are lost.
+  Before you say so, try to start the other server: it has them.
+
+When a failed server is repaired it comes back as the standby and stays that,
+until the other fails or you move it back.
+
+---
+
 ## Getting there from one server
 
 `deploy/ha/install-ha.sh` does the installing. Run it **on the machine that
@@ -238,17 +307,41 @@ interface and replicating a throwaway database achieves nothing.
 
 ```bash
 sudo ./deploy/ha/install-ha.sh --check        # look, change nothing
-sudo ./deploy/ha/install-ha.sh --all          # install and validate
 ```
 
-1. Mount shared storage for `server/data/`; set `MEDIA_SHARED=true`.
-2. `--litestream`, then edit `/etc/litestream.yml` for your bucket. Put the
-   credentials in `/etc/default/litestream` (mode 0600), never in the config.
-3. Set `CLUSTER_ENABLED=true` — on **both** nodes, before the second boots.
-4. `--keepalived`, then set a real `auth_pass` and your VIP.
-5. Add both node addresses to the Telnyx connection.
-6. `node scripts/ha-check.mjs` on each node until it is clean.
-7. Test the failover by killing the primary, not by assuming.
+**Never put the database on the shared directory.** SQLite is damaged by
+network filesystems. It stays on each server's own disk (`node scripts/ha.mjs
+db-path` says where), and Litestream copies it. Earlier versions of this page
+said to mount shared storage over `server/data/`; do not.
+
+1. Mount shared storage on both servers at the same place, from something that
+   is **neither of them**: if it lives on the active server, it dies with it.
+   Put the recordings, the voicemail and the faxes on it, and set
+   `MEDIA_SHARED=true`.
+2. On the server that is serving: `--litestream`, edit `/etc/litestream.yml` for
+   your bucket, put the credentials in `/etc/default/litestream` (mode 0600),
+   never in the config, and run it again. It says that the bucket holds a copy,
+   or why not.
+3. On the other server: install the phone system, copy `server/.env` from the
+   first, and `secret.key` from beside its database if there is one. Keep the
+   portal there stopped. `sudo systemctl stop phonesystem`, then
+   `--litestream --standby` with the same bucket and credentials.
+4. Set `CLUSTER_ENABLED=true` on both.
+5. Make them a pair, the serving one first:
+
+   ```bash
+   sudo ./deploy/ha/install-ha.sh --failover --active  --shared /mnt/shared
+   sudo ./deploy/ha/install-ha.sh --failover --standby --shared /mnt/shared
+   ```
+
+   The second is refused unless it can see the first one renewing its claim,
+   which proves the directory really is shared.
+6. `--keepalived` on both, then set a real `auth_pass` and your address. The
+   `notify` line is what brings the portal along when the address moves.
+7. Add both server addresses to the Telnyx connection.
+8. `node scripts/ha-check.mjs` on each until it is clean.
+9. In a maintenance window, start keepalived on both, and test the failover by
+   killing the active server, not by assuming.
 
 **The script installs keepalived and does not start it**, deliberately.
 Starting it claims a virtual IP on your network — a network change on a live
@@ -256,18 +349,40 @@ phone system — and it achieves nothing until phones and Telnyx point at that
 VIP, which is a migration with a maintenance window rather than a side effect
 of running a setup script. It prints the one command that commits.
 
+An already installed `/etc/keepalived/keepalived.conf` is never changed. If
+yours is older than the notify line, compare it with
+`deploy/ha/keepalived.conf`.
+
+**Updating a pair.** `pause` on the active server, update it, `resume`. On the
+standby the update reports that the portal did not start; on a standby that is
+right.
+
+**Back to one server.** Switch the other off, and on the one that stays:
+`sudo node scripts/ha.mjs leave --other-server-is-off`.
+
 ### What has actually been run
 
-The Litestream config shape was tested end to end against litestream v0.3.13:
-a database built by the portal, a row written **while replication was
-running**, and a restore into a separate file. Both rows came back, including
-the mid-stream one. `journal_mode` was confirmed `wal`, which Litestream
-requires and without which it replicates nothing.
+Run, on one machine:
 
-The keepalived side has **not** been run against a real pair — there is one
-server. The config and the health check are written and syntax-checked; the
-failover itself is untested until you have two machines and pull the plug on
-one.
+- Litestream v0.3.13 copying a database while it was written to, and
+  `scripts/ha.mjs promote` restoring that copy.
+- Both servers as two sets of processes sharing a directory
+  (`server/test/ha-failover.test.js`): a handover, a death, a server that freezes
+  and wakes, a server that comes back with its old database, a stale copy, a
+  wrong key, a lost shared directory. At no moment did two portals run.
+- The installer against stand-ins for systemd and the bucket
+  (`server/test/ha-install.test.js`).
+
+**Not run, because there is one server:** keepalived moving a real address,
+phones and Telnyx following it, Asterisk on the standby being given its
+configuration, a network mount that hangs rather than fails, systemd's own
+handling of the units, and a copy in real object storage. Do not promise
+failover to a customer until you have pulled the plug on a real one.
+
+One case is covered only by timing. A server that is *suspended* whole, a
+virtual machine paused by its host, cannot stop itself while it is suspended.
+It does so within seconds of waking. Until then its portal can answer whoever
+still reaches it, and what they change there is lost.
 
 ## Added since: which new work is leader-only
 

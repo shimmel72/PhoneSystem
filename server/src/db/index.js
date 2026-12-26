@@ -8,22 +8,15 @@ import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { starterFor, templateStanding } from '../lib/template-standing.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
 import { syncShippedSurcharges } from '../lib/surcharge-seed.js';
+import { databasePath } from '../lib/db-path.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// A relative DB_PATH resolves against the server directory, not against
-// wherever the process was started. Resolving against cwd made the launch
-// command part of the answer: systemd starts from the repository root and a
-// shell usually starts from server/, so `DB_PATH=./data/phonesystem.db`
-// named two different files depending on who ran it -- each looking perfectly
-// healthy to whoever opened it.
-const SERVER_ROOT = path.join(__dirname, '..', '..');
-const DB_PATH = process.env.DB_PATH
-  ? path.resolve(SERVER_ROOT, process.env.DB_PATH)
-  : path.join(SERVER_ROOT, 'data', 'phonesystem.db');
+// The same rule every tool uses; see lib/db-path.js.
+const DB_PATH = databasePath();
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 

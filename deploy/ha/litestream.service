@@ -1,0 +1,35 @@
+# Copies the portal's database to the bucket in /etc/litestream.yml, as it
+# changes.
+#
+# The litestream archive holds only the program, so this is what runs it.
+# deploy/ha/install-ha.sh installs it, with the paths replaced by where this
+# checkout and node are. A unit from the litestream package is left alone.
+[Unit]
+Description=Copy the PhoneSystem database to object storage as it changes
+Documentation=file:///opt/phonesystem/app/docs/multi-node.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# On one of a pair, only the active server copies: a standby would be sending
+# its old database over the live one. On a single server this always says yes.
+# "+" because the answer is in files only root can read.
+ExecCondition=+/usr/bin/node /opt/phonesystem/app/scripts/ha.mjs may-run
+# LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY, mode 0600.
+EnvironmentFile=-/etc/default/litestream
+ExecStart=/usr/local/bin/litestream replicate -config /etc/litestream.yml
+Restart=always
+RestartSec=5
+# On stopping it sends what has not been sent yet.
+TimeoutStopSec=10
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

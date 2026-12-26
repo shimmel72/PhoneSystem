@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { databasePath } from '../../server/src/lib/db-path.js';
 
 /**
  * Refuses to run a diagnostic against a database that is not there.
@@ -22,9 +23,7 @@ import path from 'node:path';
  */
 export function requireDatabase({ serverDir, envFile, what = 'This' }) {
   const configured = process.env.DB_PATH;
-  const resolved = configured
-    ? path.resolve(serverDir, configured)
-    : path.join(serverDir, 'data', 'phonesystem.db');
+  const resolved = databasePath(process.env, serverDir);
 
   if (fs.existsSync(resolved)) return resolved;
 
