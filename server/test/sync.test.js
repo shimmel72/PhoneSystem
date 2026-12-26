@@ -455,15 +455,15 @@ describe('pushing configuration to Asterisk', () => {
     });
     const out = run();
     assert.doesNotMatch(out, /reloaded\s+/, 'nothing changed, so a sync request reloads nothing');
-    // No command that changes anything. The one thing an unchanged run does
-    // send the switch is a question it answers by reading -- whether 911 has
-    // a road off it, which is asked every run because it is a fact about the
-    // switch and not about what this run wrote.
+    // No command that changes anything. What an unchanged run does send the
+    // switch are questions it answers by reading -- which codecs it converts,
+    // and whether 911 has a road off it -- asked every run because they are
+    // facts about the switch and not about what this run wrote.
     const sent = fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n') : [];
     assert.deepEqual(
-      sent.filter((cmd) => !/^pjsip (?:list endpoints|show endpoint telnyx-emergency)$/.test(cmd)),
+      sent.filter((cmd) => !/^(?:pjsip (?:list endpoints|show endpoint telnyx-emergency)|core waitfullybooted|core show translation)$/.test(cmd)),
       [],
-      'a CLI command that is not one of the two questions',
+      'a CLI command that is not one of the questions',
     );
     assert.ok(!sent.some((cmd) => /reload|load/i.test(cmd)), 'nothing changed, and the switch was told to reload');
     assert.deepEqual(fs.readdirSync(spool).sort(), ['0123456789abcdef01.res'], 'consumed and answered');

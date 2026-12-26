@@ -170,8 +170,9 @@ export function ensureBrowserPhone(user) {
       // person it belongs to, signed in to the portal.
       encrypt(sipSecret()),
       TRANSPORT,
-      // opus first: what a browser speaks best. G.711 behind it so a call to
-      // anything that cannot do opus still negotiates.
+      // opus first: what a browser speaks best, with G.711 behind it. Which of
+      // them the switch really offers is settled as its files are written,
+      // because it depends on what the switch can convert (switch-codecs.js).
       mobileCodecs(),
     );
   configurationTouched();

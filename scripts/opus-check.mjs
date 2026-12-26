@@ -15,10 +15,10 @@
  * frame of it. The converter is a separate module and is not in the tarball.
  *
  * What that costs here: the portal puts opus on every endpoint and puts it
- * first on a mobile app install, and the carrier trunk is ulaw and alaw. So
- * every call that leaves an account needs the conversion, and without it the
- * call quietly falls back to G.711 -- working calls, and a codec chosen for
- * mobile networks that is never once used.
+ * first on a mobile app install, and phones and carriers answer in G.711. So
+ * every call that leaves an account needs the conversion. Without it the sync
+ * offers opus to nobody (server/src/lib/switch-codecs.js), because a phone that
+ * settled on it would be cut off as a G.711 phone or the carrier answered.
  */
 import path from 'node:path';
 import fs from 'node:fs';
@@ -32,7 +32,7 @@ const { loadEnv } = await import('./lib/load-env.mjs');
 loadEnv(path.join(serverDir, '.env'));
 
 const {
-  opusSupport, parseModules, offersOpus, opusOnly, codecList, TRANSCODERS, ATTRIBUTE_MODULE,
+  opusSupport, parseModules, readConversions, offersOpus, codecList, TRANSCODERS, ATTRIBUTE_MODULE,
   INSTALL_STEPS,
 } = await import('../server/src/lib/opus.js');
 const { trunkCodecs, trunkT38, mobileCodecs } = await import('../server/src/lib/sip.js');
@@ -89,7 +89,10 @@ if (state.measured) {
   say(`    translation matrix   opus -> other: ${state.decodes ? 'yes' : 'no'}` +
       `   other -> opus: ${state.encodes ? 'yes' : 'no'}`);
 } else {
-  say('    translation matrix   could not be read, so this is the module list talking');
+  // A switch without the converter leaves opus out of the table altogether.
+  say(readConversions(translation)
+    ? '    translation matrix   opus is not in it, so nothing converts to it or from it'
+    : '    translation matrix   could not be read, so this is the module list talking');
 }
 say();
 
@@ -99,8 +102,6 @@ say();
 const dbPath = process.env.DB_PATH
   ? path.resolve(serverDir, process.env.DB_PATH)
   : path.join(serverDir, 'data', 'phonesystem.db');
-let offering = 0;
-let only = 0;
 if (fs.existsSync(dbPath)) {
   process.env.DB_PATH = dbPath;
   const { db } = await import('../server/src/db/index.js');
@@ -114,8 +115,6 @@ if (fs.existsSync(dbPath)) {
       )
       .all();
     for (const r of rows) {
-      if (offersOpus(r.codecs)) offering += r.n;
-      if (opusOnly(r.codecs)) only += r.n;
       say(`    ${String(r.n).padStart(5)} endpoint(s)   ${r.codecs}`);
     }
     if (rows.length) say();
@@ -161,29 +160,13 @@ if (state.transcoder && !state.transcoderLoaded) {
 
 say('  No. This switch can offer opus and pass it through, and cannot convert it.');
 say();
-if (prefers) {
-  // The configuration this ships with. Opus is first on both legs, so it is
-  // what gets negotiated -- and then the switch is holding audio it cannot
-  // turn into the linear samples every one of its own features works in.
-  say('  Opus is first on the carrier leg and the handset leg, so it is what gets negotiated.');
-  say('  The calls themselves will carry -- both ends speak opus -- but the switch cannot play a');
-  say('  prompt into one, record one, or take a voicemail from one, because all three need the');
-  say('  audio as linear samples and there is no path to them. Each of those is silence.');
-  say();
-  say('  Two ways out. Install the converter below, or put G.711 back in front until you have:');
-  say('    TRUNK_CODECS=ulaw,alaw,opus');
-  say('    DEVICE_CODECS=ulaw,alaw,opus');
-  say();
-} else if (only) {
-  say(`  ${only} endpoint(s) offer opus and nothing else. Those are broken rather than degraded:`);
-  say('  no prompt can be played to them, they cannot be recorded, they cannot leave a voicemail');
-  say('  and they cannot reach the carrier -- and every one of those is silence, not an error.');
-} else if (offering) {
-  say(`  ${offering} endpoint(s) offer opus alongside G.711, so nothing fails: every call that`);
-  say('  leaves the account is answered in G.711 instead, and opus is never used.');
-} else {
-  say('  Nothing in the database offers opus today, but a new app install will.');
-}
+// What would happen if it were offered anyway is a call that drops as it is
+// answered, so it is not: see server/src/lib/switch-codecs.js.
+say('  So the portal offers opus to no phone and no trunk, and calls use G.722 or G.711. They');
+say('  work, 911 included. What is missing is the codec that copes best with a poor connection,');
+say('  which matters most to the mobile app and the browser phone.');
+say();
+say('  Once the converter is loaded the next sync notices and offers opus again by itself.');
 say();
 say('  To install the converter, on a switch built from the Asterisk source:');
 say();

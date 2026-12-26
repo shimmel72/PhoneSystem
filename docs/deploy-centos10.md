@@ -412,9 +412,9 @@ selected; from a package, it is generally a separate subpackage.
 **Opus is the gap that does not show up that way.** `module show like opus`
 finds `res_format_attr_opus.so` loaded on essentially every switch — it ships
 in the tarball and it converts nothing — while the converter is an external
-module that is not in the tarball at all. The portal puts opus on every
-endpoint and first on every mobile app install, so without it every call to
-the carrier is quietly answered in G.711 instead. The check that actually
+module that is not in the tarball at all. Without it
+the sync offers opus to no phone and no trunk, and every call is G.722 or
+G.711 instead. The check that actually
 answers is `sudo node scripts/opus-check.mjs`, and the reasoning is in
 [asterisk-integration.md §4d](asterisk-integration.md).
 

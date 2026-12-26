@@ -380,7 +380,7 @@ therefore means "opus only if the other end has nothing else" — which is never
 because every phone has G.711. Opus was on every endpoint here for a year and
 was never once used.
 
-- Opus is **first** on both legs: `TRUNK_CODECS` (default `opus,ulaw,alaw`) on
+- Opus is **first** on both legs, on a switch that can convert it (see below): `TRUNK_CODECS` (default `opus,ulaw,alaw`) on
   the carrier trunk, `DEVICE_CODECS` on a new handset, `MOBILE_CODECS` on an
   app install. G.711 stays last in every list, and that is not decoration — a
   list with one codec in it can fail to negotiate; a list ending in `ulaw`
@@ -435,16 +435,19 @@ was never once used.
   prints a row and a column per format, and on a switch that cannot convert
   opus every cell in the opus row and the opus column is a dash — on the same
   machine whose `core show codecs` lists opus perfectly happily.
-- What it costs when it is missing depends on where opus sits in the list:
-  - **first** (the default) — the calls carry, because both ends speak opus and
-    passthrough needs no converter. What breaks is everything the switch does
-    *to* the audio: no prompt, no recording, no voicemail. Each is silence
-    rather than an error, which is why `asterisk-doctor.mjs` grades this as a
-    failure and not a warning.
-  - **last** (`ulaw,alaw,opus`) — nothing fails, and opus is never used. That
-    was the state of this platform before opus moved to the front.
-  - **opus and nothing else** — broken outright. No fallback, so the endpoint
-    cannot be played a prompt, recorded, or connected to the carrier.
+- **What it would cost: the call.** A phone that settles on opus and is
+  connected to one speaking G.711 -- another phone, the carrier, 911 -- is cut
+  off the moment the other end answers, because the switch cannot join the two.
+  A carrier that picks opus on the trunk cuts off a G.711 phone the same way.
+- **So opus is offered only once the switch has said it can convert it**
+  (`server/src/lib/switch-codecs.js`). `sync-asterisk.mjs` asks on every run,
+  before it writes anything, and keeps the answer. Until there is one, and while
+  the answer is no, opus is left out of every phone's list and every trunk's,
+  whatever `DEVICE_CODECS`, `MOBILE_CODECS`, `TRUNK_CODECS` or the device say; a
+  browser phone is given G.722 in its place, which Asterisk converts by itself.
+  Nothing stored changes, so opus is back a minute after the converter is
+  loaded. The doctor's `Opus` line and Settings → Calls → Browser phone say when
+  it is missing.
 - Installing it, on a switch built from the source (which is what
   [deploy-centos10.md](deploy-centos10.md) §6 does):
 

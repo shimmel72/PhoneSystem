@@ -290,7 +290,9 @@ configured, no push. Show them on the app's settings screen.
 
 `codecs` lists opus first deliberately: it is the codec that survives a mobile
 network, and a client offering it last will be answered in G.711 by a switch
-that reads preference in order.
+that reads preference in order. It is what the app may offer, not a promise: a
+switch without the opus converter answers in G.711, and the app must be able to
+speak that, as every entry after the first is there for.
 
 ### `emergency`: this phone's 911 address
 

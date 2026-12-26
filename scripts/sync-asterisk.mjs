@@ -58,6 +58,8 @@ const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
 const { renderQueuesConf, mayReplaceQueuesConf } = await import('../server/src/services/queue-config.js');
 const { renderMusicOnHold, musicOnHoldWithInclude, MOH_FILE } = await import('../server/src/services/media.js');
+const { readConversions } = await import('../server/src/lib/opus.js');
+const { rememberConversions } = await import('../server/src/lib/switch-codecs.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
 
 const args = new Set(process.argv.slice(2));
@@ -282,6 +284,31 @@ if (!dryRun) {
   adoptOwnership(path.join(ETC, 'features.conf'), ETC);
   adoptOwnership(path.join(ETC, 'voicemail.conf'), ETC);
   adoptOwnership(path.join(ETC, 'res_parking.conf'), ETC);
+}
+
+/**
+ * Which codecs the running switch can convert, asked before anything is
+ * written because it decides what every phone and trunk is offered
+ * (lib/switch-codecs.js). Asked on every run: the answer changes when an
+ * add-on is installed, or lost in an upgrade, and nothing else would notice.
+ *
+ * Only of a switch that says it has finished starting. Half way through, its
+ * converters are not all loaded, and opus would be taken off every phone for
+ * a minute at each restart. A switch that cannot be asked, or that this run
+ * was told to leave alone (--no-reload), leaves the last answer standing.
+ */
+if (!noReload) {
+  try {
+    const ask = (cmd) => execFileSync('asterisk', ['-rx', cmd], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, encoding: 'utf8',
+    });
+    const answer = /fully booted/i.test(ask('core waitfullybooted')) ? readConversions(ask('core show translation')) : null;
+    if (answer && rememberConversions(answer)) {
+      log(`  codecs       the switch ${answer.opus ? 'converts opus, so phones and trunks are offered it' : 'cannot convert opus, so no phone or trunk is offered it'}`);
+    }
+  } catch {
+    // No switch on this host, not running, or too busy to answer.
+  }
 }
 
 // Cancelled accounts are deliberately included in neither: their endpoints

@@ -9,6 +9,7 @@ import {
   noticeAccepted, switchOffBrowserPhones, switchSocketProblems,
 } from '../lib/softphone.js';
 import { websocketUri } from '../lib/sip.js';
+import { switchCodecProblems } from '../lib/switch-codecs.js';
 import { deviceEmergency } from '../services/e911.js';
 
 /**
@@ -149,6 +150,7 @@ function settingsFor(tenantId) {
     switch_problems: [
       ...(websocketUri() ? [] : ['No SIP server address is set on this platform (SIP_REGISTRAR_HOST), so a browser phone has nowhere to connect.']),
       ...switchSocketProblems(),
+      ...switchCodecProblems(),
     ],
   };
 }

@@ -44,6 +44,7 @@ import {
   sdesTransport, srtpRequired, isWebSocket, dtmfMode, trunkCodecs, trunkT38,
   appQualifySeconds,
 } from '../lib/sip.js';
+import { offeredCodecs } from '../lib/switch-codecs.js';
 import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
 import { recordUsage } from './account-billing.js';
@@ -2839,7 +2840,9 @@ function renderPjsipConfUnguarded(tenantId) {
       // otherwise the line is not written and the switch's default plays.
       ...(accountMoh ? [`moh_suggest=${accountMoh}`] : []),
       `disallow=all`,
-      `allow=${d.codecs}`,
+      // The list chosen for the device, less opus on a switch that cannot
+      // convert it: see lib/switch-codecs.js.
+      `allow=${offeredCodecs(d.codecs, { browser: d.kind === 'webrtc' })}`,
       // Match this endpoint on the *authentication* username as well as the
       // From user.
       //
@@ -5292,8 +5295,9 @@ function renderTrunksUnguarded() {
       // Opus first where the carrier takes it, G.711 last so nothing can fail
       // to negotiate. Order is the setting: PJSIP answers with the first entry
       // both ends have, so opus at the end of the list is opus that is never
-      // used.
-      `allow=${trunkCodecs()}`,
+      // used. And no opus at all until the switch has said it can convert it,
+      // or a carrier that picks it cuts off every phone that speaks G.711.
+      `allow=${offeredCodecs(trunkCodecs())}`,
       // Fax, which cannot ride opus and has to leave the audio path entirely.
       // Asterisk refuses a T.38 re-INVITE unless this is set, so without it a
       // fax on an opus trunk has no way to work at all.

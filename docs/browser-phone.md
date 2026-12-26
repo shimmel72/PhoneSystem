@@ -89,8 +89,13 @@ What it needs, in short:
 | The certificate for that host, a full chain | `/etc/asterisk/keys/fullchain.pem` and `privkey.pem` (copied by the certbot hook) |
 | `[transport-wss]` | `/etc/asterisk/pjsip.d/00-transports.conf` from `deploy/asterisk/pjsip-transports.conf` |
 | Port 8089/tcp open | `firewall-cmd` |
+| Asterisk's opus converter (optional, for the best sound on a poor connection) | `sudo node scripts/opus-check.mjs` says whether it is there and how to install it |
 | Asterisk allowed to listen on 8089 under SELinux | `semanage port` (only if Asterisk runs confined) |
 | A TURN relay (recommended) | `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in `server/.env` |
+
+Without the opus converter, which Asterisk does not come with, browser phones use
+G.722 or G.711 instead. Calls work the same, 911 included; Settings says that it
+is missing. Opus is offered by itself once the converter is loaded.
 
 The certificate must be one browsers trust (Let's Encrypt is fine). A
 self-signed certificate does not work: the browser refuses the WebSocket

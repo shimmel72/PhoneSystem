@@ -77,6 +77,9 @@ describe('opus from end to end', () => {
     dbPath = path.join(dir, 'test.db');
     run(`const { db, migrate } = await import('./src/db/index.js');
          migrate();
+         // A switch that has said it converts opus. What is offered when it
+         // has not is test/switch-codecs.test.js.
+         (await import('./src/lib/switch-codecs.js')).rememberConversions({ opus: true, g722: true });
          const { encrypt } = await import('./src/lib/secrets.js');
          db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
          db.prepare(\`INSERT INTO tenants (id,reseller_id,name,slug,sip_domain)

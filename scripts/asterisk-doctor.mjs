@@ -146,9 +146,10 @@ const { KNOWN_ADDRESSES_FILE } = await import('../server/src/lib/known-addresses
 const { parseRegistrarHost, dtmfMode, trunkCodecs, trunkT38, mobileCodecs } = await import(
   '../server/src/lib/sip.js'
 );
-const { opusSupport, offersOpus, opusOnly, codecList, ATTRIBUTE_MODULE } = await import(
+const { opusSupport, offersOpus, codecList, ATTRIBUTE_MODULE } = await import(
   '../server/src/lib/opus.js'
 );
+const { switchConverts } = await import('../server/src/lib/switch-codecs.js');
 const {
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind, emergencyRouteAccounts,
@@ -3033,8 +3034,8 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   }
 }
 
-// Opus, which is now first on the handset leg and on the carrier leg, and
-// which a stock switch cannot convert.
+// Opus, which is first on the handset leg and on the carrier leg wherever the
+// switch can convert it, and which a stock switch cannot.
 //
 // Order is the setting: PJSIP answers with the first codec both ends have. So
 // with opus first on the trunk and first on the app, a call between them is
@@ -3045,8 +3046,10 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
 // The converter for that is not in the Asterisk tarball. It is an external
 // module in every release to date, and nothing says so: opus is a built-in
 // codec entry, so `allow=opus` is accepted without a murmur, `core show
-// codecs` lists it, and the SDP offers it. It stopped being optional the day
-// opus went to the front of these lists.
+// codecs` lists it, and the SDP offers it. Offered without the converter, a
+// call to a G.711 phone or to the carrier drops as it is answered, so the sync
+// asks the switch first and leaves opus out when it cannot
+// (server/src/lib/switch-codecs.js). This says which of those is the case.
 {
   const rows = db
     .prepare(
@@ -3058,20 +3061,14 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
     .all();
 
   const wanting = rows.filter((r) => offersOpus(r.codecs));
-  const only = rows.filter((r) => opusOnly(r.codecs));
   const endpoints = wanting.reduce((n, r) => n + r.n, 0);
-  const onlyEndpoints = only.reduce((n, r) => n + r.n, 0);
   // What the next app install will be given, which is not in the table yet.
   const mobileWantsOpus = offersOpus(mobileCodecs());
 
-  // Preferring it is a different question from offering it, and it is the one
-  // that decides how bad a missing converter is. Offered-but-last, the calls
-  // quietly stay on G.711 and nothing fails. Offered *first* on the carrier
-  // leg, the media the switch is holding is opus, and everything it does with
-  // that audio itself needs the converter.
   const first = (list) => codecList(list)[0];
   const trunkPrefers = first(trunkCodecs()) === 'opus';
-  const devicesPrefer = rows.filter((r) => first(r.codecs) === 'opus').reduce((n, r) => n + r.n, 0);
+  // What the sync was told, which is what the switch's files were written by.
+  const converts = switchConverts();
 
   if (!endpoints && !mobileWantsOpus && !trunkPrefers) {
     // Nothing offers it. Nothing to check, and saying "opus is missing" about
@@ -3089,40 +3086,35 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
     const INSTALL = `See docs/asterisk-integration.md section 4d, or: sudo node ${
       path.join(import.meta.dirname, 'opus-check.mjs')}`;
 
-    if (!state.asked) {
-      warn('Opus', `${scope} offer opus and the switch could not be asked whether it can convert it`,
+    if (!state.asked || state.transcodes === null) {
+      warn('Opus', `${scope} would have opus and the switch could not be asked whether it can convert it`,
         `sudo node ${path.join(import.meta.dirname, 'asterisk-doctor.mjs')}   (the CLI needs root)`);
-    } else if (state.transcodes) {
+    } else if (state.transcodes && converts.opus === true) {
       ok('Opus', `${state.transcoder ?? 'the converter'} is loaded and the switch converts opus ` +
         `both ways, for ${scope}`);
-    } else if (state.transcoder && !state.transcoderLoaded) {
-      bad('Opus', `${state.transcoder} is installed and is not running, so opus converts nowhere`,
-        `sudo asterisk -rx "module load ${state.transcoder}" and read the reason: ` +
-          'sudo journalctl -u asterisk -n 40 --no-pager');
-    } else if (onlyEndpoints) {
-      // With no G.711 in the list there is nothing to fall back to at all: no
-      // prompt can be played to it, it cannot be recorded, it cannot leave a
-      // voicemail, and it cannot reach the carrier. All of it fails as silence.
-      bad('Opus', `${onlyEndpoints} endpoint(s) offer opus and nothing else, and the switch has no ` +
-        'opus converter -- those endpoints cannot be played a prompt, recorded, or connected to ' +
-        'the carrier, and each of those fails as silence rather than as an error',
-        `Install the converter (${INSTALL}), or give them ulaw as well under Devices.`);
-    } else if (trunkPrefers || devicesPrefer) {
-      // Opus is first, so it is what gets negotiated -- and the switch cannot
-      // turn it into the linear audio every one of its own features works in.
-      // The call itself is fine, right up to the moment anything touches the
-      // audio, and then it is a prompt nobody hears and a recording that never
-      // appears.
-      bad('Opus', `${scope} put opus first and the switch has no opus converter -- so a call that ` +
-        'negotiates it cannot be played a prompt, recorded, or taken to voicemail, and each of ' +
-        'those is silence rather than an error',
-        `Install the converter (${INSTALL}), or put G.711 first with ` +
-          `TRUNK_CODECS=ulaw,alaw,opus and DEVICE_CODECS=ulaw,alaw,opus in ${ENV_FILE}.`);
+    } else if (state.transcodes) {
+      warn('Opus', `the switch converts opus, and the sync has not noticed yet, so phones and trunks are still ` +
+        'given G.711 -- calls work, and opus is offered from the sync\'s next run',
+        `sudo node ${path.join(import.meta.dirname, 'sync-asterisk.mjs')}`);
+    } else if (converts.opus !== false) {
+      // The files on disk may still offer it, from before the sync asked.
+      // That is the state in which calls are lost: a phone settles on opus,
+      // the far end is G.711, and the call drops as it is answered.
+      bad('Opus', `the switch cannot convert opus, and ${scope} may still be offered it -- a call from one of ` +
+        'them to a G.711 phone or to the carrier, 911 included, drops the moment it is answered',
+        `sudo node ${path.join(import.meta.dirname, 'sync-asterisk.mjs')} takes opus off every phone and trunk. ` +
+          `To have opus: ${INSTALL}`);
     } else {
-      warn('Opus', `${scope} offer opus and the switch has no opus converter, so every call that ` +
-        'leaves the account is answered in G.711 instead -- nothing fails, and the codec chosen ' +
-        'for mobile networks is never used',
-        INSTALL);
+      // Not offered to anybody, so nothing fails; what is lost is the sound.
+      warn('Opus', (state.transcoder && !state.transcoderLoaded
+        ? `${state.transcoder} is installed and is not running`
+        : 'the switch has no opus converter') +
+        `, so opus is offered to nobody and calls use G.722 or G.711 instead (${scope} would have it) -- calls ` +
+        'work, 911 included, without the codec that copes best with a poor connection',
+        state.transcoder && !state.transcoderLoaded
+          ? `sudo asterisk -rx "module load ${state.transcoder}" and read the reason: ` +
+            'sudo journalctl -u asterisk -n 40 --no-pager'
+          : INSTALL);
     }
 
     // Fax, which cannot ride opus under any circumstances.

@@ -172,6 +172,20 @@ export function opusSupport({ modules = '', translation = '' } = {}) {
   };
 }
 
+/**
+ * What a reply to `core show translation` says, or null when it is no answer:
+ * the switch was not running, was still starting, or could not be asked.
+ */
+export function readConversions(translation) {
+  const matrix = parseTranslation(translation);
+  // Every Asterisk that has finished starting converts G.711 to the plain
+  // audio it mixes in ("slin8" in this table). One that does not say so is not
+  // a table to go by.
+  if (!matrix?.has('ulaw', 'slin8')) return null;
+  const both = (codec) => matrix.has(codec, 'ulaw') && matrix.has('ulaw', codec);
+  return { opus: both('opus'), g722: both('g722') };
+}
+
 /** A stored codec list -- "ulaw,alaw,opus" -- as names. */
 export const codecList = (raw) =>
   String(raw ?? '')

@@ -227,6 +227,8 @@ describe('the road a 911 call leaves by', () => {
 
     const mod = await import('../src/db/index.js');
     mod.migrate();
+    // A switch that converts opus, so the trunk is offered all it can be.
+    (await import('../src/lib/switch-codecs.js')).rememberConversions({ opus: true, g722: true });
     db = mod.db;
     pbx = await import('../src/services/asterisk.js');
     notice = await import('../src/services/emergency-notice.js');
@@ -2093,7 +2095,7 @@ describe('the road a 911 call leaves by', () => {
         // unchanged run reloads nothing.
         assert.deepEqual(
           fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'),
-          ['pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
+          ['core waitfullybooted', 'pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
         );
       }
 
@@ -2122,7 +2124,7 @@ describe('the road a 911 call leaves by', () => {
         // It asked, and only asked.
         assert.deepEqual(
           fs.readFileSync(path.join(bin, 'seen'), 'utf8').trim().split('\n'),
-          ['pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
+          ['core waitfullybooted', 'pjsip list endpoints', 'pjsip show endpoint telnyx-emergency'],
         );
 
         // Something on the way that is wrong but leaves every account a road

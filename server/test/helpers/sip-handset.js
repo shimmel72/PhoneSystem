@@ -3,7 +3,8 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
 
 /**
  * A handset, or any other program holding a SIP password, for the suites that
- * ring a real switch. `shows` is the caller's name, whatever is in it.
+ * ring a real switch. `shows` is the caller's name, whatever is in it, and
+ * `speaks` the codecs it offers, first choice first.
  *
  * It does what the portal's own virtual phone never would, which is the point:
  * answers a ring with "try this number instead", and dials whatever it is told
@@ -23,12 +24,15 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  * the keypad, .talk(seconds) makes a noise into it, and .bye() hangs up. .ended says the switch hung up first.
  */
 
+const SPOKEN = { ulaw: [0, 'PCMU/8000'], alaw: [8, 'PCMA/8000'], g722: [9, 'G722/8000'], opus: [107, 'opus/48000/2'] };
+
 /** Enough of an SDP body for the switch to call it a phone call. */
-export const sdp = (address) => [
-  'v=0', `o=- 1 1 IN IP4 ${address}`, 's=-', `c=IN IP4 ${address}`, 't=0 0', 'm=audio 40000 RTP/AVP 0', 'a=rtpmap:0 PCMU/8000', '',
+export const sdp = (address, speaks = ['ulaw']) => [
+  'v=0', `o=- 1 1 IN IP4 ${address}`, 's=-', `c=IN IP4 ${address}`, 't=0 0',
+  `m=audio 40000 RTP/AVP ${speaks.map((c) => SPOKEN[c][0]).join(' ')}`, ...speaks.map((c) => `a=rtpmap:${SPOKEN[c].join(' ')}`), '',
 ].join('\r\n');
 
-export async function sipHandset({ port, user = 'carrier', password = '', shows = '', domain = '127.0.0.1', address = '127.0.0.1', reply = () => ({ status: 486, reason: 'Busy Here' }) }) {
+export async function sipHandset({ port, user = 'carrier', password = '', shows = '', speaks = ['ulaw'], domain = '127.0.0.1', address = '127.0.0.1', reply = () => ({ status: 486, reason: 'Busy Here' }) }) {
   const socket = dgram.createSocket('udp4');
   await new Promise((resolve) => socket.bind(0, address, resolve));
   const mine = socket.address().port;
@@ -130,13 +134,15 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
       sound.close();
     },
     bye: async () => (await ask('BYE', dialog.uri, [], '', dialog)).status,
+    /** What the switch answered it may speak, first choice first. */
+    spoken: [...String(dialog.body ?? '').matchAll(/^a=rtpmap:\d+ ([A-Za-z0-9]+)\//gm)].map((m) => m[1].toLowerCase()).filter((c) => c !== 'telephone'),
     get ended() {
       return over.has(dialog.id);
     },
   });
 
   state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
-  state.dial = (number) => ask('INVITE', `sip:${number}@${domain}`, [['Content-Type', 'application/sdp']], sdp(address));
+  state.dial = (number) => ask('INVITE', `sip:${number}@${domain}`, [['Content-Type', 'application/sdp']], sdp(address, speaks));
   state.close = () => socket.close();
   return state;
 }
