@@ -25,7 +25,7 @@ import { totp } from '../src/lib/totp.js';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const OLD = 'old-password-1234';
-const NEW = 'brand-new-password-5678';
+const NEW = 'gravel-lantern-oboe-5678';
 const BASE_URL = 'https://portal.example.test';
 
 let dir;
@@ -369,7 +369,7 @@ describe('using the link', () => {
     );
 
     // Single use.
-    const again = await api('/auth/set-password', { method: 'POST', body: { token, password: 'another-one-999' } });
+    const again = await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-oboe-lantern-999' } });
     assert.equal(again.status, 410);
 
     // The old password is gone and the new one works -- as far as the code box.
@@ -493,19 +493,19 @@ describe('notices when sign-in details change', () => {
   test('an administrator resetting somebody tells them who in general terms', async () => {
     const admin = await signIn('erin@acme.test', NEW);
     await newMail(0);
-    const res = await api('/users/6/reset-password', { method: 'POST', token: admin.token, body: { password: 'temporary-pass-1' } });
+    const res = await api('/users/6/reset-password', { method: 'POST', token: admin.token, body: { password: 'lantern-kettle-1' } });
     assert.equal(res.status, 200, res.text);
     const [mail] = await newMail(1);
     assert.equal(mail.to, 'lee@acme.test');
     assert.match(mail.body, /Changed by:\s+an administrator of your account/);
     assert.ok(!mail.body.includes('Erin'), 'never the name of who did it');
-    assert.ok(!mail.body.includes('temporary-pass-1'), 'never the new password');
+    assert.ok(!mail.body.includes('lantern-kettle-1'), 'never the new password');
   });
 
   test('support staff resetting a customer login is named as the provider’s staff', async () => {
     const ops = await signIn('ops@platform.test');
     await newMail(0);
-    const res = await api('/users/6/reset-password', { method: 'POST', token: ops.token, body: { password: 'temporary-pass-2' } });
+    const res = await api('/users/6/reset-password', { method: 'POST', token: ops.token, body: { password: 'lantern-kettle-2' } });
     assert.equal(res.status, 200, res.text);
     const [mail] = await newMail(1);
     assert.match(mail.body, /Changed by:\s+your provider’s support staff/);
@@ -514,7 +514,7 @@ describe('notices when sign-in details change', () => {
   test('staff resetting a staff login tells that login', async () => {
     const ops = await signIn('ops@platform.test');
     await newMail(0);
-    const res = await api('/staff/2/reset-password', { method: 'POST', token: ops.token, body: { password: 'temporary-pass-3' } });
+    const res = await api('/staff/2/reset-password', { method: 'POST', token: ops.token, body: { password: 'lantern-kettle-3' } });
     assert.equal(res.status, 200, res.text);
     const [mail] = await newMail(1);
     assert.equal(mail.to, 'both@acme.test');
@@ -527,7 +527,7 @@ describe('notices when sign-in details change', () => {
   test('a reseller administrator resetting a colleague is an administrator of the account', async () => {
     const nia = await signIn('nia@northwind.test');
     await newMail(0);
-    const res = await api('/staff/5/reset-password', { method: 'POST', token: nia.token, body: { password: 'temporary-pass-4' } });
+    const res = await api('/staff/5/reset-password', { method: 'POST', token: nia.token, body: { password: 'lantern-kettle-4' } });
     assert.equal(res.status, 200, res.text);
     const [mail] = await newMail(1);
     assert.equal(mail.to, 'ray@northwind.test');
@@ -555,23 +555,23 @@ describe('notices when sign-in details change', () => {
                      process.stdout.write('@@' + setupToken('user', 9));`);
     const token = out.split('@@')[1];
     await newMail(0);
-    const set = await api('/auth/set-password', { method: 'POST', body: { token, password: 'wren-chosen-pass-1' } });
+    const set = await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-oboe-lantern-1' } });
     assert.equal(set.status, 200, set.text);
     assert.ok(set.body.data.token, 'a welcome link still signs the person in, as it always has');
     const [mail, extra] = await newMail(1);
     assert.equal(extra, undefined);
     assert.equal(mail.to, 'wren@acme.test');
     assert.equal(mail.subject, 'A password was set for your sign-in');
-    assert.ok(!mail.body.includes('wren-chosen-pass-1'));
+    assert.ok(!mail.body.includes('gravel-oboe-lantern-1'));
     assert.ok(!mail.body.includes(token));
   });
 
   test('turning two-step sign-in off tells the person', async () => {
-    const lee = await signIn('lee@acme.test', 'temporary-pass-2');
+    const lee = await signIn('lee@acme.test', 'lantern-kettle-2');
     const setup = await api('/auth/mfa/setup', { method: 'POST', token: lee.token });
     await api('/auth/mfa/enable', { method: 'POST', token: lee.token, body: { secret: setup.body.secret, code: totp(setup.body.secret) } });
     await newMail(1);
-    const off = await api('/auth/mfa/disable', { method: 'POST', token: lee.token, body: { password: 'temporary-pass-2' } });
+    const off = await api('/auth/mfa/disable', { method: 'POST', token: lee.token, body: { password: 'lantern-kettle-2' } });
     assert.equal(off.status, 200, off.text);
     const [mail] = await newMail(1);
     assert.equal(mail.subject, 'Two-step sign-in was turned off');
@@ -671,7 +671,7 @@ describe('notices when sign-in details change', () => {
     assert.ok(all.length > 10);
     for (const m of all) {
       assert.doesNotMatch(m.body, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, `${m.subject} carries a session token`);
-      for (const secret of [OLD, NEW, 'temporary-pass-1', 'temporary-pass-2', 'temporary-pass-3', 'temporary-pass-4', 'wren-chosen-pass-1']) {
+      for (const secret of [OLD, NEW, 'lantern-kettle-1', 'lantern-kettle-2', 'lantern-kettle-3', 'lantern-kettle-4', 'gravel-oboe-lantern-1']) {
         assert.ok(!m.body.includes(secret), `${m.subject} to ${m.to} carries a password`);
       }
       // The only token in any message is the reset link's, and only in the reset email.
@@ -767,7 +767,7 @@ describe('when mail cannot be sent', () => {
     const res = await call('/auth/change-password', {
       method: 'POST',
       token: login.body.token,
-      body: { current_password: OLD, new_password: 'ops-new-password-1' },
+      body: { current_password: OLD, new_password: 'gravel-oboe-4412' },
     });
     assert.equal(res.status, 200, res.text);
     const deadline = Date.now() + 4000;
@@ -776,7 +776,7 @@ describe('when mail cannot be sent', () => {
     }
     const log = broken.output.join('');
     assert.match(log, /\[notice\] password on staff 1 could not be emailed/);
-    assert.ok(!log.includes('ops-new-password-1'));
+    assert.ok(!log.includes('gravel-oboe-4412'));
   });
 
   test('"forgot password" answers the same when the email cannot go', async () => {

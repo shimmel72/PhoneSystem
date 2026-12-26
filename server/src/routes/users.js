@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { encrypt } from '../lib/secrets.js';
@@ -182,6 +182,7 @@ router.post(
     // A login is assigned to the account it lives on, and an account with no
     // service gets nothing new assigned to it.
     assertTenantServed(tenant, 'add a login');
+    refusePersonalPassword(body.password, [body.name, body.email, tenant.name]);
     const reseller_id = tenant.reseller_id;
     // No plan. A login is not a subscription: they get one when service is
     // switched on for them, with the line and the number it is sold with.
@@ -451,6 +452,11 @@ router.post(
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
     const { password } = parse(z.object({ password: newPassword() }), req.body, signInPassword);
+    refusePersonalPassword(password, [
+      target.name,
+      target.email,
+      db.prepare('SELECT name FROM tenants WHERE id = ?').get(target.tenant_id)?.name,
+    ]);
     db.prepare(
       // Stamped so every session the person already had stops working --
       // an administrator resetting somebody's password is usually doing it

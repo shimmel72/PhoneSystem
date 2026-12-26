@@ -149,7 +149,7 @@ export function SetPassword() {
 
           <form onSubmit={submit} className="mt-6 space-y-4">
             <ErrorNote error={error} />
-            <Field label="New password" error={tooShort ? 'Use at least 12 characters' : undefined}>
+            <Field label="New password" hint="Three or four unrelated words do well." error={tooShort ? 'Use at least 12 characters' : undefined}>
               <Input
                 type="password"
                 autoComplete="new-password"

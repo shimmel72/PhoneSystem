@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { portalName } from '../lib/brand.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { noticeOfChange } from '../services/account-notices.js';
@@ -59,6 +60,10 @@ function loadStaff(req) {
   return row;
 }
 
+/** The company somebody is staff at, for a password that must not be built on it. */
+const companyOf = (resellerId) =>
+  resellerId ? db.prepare('SELECT name FROM resellers WHERE id = ?').get(resellerId)?.name : portalName();
+
 const requireStaff = (req) => {
   if (!req.user.is_staff) throw new HttpError(403, 'This is a platform and reseller area');
 };
@@ -109,6 +114,7 @@ router.post(
     if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(body.email)) {
       throw new HttpError(409, 'That email address already has a staff login');
     }
+    refusePersonalPassword(body.password, [body.name, body.email, companyOf(resellerId)]);
 
     const info = db
       .prepare(
@@ -231,6 +237,7 @@ router.post(
     if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot reset logins');
     const target = loadStaff(req);
     const { password } = parse(z.object({ password: newPassword() }), req.body, signInPassword);
+    refusePersonalPassword(password, [target.name, target.email, companyOf(target.reseller_id)]);
     db.prepare(
       // Same reason as on a customer login: a reset ends the sessions that
       // were open under the old password.

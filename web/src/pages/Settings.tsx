@@ -635,7 +635,7 @@ function PasswordCard() {
             onChange={(e) => setForm((f) => ({ ...f, current_password: e.target.value }))}
           />
         </Field>
-        <Field label="New password" hint="At least 12 characters">
+        <Field label="New password" hint="At least 12 characters, and not a common one. Three or four unrelated words do well.">
           <Input
             type="password"
             value={form.new_password}

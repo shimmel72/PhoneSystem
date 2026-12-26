@@ -229,7 +229,7 @@ describe('the port status email', () => {
 });
 
 describe('self-service sign-up', () => {
-  const form = { company: 'Brightside Bakery', name: 'Robin Baker', email: 'robin@brightside.example', phone: '+12165550142', password: 'a-long-password-1' };
+  const form = { company: 'Brightside Bakery', name: 'Robin Baker', email: 'robin@brightside.example', phone: '+12165550142', password: 'kettle-harbour-29-tulip' };
 
   test('is closed by default and says nothing else', async () => {
     assert.deepEqual((await portal.call('/signup')).body.data, { enabled: false });
@@ -272,7 +272,7 @@ describe('self-service sign-up', () => {
     // import, and nothing from the reseller's stock of numbers.
     const signupToken = login.body.token;
     const asSignup = (p, opts = {}) => portal.call(p, { ...opts, token: signupToken });
-    assert.equal((await asSignup('/users', { method: 'POST', body: { email: 'stranger@else.example', name: 'Stranger', password: 'whatever-123', role: 'customer_user' } })).status, 403);
+    assert.equal((await asSignup('/users', { method: 'POST', body: { email: 'stranger@else.example', name: 'Stranger', password: 'kettle-harbour-29-tulip', role: 'customer_user' } })).status, 403);
     assert.equal((await asSignup('/onboarding/import/preview', { method: 'POST', body: { csv: CSV } })).status, 403);
     const stock = portal.inDb(`return db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (NULL, 3, '+12165559333', 'active', 'unrouted')").run().lastInsertRowid`);
     const me = login.body.user.id;

@@ -35,6 +35,7 @@ process.chdir(path.join(import.meta.dirname, '..', 'server'));
 await import('dotenv/config');
 
 const { db, migrate, DB_PATH } = await import('../server/src/db/index.js');
+const { COMMON_MESSAGE, PERSONAL_MESSAGE, weakness } = await import('../server/src/lib/password-rules.js');
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith('--')));
@@ -83,6 +84,15 @@ if (!password) {
 // six-character password on a public portal a good idea.
 if (password.length < 12) {
   console.error('That password is under 12 characters. This account can reach every tenant on the platform.');
+  process.exit(1);
+}
+
+if (weakness(password)) {
+  console.error(COMMON_MESSAGE);
+  process.exit(1);
+}
+if (weakness(password, [name, email])) {
+  console.error(PERSONAL_MESSAGE);
   process.exit(1);
 }
 

@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { tenantForPlainUser } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
@@ -406,6 +406,7 @@ router.post(
     if (body.admin_email && !body.admin_password) {
       throw new HttpError(422, 'Validation failed', { admin_password: 'Give the first login a password of at least 12 characters' });
     }
+    if (body.admin_email) refusePersonalPassword(body.admin_password, [body.admin_name, body.admin_email, body.name], 'admin_password');
     if (body.status === 'cancelled') {
       throw new HttpError(422, 'A new account cannot start out cancelled. Create it as active, trial or suspended.');
     }

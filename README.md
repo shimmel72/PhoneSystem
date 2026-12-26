@@ -2027,8 +2027,12 @@ administrator (or you, for any account) a zip of the account, its people,
 lines, devices, numbers, call records, invoices, payments and activity log —
 never passwords, credentials or card details. The activity log is kept seven
 years by default (`AUDIT_LOG_RETENTION_YEARS`, never under six). New passwords
-must be at least 12 characters; anyone whose existing password is shorter
-still signs in with it and meets the rule when they next change it. What is
+must be at least 12 characters and not easy to guess: common and leaked
+passwords, small changes to them ("Password2026!"), and ones built on the
+person's own name, email or company are refused. That is checked against a list
+on the server (`server/src/data/common-passwords.txt.gz`, from SecLists, MIT
+licence); nothing is sent anywhere. Anyone whose existing password would not
+pass still signs in with it and meets the rule when they next change it. What is
 kept for how long, and how to handle a request to delete someone's data:
 `docs/privacy-erasure.md`.
 

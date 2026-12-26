@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { mfaIssuer } from '../lib/brand.js';
+import { mfaIssuer, portalName } from '../lib/brand.js';
 import { isCoop } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -27,7 +27,7 @@ import {
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle, countHit } from '../middleware/throttle.js';
 import { verifySetupToken, resetLink, spendResetToken, RESET_TTL_SECONDS } from '../lib/setup-token.js';
@@ -1323,6 +1323,16 @@ router.get(
   }),
 );
 
+/** What somebody's password must not be built on: who they are and where they work. */
+function whoIs(account) {
+  const company = account.tenant_id
+    ? db.prepare('SELECT name FROM tenants WHERE id = ?').get(account.tenant_id)
+    : account.reseller_id
+      ? db.prepare('SELECT name FROM resellers WHERE id = ?').get(account.reseller_id)
+      : null;
+  return [account.name, account.email, company?.name ?? portalName()];
+}
+
 const setPasswordSchema = z.object({
   token: z.string().min(1),
   password: newPassword(),
@@ -1340,6 +1350,7 @@ router.post(
     if (!check.ok) throw new HttpError(410, check.reason);
 
     const table = check.kind === 'staff' ? 'staff' : 'users';
+    refusePersonalPassword(body.password, whoIs(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(check.id)));
     // Stamped in the same statement as the hash, exactly as change-password
     // does: every session issued before this instant stops working, and the
     // link itself stops verifying because its fingerprint has moved.
@@ -1484,6 +1495,7 @@ router.post(
     if (!bcrypt.compareSync(current_password, req.user.password_hash)) {
       throw new HttpError(400, 'Current password is incorrect');
     }
+    refusePersonalPassword(new_password, whoIs(req.user), 'new_password');
     // The table the account is actually in. Ids repeat across the two, so
     // updating `users` by a staff id would set an unrelated customer's
     // password and leave the staff member's unchanged -- and both halves of

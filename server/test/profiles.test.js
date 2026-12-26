@@ -171,7 +171,7 @@ describe('a person and their service', () => {
       body: {
         name: 'Kai',
         email: 'kai@acme.com',
-        password: 'test-password-1234',
+        password: 'lantern-kettle-29',
         role: 'customer_user',
         tenant_id: 1,
       },
@@ -197,7 +197,7 @@ describe('a person and their service', () => {
       body: {
         name: 'Robin',
         email: 'robin@acme.com',
-        password: 'test-password-1234',
+        password: 'lantern-kettle-29',
         role: 'customer_user',
         tenant_id: 1,
       },
@@ -226,7 +226,7 @@ describe('a person and their service', () => {
         body: {
           name: 'Sam',
           email: 'sam@acme.com',
-          password: 'test-password-1234',
+          password: 'lantern-kettle-29',
           role: 'customer_user',
           tenant_id: 1,
         },
@@ -312,7 +312,7 @@ describe('a person and their service', () => {
     const made = await api('/users?tenantId=1', {
       method: 'POST',
       body: {
-        email: 'unsubscribed@acme.com', name: 'Unsubscribed', password: 'password12345',
+        email: 'unsubscribed@acme.com', name: 'Unsubscribed', password: 'lantern-kettle-29',
         role: 'customer_user', tenant_id: 1, plan_id: 1,
       },
     });

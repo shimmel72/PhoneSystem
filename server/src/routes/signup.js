@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { platformSetting } from '../lib/platform-settings.js';
@@ -88,6 +88,7 @@ router.post(
     if (!state.enabled) throw new HttpError(404, 'Sign-up is not open. Contact us to open an account.');
     const body = parse(signupSchema, req.body ?? {}, signInPassword);
     purgeStaleSignups();
+    refusePersonalPassword(body.password, [body.name, body.email, body.company, body.phone.replace(/\D/g, '')]);
     const email = body.email.toLowerCase();
     const taken =
       db.prepare('SELECT 1 FROM users WHERE lower(email) = ?').get(email) ||
