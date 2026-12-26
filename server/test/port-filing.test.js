@@ -27,6 +27,7 @@ let staff;
 let customer;
 let held; // the orders the stand-in holds, by id
 let step; // refuse one step once: 'documents', 'patch', 'confirm', 'lost-create', 'lost-confirm'
+let hold; // while set, the stand-in answers nothing until it is released
 let nth = 100;
 
 const inDb = (script) =>
@@ -121,13 +122,45 @@ const withPapers = async (extra) => {
   for (const kind of ['loa', 'invoice']) assert.equal((await upload(o.id, kind)).status, 201);
   return o;
 };
+/** Runs `work`, and `meanwhile` once the carrier has been asked and before it answers. */
+const during = async (work, meanwhile) => {
+  let release;
+  let arrived;
+  const reached = new Promise((r) => (arrived = r));
+  hold = { arrived, released: new Promise((r) => (release = r)) };
+  const running = work();
+  try {
+    await reached;
+    // What asks the carrier as well is let through with the rest.
+    const other = meanwhile();
+    await Promise.race([other, new Promise((r) => setTimeout(r, 300))]);
+    hold = null;
+    release();
+    return [await running, await other];
+  } finally {
+    hold = null;
+    release();
+  }
+};
+const cancel = (id) => api(`/porting/${id}/cancel`, { method: 'POST', body: {} });
 const submit = (id) => api(`/porting/${id}/submit`, { method: 'POST' });
 const ours = (ref) => [...held.values()].filter((o) => o.customer_reference === ref);
 const detail = async (id, token) => (await api(`/porting/${id}`, { token })).body.data;
 
 before(async () => {
   held = new Map();
-  carrier = await startTelnyx(handlers);
+  carrier = await startTelnyx(
+    Object.fromEntries(
+      Object.entries(handlers).map(([key, handle]) => [
+        key,
+        async (request) => {
+          hold?.arrived();
+          await hold?.released;
+          return handle(request);
+        },
+      ]),
+    ),
+  );
   inDb(`const { db, migrate } = await import('./src/db/index.js'); migrate();
     const hash = (await import('bcryptjs')).default.hashSync('test-password-1234', 4);
     db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'One','one')").run();
@@ -221,6 +254,53 @@ describe('filing a port with Telnyx', () => {
     assert.equal(ours(o.reference).length, 1);
   });
 
+  test('a cancellation during the submission is refused, not recorded over it', async () => {
+    const o = await withPapers();
+    const [sent, stopped] = await during(() => submit(o.id), () => cancel(o.id));
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(stopped.status, 409, JSON.stringify(stopped.body));
+    assert.match(stopped.body.error, /Wait a moment/);
+    // The portal and the carrier agree, and the order can still be withdrawn.
+    assert.equal((await detail(o.id)).status, 'submitted');
+    assert.equal(ours(o.reference)[0].status, 'in-process');
+    assert.equal((await cancel(o.id)).body.data.status, 'cancel_pending');
+  });
+
+  test('a submission sent together with a cancellation never files an order the portal calls cancelled', async () => {
+    for (const both of [(id) => [cancel(id), submit(id)], (id) => [submit(id), cancel(id)]]) {
+      const o = await withPapers();
+      await Promise.all(both(o.id));
+      const here = (await detail(o.id)).status;
+      const there = ours(o.reference).map((r) => r.status);
+      assert.deepEqual(there, { cancelled: [], submitted: ['in-process'], cancel_pending: ['cancel-pending'] }[here], `portal says ${here}`);
+    }
+  });
+
+  test('nothing on the order changes while it is being submitted', async () => {
+    const o = await withPapers();
+    const { numbers: [number], documents: [paper] } = await detail(o.id);
+    const [sent, tried] = await during(
+      () => submit(o.id),
+      () =>
+        Promise.all([
+          api(`/porting/${o.id}/numbers`, { method: 'POST', body: { numbers: ['+12165559991'] } }),
+          api(`/porting/${o.id}/numbers/${number.id}`, { method: 'DELETE' }),
+          api(`/porting/${o.id}`, { method: 'PATCH', body: { account_number: '999' } }),
+          api(`/porting/${o.id}/documents`, { method: 'POST', body: { loa_document_id: telnyxId() } }),
+          upload(o.id, 'loa', Buffer.concat([PDF, Buffer.from('again')])),
+          api(`/porting/${o.id}/documents/${paper.id}`, { method: 'DELETE' }),
+        ]),
+    );
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.deepEqual(tried.map((r) => r.status), [409, 409, 409, 409, 409, 409]);
+    const now = await detail(o.id);
+    const [remote] = ours(o.reference);
+    assert.deepEqual(now.numbers.map((n) => n.e164), remote.phone_numbers.map((n) => n.phone_number));
+    assert.equal(now.account_number, remote.end_user.admin.account_number);
+    assert.equal(now.loa_document_id, remote.documents.loa);
+    assert.equal(now.documents.length, 2);
+  });
+
   test('a changed list of numbers replaces the draft at the carrier', async () => {
     const o = await withPapers();
     step = 'confirm';
@@ -296,6 +376,33 @@ describe('what the carrier says afterwards', () => {
     const done = await detail(o.id);
     assert.equal(done.foc_date, '2027-03-09');
     assert.ok(done.numbers.every((n) => n.status === 'ported' && n.did_id));
+  });
+
+  test('numbers that land while a cancellation is being asked for stay landed', async () => {
+    const o = await withPapers();
+    await submit(o.id);
+    const [remote] = ours(o.reference);
+    const move = (status) =>
+      inDb(`const { db } = await import('./src/db/index.js'); const { followCarrier } = await import('./src/services/porting.js');
+        followCarrier(db.prepare('SELECT * FROM port_orders WHERE id = ${o.id}').get(), { status: '${status}' }, 'webhook');`);
+    const [stopped] = await during(() => cancel(o.id), async () => move('completed'));
+    assert.equal(stopped.status, 409, JSON.stringify(stopped.body));
+    const now = await detail(o.id);
+    assert.equal(now.status, 'completed');
+    assert.ok(now.numbers.every((n) => n.did_id));
+    assert.equal(remote.status, 'cancel-pending');
+  });
+
+  test('an answer asked for before a cancellation does not undo it', async () => {
+    const o = await withPapers();
+    await submit(o.id);
+    ours(o.reference)[0].status = 'submitted';
+    await during(
+      () => refresh(o.id),
+      async () => inDb(`const { db } = await import('./src/db/index.js'); const { applyStatus } = await import('./src/services/porting.js');
+        applyStatus(db.prepare('SELECT * FROM port_orders WHERE id = ${o.id}').get(), 'cancel_pending');`),
+    );
+    assert.equal((await detail(o.id)).status, 'cancel_pending');
   });
 
   test('a rejection Telnyx lifts itself still ends in working numbers', async () => {

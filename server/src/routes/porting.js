@@ -211,7 +211,7 @@ router.post(
       try {
         const result = await provider.status(order);
         markChecked.run(order.id);
-        const updated = followCarrier(order, result ?? {});
+        const updated = followSince(order, result);
         if (updated && updated.status !== order.status) {
           changed.push({ reference: order.reference, from: order.status, to: updated.status });
         }
@@ -380,8 +380,7 @@ router.post(
 router.patch(
   '/:id',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     // Once it is with the carrier, changing the details underneath it would
     // put the record here out of step with the order they are working.
     if (order.status !== 'draft') {
@@ -419,8 +418,7 @@ router.patch(
 router.post(
   '/:id/numbers',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Numbers can only be changed while the order is a draft');
     const { numbers } = parse(
       z.object({ numbers: z.array(z.string().regex(E164, 'Enter numbers in E.164 form')).min(1) }),
@@ -464,8 +462,7 @@ router.post(
 router.delete(
   '/:id/numbers/:numberId',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Numbers can only be changed while the order is a draft');
     db.prepare('DELETE FROM port_numbers WHERE id = ? AND order_id = ?').run(
       Number(req.params.numberId),
@@ -521,13 +518,21 @@ const keepId = (order) => (id) => {
  * Orders being worked on with the carrier right now.
  *
  * Two people pressing Submit, or one pressing it twice, would each make an
- * order at the carrier for the same numbers.
+ * order at the carrier for the same numbers. And what the carrier is being
+ * sent was read when the work began: a number added meanwhile would show on
+ * the order here and never reach the carrier, and an order cancelled here
+ * meanwhile would go on moving there. So everything that changes an order
+ * comes through loadToChange, and waits.
  */
 const busy = new Set();
-async function oneAtATime(order, work) {
+function assertNotBusy(order) {
   if (busy.has(order.id)) {
-    throw new HttpError(409, `${order.reference} is already being sent to the carrier. Wait a moment, then look at its status.`);
+    throw new HttpError(409, `${order.reference} is being sent to the carrier right now, so nothing was changed. Wait a moment, then look at its status.`);
   }
+}
+
+async function oneAtATime(order, work) {
+  assertNotBusy(order);
   busy.add(order.id);
   try {
     return await work();
@@ -544,8 +549,7 @@ async function oneAtATime(order, work) {
 router.post(
   '/:id/prepare',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Only a draft is set up with the carrier; this order has already been sent');
     const numbers = db.prepare('SELECT * FROM port_numbers WHERE order_id = ?').all(order.id);
     await oneAtATime(order, () => porting().prepare(order, numbers, { keep: keepId(order) }));
@@ -587,8 +591,7 @@ router.get(
 router.post(
   '/:id/documents',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     const body = parse(
       z.object({
         loa_document_id: z.string().optional(),
@@ -625,8 +628,7 @@ const uploadSchema = z.object({
 router.post(
   '/:id/documents/:kind',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     const { kind } = req.params;
     if (!Object.hasOwn(KINDS, kind)) throw new HttpError(404, 'A port has two documents: loa and invoice');
     if (order.status !== 'draft') {
@@ -681,8 +683,7 @@ router.get(
 router.delete(
   '/:id/documents/:documentId',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'draft') throw new HttpError(409, 'Documents can only be changed while the order is a draft');
     const removed = removeDocument(order.id, req.params.documentId);
     if (!removed) throw new HttpError(404, 'That document is not on this order');
@@ -704,8 +705,7 @@ router.delete(
 router.post(
   '/:id/submit',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'draft') {
       throw new HttpError(409, `A ${order.status} port cannot be submitted${order.status === 'rejected' ? ' until it is reopened: choose "Correct and resubmit"' : ''}`);
     }
@@ -748,8 +748,7 @@ router.post(
 router.post(
   '/:id/reopen',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     if (order.status !== 'rejected') throw new HttpError(409, `Only a rejected port is corrected and sent again; this one is ${order.status}`);
     // Kept on the page: it is what has to be put right.
     const updated = applyStatus(order, 'draft', { message: 'Reopened to correct and resubmit', error: order.last_error });
@@ -780,9 +779,9 @@ router.post(
     // Stamped whether or not anything moved: "asked ten seconds ago and it
     // has not budged" is a different answer from "nobody has asked in a week".
     db.prepare(`UPDATE port_orders SET last_checked_at = datetime('now') WHERE id = ?`).run(order.id);
-    const updated = followCarrier(order, result ?? {});
+    const updated = followSince(order, result);
     res.json({
-      data: redact(req)(updated ?? db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id)),
+      data: redact(req)(updated ?? reload(order)),
       changed: Boolean(updated),
     });
   }),
@@ -791,15 +790,15 @@ router.post(
 router.post(
   '/:id/cancel',
   wrap(async (req, res) => {
-    const order = loadOrder(req);
-    requirePortingOperator(req);
+    const order = loadToChange(req);
     const { reason } = parse(z.object({ reason: z.string().optional() }), req.body ?? {});
 
     // A draft was never with anybody, so it just stops -- unless the carrier
-    // holds a draft of it too, which is taken back. Anything already submitted has to be withdrawn through the carrier, and stays in
-    // cancel_pending until they confirm -- ports do occasionally complete
-    // after a cancellation request, and showing "cancelled" while numbers are
-    // still moving is a lie somebody then has to unpick.
+    // holds a draft of it too, which is taken back. Anything already submitted
+    // has to be withdrawn through the carrier, and stays in cancel_pending
+    // until they confirm -- ports do occasionally complete after a
+    // cancellation request, and showing "cancelled" while numbers are still
+    // moving is a lie somebody then has to unpick.
     let next = 'cancelled';
     let message = reason || 'Cancelled in the portal';
     if (order.status !== 'draft' || order.provider_order_id) {
@@ -807,7 +806,12 @@ router.post(
       next = result.status ?? 'cancel_pending';
       message = result.message ?? message;
     }
-    const updated = applyStatus(order, next, { message, source: order.status === 'draft' ? 'portal' : 'provider' });
+    // As it is now, not as it was before the carrier was asked: its own notice
+    // can arrive first, and numbers that have landed are not on their way out.
+    const now = reload(order);
+    const updated = now.status === 'cancelled' && order.status !== 'cancelled'
+      ? now
+      : applyStatus(now, next, { message, source: order.status === 'draft' ? 'portal' : 'provider' });
     audit(req, {
       action: 'port.cancelled',
       entity: 'port_order',
@@ -841,6 +845,25 @@ function loadOrder(req) {
   if (req.scope.isCustomer) throw denied;
   if (!req.scope.isSuper && order.reseller_id !== req.scope.resellerId) throw denied;
   return order;
+}
+
+/** An order somebody is about to change: theirs to change, and not in the middle of being sent. */
+function loadToChange(req) {
+  const order = loadOrder(req);
+  requirePortingOperator(req);
+  assertNotBusy(order);
+  return order;
+}
+
+const reload = (order) => db.prepare('SELECT * FROM port_orders WHERE id = ?').get(order.id);
+
+/**
+ * Records what the carrier answered, on the order as it is now. It can have
+ * been cancelled, or have moved on, between the question and the answer.
+ */
+function followSince(order, result) {
+  const now = reload(order);
+  return isClosed(now.status) ? null : followCarrier(now, result ?? {});
 }
 
 /**
