@@ -3,6 +3,8 @@ import path from 'node:path';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { faxProvider, guessPages } from './fax-provider.js';
+import { recordDialRefusal, whyRefused } from './dial-refusals.js';
+import { dialRefusal } from '../lib/dial-permissions.js';
 import { storageRoot } from './recording.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { tiffToPdf } from './tiff-to-pdf.js';
@@ -240,6 +242,15 @@ export async function queueOutbound({ tenantId, faxLineId, to, relativePath, sen
 
   const full = resolveFax(relativePath);
   if (!full || !fs.existsSync(full)) throw new HttpError(422, 'The document to send is missing');
+
+  // A fax goes to the carrier over its API and never through the switch, so
+  // where the account may dial is asked here or nowhere.
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(Number(tenantId));
+  const refused = dialRefusal(tenant, to);
+  if (refused) {
+    recordDialRefusal({ Tenant: tenant.id, Reason: refused, Dialled: to, CallerID: did.e164, Endpoint: `fax sent by ${sentBy ?? ''}`.trim() });
+    throw new HttpError(403, `This fax was not sent. ${whyRefused(tenant, refused)}`);
+  }
 
   const id = Number(
     db

@@ -459,8 +459,13 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     assert.match(outbound, /\?intl,1\)/);
     assert.match(outbound, /\?premium,1\)/);
     assert.match(block(tenantContext(1), '_NXXNXXXXXX'), /Gosub\(rec-1,/);
-    // And 988 has no entry of its own there to be refused by.
-    assert.doesNotMatch(asterisk.renderOutbound(), /^exten => (988|711),/m);
+    // And if anything ever brings 988 there, it has an entry of its own that
+    // has none of that in it.
+    for (const number of ['988', '711']) {
+      const own = block(outbound, number).split(/\n(?=exten => )/)[0];
+      assert.match(own, /Dial\(PJSIP\//);
+      assert.doesNotMatch(own, /ceiling|intl|premium|GotoIf/);
+    }
   });
 
   test('a suspended account dials them like any other', () => {

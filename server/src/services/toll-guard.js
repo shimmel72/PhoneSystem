@@ -93,7 +93,9 @@ export function tollKind(dialled) {
   if (raw.startsWith('+') && !digits.startsWith('1')) return 'international';
   if (!raw.startsWith('+') && digits.startsWith('011')) return 'international';
   if (digits.length === 10) digits = `1${digits}`;
-  if (digits.length !== 11 || !digits.startsWith('1')) return null;
+  // Digits after the last one a number needs are ignored by the telephone
+  // network, so a call with one on the end is still that call and still counts.
+  if (digits.length < 11 || !digits.startsWith('1')) return null;
   const area = digits.slice(1, 4);
   if (PREMIUM.has(area)) return 'premium';
   if (TOLL_FREE.has(area)) return null;

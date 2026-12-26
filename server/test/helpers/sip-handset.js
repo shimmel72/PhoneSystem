@@ -11,24 +11,45 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  * nothing else.
  *
  *   sipHandset({ port, user, password, reply })
- *     reply(message)   -> { status, reason, contact? } for a call that comes in
+ *     reply(message)   -> { status, reason, contact?, body? } for a call that comes in
  *     .register(from)  -> the final status
- *     .dial(number)    -> { status, seen } once it is refused, or answered
+ *     .dial(number)    -> { status, seen, call } once it is refused, or answered
  *     .rung            -> what it was sent an INVITE for
+ *     .cancelled       -> which of those the caller then gave up on
+ *
+ * A reply of 180 leaves a call ringing until the switch cancels it.
+ * `call` is there when the call was answered: .transfer(number) sends the
+ * other end somewhere else, as a Transfer key does, and .bye() hangs up.
  */
+
+/** Enough of an SDP body for the switch to call it a phone call. */
+export const sdp = (address) => [
+  'v=0', `o=- 1 1 IN IP4 ${address}`, 's=-', `c=IN IP4 ${address}`, 't=0 0', 'm=audio 40000 RTP/AVP 0', 'a=rtpmap:0 PCMU/8000', '',
+].join('\r\n');
+
 export async function sipHandset({ port, user = 'carrier', password = '', domain = '127.0.0.1', address = '127.0.0.1', reply = () => ({ status: 486, reason: 'Busy Here' }) }) {
   const socket = dgram.createSocket('udp4');
   await new Promise((resolve) => socket.bind(0, address, resolve));
   const mine = socket.address().port;
   const contact = `<sip:${user}@${address}:${mine}>`;
   const waiting = new Map();
-  const state = { port: mine, rung: [] };
+  const ringing = new Map();
+  const state = { port: mine, rung: [], cancelled: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
     ['Via', `SIP/2.0/UDP ${address}:${mine};branch=z9hG4bK${token()};rport`], ['Max-Forwards', '70'],
     ['From', `<sip:${user}@${domain}>;tag=${id.slice(0, 8)}`], ['To', to], ['Call-ID', id], ['CSeq', `${n} ${method}`], ['Contact', contact], ...extra,
   ], body));
+
+  const respond = (m, answer, from) => {
+    const to = header(m, 'to');
+    send(formatMessage(`SIP/2.0 ${answer.status} ${answer.reason}`, [
+      ...headersNamed(m, 'via').map((v) => ['Via', v]), ['From', header(m, 'from')],
+      ['To', /;tag=/.test(to) ? to : `${to};tag=${header(m, 'call-id').slice(0, 8)}`], ['Call-ID', header(m, 'call-id')], ['CSeq', header(m, 'cseq')],
+      ...(answer.contact ? [['Contact', answer.contact]] : answer.body ? [['Contact', contact], ['Content-Type', 'application/sdp']] : []),
+    ], answer.body), from);
+  };
 
   socket.on('message', (raw, from) => {
     const m = parseMessage(raw);
@@ -40,24 +61,28 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
       state.rung.push(m.uri);
       answer = reply(m);
     }
-    const to = header(m, 'to');
-    send(formatMessage(`SIP/2.0 ${answer.status} ${answer.reason}`, [
-      ...headersNamed(m, 'via').map((v) => ['Via', v]), ['From', header(m, 'from')],
-      ['To', /;tag=/.test(to) ? to : `${to};tag=${token(4)}`], ['Call-ID', header(m, 'call-id')], ['CSeq', header(m, 'cseq')],
-      ...(answer.contact ? [['Contact', answer.contact]] : []),
-    ]), from);
+    respond(m, answer, from);
+    if (m.method === 'INVITE' && answer.status < 200) ringing.set(header(m, 'call-id'), m);
+    const given = m.method === 'CANCEL' && ringing.get(header(m, 'call-id'));
+    if (given) {
+      ringing.delete(header(m, 'call-id'));
+      state.cancelled.push(given.uri);
+      respond(given, { status: 487, reason: 'Request Terminated' }, from);
+    }
   });
 
   /** One request, signed when it is asked to be, until its final answer. */
-  const ask = (method, uri, extra = [], body = '') => new Promise((resolve, reject) => {
-    const id = token();
+  const ask = (method, uri, extra = [], body = '', within = null) => new Promise((resolve, reject) => {
+    const id = within?.id ?? token();
     const seen = [];
-    const to = `<${uri}>`;
-    let n = 1;
-    const finish = (status) => {
+    const to = within?.to ?? `<${uri}>`;
+    let n = within ? within.n + 1 : 1;
+    const first = n;
+    const finish = (status, m) => {
       clearTimeout(timer);
       waiting.delete(id);
-      resolve({ status, seen });
+      if (within) within.n = n;
+      resolve({ status, seen, ...(method === 'INVITE' && status === 200 ? { call: answered({ id, n, to: header(m, 'to'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] ?? uri }) } : {}) });
     };
     const timer = setTimeout(() => {
       waiting.delete(id);
@@ -68,7 +93,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
       seen.push(m.status);
       if (m.status < 200) return;
       if (method === 'INVITE') request('ACK', uri, id, n, header(m, 'to'));
-      if (m.status !== 401 || n > 1) return void finish(m.status);
+      if (m.status !== 401 || n > first) return void finish(m.status, m);
       n += 1;
       const signed = answerChallenge({ challenge: parseChallenge(header(m, 'www-authenticate')), method, uri, user, password });
       request(method, uri, id, n, to, [...extra, ['Authorization', signed]], body);
@@ -76,10 +101,13 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
     request(method, uri, id, n, to, extra, body);
   });
 
+  const answered = (dialog) => ({
+    transfer: async (number) => (await ask('REFER', dialog.uri, [['Refer-To', `<sip:${number}@${domain}>`]], '', dialog)).status,
+    bye: async () => (await ask('BYE', dialog.uri, [], '', dialog)).status,
+  });
+
   state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
-  state.dial = (number) => ask('INVITE', `sip:${number}@${domain}`, [['Content-Type', 'application/sdp']], [
-    'v=0', `o=- 1 1 IN IP4 ${address}`, 's=-', `c=IN IP4 ${address}`, 't=0 0', 'm=audio 40000 RTP/AVP 0', 'a=rtpmap:0 PCMU/8000', '',
-  ].join('\r\n'));
+  state.dial = (number) => ask('INVITE', `sip:${number}@${domain}`, [['Content-Type', 'application/sdp']], sdp(address));
   state.close = () => socket.close();
   return state;
 }

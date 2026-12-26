@@ -214,6 +214,36 @@ Cause **21, call rejected** — a deliberate refusal by policy. Not 34
 (congestion), which says *try again later* and invites a retry loop against a
 number that will never be allowed.
 
+The caller hears "your call cannot be completed as dialed", from Asterisk's
+core sounds, as early media: the call is never answered, so it is never billed.
+The refusal is in the account's activity log as `call.refused`, with the number,
+the phone and the reason — the same phone and number once in ten minutes, and at
+most sixty an hour per account, so a stolen password does not fill it.
+
+**Until December 2026 none of these gates refused anything.** The step that
+puts a number in `+E.164` ended by jumping to the Dial, past the checks, and
+the two regular expressions were ones Asterisk could not read (`\+` in the
+dialplan loses its backslash). The daily-limit block below relied on the same
+gates and did not block either. `server/test/dial-permissions-switch.test.js`
+rings the numbers on a real switch, by every route a call can leave.
+
+Every way out goes through the same check: a desk phone, the app, a browser
+phone, a shared desk, forwarding and find-me, a menu option, an extension
+pointed at an outside number, a transfer, click-to-call, and forwarding set on
+the handset itself. A **fax** goes to the carrier over its API and never
+through the switch, so the portal applies the same rules before handing it
+over, and says why when it refuses.
+
+**911, 933, 988 and 711 have entries of their own on every account**, plain and
+with the `+` or `+1` some phones add, which go straight to the carrier. No
+check, ceiling or block is in their way.
+
+A handset may forward its calls to a number and to nothing else. Asterisk also
+accepts a dial string in a phone's redirect (`PJSIP/18765551212@trunk-1`),
+which would go round every check; such a call is cancelled as soon as it is
+placed and recorded as `call.refused` with the advice to change that phone's
+password. It cannot be stopped from being placed, only taken back at once.
+
 Premium has its own flag on purpose: those are US numbers, and turning
 international on later must not quietly turn 1-900 on with it.
 
@@ -224,6 +254,15 @@ dialplan** — not a block-list. New area codes are assigned every year, and a
 block-list admits each one as domestic the day it comes into service. That is
 the wrong direction for a rule whose failure mode is an unpriced call. An
 allow-list refuses the unknown, which is a support call rather than a bill.
+
+The list is checked against the numbering plan administrator's report,
+<https://reports.nanpa.com/public/npa_report.csv> (last read with file date 25
+December 2026). Every code it gives a US state or DC is on the list, and so are
+the three assigned but not yet open (451 NC, 565 GA, 761 KY). Sixteen were
+missing: 357, 369, 451, 457, 465, 471, 483, 565, 621, 729, 738, 748, 761, 771,
+837 and 861. 710, the US Government's emergency-priority number, is on it too.
+**Read the report again once a year**: a code that is missing is a city your
+customers cannot ring.
 
 What is on it is decided by the **rate deck, not by geography**. Telnyx's
 United States trunking deck prices the 48 states, Alaska, Hawaii, toll-free
@@ -244,7 +283,9 @@ is the whole change.
 
 ### Switching it on later
 
-`PATCH /tenants/:id` with `international_enabled` or `premium_enabled`.
+**Accounts**, *Edit*, *Where this account may call*: a switch for international
+and one for premium-rate calling, for a reseller administrator or the platform
+(`PATCH /tenants/:id` with `international_enabled` or `premium_enabled`).
 Upstream roles only — deliberately absent from the customer-editable list,
 because what an account may dial decides what it can cost, and a permission
 the party being billed can grant themselves is not a control.
@@ -252,13 +293,12 @@ the party being billed can grant themselves is not a control.
 An account with a permission granted carries **no gate at all** in its
 context. A check that is always open should not cost every call an evaluation.
 
-### One gap, stated in the config
+### A carrier that is sent numbers as dialled
 
-With `OUTBOUND_DIAL_FORMAT=raw` there is no normalisation, so `DIALNUM` is
-whatever was keyed and these checks would be testing a format that is not
-guaranteed. The generator emits a `NoOp` saying permissions are **not**
-enforced rather than skipping them silently — a missing permission gate is not
-something to find out from a bill.
+With `OUTBOUND_DIAL_FORMAT=raw` the carrier gets exactly what was keyed. The
+checks are made all the same, on a normalised copy of the number that is looked
+at and never dialled. (They used to be skipped.) A number of seven digits or
+fewer is passed on as it always was.
 
 ---
 
@@ -309,13 +349,13 @@ call, not one already in progress. A menu or receptionist option that sends
 callers to an outside number is recorded as an inbound call and is not
 counted; a blocked account cannot place those either. The dollar figure is
 only as good as the rate deck — a destination with no rate costs $0, and only
-the minutes limit applies to it. With `OUTBOUND_DIAL_FORMAT=raw` the gates are
-not enforced at all (above), and neither is the block.
+the minutes limit applies to it. The block holds whatever
+`OUTBOUND_DIAL_FORMAT` is, and stops faxes to the same places.
 
-A blocked account, like an account with calling restricted for non-payment,
-has entries of its own for 911, 933, 988 and 711 in its outbound context that
-go straight to the carrier, so a forward or a menu option that sends one of
-those numbers there is never caught by the dial permissions or the ceiling.
+Every account, blocked and restricted ones included, has entries of its own
+for 911, 933, 988 and 711 in its outbound context that go straight to the
+carrier, so a forward or a menu option that sends one of those numbers there is
+never caught by the dial permissions or the ceiling.
 (A restricted account's entries used to run through both, which refused them
 when international calling was off.)
 

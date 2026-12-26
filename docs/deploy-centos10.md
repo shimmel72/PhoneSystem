@@ -2398,9 +2398,10 @@ All of it runs from the hourly billing sweep (even with `BILLING_AUTO=false`,
 like the invoice emails it follows); the service log has a `[billing]` line
 for each reminder, fee, notice, restriction and lift.
 
-**The recording a restricted caller hears.** By default Asterisk's stock
-`cannot-complete-temp-error` from the core sounds package (`asterisk-sounds-core-en`
-or the bundled `sounds/en`; check `ls $ASTERISK_SOUNDS_DIR/en/cannot-complete-temp-error.*`).
+**The recording a restricted caller hears.** By default Asterisk's
+`cannot-complete-temp-error` where it is installed -- it is in the *extra*
+sounds package, not the core one -- and otherwise `cannot-complete-as-dialed`,
+which is in the core package every install has.
 To use your own, put `custom/calling-restricted.wav` (or `.gsm`, `.ulaw`,
 `.sln`) in Asterisk's sounds directory, readable by the asterisk user, and
 push the configuration again (`sudo node scripts/sync-asterisk.mjs`): the

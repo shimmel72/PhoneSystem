@@ -231,9 +231,9 @@ describe('an account past its limit', () => {
       assert.ok(!body.some((l) => /intl|premium|GROUP_COUNT|REGEX/.test(l)), `${number} passes a gate: ${body.join(' | ')}`);
     }
     const emergencyLines = new Set(['911', '933', '988', '711'].flatMap(entry));
-    for (const l of gone) assert.match(l, /intl|premium|International|Premium|ss-noservice|Hangup\(21\)|DIALNUM|^$/, `unexpected removal: ${l}`);
+    for (const l of gone) assert.match(l, /intl|premium|International|Premium|Progress\(\)|Playback\(cannot-complete-as-dialed,noanswer\)|Hangup\(21\)|DIALNUM|^$/, `unexpected removal: ${l}`);
     for (const l of added.filter((x) => !emergencyLines.has(x))) {
-      assert.match(l, /intl|premium|International|Premium|ss-noservice|Hangup\(21\)|DIALNUM|^$/, `unexpected change: ${l}`);
+      assert.match(l, /intl|premium|International|Premium|Progress\(\)|Playback\(cannot-complete-as-dialed,noanswer\)|Hangup\(21\)|DIALNUM|^$/, `unexpected change: ${l}`);
     }
     assert.ok(added.some((l) => /intl,1/.test(l)), 'the international gate was not rendered');
     assert.ok(added.some((l) => /premium,1/.test(l)), 'the premium gate was not rendered');

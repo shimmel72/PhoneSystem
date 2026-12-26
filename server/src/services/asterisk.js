@@ -57,6 +57,7 @@ import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from '.
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
+import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
 
 /**
@@ -895,6 +896,8 @@ export class AmiDriver {
         // emailed at most once per cooldown -- see services/ceiling-alerts.js
         // for why the second half is not "email every one".
         else if (e.UserEvent === 'OutboundCeiling') this.#ceilingHit(e);
+        // A call refused for where it was going. See dial-refusals.js.
+        else if (e.UserEvent === 'DialRefused') recordDialRefusal(e);
         // A call that reached a ring group has ended, one way or another.
         // Raised by the hangup handler the group pushes onto the caller --
         // see renderRingGroupContexts -- which is the only code that runs
@@ -3339,6 +3342,52 @@ function renderQos(tenant) {
     ' same => n,Return()',
     '',
     ...renderDeclined(tenant),
+    ...renderRedirected(tenant),
+  ];
+}
+
+/** On the caller, before a Dial or Queue whose legs are watched below. */
+const legsFor = () => ' same => n,Set(__LEGS_FOR=${CHANNEL})';
+
+/** For Dial's and Queue's b(): the watch on its own, where nothing else is run on the leg. */
+const REDIRECT_WATCH = (tenantId) => `b(redirpre-${tenantId}^s^1)`;
+
+/**
+ * A handset may send its calls to a number, and to nothing else.
+ *
+ * Forwarding set on the phone itself answers a call with "302, try this
+ * instead", and Asterisk rings what it is given. A number is rung through the
+ * account's own context like any other, so every check applies. But it also
+ * takes a dial string: "PJSIP/18765551212@trunk-1" is rung as it stands, and
+ * "Local/18765551212@outbound-tenant-2" leaves on another account's trunk.
+ * No keypad can produce either. Somebody holding one phone's password can, and
+ * needs only to ring that phone.
+ *
+ * Asterisk places that call before the dialplan hears of it, so it cannot be
+ * stopped from being sent; it is taken back in the same moment. When the leg
+ * that answered 302 ends -- which is as soon as the new one is placed -- its
+ * hangup handler looks at where it sent the caller, and moves the caller out
+ * of the Dial, which cancels everything the Dial had ringing.
+ *
+ * Not Dial's `i` option, which ignores every redirect: people do set
+ * forwarding on the handset, and that has to go on working.
+ */
+function renderRedirected(tenant) {
+  return [
+    `[redirpre-${tenant.id}]`,
+    `exten => s,1,Set(CHANNEL(hangup_handler_push)=redirected-${tenant.id},s,1)`,
+    ' same => n,Return()',
+    '',
+    `[redirected-${tenant.id}]`,
+    '; A called leg has ended. If it sent the caller to something that is not a number, take the call back.',
+    'exten => s,1,GotoIf($[${REGEX("[@&/,|]" ${REDIRECTING(to-num)})} = 0]?done)',
+    ' same => n,Set(DIALNUM=${REDIRECTING(to-num)})',
+    ...refusedRecord(tenant, 'redirect', 'a phone tried to send its call to something that is not a number'),
+    ' same => n,ExecIf($["${LEGS_FOR}" != ""]?ChannelRedirect(${LEGS_FOR},redirected-' + `${tenant.id},refused,1))`,
+    ' same => n(done),Return()',
+    'exten => refused,1,NoOp(the phone sent this call to something that is not a number)',
+    ...refusedSaid(),
+    '',
   ];
 }
 
@@ -3375,7 +3424,8 @@ function renderDeclined(tenant) {
   return [
     `[declpre-${tenant.id}]`,
     '; On a called leg, before it rings: watch for it declining, if the Dial asked.',
-    'exten => s,1,GotoIf($["${DECLINE_CALLER}" = ""]?done)',
+    `exten => s,1,Gosub(redirpre-${tenant.id},s,1)`,
+    ' same => n,GotoIf($["${DECLINE_CALLER}" = ""]?done)',
     ` same => n,Set(CHANNEL(hangup_handler_push)=declined-${tenant.id},s,1)`,
     ' same => n(done),Return()',
     '',
@@ -3396,6 +3446,7 @@ function renderDeclined(tenant) {
  * sends them -- the `declined` label of this same extension.
  */
 const declineAware = (tenant, number) => [
+  legsFor(),
   ' same => n,Set(SHARED(DECLINED)=)',
   ' same => n,Set(__DECLINE_CALLER=${CHANNEL})',
   ` same => n,Set(__DECLINE_GOTO=tenant-${tenant.id},${number},declined)`,
@@ -4429,6 +4480,7 @@ function renderPageHeaders(tenant) {
     // how many packets went each way and where they went.
     ' same => n,Set(CALL_DIRECTION=page)',
     ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
+    ` same => n,Gosub(redirpre-${tenant.id},s,1)`,
     ' same => n,Return()',
     '',
     // One paged phone's own call, started by the pager's leg -- see
@@ -8511,25 +8563,28 @@ export function mailboxLoginPrompt() {
  * under the switch's sounds directory, saying whatever they want said ("Outgoing
  * calls on this account are on hold. Please contact billing. You can still
  * call 911.") -- found at render time like the voicemail welcome above.
- * Otherwise a stock prompt that ships with Asterisk: "your call cannot be
- * completed because of a temporary error", which is true and does not send
- * the caller to check a number they dialled correctly.
+ * Otherwise "your call cannot be completed because of a temporary error",
+ * which is true and does not send the caller to check a number they dialled
+ * correctly -- where that recording is installed. It is in Asterisk's *extra*
+ * sounds and not the core ones, so on a switch with only the core set this
+ * used to name a file that was not there, and a restricted caller was hung up
+ * on in silence. Without it, the core set's "cannot be completed as dialed".
  */
-export const STOCK_RESTRICTED_PROMPT = 'cannot-complete-temp-error';
+export const EXTRA_RESTRICTED_PROMPT = 'cannot-complete-temp-error';
+export const STOCK_RESTRICTED_PROMPT = 'cannot-complete-as-dialed';
 export const CUSTOM_RESTRICTED_PROMPT = 'custom/calling-restricted';
 
 export function restrictedPrompt() {
   const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
-  const dirs = [path.join(root, 'custom'), path.join(root, 'en', 'custom')];
-  for (const dir of dirs) {
+  const recorded = (name, dirs) => dirs.some((dir) => {
     try {
-      if (fs.readdirSync(dir).some((f) => /^calling-restricted\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f))) {
-        return CUSTOM_RESTRICTED_PROMPT;
-      }
+      return fs.readdirSync(dir).some((f) => f.startsWith(`${name}.`) && /\.(wav|gsm|ulaw|alaw|sln|sln16|g722|wav49)$/i.test(f));
     } catch {
-      // No such folder, or not readable from here: the stock prompt.
+      return false; // No such folder, or not readable from here.
     }
-  }
+  });
+  if (recorded('calling-restricted', [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return CUSTOM_RESTRICTED_PROMPT;
+  if (recorded(EXTRA_RESTRICTED_PROMPT, [path.join(root, 'en'), root])) return EXTRA_RESTRICTED_PROMPT;
   return STOCK_RESTRICTED_PROMPT;
 }
 
@@ -8968,16 +9023,24 @@ const DIALLED_PATTERNS = ['_X.', '_+X.'];
  *
  * Operates on DIALNUM rather than EXTEN because the two entry patterns above
  * set it and then share this body -- EXTEN would be whichever label got here.
+ *
+ * `label` is where a number that is finished goes next, and it must be the
+ * first permission check when there is one, never the Dial. It used to be the
+ * Dial, always: every number that had, or was given, a plus -- which is every
+ * ordinary ten-digit number, and every international one -- jumped straight
+ * past the checks, so an account with international calling off could ring
+ * Jamaica and London. See whereLines, which is the only caller.
  */
-function normaliseLines(label) {
-  if (dialFormat() === 'raw') return [];
+function normaliseLines(label, name = 'DIALNUM') {
+  const v = `\${${name}}`;
+  const first = (n) => `\${${name}:0:${n}}`;
   return [
-    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
-    ' same => n,ExecIf($["${DIALNUM:0:3}" = "011"]?Set(DIALNUM=+${DIALNUM:3}))',
-    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
-    ' same => n,ExecIf($[${LEN(${DIALNUM})} = 11 & "${DIALNUM:0:1}" = "1"]?Set(DIALNUM=+${DIALNUM}))',
-    ` same => n,GotoIf($["\${DIALNUM:0:1}" = "+"]?${label})`,
-    ' same => n,ExecIf($[${LEN(${DIALNUM})} = 10]?Set(DIALNUM=+1${DIALNUM}))',
+    ` same => n,GotoIf($["${first(1)}" = "+"]?${label})`,
+    ` same => n,ExecIf($["${first(3)}" = "011"]?Set(${name}=+\${${name}:3}))`,
+    ` same => n,GotoIf($["${first(1)}" = "+"]?${label})`,
+    ` same => n,ExecIf($[\${LEN(${v})} = 11 & "${first(1)}" = "1"]?Set(${name}=+${v}))`,
+    ` same => n,GotoIf($["${first(1)}" = "+"]?${label})`,
+    ` same => n,ExecIf($[\${LEN(${v})} = 10]?Set(${name}=+1${v}))`,
   ];
 }
 
@@ -8994,32 +9057,130 @@ function normaliseLines(label) {
  * `intl`. That keeps the list an allow-list: an area code assigned next year
  * is refused until somebody prices it, rather than admitted as domestic the
  * day it exists.
+ *
+ * Compared with 0 or 1 rather than negated: `$[!${REGEX(...)}]` is one more
+ * piece of syntax that has to be right for the refusal to happen at all.
  */
-function permissionLines(tenant) {
+function permissionLines(tenant, name = 'DIALNUM') {
   const out = [];
-  if (dialFormat() === 'raw') {
-    // Without normalisation DIALNUM is whatever was keyed, and the checks
-    // below would be testing a format that is not guaranteed. Said in the
-    // config rather than silently skipped, because a missing permission gate
-    // is not something to discover from a bill.
-    if (!internationalAllowed(tenant) || !premiumAllowed(tenant)) {
-      out.push(
-        ' same => n,NoOp(OUTBOUND_DIAL_FORMAT=raw -- dial permissions are NOT enforced)',
-      );
-    }
-    return out;
-  }
+  const number = `\${${name}}`;
   if (!premiumAllowed(tenant)) {
-    out.push(` same => n,GotoIf($[\${REGEX("${premiumRegex()}" \${DIALNUM})}]?premium,1)`);
+    out.push(` same => n,GotoIf($[\${REGEX("${premiumRegex()}" ${number})} = 1]?premium,1)`);
   }
   if (!internationalAllowed(tenant)) {
+    // In raw mode a short number is sent as it is and always was: seven
+    // digits, or a short code, to a carrier that takes national format. It
+    // cannot be abroad, and there is nothing to compare it with.
+    if (dialFormat() === 'raw') out.push(` same => n,GotoIf($[\${REGEX("^[0-9]{1,7}$" ${number})} = 1]?dial)`);
     // Anything that is not +1 at all: 011 dialling and +<country>.
-    out.push(' same => n,GotoIf($["${DIALNUM:0:2}" != "+1"]?intl,1)');
+    out.push(` same => n,GotoIf($["\${${name}:0:2}" != "+1"]?intl,1)`);
     // And +1 into a NANP country that is not priced.
-    out.push(` same => n,GotoIf($[!\${REGEX("${nanpAllowedRegex()}" \${DIALNUM})}]?intl,1)`);
+    out.push(` same => n,GotoIf($[\${REGEX("${nanpAllowedRegex()}" ${number})} = 0]?intl,1)`);
   }
   return out;
 }
+
+/**
+ * From the digits dialled to the Dial: put them in +E.164, then check where
+ * the account may call. One function, so that the jumps in the first half
+ * cannot land anywhere but the start of the second.
+ *
+ * With OUTBOUND_DIAL_FORMAT=raw the carrier is sent exactly what was dialled.
+ * That used to mean no checks at all, because there was no normalised number
+ * to check. Now one is worked out on a variable of its own, WHERENUM, which
+ * is looked at and never dialled.
+ */
+function whereLines(tenant) {
+  const raw = dialFormat() === 'raw';
+  const name = raw ? 'WHERENUM' : 'DIALNUM';
+  const checks = permissionLines(tenant, name);
+  if (raw && !checks.length) return [];
+  const label = checks.length ? 'where' : 'dial';
+  if (checks.length) checks[0] = checks[0].replace(' same => n,', ` same => n(${label}),`);
+  return [
+    ...(raw ? [' same => n,Set(WHERENUM=${FILTER(0-9+,${EXTEN})})'] : []),
+    ...normaliseLines(label, name),
+    ...checks,
+  ];
+}
+
+/**
+ * The first line of an ordinary outbound call: what will be dialled.
+ *
+ * Only the characters a phone number has. `_+X.` matches a plus, a digit and
+ * then anything at all, and a SIP program can put anything at all after them:
+ * `+442071234567&PJSIP/19005551212@trunk-1` made this account's Dial ring a
+ * second destination of the caller's choosing, by any trunk on the switch and
+ * past every check below. A real number comes through unchanged.
+ *
+ * In raw mode, where what was dialled is sent as it is, a number carrying one
+ * of the characters Dial() acts on is refused instead.
+ */
+const dialledLines = (pattern) =>
+  dialFormat() === 'raw'
+    ? [
+        `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
+        ' same => n,GotoIf($[${REGEX("[@&/,|]" ${EXTEN})} = 1]?malformed,1)',
+      ]
+    : [`exten => ${pattern},1,Set(DIALNUM=\${FILTER(0-9+*#,\${EXTEN})})`];
+
+/**
+ * A refusal: said to the caller, written down, and never an answer.
+ *
+ * Early media rather than an answer, as on an account whose calling is
+ * restricted. Playback() on its own answers the call first, and a refused
+ * call that counts as answered is one the account is billed for and one that
+ * adds minutes to the very limit that blocked it.
+ *
+ * The recording is in the core sound set, which every Asterisk has. The event
+ * is what puts the refusal in the activity log (services/dial-refusals.js):
+ * somebody who cannot ring a number asks why, and the answer has to be
+ * somewhere other than the switch's own log.
+ */
+const refusalLines = (tenant, reason, said) => [
+  `exten => ${reason},1,NoOp(${said})`,
+  ...refusedRecord(tenant, reason, said),
+  ...refusedSaid(),
+  '',
+];
+
+/**
+ * Only what a number or the name of a phone is made of, so that nothing in it
+ * can start a header or a line of its own. The hyphen is first: anywhere else
+ * FILTER() reads it as a range, and "trunk-1" comes out as "trunk1".
+ */
+const refusedArg = (variable) => `\${FILTER(-A-Za-z0-9 .#*/@+_,\${${variable}})}`;
+
+function refusedRecord(tenant, reason, said) {
+  return [
+    ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried ${refusedArg('DIALNUM')} - refused: ${said})`,
+    ` same => n,UserEvent(DialRefused,Tenant: ${tenant.id},Reason: ${reason},` +
+      `Dialled: ${refusedArg('DIALNUM')},CallerID: ${refusedArg('CALLERID(num)')},Endpoint: ${refusedArg('CHANNEL(endpoint)')})`,
+  ];
+}
+
+function refusedSaid() {
+  return [
+    ' same => n,Progress()',
+    ` same => n,Playback(${REFUSED_PROMPT},noanswer)`,
+    // 21, "call rejected": a deliberate refusal by policy, which is exactly
+    // what this is. Not 34 (congestion), which says try again later and
+    // invites a retry loop against a number that will never be allowed.
+    ' same => n,Hangup(21)',
+  ];
+}
+
+/** "Your call cannot be completed as dialed." In Asterisk's core sounds. */
+export const REFUSED_PROMPT = 'cannot-complete-as-dialed';
+
+/**
+ * 911, 933, 988 and 711, and the same with the +, or the +1, that a phone set
+ * to dial E.164 puts in front of whatever it is given. These have entries of
+ * their own in an account's outbound context, straight to the carrier, so
+ * nothing below can stand in their way whatever brought them here.
+ */
+const NEVER_CHECKED = ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)];
+const withPlus = (numbers) => numbers.flatMap((n) => [n, `+${n}`, `+1${n}`]);
 
 /** The trunk an account's outbound calls leave by, or null. */
 export function outboundTrunkFor(tenantId) {
@@ -9158,7 +9319,7 @@ function renderOutboundForTenant(tenant) {
       return;
     }
     L.push(
-      `exten => ${pattern},1,Set(DIALNUM=\${EXTEN})`,
+      ...dialledLines(pattern),
       ` same => n,NoOp(Outbound \${DIALNUM} for ${sanitize(tenant.name)} via ${id})`,
       // Only on the ordinary patterns. A restricted account routes 911, 933,
       // 988 and 711 through this same body, and nothing may stand between an
@@ -9166,10 +9327,9 @@ function renderOutboundForTenant(tenant) {
       ...dnoLines(dno && DIALLED_PATTERNS.includes(pattern)),
       ` same => n,Set(GROUP(outbound)=tenant-${tenant.id})`,
       ` same => n,GotoIf($[\${GROUP_COUNT(tenant-${tenant.id}@outbound)} > ${cap.ceiling}]?ceiling,1)`,
-      ...normaliseLines('dial'),
       // Where this account may dial, checked on the *normalised* number.
       //
-      // After normaliseLines, DIALNUM is +E.164 whatever was keyed -- ten
+      // After normaliseLines, it is +E.164 whatever was keyed -- ten
       // digits, eleven, 011, or a + -- so one check covers every way of
       // dialling the same place. Checking the keyed digits instead would mean
       // four rules and a gap between them.
@@ -9178,7 +9338,7 @@ function renderOutboundForTenant(tenant) {
       // Jamaica is `1 876 ...`: eleven digits, no 011, and identical at the
       // keypad to a call to Denver. Blocking 011 alone leaves the door that
       // toll fraud actually uses.
-      ...permissionLines(tenant),
+      ...whereLines(tenant),
       // DIALOPTS carries the recording announcement and the one-touch option
       // out of the tenant context. A call that skips it is a call the account
       // believes is being recorded and is not.
@@ -9211,16 +9371,13 @@ function renderOutboundForTenant(tenant) {
         ' same => n,Hangup(21)',
       );
     }
-    for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
+    for (const number of NEVER_CHECKED) dialled(number);
   } else {
-    // An account blocked for passing its daily international limit has its
-    // gates closed (lib/dial-permissions.js), so it is given the same exact
-    // entries a restricted account has: whatever route brings 911, 933, 988
-    // or 711 here, the block does not touch it. An account that is not
-    // blocked gets exactly the lines it always had.
-    if (tollBlocked(tenant)) {
-      for (const number of ['911', '933', ...ALWAYS_CONNECTED.map((s) => s.number)]) dialled(number);
-    }
+    // The same exact entries on every other account, because every other
+    // account has a gate that a number not starting +1 does not pass. Only an
+    // account blocked for its daily limit used to be given them; on the rest,
+    // 911 brought here by a menu or a forward met the international check.
+    for (const number of withPlus(NEVER_CHECKED)) dialled(number);
     for (const pattern of DIALLED_PATTERNS) dialled(pattern);
   }
 
@@ -9279,28 +9436,16 @@ function renderOutboundForTenant(tenant) {
 
   if (dno) L.push(...dnoRefusal(tenant));
   if (!internationalAllowed(tenant)) {
-    L.push(
-      'exten => intl,1,NoOp(International dialling is not enabled for this account)',
-      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried \${DIALNUM}, ` +
-        'which is outside the numbers this platform prices)',
-      // 21, "call rejected": a deliberate refusal by policy, which is exactly
-      // what this is. Not 34 (congestion), which says try again later and
-      // invites a retry loop against a number that will never be allowed.
-      ' same => n,Playback(ss-noservice)',
-      ' same => n,Hangup(21)',
-      '',
-    );
+    L.push(...refusalLines(tenant, 'intl', tollBlocked(tenant)
+      ? 'international dialling is blocked until somebody lifts the daily-limit block'
+      : 'international dialling is not enabled for this account'));
   }
   if (!premiumAllowed(tenant)) {
-    L.push(
-      'exten => premium,1,NoOp(Premium-rate dialling is not enabled for this account)',
-      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) tried premium ` +
-        'number ${DIALNUM})',
-      ' same => n,Playback(ss-noservice)',
-      ' same => n,Hangup(21)',
-      '',
-    );
+    L.push(...refusalLines(tenant, 'premium', tollBlocked(tenant)
+      ? 'premium-rate dialling is blocked until somebody lifts the daily-limit block'
+      : 'premium-rate dialling is not enabled for this account'));
   }
+  if (dialFormat() === 'raw') L.push(...refusalLines(tenant, 'malformed', 'that is not a phone number'));
   return L;
 }
 
@@ -9627,7 +9772,7 @@ function renderDialplanUnguarded(tenantId) {
       L.push(
         ' same => n,Set(FAXOPT(ecm)=yes)',
         targets.length
-          ? ` same => n,Dial(${targets.join('&')},30)`
+          ? `${legsFor()}\n same => n,Dial(${targets.join('&')},30,${REDIRECT_WATCH(tenant.id)})`
           : ` same => n,NoOp(no fax adapter registered for ${e.number})`,
         ' same => n,Hangup()',
         '',
@@ -9648,7 +9793,7 @@ function renderDialplanUnguarded(tenantId) {
         // picks up, rather than the pager hearing a moment of nothing.
         ' same => n,Answer()',
         ...(targets.length
-          ? [` same => n,Dial(${targets.join('&')},30,b(${PAGE_HEADERS(tenant.id)}^s^1))`]
+          ? [legsFor(), ` same => n,Dial(${targets.join('&')},30,b(${PAGE_HEADERS(tenant.id)}^s^1))`]
           : [` same => n,NoOp(no paging adapter registered for ${e.number})`]),
         ' same => n,Hangup()',
         '',
@@ -10250,7 +10395,8 @@ function renderDialplanUnguarded(tenantId) {
       ...(promptPathFor(tenant.id, q.join_announce) ? [` same => n,Playback(${promptPathFor(tenant.id, q.join_announce)})`] : []),
       // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
       // that way, and passing a literal 0 would drop the caller at once.
-      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')},,,${q.max_wait > 0 ? q.max_wait : ''})`,
+      legsFor(),
+      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')}${REDIRECT_WATCH(tenant.id)},,,${q.max_wait > 0 ? q.max_wait : ''})`,
       // Reached when the queue gives up: timed out, full, or nobody able to
       // take it. Without this the caller is hung up on without a word.
       ` same => n,NoOp(Queue ${sanitize(q.name)} did not answer -- QUEUESTATUS=\${QUEUESTATUS})`,

@@ -480,7 +480,7 @@ describe('restricted calling', () => {
       const refused = exten(during, ex);
       assert.match(refused, /calling is restricted/);
       assert.doesNotMatch(refused, /Goto\(outbound|Dial\(/);
-      assert.match(refused, /Playback\(cannot-complete-temp-error,noanswer\)/);
+      assert.match(refused, /Playback\(cannot-complete-as-dialed,noanswer\)/);
       assert.match(refused, /Hangup\(21\)/);
     }
     // Everything but the outside patterns is the same plan.
@@ -555,7 +555,7 @@ describe('restricted calling', () => {
       const refused = exten(out, pattern);
       assert.match(refused, /calling is restricted/);
       assert.doesNotMatch(refused, /Dial\(/);
-      assert.match(refused, /Playback\(cannot-complete-temp-error,noanswer\)/);
+      assert.match(refused, /Playback\(cannot-complete-as-dialed,noanswer\)/);
       assert.match(refused, /Hangup\(21\)/);
     }
     // The only things in it that still dial are 911, 933, 988 and 711, and

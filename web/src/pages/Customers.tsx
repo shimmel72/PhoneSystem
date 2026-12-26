@@ -18,7 +18,7 @@ import { TollGuardSection } from '../components/toll-guard';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, useToast,
-  PasswordField,
+  PasswordField, Toggle,
 } from '../components/ui';
 
 type Tenant = AccountRecord & {
@@ -58,6 +58,9 @@ type Tenant = AccountRecord & {
   telnyx_connection_id?: string;
   /** Whether this account's calls may carry protected health information. */
   phi_mode?: boolean | number;
+  /** Where the account may dial. Both off until somebody upstream turns them on. */
+  international_enabled?: boolean | number;
+  premium_enabled?: boolean | number;
 };
 
 /** Who accepted, as the server reports it for one document on one account. */
@@ -605,7 +608,7 @@ function CloseAccountModal({
 }
 
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
-  const { isSuper, canPrice } = useAuth();
+  const { user, isSuper, canPrice } = useAuth();
   const viewing = useReseller();
   const [form, setForm] = useState<any>(
     tenant ?? {
@@ -958,6 +961,30 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
         {/* Saved on its own button: it is a record about the account, not a
             setting of it, and platform staff verify it separately. */}
         {tenant && <KycSection tenantId={tenant.id} />}
+        {/* Saved with the form, unlike the limit below it. The switch enforces
+            both, so an account that calls Toronto needs the first one on. */}
+        {tenant && (user?.role === 'super_admin' || user?.role === 'reseller_admin') && (
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+              Where this account may call
+            </p>
+            <Toggle
+              label="International calling"
+              checked={Boolean(form.international_enabled)}
+              onChange={(v) => set({ international_enabled: v })}
+            />
+            <Toggle
+              label="Premium-rate calling (900 and 976 numbers)"
+              checked={Boolean(form.premium_enabled)}
+              onChange={(v) => set({ premium_enabled: v })}
+            />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              With international off, calls and faxes reach the United States, the US Virgin Islands and toll-free numbers.
+              Canada, Puerto Rico, Guam and the Caribbean count as international. 911, 933, 988 and 711 always connect.
+              Takes effect when you save.
+            </p>
+          </div>
+        )}
         {tenant && <TollGuardSection tenantId={tenant.id} />}
 
         {!tenant && (

@@ -4202,7 +4202,7 @@ describe('on-demand recording', () => {
     await api(`/queues/${q.id}`, { token: tokens.acme, method: 'PATCH', body: { record_calls: false } });
     let conf = await dialplan();
     let line = conf.split('\n').find((l) => l.includes(`Queue(acme-${q.number},`));
-    assert.match(line, /Queue\(acme-\d+,tTx,/, 'an unrecorded queue offers the agent the key');
+    assert.match(line, /Queue\(acme-\d+,tTxb\(/, 'an unrecorded queue offers the agent the key');
 
     await api(`/queues/${q.id}`, { token: tokens.acme, method: 'PATCH', body: { record_calls: true } });
     conf = await dialplan();
@@ -4210,7 +4210,7 @@ describe('on-demand recording', () => {
     // The bug this replaced: `x` was pushed for record_calls, which meant a
     // queue set to record everything recorded nothing until an agent pressed
     // a key -- and the agent could then press it again to stop.
-    assert.match(line, /Queue\(acme-\d+,tT,/, 'a recorded queue withholds it');
+    assert.match(line, /Queue\(acme-\d+,tTb\(/, 'a recorded queue withholds it');
 
     // Automatic recording of a queue is monitor_type in the realtime view,
     // and the file needs a name the portal can find -- app_queue would
