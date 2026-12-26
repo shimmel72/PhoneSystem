@@ -1963,11 +1963,18 @@ are read live through a `voicemail` realtime view, so the PIN and the email
 settings the switch uses are the ones on screen, with no `voicemail.conf` copy
 to drift out of step. Add `voicemail => odbc,portal` to `extconfig.conf`.
 
-Two dialplan jumps were also dangling: `Goto(vm-<ext>)` for do-not-disturb and
+Two dialplan jumps were also dangling: `Goto(vm-<account>-<ext>)` for do-not-disturb and
 `Goto(fallback-<group>)` for an unanswered ring group both pointed at contexts
 that were never generated, so those calls fell off the end of the dialplan and
 hung up in silence. Both contexts are now emitted, along with `*97` (your own
 mailbox) and `*98` (any mailbox).
+
+The account is in that name because the switch has one list of contexts for
+every account on it. It was not always: two accounts with an extension 1001
+shared one `vm-1001`, and a message left for a line on do-not-disturb could land
+in the other account's mailbox. `scripts/asterisk-doctor.mjs` lists any message
+that is still where the old name put it, and `test/account-separation.test.js`
+fails if anything generated for one account is named the same for another.
 
 **A mailbox is edited where its holder is** — the PIN, the message length and
 where messages are emailed sit in the **Users** form beside that person's plan

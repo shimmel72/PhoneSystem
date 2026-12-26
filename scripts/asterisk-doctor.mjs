@@ -162,6 +162,7 @@ const { EMERGENCY_ENDPOINT, companionOf, emergencyRouteVerdict } = await import(
 const { callbackReport } = await import('../server/src/services/e911.js');
 const { providerReport, doctorFindings, e911Unsent } = await import('../server/src/lib/provider-report.js');
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
+const { misfiledVoicemail } = await import('../server/src/services/misfiled-voicemail.js');
 const { transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
@@ -2733,6 +2734,26 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         'are made -- restarting the portal runs syncBoxes() and creates them.');
   } else {
     ok('Voicemail', `${boxes} mailbox(es) across ${tenants.length} account(s)`);
+  }
+
+  // Messages left in another account's mailbox, by a fault since put right:
+  // see services/misfiled-voicemail.js. Nothing is moved or deleted here.
+  {
+    const { wrong, unsure } = misfiledVoicemail();
+    const said = (m) => `${m.file.replace(/\.txt$/, '')} (${m.account}, mailbox ${m.mailbox}, ${m.left_at || 'no date'}` +
+      `${m.from_account ? `; meant for ${m.from_account}` : ''})`;
+    const some = (list) => list.slice(0, 10).map(said).join('; ') + (list.length > 10 ? `; and ${list.length - 10} more` : '');
+    if (wrong.length) {
+      warn('Voicemail in the wrong account',
+        `${wrong.length} message(s) were left in another account's mailbox, by a fault in do-not-disturb that is now fixed: ${some(wrong)}`,
+        'Each is a .wav and a .txt of that name. They may have been heard, or emailed on, by the account that holds ' +
+          'them. Tell the account they were meant for, give it the recording, then delete it from the mailbox it is in.');
+    }
+    if (unsure.length) {
+      warn('Voicemail in the wrong account',
+        `${unsure.length} message(s) may have come through the same fault, and whose they are cannot be told from the file: ${some(unsure)}`,
+        'Compare the time of each with the call history of the accounts that have that extension number.');
+    }
   }
 
   // The one that is invisible from every screen: Asterisk writes into

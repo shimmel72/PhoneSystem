@@ -19,7 +19,8 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
- * other end somewhere else, as a Transfer key does, and .bye() hangs up.
+ * other end somewhere else, as a Transfer key does, .press('1001#') types on
+ * the keypad, .talk(seconds) makes a noise into it, and .bye() hangs up. .ended says the switch hung up first.
  */
 
 /** Enough of an SDP body for the switch to call it a phone call. */
@@ -34,6 +35,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
   const contact = `<sip:${user}@${address}:${mine}>`;
   const waiting = new Map();
   const ringing = new Map();
+  const over = new Set();
   const state = { port: mine, rung: [], cancelled: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
@@ -56,6 +58,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
     if (!m) return;
     if (!m.method) return void waiting.get(header(m, 'call-id'))?.(m);
     if (m.method === 'ACK') return;
+    if (m.method === 'BYE') over.add(header(m, 'call-id'));
     let answer = { status: 200, reason: 'OK' };
     if (m.method === 'INVITE') {
       state.rung.push(m.uri);
@@ -82,7 +85,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
       clearTimeout(timer);
       waiting.delete(id);
       if (within) within.n = n;
-      resolve({ status, seen, ...(method === 'INVITE' && status === 200 ? { call: answered({ id, n, to: header(m, 'to'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] ?? uri }) } : {}) });
+      resolve({ status, seen, ...(method === 'INVITE' && status === 200 ? { call: answered({ id, body: m.body, n, to: header(m, 'to'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] ?? uri }) } : {}) });
     };
     const timer = setTimeout(() => {
       waiting.delete(id);
@@ -103,7 +106,32 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
 
   const answered = (dialog) => ({
     transfer: async (number) => (await ask('REFER', dialog.uri, [['Refer-To', `<sip:${number}@${domain}>`]], '', dialog)).status,
+    press: async (keys, gap = 60) => {
+      for (const key of String(keys)) {
+        await ask('INFO', dialog.uri, [['Content-Type', 'application/dtmf-relay']], `Signal=${key}\r\nDuration=100\r\n`, dialog);
+        await new Promise((r) => setTimeout(r, gap));
+      }
+    },
+    // Real audio, at the pace a phone sends it: what voicemail keeps, and what
+    // it throws away as silence, are decided by it.
+    talk: async (seconds) => {
+      const to = /^m=audio (\d+)/m.exec(dialog.body)?.[1];
+      const sound = dgram.createSocket('udp4');
+      const packet = Buffer.alloc(172);
+      packet[0] = 0x80;
+      for (let i = 0; i < seconds * 50; i++) {
+        packet.writeUInt16BE(i, 2);
+        packet.writeUInt32BE(i * 160, 4);
+        for (let b = 12; b < 172; b++) packet[b] = Math.floor(b / 8) % 2 ? 0x10 : 0x90;
+        sound.send(packet, Number(to), '127.0.0.1');
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      sound.close();
+    },
     bye: async () => (await ask('BYE', dialog.uri, [], '', dialog)).status,
+    get ended() {
+      return over.has(dialog.id);
+    },
   });
 
   state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;

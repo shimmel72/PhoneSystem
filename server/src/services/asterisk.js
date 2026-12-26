@@ -3272,7 +3272,7 @@ function blockAction(tenant, rule) {
     L.push(
       ' same => n,Answer()',
       ' same => n,Wait(1)',
-      ` same => n,Playback(${sanitize(rule.prompt || 'ss-noservice')})`,
+      ` same => n,Playback(${soundOf(tenant, rule.prompt, 'ss-noservice')})`,
       ' same => n,Hangup()',
     );
     return L;
@@ -5023,7 +5023,7 @@ function renderParkingConfUnguarded() {
   for (const lot of lots) {
     const last = lot.start_slot + lot.slots - 1;
     L.push(
-      `; ${lot.tenant_name} (${lot.slug}) -- ${lot.name}`,
+      `; ${sanitize(lot.tenant_name)} (${sanitize(lot.slug)}) -- ${sanitize(lot.name)}`,
       `[${parkingLotName(lot)}]`,
       // NO `type=` LINE. res_parking is not a sorcery config: its lot sections
       // are plain categories and it has no `type` option at all. A `type=`
@@ -7258,6 +7258,26 @@ function sanitize(value) {
     .trim();
 }
 
+/**
+ * A sound file somebody typed the name of, or `fallback` when it is one this
+ * account may not play.
+ *
+ * A name is looked up under the switch's sounds folder, and one that starts
+ * with a slash is a path to any file it can read. Every account's voicemail,
+ * recordings and uploads are files on the same disk, each under a folder
+ * named tenant-<account>: a menu greeting typed as the path of somebody
+ * else's message played it to whoever rang. So a name that goes into another
+ * account's folder is not played, nor one that climbs with `..`, nor one with
+ * a `$` in it, which could spell the folder out at call time. Any other path
+ * is as it was: a file the operator put on the server is a real thing to name.
+ */
+function soundOf(tenant, value, fallback) {
+  const name = sanitize(value);
+  if (!name) return fallback;
+  const theirs = [...name.matchAll(/tenant-(\d*)/gi)].some(([, id]) => id !== String(tenant.id));
+  return theirs || name.includes('$') || name.split(/[/&,|]/).includes('..') ? fallback : name;
+}
+
 /*
  * System() hands its argument to /bin/sh -c, after the dialplan has
  * substituted every variable in it. So a value spliced into one is shell
@@ -7301,10 +7321,23 @@ const eventArg = (variable) => `\${FILTER(${SHELL_SAFE},\${${variable}})}`;
 export { NOTIFY_TARGET, notifyTarget };
 
 /**
+ * Where do-not-disturb sends a call to one line of one account.
+ *
+ * The account is in the name because the switch has one list of contexts for
+ * everybody, and two sections of the same name are read as one: the first
+ * file's lines win. This was `vm-<number>`, and two accounts with an
+ * extension 1001 are ordinary, so a caller to the second one's 1001 on
+ * do-not-disturb left their message in the first one's mailbox. Every name
+ * this file gives the switch has to be some account's own; the check that
+ * they are is test/account-separation.test.js.
+ */
+const VM_LINE = (tenantId, number) => `vm-${Number(tenantId)}-${number}`;
+
+/**
  * Voicemail: the mailbox context, and the two contexts the rest of the
  * dialplan already jumps to and that were never generated.
  *
- * `vm-<number>` is where DND sends a call, and `fallback-<group>` is where a
+ * `vm-<account>-<number>` is where DND sends a call, and `fallback-<group>` is where a
  * ring group goes when nobody picks up. Both were referenced by Goto and
  * neither existed, so a DND call and an unanswered group call each fell off
  * the end of the dialplan and hung up on the caller in silence.
@@ -7391,7 +7424,7 @@ function renderVoicemail(tenant) {
   // would be a lie.
   for (const e of exts) {
     const box = boxByExtension.get(e.id);
-    L.push(`[vm-${e.number}]`);
+    L.push(`[${VM_LINE(tenant.id, e.number)}]`);
     if (box) {
       L.push(
         `exten => s,1,NoOp(Voicemail for ${sanitize(e.display_name)})`,
@@ -7399,7 +7432,7 @@ function renderVoicemail(tenant) {
         ' same => n,Wait(1)',
         ` same => n,VoiceMail(${box.mailbox}@tenant-${tenant.id},u)`,
         ' same => n,Hangup()',
-        // Reached by Goto(vm-<n>,1) as well as Goto(vm-<n>,s,1); both work.
+        // Whatever extension it is entered on; `s` is what DND uses.
         `exten => _X.,1,Goto(s,1)`,
         '',
       );
@@ -7668,7 +7701,7 @@ function renderIvrs(tenant, ivrs, exts) {
     // rather than playing nothing. Anything else is as it always was.
     const file = String(ivr.greeting ?? '').startsWith('prompt:')
       ? promptPathFor(tenant.id, ivr.greeting) || 'custom/welcome'
-      : sanitize(ivr.greeting || 'custom/welcome');
+      : soundOf(tenant, ivr.greeting, 'custom/welcome');
     // "Press star to hear this again." Only a separate key when it is not
     // already an option; the option wins, because the greeting named it.
     const repeat = String(ivr.repeat_digit ?? '').trim();
@@ -8078,17 +8111,6 @@ function renderAiReceptionists(tenant, bots) {
     );
   }
 
-  // Nothing should ever arrive *from* the agent unbidden -- it only answers
-  // calls the switch places to it -- so an INVITE from that address lands
-  // here, where there is nothing to reach.
-  L.push(
-    '',
-    '[ai-agent-inbound]',
-    '; the speech agent never originates calls; anything arriving here is unexpected',
-    'exten => _.,1,NoOp(WARNING unexpected inbound call from the AI agent to ${EXTEN})',
-    ' same => n,Hangup()',
-    '',
-  );
   return L;
 }
 
@@ -8843,7 +8865,7 @@ function renderRecording(tenant) {
     );
 
     if (settings.announcement) {
-      const sound = sanitize(settings.announcement_sound || 'beep');
+      const sound = soundOf(tenant, settings.announcement_sound, 'beep');
       // Two parties, two ways of telling them. The one already on this
       // channel hears it now; the one being called hears it on answer, via
       // the A() option that whoever dials picks up from REC_ANNOUNCE.
@@ -9566,7 +9588,7 @@ function renderFromPstnUnguarded() {
   let lastTenant = null;
   for (const d of dids) {
     if (d.tenant_id !== lastTenant) {
-      L.push(`; ---- ${d.tenant_name} (tenant-${d.tenant_id})`);
+      L.push(`; ---- ${sanitize(d.tenant_name)} (tenant-${d.tenant_id})`);
       lastTenant = d.tenant_id;
     }
     // Carriers disagree about how a called number is presented -- +E.164, 11
@@ -9600,6 +9622,21 @@ function renderFromPstnUnguarded() {
     ' same => n,Hangup()',
     '',
   );
+
+  // Nothing should ever arrive *from* the speech agent unbidden -- it only
+  // answers calls the switch places to it -- so an INVITE from its address
+  // lands here, where there is nothing to reach. Here because the agent's
+  // endpoint is the platform's, one for every account: written in each
+  // account's file, the switch read one section several times over.
+  if (aiProvider().configured) {
+    L.push(
+      '[ai-agent-inbound]',
+      '; the speech agent never originates calls; anything arriving here is unexpected',
+      'exten => _.,1,NoOp(WARNING unexpected inbound call from the AI agent to ${EXTEN})',
+      ' same => n,Hangup()',
+      '',
+    );
+  }
   return L.join('\n');
 }
 
@@ -9806,7 +9843,7 @@ function renderDialplanUnguarded(tenantId) {
     }
 
     // Do-not-disturb: straight to the mailbox without ringing anything.
-    if (e.dnd) L.push(` same => n,Goto(vm-${e.number},s,1)`);
+    if (e.dnd) L.push(` same => n,Goto(${VM_LINE(tenant.id, e.number)},s,1)`);
     // Dial rather than Goto here, unlike the case above: what follows this
     // line is where the call goes when the forward does not answer, and a
     // Goto would never come back to it. Dialled straight at the account's
