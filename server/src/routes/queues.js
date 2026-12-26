@@ -11,7 +11,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { asterisk } from '../services/asterisk.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { SPY_MODES, PAUSE_REASONS } from '../services/queue-dialplan.js';
-import { wallboard, monitoringAdvice, mayMonitor } from '../services/queue-live.js';
+import { wallboard, monitoringAdvice, mayMonitor, offeredToday } from '../services/queue-live.js';
 import { QUEUE_MEDIA, assertMediaRefs, brokenRefs } from '../services/media.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
@@ -188,12 +188,8 @@ router.get(
         numbers: byQueue.get(q.id) ?? [],
         // Cheap enough per row, and it is the number people scan the list
         // for -- a queue nobody can answer looks identical otherwise.
-        waiting_today: db
-          .prepare(
-            `SELECT count(*) AS n FROM queue_calls
-              WHERE queue_id = ? AND entered_at >= datetime('now','-1 day')`,
-          )
-          .get(q.id).n,
+        // The name is from before it was this; the count is the wallboard's.
+        waiting_today: offeredToday(q.id, tenant.timezone),
       })),
     });
   }),

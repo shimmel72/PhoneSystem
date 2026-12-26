@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { asterisk } from './asterisk.js';
+import { asterisk, ringingDevices } from './asterisk.js';
 import { queueName } from './queue-config.js';
 import { PAUSE_REASONS } from './queue-dialplan.js';
 import { ALL_PARTY_STATES, CONTESTED_STATES } from './recording.js';
@@ -40,6 +40,10 @@ export function startOfToday(timezone, now = new Date()) {
  * 7 ringing while in use, 8 on hold; 4 and 5 are invalid and unavailable --
  * a phone that is not registered. A person with two phones is on a call if
  * either is.
+ *
+ * Called for a queue the switch has. No rows then means the switch does not
+ * have this person in it, and will not offer them a caller: that was shown as
+ * available, so a queue nobody could answer looked staffed.
  */
 export function agentState(rows, dbRow) {
   const paused = rows.length ? rows.some((r) => r.Paused === '1') : Boolean(dbRow?.paused);
@@ -49,8 +53,28 @@ export function agentState(rows, dbRow) {
   if (onCall) return { state: 'on_call', paused, reason };
   if (paused) return { state: reason === PAUSE_REASONS.logged_out ? 'logged_out' : 'paused', paused, reason };
   if (status.some((s) => s === 6 || s === 7)) return { state: 'ringing', paused, reason };
-  if (!rows.length || status.some((s) => s === 1 || s === 0)) return { state: 'available', paused, reason };
+  if (status.some((s) => s === 1 || s === 0)) return { state: 'available', paused, reason };
   return { state: 'unreachable', paused, reason };
+}
+
+/** Why the queue will not ring this agent whatever they do, or ''. */
+function outOfService(tenantId, m) {
+  if (m.extension_status !== 'active') return 'Their extension is switched off';
+  // The same people the switch's queue file leaves out: see queue-config.js.
+  if (m.user_id && m.user_status !== 'active') return 'Their login is switched off';
+  if (!ringingDevices(tenantId, m.number).length) return 'They have no phone in service for the queue to ring';
+  return '';
+}
+
+/**
+ * The calls a queue has been offered since midnight where the account is:
+ * everybody who has finished waiting, however it ended. The wallboard and the
+ * list of queues both say "calls today", and both mean this.
+ */
+export function offeredToday(queueId, timezone) {
+  return db
+    .prepare("SELECT count(*) AS n FROM queue_calls WHERE queue_id = ? AND entered_at >= ? AND outcome NOT IN ('waiting', 'unknown')")
+    .get(Number(queueId), startOfToday(timezone)).n;
 }
 
 export async function wallboard(req, queue) {
@@ -69,20 +93,26 @@ export async function wallboard(req, queue) {
   const members = db
     .prepare(
       `SELECT m.extension_id, m.paused, m.paused_reason, m.paused_at, m.penalty,
-              e.number, e.display_name, e.user_id
+              e.number, e.display_name, e.user_id, e.status AS extension_status, u.status AS user_status
          FROM queue_members m JOIN extensions e ON e.id = m.extension_id
+         LEFT JOIN users u ON u.id = e.user_id
         WHERE m.queue_id = ? ORDER BY m.penalty, m.position, e.number`,
     )
     .all(queue.id);
   const agents = members.map((m) => {
     const rows = fromSwitch ? live.members.filter((r) => String(r.Name ?? r.MemberName) === String(m.number)) : [];
     const s = agentState(rows, m);
+    const out = outOfService(queue.tenant_id, m);
+    const asked = m.paused ? (m.paused_reason === PAUSE_REASONS.logged_out ? 'logged_out' : 'paused') : 'unknown';
+    // Somebody already talking is, whatever has been switched off since.
+    const state = out && s.state !== 'on_call' ? 'unreachable' : fromSwitch ? s.state : asked;
     return {
       extension_id: m.extension_id,
       number: m.number,
       name: m.display_name,
       penalty: m.penalty,
-      state: fromSwitch ? s.state : m.paused ? (m.paused_reason === PAUSE_REASONS.logged_out ? 'logged_out' : 'paused') : 'unknown',
+      state,
+      state_note: state !== 'unreachable' ? '' : out || (rows.length ? 'Their phone is not registered' : 'The switch does not have them in this queue yet'),
       paused: fromSwitch ? s.paused : Boolean(m.paused),
       paused_reason: fromSwitch ? s.reason : m.paused_reason,
       calls_taken: rows.length ? Math.max(...rows.map((r) => Number(r.CallsTaken) || 0)) : null,

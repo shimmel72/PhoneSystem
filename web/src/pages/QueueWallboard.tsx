@@ -16,6 +16,8 @@ type Agent = {
   state: 'available' | 'on_call' | 'ringing' | 'paused' | 'logged_out' | 'unreachable' | 'unknown';
   paused: boolean;
   paused_reason: string;
+  /** Why they cannot be reached. Absent from an older server. */
+  state_note?: string;
   calls_taken: number | null;
   mine: boolean;
 };
@@ -46,7 +48,7 @@ const STATE: Record<Agent['state'], { label: string; tone: 'good' | 'warning' | 
   ringing: { label: 'Ringing', tone: 'info' },
   paused: { label: 'On a break', tone: 'warning' },
   logged_out: { label: 'Logged out', tone: 'neutral' },
-  unreachable: { label: 'Phone not registered', tone: 'critical' },
+  unreachable: { label: 'Not reachable', tone: 'critical' },
   unknown: { label: 'Not known', tone: 'neutral' },
 };
 
@@ -190,6 +192,7 @@ export function QueueWallboard() {
                         <span className="tnum">{a.number}</span> {a.name}
                         {a.mine ? <span className="ml-1.5 text-xs text-slate-500">(you)</span> : null}
                       </p>
+                      {a.state_note && <p className="text-xs text-red-600 dark:text-red-400">{a.state_note}</p>}
                       {a.calls_taken !== null && (
                         <p className="text-xs text-slate-500 dark:text-neutral-400">{a.calls_taken} calls taken since the switch started</p>
                       )}

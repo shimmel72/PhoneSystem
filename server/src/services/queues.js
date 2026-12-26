@@ -114,7 +114,7 @@ export function membersOf(queueId) {
   return db
     .prepare(
       `SELECT m.*, e.number, e.display_name, e.status AS extension_status, e.user_id,
-              u.name AS user_name,
+              u.name AS user_name, u.status AS user_status,
               (SELECT count(*) FROM devices d
                 WHERE (d.extension_id = e.id OR d.hotdesk_extension_id = e.id) AND d.status = 'active'
                   AND d.kind != 'test_phone') AS device_count
@@ -156,7 +156,9 @@ export function tiersOf(queueId) {
  */
 export function readiness(queueId) {
   const members = membersOf(queueId);
-  const reachable = members.filter((m) => m.device_count > 0 && m.extension_status === 'active');
+  // Somebody whose login is switched off is not in the switch's queue at all
+  // (queue-config.js), so they are no more reachable than a switched-off line.
+  const reachable = members.filter((m) => m.device_count > 0 && m.extension_status === 'active' && (!m.user_id || m.user_status === 'active'));
   const available = reachable.filter((m) => !m.paused);
   return {
     agents: members.length,
