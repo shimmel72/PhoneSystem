@@ -66,11 +66,31 @@ the message itself is only kept where texting is on.
 
 Telnyx itself answers STOP and START and blocks sends to an opted-out number;
 the portal does not send a second answer to those. If Telnyx refuses a send
-because of a STOP the portal never saw (error 40300), the person is added to
-the list then.
+because of a STOP the portal never saw (error 40300, *Blocked due to STOP
+message*), the person is added to the list then. Telnyx uses the same number
+for a sending number that is on no messaging profile and for a destination it
+cannot reach; those opt nobody out, and the sender is told what is wrong.
 
 The opt-out list is per account. An administrator can add somebody who asked
 another way; only the person can take themselves off, by texting START.
+
+**A block recorded by mistake.** Before this was told apart, a number with no
+messaging profile put everybody it texted on the list. The platform can take
+such a person off: *Texting → Set-up → Keeping and opting out → Show the list →
+Recorded by mistake*. It works only on an entry marked *blocked by the
+carrier*. The portal first asks Telnyx, for each of the account's texting
+numbers and the messaging profiles they are on, and changes nothing if Telnyx
+holds a STOP from that person or cannot be asked. An entry the person texted,
+or an administrator added because they asked, cannot be undone by anybody, even
+if the conversation has since been deleted. And if one were removed in error,
+Telnyx would still refuse the text.
+
+## Messaging profile
+
+A number sends, and its replies arrive, only while it is on a messaging
+profile at Telnyx. The platform sees which one, and chooses it, under *Numbers →
+Messaging profile*. The profile's webhook must be this portal's
+(`/api/webhooks/telnyx`) for replies and STOP to arrive.
 
 ## Pictures
 
@@ -79,7 +99,8 @@ reliably). The file's own bytes are checked, not its name. Telnyx fetches an
 outbound picture from the portal by a link signed for that one picture, good
 for an hour, so **`PUBLIC_BASE_URL` must be set** for pictures (texts without
 pictures do not need it). Inbound pictures are fetched and kept, under
-`TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings),
+`TEXTING_MEDIA_DIR` (default: a `texting` folder beside the recordings, or
+beside the database where the portal may not write there),
 encrypted at rest where the account's media is. A picture that could not be
 fetched shows as "an attachment that could not be kept here". The portal only
 fetches over https, follows no redirects, refuses private and local network
@@ -133,7 +154,9 @@ Each local number sends under one approved campaign.
 
 - Brand: Telnyx `REGISTRATION_PENDING` → pending; `OK` with identity
   `VERIFIED`, `VETTED_VERIFIED` or `SELF_DECLARED` → approved;
-  `REGISTRATION_FAILED`, or identity `UNVERIFIED` → rejected.
+  `REGISTRATION_FAILED`, or identity `UNVERIFIED` → rejected. A sole
+  proprietor is approved only once verified, and is pending until then: see
+  below.
 - Campaign: `MNO_PROVISIONED` → approved; `TCR_FAILED`, `TELNYX_FAILED`,
   `MNO_REJECTED`, `MNO_PROVISIONING_FAILED`, `TCR_SUSPENDED`, expired →
   rejected; everything else (`TCR_PENDING`, `TCR_ACCEPTED`, `MNO_PENDING`,
@@ -154,6 +177,14 @@ Each local number sends under one approved campaign.
   rechecked every sweep). Submitting costs money at the registry.
 - **By hand.** Register in the Telnyx portal and press *Record by hand*: type
   the id Telnyx shows and the status (and the reason, if rejected).
+
+**A sole proprietor's code.** A sole proprietor has no EIN, so the registry
+texts a code to their mobile number instead, after the brand is submitted. The
+account's administrator (or the platform) presses *Send the code* on the brand
+and types in what arrived; it works for 24 hours and can be sent again. No
+campaign can be registered before that. If the mobile number was wrong, correct
+it and submit the brand again: the registry takes a mobile number only with a
+new registration, which it charges for.
 
 Toll-free verification is submitted in the Telnyx portal; record its request
 id on the number, then *Check at Telnyx* (or record the result by hand).
@@ -177,7 +208,8 @@ submitted again.
   learnt from a refused send), `texting.help_answered`, status changes read
   back from Telnyx (`texting.brand_status`, `campaign_status`,
   `assignment_status`, `tollfree_status`, with the registry as the actor),
-  `texting.retention_changed`.
+  `texting.retention_changed`, `texting.brand_code_sent` / `code_confirmed`,
+  `texting.number_profile`, `texting.opt_out_undone`.
 - The daily limit counts texts that were sent or are on their way, not ones
   that failed.
 
@@ -194,11 +226,14 @@ GET|PUT /api/texting/setup        PUT /api/texting/brand
 POST /api/texting/campaigns       PUT|DELETE /api/texting/campaigns/:id
 PUT  /api/texting/numbers/:id     { texting, campaign_id, people }
 GET|POST /api/texting/opt-outs
+POST /api/texting/brand/code      POST /api/texting/brand/code/confirm  { code }
 
 PUT  /api/texting/platform                         { enabled, daily_limit }       (platform)
 POST /api/texting/platform/brand/(submit|refresh|manual)                          (platform)
 POST /api/texting/platform/campaigns/:id/(submit|refresh|manual)                  (platform)
-POST /api/texting/platform/numbers/:id/(assign|assignment|tollfree|tollfree-refresh) (platform)
+POST /api/texting/platform/numbers/:id/(assign|assignment|tollfree|tollfree-refresh|profile|profile-refresh) (platform)
+GET  /api/texting/platform/messaging-profiles                                     (platform)
+POST /api/texting/platform/opt-outs/undo           { number }                     (platform)
 
 Mobile (new, additive):
 GET  /api/mobile/texting
@@ -220,9 +255,11 @@ Staff pass `?tenantId=` for the set-up and platform routes.
 - New columns: `tenants.texting_enabled` (0), `texting_daily_limit` (200),
   `texting_retention_days` (365), `texting_used` (0, set once texting is first turned on); `dids.sms_campaign_id`,
   `sms_assignment_status`, `tollfree_status`, `tollfree_reason`,
-  `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`.
+  `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`,
+  `messaging_profile_id`, `messaging_profile_checked_at`; `sms_brands.code_sent_at`.
 - Code: `server/src/services/texting.js` (the rules), `services/tendlc.js`
-  (registration), `routes/texting.js`, the texting routes at the end of
+  (registration), `services/messaging-carrier.js` (messaging profiles, undoing a
+  mistaken opt-out), `routes/texting.js`, the texting routes at the end of
   `routes/mobile.js`, and `message.received` / `10dlc.*` in
   `routes/webhooks.js`.
 - Nothing about texting is written to the switch configuration.

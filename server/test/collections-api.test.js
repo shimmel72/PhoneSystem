@@ -155,6 +155,36 @@ describe('collections over the API', () => {
     await api('/billing/collections/settings', { token: tokens.super, method: 'PUT', body: { reminders: false, remittance: '' } });
   });
 
+  test('how to pay can be an address of several lines, and none of them reaches the phone system’s files', async () => {
+    const put = (body) => api('/billing/collections/settings', { token: tokens.super, method: 'PUT', body });
+    const saved = await put({ remittance: 'Example LLC\r\n123 Main St\rSuite 4\nexten => 911,1,Hangup()' });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.data.remittance, 'Example LLC\n123 Main St\nSuite 4\nexten => 911,1,Hangup()');
+    // Only a line break is let in, and only there.
+    assert.equal((await put({ remittance: 'a\u0000b' })).status, 422);
+    assert.equal((await api('/tenants/1', { token: tokens.super, method: 'PATCH', body: { name: 'Acme\nexten => 1' } })).status, 422);
+
+    // Every generated file, made from this database with those words in it.
+    const etc = path.join(path.dirname(dbPath), 'etc');
+    fs.mkdirSync(etc);
+    execFileSync(process.execPath, [path.join(ROOT, '..', 'scripts', 'sync-asterisk.mjs'), '--no-reload'], {
+      cwd: path.join(ROOT, '..'),
+      env: { ...process.env, DB_PATH: dbPath, ASTERISK_ETC: etc, AUDIT_LOG_FILE: 'off' },
+      stdio: 'pipe',
+    });
+    const files = fs.readdirSync(etc, { recursive: true }).map((f) => path.join(etc, String(f))).filter((f) => fs.statSync(f).isFile());
+    assert.ok(files.length > 3);
+    for (const f of files) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /Main St|911,1,Hangup\(\)/, f);
+    // And read while a file is being made, as anything that is ever pointed
+    // at it from there would, it is one line.
+    const { whileGenerating, guardConfigReads } = await import('../src/lib/config-safe.js');
+    const own = new Database(':memory:');
+    guardConfigReads(own);
+    const read = whileGenerating(() => own.prepare("SELECT 'a' || char(10) || 'b' AS remittance").get().remittance);
+    assert.doesNotMatch(read(), /[\r\n]/);
+    await put({ remittance: '' });
+  });
+
   test('the invoice PDF downloads for whoever can read the invoice, and nobody else', async () => {
     for (const who of ['acme', 'r1', 'tech', 'super']) {
       const res = await api(`/billing/invoices/${invoices.acme}/pdf`, { token: tokens[who] });

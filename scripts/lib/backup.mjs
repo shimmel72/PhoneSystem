@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { databasePath } from '../../server/src/lib/db-path.js';
 
 /**
  * What scripts/backup.mjs, scripts/restore.mjs and the doctor's Backups
@@ -98,9 +99,7 @@ export function backupSettings({ env = process.env, serverDir }) {
     else problems.push(`BACKUP_MIN_FREE_MB=${minFree} is not a whole number of megabytes; using the default floor`);
   }
 
-  const dbPath = text('DB_PATH')
-    ? path.resolve(serverDir, text('DB_PATH'))
-    : path.join(serverDir, 'data', 'phonesystem.db');
+  const dbPath = databasePath(env, serverDir);
   const recordings = dir('RECORDINGS_DIR', path.join(serverDir, 'data', 'recordings'));
   const auditSet = text('AUDIT_LOG_FILE');
 
@@ -129,6 +128,16 @@ export function backupSettings({ env = process.env, serverDir }) {
       'recordings-archive': dir('RECORDINGS_ARCHIVE_DIR', path.join(recordings, '..', 'recordings-archive')),
       voicemail: dir('VOICEMAIL_DIR', path.join(serverDir, 'data', 'voicemail')),
       fax: dir('FAX_DIR', path.join(recordings, '..', 'fax')),
+      // Pictures sent by text, and the papers of number ports. Encrypted with
+      // the same key, so replacing the key has to find them as well: one left
+      // behind can never be opened again.
+      texting: dir(
+        'TEXTING_MEDIA_DIR',
+        fs.existsSync(path.join(recordings, '..', 'texting'))
+          ? path.join(recordings, '..', 'texting')
+          : path.join(path.dirname(dbPath), 'texting'),
+      ),
+      porting: dir('PORTING_DIR', path.join(path.dirname(dbPath), 'porting')),
     },
   };
 }

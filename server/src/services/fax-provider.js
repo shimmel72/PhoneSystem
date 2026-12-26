@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
 import { readMedia } from '../lib/media-vault.js';
@@ -60,8 +61,10 @@ class TelnyxFax {
       media_url: mediaUrl,
       to,
       from,
-      // The header printed across the top of every page, which the FCC
-      // requires on a commercial fax (47 CFR 64.1200(a)(4)(iii)).
+      // Resolution only. The line's header text is not sent: Telnyx has no
+      // field for one, so nothing here prints it on the page. The rules on
+      // identifying the sender (47 CFR 68.318(d)) are met by the document
+      // itself, which has to carry the name, number and date.
       ...(header ? { t38_enabled: true, quality: 'high' } : {}),
       // Keeps the image at Telnyx so a failed send can be retried without
       // asking somebody to find the original again.
@@ -75,7 +78,9 @@ class TelnyxFax {
     const data = await this.#call('GET', `/faxes/${providerId}`);
     return {
       status: normalizeStatus(data?.status),
-      pages: Number(data?.page_count ?? 0),
+      // Telnyx does not say how many pages went. The count made from the
+      // document when it was queued is the one that is kept.
+      pages: 0,
       error: data?.failure_reason ?? '',
     };
   }
@@ -168,7 +173,69 @@ export function resetFaxProvider() {
   driver = undefined;
 }
 
-/** A rough page count, so the log says something before the carrier answers. */
+/**
+ * How much of a PDF is looked at. The file came from outside and is counted
+ * while every other request waits, so one built to unpack without end, or
+ * from millions of scraps, is given up on. A real 500-page document stays far
+ * inside all of these.
+ */
+const PDF_LIMITS = { streams: 5000, unreadable: 20, perStream: 8 * 1024 * 1024, unpacked: 16 * 1024 * 1024, marks: 500_000 };
+
+/**
+ * How many pages a PDF says it has.
+ *
+ * Most PDFs written since 2003 keep the objects that say so inside compressed
+ * streams, so looking for them in the file as it lies found none and every
+ * such fax was logged as one page. The streams are opened first; what is
+ * looked for is the page tree's own total, and failing that the pages in it.
+ */
+export function pdfPages(buf) {
+  const raw = buf.toString('latin1');
+  const opened = [];
+  let room = PDF_LIMITS.unpacked;
+  let streams = 0;
+  let unreadable = 0;
+  for (const m of raw.matchAll(/\/Type\s*\/ObjStm\b/g)) {
+    if (++streams > PDF_LIMITS.streams || unreadable >= PDF_LIMITS.unreadable || room <= 0) break;
+    const head = m.index + m[0].length;
+    const start = /stream\r?\n/.exec(raw.slice(head, head + 410));
+    if (!start) continue;
+    const from = head + start.index + start[0].length;
+    const to = raw.indexOf('endstream', from);
+    if (to < 0) break;
+    try {
+      const inside = zlib.inflateSync(buf.subarray(from, to), { maxOutputLength: Math.min(PDF_LIMITS.perStream, room) });
+      room -= inside.length;
+      opened.push(inside.toString('latin1'));
+    } catch {
+      // Encrypted, packed another way, or too large. The rest of the file is
+      // still counted.
+      unreadable++;
+    }
+  }
+  const text = [raw, ...opened].join('\n');
+
+  // Each dictionary, from its << to its >>, and whether it is a page tree
+  // with a total. Read mark by mark rather than matched whole: a pattern for
+  // a whole dictionary runs out of stack on a long enough one.
+  let total = 0;
+  let marks = 0;
+  const within = [];
+  for (const [mark, count] of text.matchAll(/<<|>>|\/Type\s*\/Pages\b|\/Count\s+(\d+)/g)) {
+    if (++marks > PDF_LIMITS.marks) break;
+    const dict = within.at(-1);
+    if (mark === '<<') within.push({ tree: false, count: 0 });
+    else if (mark === '>>') {
+      if (dict?.tree) total = Math.max(total, dict.count);
+      within.pop();
+    } else if (!dict) continue;
+    else if (count === undefined) dict.tree = true;
+    else dict.count = Number(count);
+  }
+  return total || (text.match(/\/Type\s*\/Page(?![a-zA-Z])/g) ?? []).length || 1;
+}
+
+/** The page count of a document about to be sent. The carrier never says one, so this is what the log keeps. */
 export function guessPages(absolutePath) {
   try {
     // readMedia, so a sealed fax is counted from its pages rather than from
@@ -189,11 +256,7 @@ export function guessPages(absolutePath) {
       }
       return pages || 1;
     }
-    // PDF: count page objects. Crude, and only ever a placeholder until the
-    // carrier reports the real number.
-    const text = buf.toString('latin1');
-    const matches = text.match(/\/Type\s*\/Page[^s]/g);
-    return matches ? matches.length : 1;
+    return pdfPages(buf);
   } catch {
     return 1;
   }

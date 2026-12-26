@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
+import { SignInBrand, type OwnBrand } from '../components/Brand';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
 
 type Check = {
@@ -14,6 +15,8 @@ type Check = {
   used?: boolean;
   /** A "forgot password" link rather than a welcome one. */
   reset?: boolean;
+  /** Whose account it is. Only with a good link. */
+  brand?: OwnBrand;
 };
 
 /**
@@ -96,7 +99,7 @@ export function SetPassword() {
   const [reset, setReset] = useState<{ email: string; portal: boolean } | null>(null);
 
   return (
-    <Shell>
+    <Shell brand={check?.brand}>
       {!token ? (
         <Note
           title="That link is incomplete"
@@ -149,7 +152,7 @@ export function SetPassword() {
 
           <form onSubmit={submit} className="mt-6 space-y-4">
             <ErrorNote error={error} />
-            <Field label="New password" error={tooShort ? 'Use at least 12 characters' : undefined}>
+            <Field label="New password" hint="Three or four unrelated words do well." error={tooShort ? 'Use at least 12 characters' : undefined}>
               <Input
                 type="password"
                 autoComplete="new-password"
@@ -185,18 +188,13 @@ export function SetPassword() {
 }
 
 /** The same card the sign-in page uses, so this does not look like a different product. */
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({ children, brand }: { children: React.ReactNode; brand?: OwnBrand }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <Card className="w-full max-w-md p-7">
-        <div className="mb-6 flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-600 text-sm font-bold text-white">
-            P
-          </span>
-          <div>
-            <h1 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Skyway</h1>
-            <p className="text-xs text-slate-500 dark:text-neutral-400">Cloud phone system portal</p>
-          </div>
+        <div className="mb-6">
+          <h1><SignInBrand own={brand} /></h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">Cloud phone system portal</p>
         </div>
         {children}
       </Card>

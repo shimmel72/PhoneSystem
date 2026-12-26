@@ -26,7 +26,7 @@ type Credit = {
   remaining_cents: number;
   used_cents: number;
   reason: string;
-  funded_by?: 'platform' | 'reseller'; // not shown to the account
+  funded_by?: 'platform' | 'reseller' | 'customer'; // not shown to the account
   created_at: string;
 };
 
@@ -158,7 +158,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
                   <span className="min-w-0">
                     <span className="block truncate text-slate-900 dark:text-neutral-100">{c.reason}</span>
                     <span className="text-xs text-slate-500 dark:text-neutral-400">
-                      {money(c.amount_cents)} given {date(c.created_at)}
+                      {money(c.amount_cents)} {c.funded_by === 'customer' ? 'paid by them, kept' : 'given'} {date(c.created_at)}
                       {c.used_cents > 0 && ` · ${money(c.used_cents)} used`}
                     </span>
                   </span>

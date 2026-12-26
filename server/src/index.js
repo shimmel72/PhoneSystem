@@ -100,6 +100,7 @@ import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
+import { manifestFor, shellFor } from './lib/brand-page.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
 import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
@@ -194,6 +195,10 @@ app.use(['/api/texting', '/api/mobile/texting'], express.json({ limit: '2mb' }))
 // for the base64 around it -- and for a file somewhat over the limit, so its
 // sender reads the route's sentence rather than the parser's.
 app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12mb' }));
+
+// A port's signed LOA or bill copy: 10 MB at most, said by the route, with the
+// same headroom.
+app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -529,6 +534,13 @@ if (fs.existsSync(webDist)) {
   // -- the deployed unit runs node directly and sets SKIP_WEB_BUILD=1, so
   // nothing rebuilds on a plain `git pull` and restart.
   warnIfWebIsStale();
+  // What an installed copy of the web app is called. The built file, unless a
+  // name has been chosen (lib/brand-page.js).
+  app.get('/site.webmanifest', (req, res, next) => {
+    const manifest = manifestFor(req);
+    if (!manifest) return next();
+    res.set('Cache-Control', 'no-cache').type('application/manifest+json').send(JSON.stringify(manifest));
+  });
   app.use(
     express.static(webDist, {
       // `/` is not served here. express.static answers a directory with its
@@ -552,9 +564,19 @@ if (fs.existsSync(webDist)) {
   // copy runs yesterday's interface against today's API -- a route that has
   // moved reads as a 404 on a tile, and nothing anywhere says the page is
   // old. no-cache still allows a conditional fetch, so the cost is a 304.
-  app.get(/^(?!\/api).*/, (_req, res) =>
-    res.sendFile(path.join(webDist, 'index.html'), { headers: { 'Cache-Control': 'no-cache' } }),
-  );
+  app.get(/^(?!\/api).*/, (req, res) => {
+    // With the brand's name already in the title, so a bookmark, a link
+    // preview and the first moment of the page do not say another one.
+    const page = path.join(webDist, 'index.html');
+    let branded = null;
+    try {
+      branded = shellFor(req, fs.readFileSync(page, 'utf8'));
+    } catch {
+      // Mid-build, or unreadable: sendFile answers for it as it always has.
+    }
+    if (branded !== null) return res.set('Cache-Control', 'no-cache').type('html').send(branded);
+    return res.sendFile(page, { headers: { 'Cache-Control': 'no-cache' } });
+  });
 } else {
   /**
    * The front end is not there.

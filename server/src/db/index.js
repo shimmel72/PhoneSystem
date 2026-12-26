@@ -8,22 +8,15 @@ import { STARTER_PHONE_MODELS } from '../data/phone-models.js';
 import { starterFor, templateStanding } from '../lib/template-standing.js';
 import { deviceCodecs, SHIPPED_DEVICE_CODECS } from '../lib/sip.js';
 import { syncShippedSurcharges } from '../lib/surcharge-seed.js';
+import { databasePath } from '../lib/db-path.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// A relative DB_PATH resolves against the server directory, not against
-// wherever the process was started. Resolving against cwd made the launch
-// command part of the answer: systemd starts from the repository root and a
-// shell usually starts from server/, so `DB_PATH=./data/phonesystem.db`
-// named two different files depending on who ran it -- each looking perfectly
-// healthy to whoever opened it.
-const SERVER_ROOT = path.join(__dirname, '..', '..');
-const DB_PATH = process.env.DB_PATH
-  ? path.resolve(SERVER_ROOT, process.env.DB_PATH)
-  : path.join(SERVER_ROOT, 'data', 'phonesystem.db');
+// The same rule every tool uses; see lib/db-path.js.
+const DB_PATH = databasePath();
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
@@ -942,6 +935,10 @@ export const ADDED_COLUMNS = [
   // billing anybody's calls.
   ['invoice_items', 'credit_id', 'INTEGER'],
   ['payments', 'credit_id', 'INTEGER'],
+  // The payments row that moved money off an invoice into this credit, when
+  // the credit is the customer's own money: what they paid beyond a bill, or
+  // had paid on one that was voided. NULL for every other credit.
+  ['account_credits', 'from_payment_id', 'INTEGER'],
   ['plans', 'usage_billed', 'INTEGER NOT NULL DEFAULT 0'],
   ['plans', 'call_markup_pct', 'REAL NOT NULL DEFAULT 0'],
   ['plans', 'ai_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],
@@ -1041,6 +1038,13 @@ export const ADDED_COLUMNS = [
   ['dids', 'tollfree_checked_at', 'TEXT'],
   // The carrier's answer to "send this number's texts under that campaign".
   ['dids', 'sms_assignment_status', "TEXT NOT NULL DEFAULT ''"],
+  // The messaging profile the carrier has the number on, as last read from
+  // it. '' with a checked time is "on none", which cannot send; '' without
+  // one is "nobody has asked yet".
+  ['dids', 'messaging_profile_id', "TEXT NOT NULL DEFAULT ''"],
+  ['dids', 'messaging_profile_checked_at', 'TEXT'],
+  // When a sole proprietor's one-time code was last texted to them.
+  ['sms_brands', 'code_sent_at', 'TEXT'],
   // The outbox learns to hold both halves of a conversation. Every existing
   // row is something this platform sent, so 'out' is right for all of them.
   ['sms_messages', 'direction', "TEXT NOT NULL DEFAULT 'out'"],

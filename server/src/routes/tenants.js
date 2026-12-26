@@ -5,14 +5,14 @@ import { db } from '../db/index.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { tenantForPlainUser } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
-import { ensureTenantTrunk } from '../services/trunk-provider.js';
+import { giveAccountTrunk } from '../services/account-trunk.js';
 import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import {
@@ -23,10 +23,12 @@ import {
   carrierRegistrations, closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
 } from '../services/account-closure.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
+import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
 import { knownZone } from '../lib/phone-time.js';
+import { portalBrand } from '../services/branding.js';
 import { noticeOfBillingEmailChange, noticeOfAddressChange } from '../services/account-notices.js';
 
 /**
@@ -147,6 +149,7 @@ router.get(
     // the dialplan after a complaint.
     res.json({
       data: asSeenBy(req, {
+        provider_name: portalBrand({ tenant_id: tenant.id }).name,
         ...detail,
         outbound_ceiling: outboundCeiling(detail),
         subscriptions_held: subscriptionsHeld(db, tenant.id),
@@ -406,6 +409,7 @@ router.post(
     if (body.admin_email && !body.admin_password) {
       throw new HttpError(422, 'Validation failed', { admin_password: 'Give the first login a password of at least 12 characters' });
     }
+    if (body.admin_email) refusePersonalPassword(body.admin_password, [body.admin_name, body.admin_email, body.name], 'admin_password');
     if (body.status === 'cancelled') {
       throw new HttpError(422, 'A new account cannot start out cancelled. Create it as active, trial or suspended.');
     }
@@ -486,33 +490,7 @@ router.post(
     // third party is how a slow API turns into a locked database. A carrier
     // that cannot be reached leaves the customer created and the trunk to be
     // finished -- losing the account record over it would be worse.
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(id);
-    const trunk = await ensureTenantTrunk({
-      db,
-      tenant,
-      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
-    }).catch((err) => ({ trunk: null, state: 'failed', warning: err.message }));
-
-    if (trunk.trunk) {
-      audit(req, {
-        action: 'tenant.trunk_created',
-        entity: 'trunk',
-        entityId: trunk.trunk.id,
-        tenantId: id,
-        // The connection id, never the credential that came with it.
-        detail: { name: trunk.trunk.name, carrier: trunk.state, connection_id: trunk.trunk.provider_connection_id || null },
-      });
-    }
-
-    if (trunk.connection) {
-      audit(req, {
-        action: 'tenant.connection_created',
-        entity: 'tenant',
-        entityId: id,
-        tenantId: id,
-        detail: { connection_id: trunk.connection, from: 'trunk' },
-      });
-    }
+    const trunk = await giveAccountTrunk(req, id);
 
     res.status(201).json({
       // Re-read: the trunk may have just written the carrier connection onto
@@ -919,34 +897,8 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const tenant = req.scope.assertTenant(req.params.id);
-    const result = await ensureTenantTrunk({
-      db,
-      tenant,
-      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
-    });
-    if (result.state !== 'existing') {
-      audit(req, {
-        action: 'tenant.trunk_created',
-        entity: 'trunk',
-        entityId: result.trunk.id,
-        tenantId: tenant.id,
-        // The connection id, never the credential that came with it.
-        detail: {
-          name: result.trunk.name,
-          carrier: result.state,
-          connection_id: result.trunk.provider_connection_id || null,
-        },
-      });
-    }
-    if (result.connection) {
-      audit(req, {
-        action: 'tenant.connection_created',
-        entity: 'tenant',
-        entityId: tenant.id,
-        tenantId: tenant.id,
-        detail: { connection_id: result.connection, from: 'trunk' },
-      });
-    }
+    const result = await giveAccountTrunk(req, tenant.id);
+    if (!result.trunk) throw new HttpError(502, `The trunk could not be made: ${result.warning}`);
     res.json({
       data: { id: result.trunk.id, name: result.trunk.name },
       state: result.state,
@@ -1298,6 +1250,7 @@ router.delete(
       ...(r.left_at_carrier ? { device_deleted_earlier: true } : {}),
     }));
 
+    const portPapers = documentsOfAccount(tenant.id);
     db.transaction(() => {
       db.prepare('DELETE FROM e911_carrier_leftovers WHERE tenant_id = ?').run(tenant.id);
       // Anything the carrier would not let go of stays a row somebody can see
@@ -1314,6 +1267,10 @@ router.delete(
       db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
       db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
     })();
+    // The customer's bill and signature. Its port orders stay as the
+    // reseller's record of what was filed; these are not part of that. After
+    // the delete, because a file cannot be rolled back.
+    for (const paper of portPapers) removeDocument(paper.order_id, paper.id);
 
     const numbers = ours;
 

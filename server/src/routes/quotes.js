@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { giveAccountTrunk } from '../services/account-trunk.js';
 import { throttle } from '../middleware/throttle.js';
 import { listRates } from '../services/tax.js';
 import {
@@ -428,7 +429,13 @@ router.post(
         ...(result.credits ? { credits: result.credits } : {}),
       },
     });
-    res.status(201).json({ data: detailFor(existing.id) });
+    // The account's carrier trunk, as for one opened by hand. Without it the
+    // account cannot place an outside call, and nothing here would say so.
+    const trunk = await giveAccountTrunk(req, result.tenant_id);
+    res.status(201).json({
+      data: detailFor(existing.id),
+      trunk: { id: trunk.trunk?.id ?? null, state: trunk.state, warning: trunk.warning },
+    });
   }),
 );
 

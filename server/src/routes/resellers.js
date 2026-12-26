@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
-import { newPassword, NEW_PASSWORD_MIN } from '../lib/password-rules.js';
+import { newPassword, NEW_PASSWORD_MIN, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
@@ -118,6 +118,7 @@ router.post(
   requireRole('super_admin'),
   wrap(async (req, res) => {
     const body = parse(resellerSchema, req.body, signInPassword);
+    if (body.admin_email) refusePersonalPassword(body.admin_password, [body.admin_name, body.admin_email, body.name, body.brand_name], 'admin_password');
     // Generated from the name and made unique by counting; nobody is asked
     // to invent one.
     const slug = uniqueSlug(body.name, (s) => db.prepare('SELECT 1 FROM resellers WHERE slug = ?').get(s), {

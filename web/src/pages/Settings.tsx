@@ -478,7 +478,7 @@ function ProfileCard() {
           ['Name', user?.name],
           ['Email', user?.email],
           ['Access level', ROLE_LABEL[user!.role]],
-          ['Reseller', user?.reseller?.name ?? 'Platform'],
+          user?.is_staff ? ['Reseller', user.reseller?.name ?? 'Platform'] : ['Provider', user?.brand?.name],
           ['Account', user?.tenant?.name ?? '—'],
           // Said here as well as in the card that sets it, because "why does
           // this call say 2:14" is a question somebody asks while looking at
@@ -635,7 +635,7 @@ function PasswordCard() {
             onChange={(e) => setForm((f) => ({ ...f, current_password: e.target.value }))}
           />
         </Field>
-        <Field label="New password" hint="At least 12 characters">
+        <Field label="New password" hint="At least 12 characters, and not a common one. Three or four unrelated words do well.">
           <Input
             type="password"
             value={form.new_password}
@@ -999,7 +999,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
           ['Concurrent calls', tenant.max_channels],
           ['Support email', tenant.support_email],
           ['Support phone', tenant.support_phone],
-          ['Provider', tenant.brand_name ?? tenant.reseller_name],
+          ['Provider', tenant.provider_name],
         ].map(([k, v]) => (
           <div key={k as string}>
             <dt className="text-xs text-slate-500 dark:text-neutral-400">{k}</dt>
@@ -1333,7 +1333,8 @@ function PlatformBrandingCard() {
         <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
           <p className="text-sm font-medium">A reseller&rsquo;s own sign-in address</p>
           <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            Their customers sign in at this address and see the reseller&rsquo;s logo and name. It needs a DNS record and a
+            Their customers sign in at this address and see the reseller&rsquo;s logo and name (the platform&rsquo;s name, for a
+            reseller on Co-Op or revenue share). It needs a DNS record and a
             certificate on this server first: see docs/white-label.md. Leave it empty to remove it.
           </p>
           <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">

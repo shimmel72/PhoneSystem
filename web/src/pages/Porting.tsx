@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, useAction } from '../lib/hooks';
 import { date, relative } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
@@ -55,6 +55,18 @@ type PortDetail = PortOrder & {
   events: { id: number; status: string; source: string; message: string; created_at: string }[];
   blockers: string[];
   can_submit: boolean;
+  documents: PortDocument[];
+  loa_available: boolean;
+  can_reopen: boolean;
+};
+
+type PortDocument = {
+  id: number;
+  kind: 'loa' | 'invoice';
+  filename: string;
+  bytes: number;
+  uploaded_at: string;
+  sent_at: string | null;
 };
 
 /** Where each status sits: waiting on us, waiting on them, or finished. */
@@ -64,7 +76,7 @@ const STATUS: Record<string, { tone: 'neutral' | 'info' | 'good' | 'warning' | '
   pending: { tone: 'info', label: 'in progress', hint: 'Carrier is validating the account details' },
   foc: { tone: 'good', label: 'date agreed', hint: 'Carrier has committed to a cutover date' },
   completed: { tone: 'good', label: 'ported', hint: 'Numbers are live on this platform' },
-  rejected: { tone: 'critical', label: 'rejected', hint: 'Carrier refused — correct it and resubmit' },
+  rejected: { tone: 'critical', label: 'rejected', hint: 'The carrier refused it — correct it and resubmit' },
   // Not the same as cancelled: the losing carrier still has to be told, and a
   // port occasionally completes anyway.
   cancel_pending: { tone: 'warning', label: 'cancelling', hint: 'Cancellation requested — the carrier has not confirmed it yet' },
@@ -269,7 +281,7 @@ export function Porting() {
         </Card>
       )}
 
-      {creating && <NewPortModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
+      {creating && <PortFormModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
       {open !== null && <PortDetailModal id={open} onClose={() => setOpen(null)} />}
     </>
   );
@@ -278,6 +290,7 @@ export function Porting() {
 function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   const { isCustomer, canEdit } = useAuth();
   const [adding, setAdding] = useState('');
+  const [editing, setEditing] = useState(false);
 
   const { data: order, isLoading } = useQuery({
     queryKey: ['port', id],
@@ -293,6 +306,21 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   });
   const submit = useAction({ request: () => post(`/porting/${id}/submit`), invalidate, success: 'Sent to the carrier' });
   const cancel = useAction({ request: () => post(`/porting/${id}/cancel`, {}), invalidate, success: 'Port cancelled' });
+  const reopen = useAction({
+    request: () => post(`/porting/${id}/reopen`),
+    invalidate,
+    success: 'Reopened — correct it, then submit it again',
+  });
+  // Fetched with the sign-in rather than opened as a link: a new tab carries
+  // no sign-in, and showed "Sign in to continue" instead of the form. A draft
+  // is set up with the carrier first, because the form is made from its copy.
+  const loa = useAction({
+    request: async () => {
+      if (order?.status === 'draft' && !isCustomer) await post(`/porting/${id}/prepare`);
+      await download(`/porting/${id}/loa`, `LOA-${order?.reference ?? id}.pdf`);
+    },
+    invalidate,
+  });
   const checkPortability = useAction({
     request: () => post(`/porting/${id}/check-portability`),
     invalidate,
@@ -315,7 +343,9 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   }
 
   const s = STATUS[order.status] ?? { tone: 'neutral' as const, label: order.status, hint: '' };
-  const editable = order.status === 'draft' && canEdit;
+  const editable = order.status === 'draft' && canEdit && !isCustomer;
+
+  if (editing) return <PortFormModal order={order} onClose={() => setEditing(false)} />;
 
   return (
     <Modal
@@ -327,24 +357,30 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
-          {order.status === 'draft' && order.numbers.length > 0 && (
+          {editable && order.numbers.length > 0 && (
             <Button disabled={checkPortability.isPending} onClick={() => checkPortability.mutate(undefined)}>
               {checkPortability.isPending ? 'Checking…' : 'Check portability'}
             </Button>
           )}
-          {order.status === 'draft' && (
-            <a href={`/api/porting/${id}/loa`} target="_blank" rel="noreferrer">
-              <Button>Download LOA</Button>
-            </a>
+          {order.loa_available && (
+            <Button disabled={loa.isPending} onClick={() => loa.mutate(undefined)}>
+              {loa.isPending ? 'Fetching…' : 'Download LOA'}
+            </Button>
           )}
+          {editable && <Button onClick={() => setEditing(true)}>Edit details</Button>}
           {!['completed', 'cancelled'].includes(order.status) && (
             <Button disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Checking…' : 'Check status'}
             </Button>
           )}
-          {canEdit && !['completed', 'cancelled'].includes(order.status) && (
+          {canEdit && !isCustomer && !['completed', 'cancelled'].includes(order.status) && (
             <Button variant="ghost" onClick={() => confirm(`Cancel ${order.reference}?`) && cancel.mutate(undefined)}>
               Cancel port
+            </Button>
+          )}
+          {canEdit && order.can_reopen && (
+            <Button variant="primary" disabled={reopen.isPending} onClick={() => reopen.mutate(undefined)}>
+              Correct and resubmit
             </Button>
           )}
           {!isCustomer && order.status === 'draft' && (
@@ -361,7 +397,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
       }
     >
       <div className="space-y-5">
-        <ErrorNote error={refresh.error || submit.error || cancel.error || addNumbers.error} />
+        <ErrorNote error={refresh.error || submit.error || cancel.error || addNumbers.error || loa.error || reopen.error} />
 
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={s.tone}>
@@ -474,6 +510,8 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
           </div>
         </div>
 
+        <PortDocuments order={order} editable={editable} />
+
         <div>
           <h4 className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
             History
@@ -497,7 +535,107 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
   );
 }
 
-function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
+const DOCUMENTS = [
+  { kind: 'loa', label: 'Signed Letter of Authorization' },
+  { kind: 'invoice', label: 'Recent bill from the losing carrier' },
+] as const;
+
+/** What the server accepts, said here so a large scan is refused before it is sent. */
+const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+
+const size = (bytes: number) =>
+  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+/**
+ * The signed LOA and the bill. Most carriers refuse a port without both, so
+ * a draft says what is missing; it can still be submitted, because the few
+ * that ask for neither exist too.
+ */
+function PortDocuments({ order, editable }: { order: PortDetail; editable: boolean }) {
+  const invalidate = [['port', order.id] as any];
+  const upload = useAction({
+    request: async ({ kind, file }: { kind: string; file: File }) => {
+      if (file.size > MAX_DOCUMENT_BYTES) {
+        throw new Error(`That file is ${size(file.size)}. A document can be up to 10 MB — scan it at a lower resolution or save it as a PDF.`);
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return post(`/porting/${order.id}/documents/${kind}`, { document: btoa(binary), filename: file.name });
+    },
+    invalidate,
+    success: 'Uploaded — it goes to the carrier when the order is submitted',
+  });
+  const open = useAction({
+    request: (doc: PortDocument) => download(`/porting/${order.id}/documents/${doc.id}`, doc.filename),
+  });
+  const remove = useAction({
+    request: (doc: PortDocument) => del(`/porting/${order.id}/documents/${doc.id}`),
+    invalidate,
+    success: 'Removed',
+  });
+
+  return (
+    <div>
+      <h4 className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">Documents</h4>
+      <ErrorNote error={upload.error || open.error || remove.error} />
+      <div className="space-y-2">
+        {DOCUMENTS.map(({ kind, label }) => {
+          const doc = order.documents.find((d) => d.kind === kind);
+          return (
+            <div key={kind} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="min-w-0">
+                <p className="text-slate-800 dark:text-neutral-200">{label}</p>
+                <p className="truncate text-xs text-slate-500 dark:text-neutral-400">
+                  {doc
+                    ? `${doc.filename} (${size(doc.bytes)}), uploaded ${relative(doc.uploaded_at)}${doc.sent_at ? ', sent to the carrier' : ''}`
+                    : editable
+                      ? 'Not uploaded. Most carriers refuse a port without it.'
+                      : 'None on file here'}
+                </p>
+              </div>
+              <span className="flex items-center gap-1.5">
+                {doc && (
+                  <Button size="sm" disabled={open.isPending} onClick={() => open.mutate(doc)}>
+                    Download
+                  </Button>
+                )}
+                {doc && editable && (
+                  <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(doc)}>
+                    Remove
+                  </Button>
+                )}
+                {editable && (
+                  <Input
+                    type="file"
+                    aria-label={`${doc ? 'Replace' : 'Upload'}: ${label}`}
+                    className="w-56"
+                    disabled={upload.isPending}
+                    accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,application/pdf,image/png,image/jpeg,image/tiff"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) upload.mutate({ kind, file });
+                    }}
+                  />
+                )}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {editable && (
+        <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+          Download the LOA, have the person named above sign it, and upload the signed copy here with a bill no more
+          than about a month old. A PDF, or a JPEG, PNG or TIFF scan, up to 10 MB each. Stored encrypted.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Raises a port, or corrects the details of one that is still a draft. */
+function PortFormModal({ order, onClose, onCreated }: { order?: PortDetail; onClose: () => void; onCreated?: (id: number) => void }) {
   const { isCustomer } = useAuth();
   const { tenants, tenantId, current } = useTenant();
   const [form, setForm] = useState<any>({
@@ -507,32 +645,34 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
     // how a draft ends up holding one company's carrier credentials with no
     // company on it.
     tenant_id: tenantId ? String(tenantId) : '',
-    losing_carrier: '',
-    account_number: '',
-    account_pin: '',
-    authorized_name: '',
-    business_name: '',
-    service_street: '',
-    service_city: '',
-    service_state: '',
-    service_postal: '',
-    requested_date: '',
+    losing_carrier: order?.losing_carrier ?? '',
+    account_number: order?.account_number ?? '',
+    account_pin: order?.account_pin ?? '',
+    authorized_name: order?.authorized_name ?? '',
+    business_name: order?.business_name ?? '',
+    service_street: order?.service_street ?? '',
+    service_city: order?.service_city ?? '',
+    service_state: order?.service_state ?? '',
+    service_postal: order?.service_postal ?? '',
+    requested_date: order?.requested_date ?? '',
     numbers: '',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
   const save = useAction({
-    request: (body: any) =>
-      post('/porting', {
-        ...body,
-        tenant_id: body.tenant_id ? Number(body.tenant_id) : undefined,
-        numbers: body.numbers.split(/[,\s]+/).map((v: string) => v.trim()).filter(Boolean),
-      }),
-    invalidate: [['ports']],
-    success: 'Port request created',
-    onDone: (created: any) => {
+    request: ({ tenant_id, numbers, ...details }: any) =>
+      order
+        ? patch(`/porting/${order.id}`, details)
+        : post('/porting', {
+            ...details,
+            tenant_id: tenant_id ? Number(tenant_id) : undefined,
+            numbers: numbers.split(/[,\s]+/).map((v: string) => v.trim()).filter(Boolean),
+          }),
+    invalidate: [['ports'], ...(order ? [['port', order.id]] : [])],
+    success: order ? 'Details saved' : 'Port request created',
+    onDone: (saved: any) => {
       onClose();
-      if (created?.id) onCreated(created.id);
+      if (!order && saved?.id) onCreated?.(saved.id);
     },
   });
 
@@ -541,13 +681,13 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
       open
       onClose={onClose}
       wide
-      title="Port numbers in"
-      description="Saved as a draft first — nothing goes to the carrier until it is submitted"
+      title={order ? `Edit ${order.reference}` : 'Port numbers in'}
+      description={order ? 'As they appear on the losing carrier’s bill' : 'Saved as a draft first — nothing goes to the carrier until it is submitted'}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
-            {save.isPending ? 'Creating…' : 'Create draft'}
+            {save.isPending ? 'Saving…' : order ? 'Save' : 'Create draft'}
           </Button>
         </>
       }
@@ -559,12 +699,12 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
           {/* The account this tab is in, and no other: a port is that
               customer's. The picker is only for the rare page opened with
               no account, which the app no longer links to. */}
-          {!isCustomer && current && (
+          {!order && !isCustomer && current && (
             <Field label="Customer account" className="sm:col-span-2" hint="Porting is raised for the account you are in">
               <Input value={current.name} readOnly disabled />
             </Field>
           )}
-          {!isCustomer && !current && (
+          {!order && !isCustomer && !current && (
             <Field label="Customer account" className="sm:col-span-2">
               <Select value={form.tenant_id} onChange={(e) => set({ tenant_id: e.target.value })}>
                 <option value="">Choose account…</option>
@@ -576,14 +716,16 @@ function NewPortModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
               </Select>
             </Field>
           )}
-          <Field
-            label="Numbers to port"
-            className="sm:col-span-2"
-            hint="E.164, separated by commas or spaces — e.g. +12165550123"
-            error={fieldError(save.error, 'numbers')}
-          >
-            <Input value={form.numbers} onChange={(e) => set({ numbers: e.target.value })} placeholder="+12165550123, +12165550124" />
-          </Field>
+          {!order && (
+            <Field
+              label="Numbers to port"
+              className="sm:col-span-2"
+              hint="E.164, separated by commas or spaces — e.g. +12165550123"
+              error={fieldError(save.error, 'numbers')}
+            >
+              <Input value={form.numbers} onChange={(e) => set({ numbers: e.target.value })} placeholder="+12165550123, +12165550124" />
+            </Field>
+          )}
           <Field label="Losing carrier">
             <Input value={form.losing_carrier} onChange={(e) => set({ losing_carrier: e.target.value })} placeholder="AT&T" />
           </Field>

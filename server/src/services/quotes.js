@@ -254,14 +254,21 @@ export function proposalFor(quoteId) {
     term_months: full.term_months,
     notes: full.notes,
     created_at: full.created_at,
-    items: full.items.map((i) => ({
-      kind: i.kind,
-      description: i.description,
-      quantity: i.quantity,
-      unit_cents: i.unit_cents,
-      amount_cents: round(i.quantity * i.unit_cents),
-      recurring: i.recurring,
-    })),
+    // A credit is money off, so it is a minus here: on the prospect's page, in
+    // their email and on the printed version the lines add up to the totals
+    // beneath them. It is kept as a plain amount on the quote itself, which is
+    // what the person writing it types.
+    items: full.items.map((i) => {
+      const unit = i.kind === 'credit' ? -i.unit_cents : i.unit_cents;
+      return {
+        kind: i.kind,
+        description: i.description,
+        quantity: i.quantity,
+        unit_cents: unit,
+        amount_cents: round(i.quantity * unit),
+        recurring: i.recurring,
+      };
+    }),
     totals: safeTotals,
   };
 }

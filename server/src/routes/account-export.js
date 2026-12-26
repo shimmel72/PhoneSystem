@@ -7,6 +7,7 @@ import { csvRow } from '../lib/csv.js';
 import { zipFiles } from '../lib/zip.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { creditsFor } from '../services/account-billing.js';
 
 export const router = Router();
 
@@ -59,6 +60,7 @@ const PICK = {
   invoices: ['id', 'number', 'period_start', 'period_end', 'status', 'subtotal_cents', 'tax_cents', 'total_cents', 'issued_at', 'due_date', 'paid_at'],
   invoiceItems: ['invoice_number', 'kind', 'description', 'quantity', 'unit_cents', 'amount_cents'],
   payments: ['id', 'invoice_number', 'amount_cents', 'method', 'reference', 'status', 'created_at'],
+  credits: ['id', 'reason', 'amount_cents', 'used_cents', 'remaining_cents', 'created_at'],
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
@@ -167,6 +169,7 @@ async function sendExport(req, res, tenant) {
       WHERE p.tenant_id = ? ORDER BY p.created_at DESC, p.id DESC`,
     [t],
   );
+  const credits = { rows: creditsFor(t), cut: false };
   await breathe();
   const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
   for (const r of activity.rows) r.detail = scrubDetail(r.detail);
@@ -180,7 +183,8 @@ async function sendExport(req, res, tenant) {
     ['call-records.csv', PICK.calls, calls, 'Every call, newest first. Times are UTC; cost_cents is in cents.'],
     ['invoices.csv', PICK.invoices, invoices, 'Invoices. Amounts are in cents.'],
     ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
-    ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents.'],
+    ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, and credit is money or credit from there used on an invoice.'],
+    ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used and what is left. Amounts are in cents.'],
     ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
   ];
   const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);

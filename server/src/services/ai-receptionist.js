@@ -1051,6 +1051,10 @@ export async function sipAddressFor(apiKey, assistant, wanted) {
         method: 'PATCH',
         path: `/texml_applications/${encodeURIComponent(appId)}`,
         body: {
+          // Telnyx publishes both as required on every change, so they are
+          // sent back as they were just read.
+          ...(app?.friendly_name ? { friendly_name: app.friendly_name } : {}),
+          ...(app?.voice_url ? { voice_url: app.voice_url } : {}),
           inbound: { sip_subdomain: have || name, sip_subdomain_receive_settings: 'only_my_connections' },
         },
         what: 'the AI receptionist',

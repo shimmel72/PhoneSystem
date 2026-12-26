@@ -1,0 +1,14 @@
+# Takes over from the other server of a pair, if it has stopped. Started by
+# keepalived's notify hook when the shared address arrives here, and by hand
+# with:  sudo node scripts/ha.mjs promote
+[Unit]
+Description=Make this the active PhoneSystem server
+Documentation=file:///opt/phonesystem/app/docs/multi-node.md
+Requires=phonesystem-ha.service
+After=phonesystem-ha.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/ha.mjs promote
+TimeoutStartSec=45min

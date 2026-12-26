@@ -204,6 +204,18 @@ describe('charges, credits and usage over the API', () => {
     assert.match(refused.body.error, /Void that invoice/);
   });
 
+  test('an invoice tells the account what it owes, not what it costs its provider', async () => {
+    const mine = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.acme })).body.data;
+    assert.doesNotMatch(JSON.stringify(mine), /wholesale|margin|discount_pct|provisioning|processor_customer|telnyx/);
+    assert.equal(mine.tenant.name, 'Acme');
+    assert.equal(mine.reseller.name, 'R1');
+    assert.equal(mine.items[0].amount_cents, 2500);
+    const theirs = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.r1 })).body.data;
+    assert.equal(theirs.items[0].wholesale_cents, 1500);
+    const tech = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.tech })).body.data;
+    assert.equal('wholesale_cents' in tech.items[0], false, 'nor to staff without the pricing permission');
+  });
+
   test('credit: issued by whoever bills, read by the account, applied to an issued invoice like a payment', async () => {
     const issued = await api('/billing/credits', { token: tokens.super, method: 'POST', body: { tenant_id: 1, amount_cents: 1000, reason: 'Outage on Feb 2' } });
     assert.equal(issued.status, 201, JSON.stringify(issued.body));
@@ -214,7 +226,15 @@ describe('charges, credits and usage over the API', () => {
 
     const mine = (await api('/billing/credits', { token: tokens.acme })).body.data;
     assert.equal(mine.balance_cents, 1250);
-    assert.equal(mine.credits.some((c) => 'funded_by' in c), false);
+    // Who paid for it, and what it takes off the buy price, are between the
+    // platform and the reseller. Named one by one, so a figure added to a
+    // credit later is not handed to the account by default.
+    for (const c of mine.credits) {
+      assert.deepEqual(Object.keys(c).sort(), ['amount_cents', 'created_at', 'id', 'reason', 'remaining_cents', 'used_cents']);
+    }
+    for (const body of [issued.body, theirs.body, (await api('/billing/credits?tenantId=1', { token: tokens.tech })).body]) {
+      assert.doesNotMatch(JSON.stringify(body), /buy_cents/);
+    }
     assert.equal((await api('/billing/credits?tenantId=1', { token: tokens.other })).body.data.balance_cents, 0);
 
     const before = (await api(`/billing/invoices/${firstInvoice}`, { token: tokens.r1 })).body.data;
@@ -280,11 +300,48 @@ describe('charges, credits and usage over the API', () => {
     const rows = peek('SELECT method, amount_cents, status FROM payments WHERE invoice_id = ? ORDER BY id', firstInvoice);
     assert.deepEqual(
       rows.map((p) => [p.method, p.amount_cents, p.status]),
-      [['credit', 1000, 'reversed'], ['credit', 250, 'reversed'], ['check', 100, 'succeeded'], ['card', 100, 'succeeded']],
+      [
+        ['credit', 1000, 'reversed'], ['credit', 250, 'reversed'], ['check', 100, 'succeeded'], ['card', 100, 'succeeded'],
+        // The $2.00 that really arrived is not left on a bill nobody owes.
+        ['to_credit', -200, 'succeeded'],
+      ],
     );
     const after = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data.balance_cents;
     assert.equal(after, before + 1250);
+    // The account still owes its March bill, so the $2.00 went straight to it.
+    const moved = peek("SELECT p.amount_cents, i.status FROM payments p JOIN invoices i ON i.id = p.invoice_id WHERE p.method = 'credit' AND p.status = 'succeeded' AND p.tenant_id = 1");
+    assert.deepEqual(moved.map((p) => [p.amount_cents, p.status]), [[200, 'open']]);
     const audit = peek("SELECT detail FROM audit_log WHERE action = 'invoice.voided' ORDER BY id DESC")[0];
     assert.match(audit.detail, /"credit_returned_cents":1250/);
+    assert.match(audit.detail, /"payment_credited_cents":200/);
+  });
+
+  test('paying more than is owed says what was kept, and records what arrived', async () => {
+    const made = await api('/billing/invoices/generate', { token: tokens.r2, method: 'POST', body: { tenant_id: 2, period_start: '2027-05-05' } });
+    const inv = made.body.data.created[0];
+    const paid = await api(`/billing/invoices/${inv.id}/pay`, { token: tokens.r2, method: 'POST', body: { amount_cents: 99999, method: 'check', reference: '88' } });
+    assert.equal(paid.status, 200, JSON.stringify(paid.body));
+    assert.equal(paid.body.data.status, 'paid');
+    assert.equal(paid.body.data.credited_cents, 99999 - inv.total_cents);
+    const credits = (await api('/billing/credits?tenantId=2', { token: tokens.r2 })).body.data;
+    assert.equal(credits.balance_cents, 99999 - inv.total_cents);
+    assert.equal(credits.credits[0].funded_by, 'customer');
+    const shown = (await api(`/billing/invoices/${inv.id}`, { token: tokens.r2 })).body.data;
+    assert.deepEqual(shown.payments.map((p) => [p.method, p.amount_cents]), [['check', 99999], ['to_credit', inv.total_cents - 99999]]);
+    assert.equal(shown.stranded_cents, 0);
+    const audit = peek("SELECT detail FROM audit_log WHERE action = 'invoice.paid' ORDER BY id DESC")[0];
+    assert.match(audit.detail, new RegExp(`"credited_cents":${99999 - inv.total_cents}`));
+
+    // Twice is refused, and so is keeping what was already kept, a part of a
+    // cent, and anybody else asking.
+    assert.equal((await api(`/billing/invoices/${inv.id}/pay`, { token: tokens.r2, method: 'POST', body: { amount_cents: 99999 } })).status, 409);
+    assert.equal((await api(`/billing/invoices/${inv.id}/keep-as-credit`, { token: tokens.r2, method: 'POST', body: {} })).status, 409);
+    assert.equal((await api(`/billing/invoices/${inv.id}/keep-as-credit`, { token: tokens.r1, method: 'POST', body: {} })).status, 404);
+    assert.equal((await api(`/billing/invoices/${inv.id}/keep-as-credit`, { token: tokens.other, method: 'POST', body: {} })).status, 403);
+    assert.equal((await api(`/billing/invoices/${inv.id}/pay`, { token: tokens.r2, method: 'POST', body: { amount_cents: 10.5 } })).status, 422);
+
+    // The next bill is paid from it, without anybody pressing anything.
+    const next = (await api('/billing/invoices/generate', { token: tokens.r2, method: 'POST', body: { tenant_id: 2, period_start: '2027-06-05' } })).body.data.created[0];
+    assert.equal(next.status, 'paid');
   });
 });

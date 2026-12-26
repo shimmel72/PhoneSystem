@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { mfaIssuer } from './brand.js';
+import { signInName } from '../services/branding.js';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { sendSms, toE164 } from '../services/sms.js';
@@ -210,7 +210,7 @@ export async function sendCode({ user, purpose, to = null, tenantId = null }) {
   const message = await sendSms({
     tenantId,
     to: parsed.number,
-    text: `${code} is your ${mfaIssuer()} verification code. It expires in ${TTL_MINUTES()} minutes. We will never ask you for it.`,
+    text: `${code} is your ${signInName(user)} verification code. It expires in ${TTL_MINUTES()} minutes. We will never ask you for it.`,
     purpose: 'mfa',
     // Never the code itself. The outbox is readable by anybody who can read
     // the database, and a live second factor sitting in it -- and in every

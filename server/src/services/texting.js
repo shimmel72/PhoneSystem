@@ -237,13 +237,45 @@ export function numbersFor(user) {
 export const optOutOf = (tenantId, number) =>
   db.prepare('SELECT * FROM sms_opt_outs WHERE tenant_id = ? AND number = ?').get(Number(tenantId), String(number)) ?? null;
 
+/**
+ * How the account knows, strongest first: they texted it, an administrator
+ * was asked, or the carrier refused a message. A weaker one never replaces a
+ * stronger, because only the weakest can be undone by staff
+ * (services/messaging-carrier.js).
+ */
 export function recordOptOut(tenantId, number, { keyword = '', source = 'text', didId = null } = {}) {
   db.prepare(
     `INSERT INTO sms_opt_outs (tenant_id, number, keyword, source, did_id) VALUES (?,?,?,?,?)
      ON CONFLICT (tenant_id, number) DO UPDATE SET keyword = excluded.keyword, source = excluded.source,
-       did_id = excluded.did_id, opted_out_at = datetime('now')`,
+       did_id = excluded.did_id, opted_out_at = datetime('now')
+     WHERE excluded.source = 'text' OR (excluded.source = 'admin' AND sms_opt_outs.source != 'text')
+        OR sms_opt_outs.source = 'carrier'`,
   ).run(Number(tenantId), String(number), keyword, source, didId);
 }
+
+/**
+ * Whether a refusal means the person opted out.
+ *
+ * Telnyx uses 40300 for three things, and documents the words of each:
+ *
+ *   "Blocked due to STOP message" / "Messages cannot be sent from ... to ...
+ *   due to an existing block rule"                       -- they opted out;
+ *   "The from number ... is not assigned to a messaging profile"
+ *                                                        -- our set-up;
+ *   "Destination number unreachable"                     -- their network.
+ *
+ * Only the first is somebody's wish. Read as one, the second put every
+ * person an account texted on its opt-out list, for a fault of ours.
+ */
+export const refusedForStop = (err) =>
+  (err?.providerErrors ?? []).some(
+    (e) => e.code === '40300' && /\bSTOP message\b|\bexisting block rule\b/i.test(`${e.title} ${e.detail}`),
+  );
+
+const refusedForProfile = (err) =>
+  (err?.providerErrors ?? []).some(
+    (e) => e.code === '40300' && /not assigned to a messaging profile/i.test(`${e.title} ${e.detail}`),
+  );
 
 export const clearOptOut = (tenantId, number) =>
   db.prepare('DELETE FROM sms_opt_outs WHERE tenant_id = ? AND number = ?').run(Number(tenantId), String(number)).changes;
@@ -286,8 +318,25 @@ export const dailyLimit = (tenant) => Math.max(0, Number(tenant?.texting_daily_l
 
 // ------------------------------------------------------------------- media ---
 
-export const textingRoot = () =>
-  path.resolve(process.env.TEXTING_MEDIA_DIR || path.join(storageRoot(), '..', 'texting'));
+/**
+ * Where pictures are kept: TEXTING_MEDIA_DIR, or a `texting` folder beside
+ * the recordings, or -- where the recordings are in Asterisk's own directory,
+ * which the portal's service may only read -- one beside the database.
+ *
+ * The first of those that is there or can be made. On a server set up as the
+ * deployment guide says, only the last can be, and every picture anybody
+ * sent was lost for want of a place to put it.
+ */
+export function textingRoot() {
+  if (process.env.TEXTING_MEDIA_DIR) return path.resolve(process.env.TEXTING_MEDIA_DIR);
+  const beside = path.resolve(storageRoot(), '..', 'texting');
+  try {
+    fs.mkdirSync(beside, { recursive: true });
+    return beside;
+  } catch {
+    return path.join(path.dirname(path.resolve(db.name)), 'texting');
+  }
+}
 
 export function resolveMedia(relative) {
   const root = textingRoot();
@@ -466,12 +515,19 @@ export async function sendText({ tenant, did, user, to, text = '', media = null 
     // refused for that reason means a STOP we did not see -- sent to another
     // number on the same messaging profile, or before texting was turned on
     // here -- so it is written down and the person told plainly.
-    if (err?.providerCodes?.includes('40300')) {
+    if (refusedForStop(err)) {
       recordOptOut(did.tenant_id, parsed.number, { keyword: 'STOP', source: 'carrier', didId: did.id });
       systemAudit(did.tenant_id, 'texting.opted_out', did, { number: parsed.number, by: 'carrier' });
       throw new HttpError(
         422,
         `${parsed.number} has replied STOP to this account, so the carrier will not deliver texts to them until they text START.`,
+      );
+    }
+    if (refusedForProfile(err)) {
+      db.prepare(`UPDATE dids SET messaging_profile_id = '', messaging_profile_checked_at = datetime('now') WHERE id = ?`).run(did.id);
+      throw new HttpError(
+        409,
+        `${did.e164} is not finished being set up for texting: it is on no messaging profile at the carrier, so the text was not sent. Ask your provider to choose one for it, under Texting, Numbers.`,
       );
     }
     throw err;

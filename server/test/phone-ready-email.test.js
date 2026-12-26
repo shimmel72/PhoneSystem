@@ -92,12 +92,12 @@ describe('the phone-ready email and the password', () => {
   test('somebody who has not signed in yet gets the password they were given', async () => {
     const made = await api('/users', {
       method: 'POST',
-      body: { name: 'Dana Whitfield', email: 'dana@acme.com', password: 'Welcome-to-Acme-1', role: 'customer_user', tenant_id: 1 },
+      body: { name: 'Dana Whitfield', email: 'dana@acme.com', password: 'lantern-kettle-1', role: 'customer_user', tenant_id: 1 },
     });
     assert.equal(made.status, 201, made.body.error);
     const welcome = mailsTo('dana@acme.com');
     assert.equal(welcome.length, 1);
-    assert.match(welcome[0].text, /Welcome-to-Acme-1/);
+    assert.match(welcome[0].text, /lantern-kettle-1/);
 
     const did = (await api('/dids?tenantId=1')).body.data.find((d) => d.e164 === '+12125550100');
     const res = await api(`/people/${made.body.data.id}/service`, {
@@ -108,15 +108,15 @@ describe('the phone-ready email and the password', () => {
 
     const ready = mailsTo('dana@acme.com').find((m) => /phone is ready/i.test(m.subject));
     assert.ok(ready, 'a phone-ready email went out');
-    assert.match(ready.text, /Password: +Welcome-to-Acme-1/);
+    assert.match(ready.text, /Password: +lantern-kettle-1/);
     assert.match(ready.text, /mobile and desktop apps/);
-    assert.match(ready.html, /Welcome-to-Acme-1/);
+    assert.match(ready.html, /lantern-kettle-1/);
   });
 
   test('once they have signed in, the email says to use the password they know', async () => {
     const made = await api('/users', {
       method: 'POST',
-      body: { name: 'Sam Vance', email: 'sam@acme.com', password: 'Welcome-to-Acme-2', role: 'customer_user', tenant_id: 1 },
+      body: { name: 'Sam Vance', email: 'sam@acme.com', password: 'lantern-kettle-2', role: 'customer_user', tenant_id: 1 },
     });
     assert.equal(made.status, 201, made.body.error);
 
@@ -125,7 +125,7 @@ describe('the phone-ready email and the password', () => {
     const login = await fetch(`${BASE}/auth/app/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'sam@acme.com', password: 'Welcome-to-Acme-2' }),
+      body: JSON.stringify({ email: 'sam@acme.com', password: 'lantern-kettle-2' }),
     });
     assert.equal(login.status, 200, await login.text());
 
@@ -138,7 +138,7 @@ describe('the phone-ready email and the password', () => {
 
     const ready = mailsTo('sam@acme.com').find((m) => /phone is ready/i.test(m.subject));
     assert.ok(ready, 'a phone-ready email went out');
-    assert.doesNotMatch(ready.text, /Welcome-to-Acme-2/, 'a password already used is nobody’s to repeat');
+    assert.doesNotMatch(ready.text, /lantern-kettle-2/, 'a password already used is nobody’s to repeat');
     assert.match(ready.text, /Password: +the one from your welcome email/);
   });
 

@@ -2,7 +2,7 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { csvRow } from '../lib/csv.js';
 import { jurisdictionOf } from '../lib/npa-states.js';
-import { earningsOn, resellerAgreement } from './billing.js';
+import { earningsOn, receivedSql, resellerAgreement } from './billing.js';
 import { isWholesale } from './branding.js';
 import { resolveBillingState } from './tenant-tax.js';
 import { categoryOf } from './tax-exemptions.js';
@@ -222,7 +222,7 @@ export function form499Report({ from, to, method = 'records' } = {}) {
     .prepare(
       `SELECT i.*,
               coalesce((SELECT sum(p.amount_cents) FROM payments p
-                         WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND p.credit_id IS NULL), 0) AS paid_cents
+                         WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND ${receivedSql()}), 0) AS paid_cents
          FROM invoices i
         WHERE substr(i.issued_at, 1, 10) >= ? AND substr(i.issued_at, 1, 10) <= ?
           AND i.status NOT IN ('void', 'draft')

@@ -111,7 +111,7 @@ class TelnyxTrunks {
       // allowed and what it may cost.
       enabled: p.enabled !== false,
       service_plan: p.service_plan ?? '',
-      usage_limit: p.usage_payment_limit ?? '',
+      usage_limit: p.daily_spend_limit_enabled ? (p.daily_spend_limit ?? '') : '',
     }));
   }
 

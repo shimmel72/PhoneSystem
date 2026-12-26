@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { mfaIssuer } from '../lib/brand.js';
+import { portalName } from '../lib/brand.js';
 import { isCoop } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -27,13 +27,13 @@ import {
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
-import { newPassword } from '../lib/password-rules.js';
+import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle, countHit } from '../middleware/throttle.js';
 import { verifySetupToken, resetLink, spendResetToken, RESET_TTL_SECONDS } from '../lib/setup-token.js';
 import { mailer } from '../services/mailer.js';
 import { passwordResetEmail } from '../services/email-templates.js';
-import { brandForTenant, brandForReseller } from '../services/branding.js';
+import { brandForTenant, brandForReseller, portalBrand, providerBrand, signInName } from '../services/branding.js';
 import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 import { closedAccountMessage } from '../services/account-closure.js';
@@ -291,7 +291,7 @@ router.post(
       // What a QR code would encode. Shown as text as well, because a phone
       // photographing a screen is not always available and every authenticator
       // accepts a typed secret.
-      uri: otpauthUri({ secret, account: req.user.email, issuer: mfaIssuer() }),
+      uri: otpauthUri({ secret, account: req.user.email, issuer: signInName(req.user) }),
     });
   }),
 );
@@ -1319,9 +1319,25 @@ router.get(
     }
     // `reset` so the page says "choose a new password" to somebody who asked
     // for one, rather than welcoming them to an account they have had for years.
-    res.json({ data: { valid: true, name: check.account.name, email: check.account.email, reset: !!check.reset } });
+    // Whose account it is, so the page is headed by the name the email was,
+    // whatever address the link was opened at.
+    res.json({
+      data: {
+        valid: true, name: check.account.name, email: check.account.email, reset: !!check.reset, brand: providerBrand(check.account),
+      },
+    });
   }),
 );
+
+/** What somebody's password must not be built on: who they are and where they work. */
+function whoIs(account) {
+  const company = account.tenant_id
+    ? db.prepare('SELECT name FROM tenants WHERE id = ?').get(account.tenant_id)
+    : account.reseller_id
+      ? db.prepare('SELECT name FROM resellers WHERE id = ?').get(account.reseller_id)
+      : null;
+  return [account.name, account.email, company?.name ?? portalName()];
+}
 
 const setPasswordSchema = z.object({
   token: z.string().min(1),
@@ -1340,6 +1356,7 @@ router.post(
     if (!check.ok) throw new HttpError(410, check.reason);
 
     const table = check.kind === 'staff' ? 'staff' : 'users';
+    refusePersonalPassword(body.password, whoIs(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(check.id)));
     // Stamped in the same statement as the hash, exactly as change-password
     // does: every session issued before this instant stops working, and the
     // link itself stops verifying because its fingerprint has moved.
@@ -1484,6 +1501,7 @@ router.post(
     if (!bcrypt.compareSync(current_password, req.user.password_hash)) {
       throw new HttpError(400, 'Current password is incorrect');
     }
+    refusePersonalPassword(new_password, whoIs(req.user), 'new_password');
     // The table the account is actually in. Ids repeat across the two, so
     // updating `users` by a staff id would set an unrelated customer's
     // password and leave the staff member's unchanged -- and both halves of
@@ -1606,6 +1624,9 @@ export function publicUser(u) {
     tenant_id: u.tenant_id,
     reseller,
     tenant,
+    // Whose name the portal shows them, which is not always their reseller's:
+    // see services/branding.js.
+    brand: portalBrand(u),
     // What zone this person reads times in, and whether they picked it.
     //
     // Two fields rather than one because the screen has to be able to say

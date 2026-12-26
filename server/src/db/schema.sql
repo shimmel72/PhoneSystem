@@ -1247,9 +1247,9 @@ CREATE TABLE IF NOT EXISTS port_orders (
   requested_date    TEXT,                        -- desired cutover
   foc_date          TEXT,                        -- date the carrier committed to
   completed_at      TEXT,
-  -- Documents the losing carrier requires. Uploaded to the provider first,
-  -- which returns an id; we store the id rather than the file, because the
-  -- provider is the one who has to hand it over.
+  -- What the carrier calls the documents it was sent. The files themselves
+  -- are in port_documents: the carrier deletes one that is not attached to an
+  -- order within half an hour, so they are sent when the order is.
   loa_document_id     TEXT  NOT NULL DEFAULT '',
   invoice_document_id TEXT  NOT NULL DEFAULT '',
   notes             TEXT    NOT NULL DEFAULT '',
@@ -1282,6 +1282,24 @@ CREATE TABLE IF NOT EXISTS port_numbers (
   UNIQUE (order_id, e164)
 );
 CREATE INDEX IF NOT EXISTS idx_portnum_order ON port_numbers(order_id);
+
+-- The signed LOA and the losing carrier's bill, as they were uploaded. The
+-- file is on disk, always encrypted (services/port-documents.js); one row per
+-- kind and order, replaced when a better scan is uploaded.
+CREATE TABLE IF NOT EXISTS port_documents (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id     INTEGER NOT NULL REFERENCES port_orders(id) ON DELETE CASCADE,
+  kind         TEXT    NOT NULL,                -- loa | invoice
+  filename     TEXT    NOT NULL DEFAULT '',
+  content_type TEXT    NOT NULL DEFAULT '',
+  path         TEXT    NOT NULL,                -- inside PORTING_DIR
+  bytes        INTEGER NOT NULL DEFAULT 0,
+  sha256       TEXT    NOT NULL DEFAULT '',
+  uploaded_by  TEXT    NOT NULL DEFAULT '',
+  uploaded_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  sent_at      TEXT                             -- when the carrier last took it
+);
+CREATE INDEX IF NOT EXISTS idx_portdoc_order ON port_documents(order_id, kind);
 
 -- Every status transition, ours or the carrier's. A port is a slow
 -- conversation with a third party, so "what happened and when" is the whole
@@ -2664,7 +2682,9 @@ CREATE TABLE IF NOT EXISTS account_credits (
   -- Who gives the money up: 'platform' when the platform issued it, which
   -- leaves a Co-Op reseller's margin where it was, or 'reseller' when the
   -- reseller did, which comes out of theirs -- the rule the agreed discount
-  -- follows.
+  -- follows. Or 'customer': nobody gave it, it is money the account paid that
+  -- its invoice did not need. It pays bills after tax, as the payment it is,
+  -- where the other two come off them before tax.
   funded_by     TEXT    NOT NULL DEFAULT 'platform',
   -- Set when an invoice made the credit: prorated credits that came to more
   -- than the bill they were on. It counts only while that invoice does.

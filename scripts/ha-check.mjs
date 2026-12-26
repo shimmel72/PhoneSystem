@@ -22,6 +22,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { databasePath } from '../server/src/lib/db-path.js';
+import { parseEnv } from './lib/load-env.mjs';
+import { CONFIG_FILE, LITESTREAM_CONFIG, readConfig, roleOf, shared } from './lib/ha.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverDir = path.join(here, '..', 'server');
@@ -32,16 +35,13 @@ const warn = (what, detail) => results.push({ level: 'warn', what, detail });
 const bad = (what, detail) => results.push({ level: 'bad', what, detail });
 const note = (what, detail) => results.push({ level: 'note', what, detail });
 
-const env = {};
+let env = {};
 try {
-  for (const line of fs.readFileSync(path.join(serverDir, '.env'), 'utf8').split('\n')) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)$/);
-    if (m) env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
-  }
+  env = parseEnv(fs.readFileSync(process.env.PHONESYSTEM_ENV_FILE || path.join(serverDir, '.env'), 'utf8'));
 } catch {
   note('server/.env', 'not readable from here -- checks below use the process environment only');
 }
-const get = (k, fallback = '') => process.env[k] ?? env[k] ?? fallback;
+const get = (k, fallback = '') => process.env[k] || env[k] || fallback;
 
 // -------------------------------------------------------------- the cluster
 const clustered = String(get('CLUSTER_ENABLED')).toLowerCase() === 'true';
@@ -65,11 +65,30 @@ if (clustered) {
 }
 
 // ------------------------------------------------------------------ the data
-const dbPath = path.resolve(serverDir, get('DB_PATH', path.join(serverDir, 'data', 'app.db')));
+const dbPath = databasePath({ DB_PATH: get('DB_PATH') }, serverDir);
+let pair = null;
+let pairProblem = '';
+try {
+  pair = readConfig();
+} catch (err) {
+  pairProblem = err.message;
+}
+const standby = Boolean(pair) && roleOf() !== 'active';
 if (fs.existsSync(dbPath)) {
   ok('database', dbPath);
+} else if (standby) {
+  ok('database', `none yet at ${dbPath}: this is the standby, and it is given one when it takes over`);
 } else {
   bad('database', `not found at ${dbPath}`);
+}
+
+/** What systemctl says, or null if it does not know the unit or is not here. */
+function systemd(...args) {
+  try {
+    return execFileSync('systemctl', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (err) {
+    return args[0] === 'cat' ? null : String(err.stdout ?? '').trim();
+  }
 }
 
 // Litestream is what makes active/passive possible without the Postgres port.
@@ -82,25 +101,33 @@ try {
 if (litestream) {
   ok('litestream', litestream);
   let conf = '';
-  for (const p of ['/etc/litestream.yml', path.join(here, '..', 'deploy', 'ha', 'litestream.yml')]) {
-    if (fs.existsSync(p)) { conf = p; break; }
-  }
+  if (fs.existsSync(LITESTREAM_CONFIG)) conf = LITESTREAM_CONFIG;
   if (!conf) {
-    bad('litestream config', 'installed but no litestream.yml found -- nothing is being replicated');
+    bad('litestream config', `installed, and there is no ${LITESTREAM_CONFIG} -- nothing is being replicated`);
   } else {
     const body = fs.readFileSync(conf, 'utf8');
     if (body.includes('YOUR-BUCKET')) {
       bad('litestream config', `${conf} still has the placeholder bucket -- this replicates nowhere`);
-    } else if (!body.includes(path.basename(dbPath))) {
+    } else if (!body.includes(dbPath)) {
       // The failure that looks like success: replication running perfectly,
       // against a database nothing writes to.
       bad(
         'litestream config',
-        `${conf} does not mention ${path.basename(dbPath)} -- it may be replicating a different file`,
+        `${conf} does not mention ${dbPath} -- it is replicating a different file`,
       );
     } else {
       ok('litestream config', conf);
     }
+  }
+  // The program and its settings copy nothing by themselves.
+  if (systemd('cat', 'litestream.service') === null) {
+    bad('litestream service', 'there is none, so nothing is being replicated. Run: sudo ./deploy/ha/install-ha.sh --litestream');
+  } else if (systemd('is-active', 'litestream.service') === 'active') {
+    ok('litestream service', 'running. That the bucket holds a copy: sudo litestream snapshots ' + dbPath);
+  } else if (standby) {
+    ok('litestream service', 'installed and stopped, as it should be on the standby');
+  } else {
+    bad('litestream service', 'installed and not running, so nothing is being replicated: journalctl -u litestream');
   }
 } else {
   warn(
@@ -145,12 +172,44 @@ if (keepalived) {
         'Asterisk dead keeps the VIP and answers nothing.',
     );
   }
+  if (!/^\s*notify\s.*phonesystem-ha-notify/m.test(body)) {
+    (pair ? bad : warn)(
+      'keepalived',
+      'no notify line. The address would move and the portal would not: nothing on the other server ' +
+        'would restore the database and start it. See the notify line in deploy/ha/keepalived.conf.',
+    );
+  }
 } else {
   warn(
     'keepalived',
     'not configured. Phones and Telnyx reach an address, and neither re-resolves DNS fast enough ' +
       'to be a failover mechanism -- the address has to move. See deploy/ha/keepalived.conf.',
   );
+}
+
+// --------------------------------------------------- which of the two this is
+if (pairProblem) {
+  bad('failover', pairProblem);
+} else if (!pair) {
+  note('failover', `not set up (${CONFIG_FILE} is not there), so this runs as a single server. See docs/multi-node.md.`);
+} else {
+  try {
+    const files = shared(pair);
+    const claim = await files.claim();
+    if (systemd('is-active', 'phonesystem-ha.service') !== 'active') {
+      bad('failover', 'phonesystem-ha is not running, so nothing keeps this server\'s claim: sudo systemctl start phonesystem-ha');
+    } else if (!claim) {
+      bad('failover', `${pair.shared} holds no claim. Is it mounted?`);
+    } else if (await files.isReleased(claim.epoch)) {
+      bad('failover', 'neither server is active. On the one that should be: sudo node scripts/ha.mjs promote');
+    } else {
+      ok('failover', `${claim.node} is the active server; this one is ${pair.node}`);
+      const beat = await files.beat(claim.epoch);
+      if (beat?.copying === false) bad('failover', `${claim.node} is not copying its database, so a failover now would lose changes`);
+    }
+  } catch (err) {
+    bad('failover', `the shared directory cannot be used: ${err.message}`);
+  }
 }
 
 // ------------------------------------------------------- what cannot be seen

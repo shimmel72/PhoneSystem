@@ -6,8 +6,8 @@
 #
 # It is replication, not clustering. Only one node may have the database open
 # for writing at a time -- which is exactly the active/passive topology, and
-# is why the cluster lease matters even with one node running: the standby
-# comes up, finds the lease held, and stays a follower until it is not.
+# is what scripts/lib/ha.mjs sees to on a pair: the standby has no portal and
+# copies nothing until the other server has stopped and it has taken over.
 #
 # Verified, not assumed: this config shape was run against litestream v0.3.13
 # with a database the portal built, a row written *while replication was
@@ -16,20 +16,23 @@
 #
 # The prerequisite that would silently break it is journal_mode. Litestream
 # replicates the WAL, so a database in any other mode streams nothing. The
-# portal sets WAL at server/src/db/index.js:25 and install-ha.sh checks the
+# portal sets WAL when it opens the database and install-ha.sh checks the
 # live file rather than trusting that.
 #
-#   dnf install litestream        # or the .rpm from litestream.io
-#   systemctl enable --now litestream
+#   sudo ./deploy/ha/install-ha.sh --litestream
 #
-# Replace the bucket and credentials. The path must match DB_PATH.
+# installs the program and the service that runs it (litestream.service), and
+# writes this file with the right database in it. Replace the bucket and
+# credentials, then run it again. The path must be the portal's database:
+#
+#   node scripts/ha.mjs db-path
 
 dbs:
-  - path: /opt/phonesystem/server/data/app.db
+  - path: /opt/phonesystem/data/phonesystem.db
     replicas:
       - type: s3
         bucket: YOUR-BUCKET
-        path: phonesystem/app.db
+        path: phonesystem/phonesystem.db
         region: us-east-1
         # Credentials come from the environment, not from this file, so the
         # file can live in git and the secret cannot.

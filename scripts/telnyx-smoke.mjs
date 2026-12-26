@@ -301,7 +301,7 @@ if (has('--provision')) {
 console.log('\nPorting — portability check');
 await step('POST /portability_checks', async () => {
   const res = await call('POST', '/portability_checks', {
-    phone_numbers: [(CALLBACK || '+12165550123').replace(/^\+/, '')],
+    phone_numbers: [CALLBACK || '+12165550123'],
   });
   if (res.status === 404) {
     return 'endpoint not found -- services/porting.js checkPortability() has the wrong path';
@@ -309,9 +309,9 @@ await step('POST /portability_checks', async () => {
   if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
   const first = res.payload?.data?.[0];
   if (!first) return 'no data[] in the response';
-  // The code reads r.portable or r.portability_status.
-  if (first.portable === undefined && first.portability_status === undefined) {
-    return `neither portable nor portability_status present; keys: ${Object.keys(first).join(', ')}`;
+  // checkPortability() reads r.portable and r.not_portable_reason.
+  if (first.portable === undefined) {
+    return `portable is not there; keys: ${Object.keys(first).join(', ')}`;
   }
   console.log(dim(`\n      ${JSON.stringify(first).slice(0, 200)}`));
   return true;
@@ -320,10 +320,11 @@ await step('POST /portability_checks', async () => {
 if (has('--porting')) {
   console.log('\nPorting — draft order (created, then deleted; never confirmed)');
   let orderId = null;
+  let extraOrders = [];
 
   await step('POST /porting_orders creates a draft', async () => {
     const res = await call('POST', '/porting_orders', {
-      phone_numbers: [{ phone_number: (CALLBACK || '+12165550123').replace(/^\+/, '') }],
+      phone_numbers: [CALLBACK || '+12165550123'],
       customer_reference: 'PHONESYSTEM-SMOKE',
     });
     if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 400)}`;
@@ -333,8 +334,17 @@ if (has('--porting')) {
     orderId = orders[0]?.id;
     if (!orderId) return `no id in the response; keys: ${Object.keys(orders[0] ?? {}).join(', ')}`;
     console.log(dim(`\n      ${orders.length} order(s), status=${JSON.stringify(orders[0]?.status)}`));
+    // Every one of them is a draft this script made, so every one is deleted.
+    extraOrders = orders.slice(1).map((o) => o.id);
     return true;
   });
+
+  for (const id of extraOrders) {
+    await step('DELETE the other draft Telnyx split off', async () => {
+      const res = await call('DELETE', `/porting_orders/${id}`);
+      return res.ok ? true : `got ${res.status} -- DELETE THIS ORDER BY HAND: ${id}`;
+    });
+  }
 
   if (orderId) {
     await step('status is shaped as status.value', async () => {

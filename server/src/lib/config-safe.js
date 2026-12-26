@@ -232,7 +232,7 @@ export function whileGenerating(fn) {
 const PROSE = new Set([
   'address', 'body', 'certificate', 'comments', 'content', 'csv', 'data', 'description', 'detail', 'document',
   'audio', 'file', 'greeting', 'html', 'instructions', 'key', 'message', 'note', 'notes', 'numbers', 'pem',
-  'prompt', 'reason', 'schema', 'sdp', 'signature', 'template', 'terms', 'text',
+  'prompt', 'reason', 'remittance', 'schema', 'sdp', 'signature', 'template', 'terms', 'text',
 ]);
 // A payload nobody here reads the inside of: kept whole, as a string, for a
 // person to look at later. A handset's account of a failed wake is a stack

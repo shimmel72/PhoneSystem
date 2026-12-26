@@ -151,7 +151,7 @@ describe('staff and customer accounts are separate', () => {
       body: {
         name: 'Rhea at Acme',
         email: 'rs@x.com',
-        password: 'test-password-1234',
+        password: 'lantern-kettle-29',
         role: 'customer_user',
         tenant_id: 1,
       },
@@ -169,12 +169,12 @@ describe('staff and customer accounts are separate', () => {
     const made = await api('/users', {
       method: 'POST',
       token: staff.body.token,
-      body: { name: 'Sam at Acme', email: 'super@x.com', password: 'acme-admin-password-77', role: 'customer_admin', tenant_id: 1 },
+      body: { name: 'Sam at Acme', email: 'super@x.com', password: 'lantern-kettle-77', role: 'customer_admin', tenant_id: 1 },
     });
     assert.equal(made.status, 201, made.body.error);
 
     // The customer account's own password opens the customer account.
-    const asCustomer = await login('super@x.com', 'acme-admin-password-77');
+    const asCustomer = await login('super@x.com', 'lantern-kettle-77');
     assert.equal(asCustomer.status, 200, JSON.stringify(asCustomer.body));
     assert.equal(asCustomer.body.user.role, 'customer_admin');
     assert.equal(asCustomer.body.user.tenant_id, 1);
@@ -191,7 +191,7 @@ describe('staff and customer accounts are separate', () => {
     assert.equal(asStaff.body.user.role, 'super_admin');
     assert.equal((await login('super@x.com', 'neither-of-them-1234')).status, 401);
     // Letter case in the address makes no difference to which is found.
-    assert.equal((await login('SUPER@X.COM', 'acme-admin-password-77')).body.user?.role, 'customer_admin');
+    assert.equal((await login('SUPER@X.COM', 'lantern-kettle-77')).body.user?.role, 'customer_admin');
 
     // Each sign-in is recorded against the account that signed in.
     const Database = (await import('better-sqlite3')).default;
@@ -246,12 +246,12 @@ describe('staff and customer accounts are separate', () => {
     const changed = await api('/auth/change-password', {
       method: 'POST',
       token: staff.body.token,
-      body: { current_password: 'test-password-1234', new_password: 'a-new-password-9876' },
+      body: { current_password: 'test-password-1234', new_password: 'gravel-oboe-9876' },
     });
     assert.equal(changed.status, 200, changed.body.error);
 
     // The staff login moved.
-    assert.equal((await login('rs@x.com', 'a-new-password-9876')).status, 200);
+    assert.equal((await login('rs@x.com', 'gravel-oboe-9876')).status, 200);
     // And every customer login still works.
     assert.equal((await login('admin@acme.com')).status, 200);
     assert.equal((await login('user@acme.com')).status, 403); // phone account, wrong door
@@ -272,12 +272,12 @@ describe('staff and customer accounts are separate', () => {
         name: 'Eastwind',
         admin_email: 'owner@eastwind.com',
         admin_name: 'Ines Okafor',
-        admin_password: 'test-password-1234',
+        admin_password: 'lantern-kettle-29',
       },
     });
     assert.equal(made.status, 201, made.body.error);
 
-    const theirs = await login('owner@eastwind.com');
+    const theirs = await login('owner@eastwind.com', 'lantern-kettle-29');
     assert.equal(theirs.status, 200, theirs.body.error);
     assert.equal(theirs.body.user.is_staff, true, 'the reseller login went to the wrong table');
     assert.equal(theirs.body.user.role, 'reseller_admin');
@@ -347,13 +347,13 @@ describe('staff and customer accounts are separate', () => {
     const pw = await api(`/staff/${login_id}/reset-password`, {
       method: 'POST',
       token: T,
-      body: { password: 'a-brand-new-password' },
+      body: { password: 'gravel-oboe-lantern' },
     });
     assert.equal(pw.status, 200);
 
     // The point of all of it: they can get in with what was just set, and
     // not with what it replaced.
-    assert.equal((await login('rhea@northwind.com', 'a-brand-new-password')).status, 200);
+    assert.equal((await login('rhea@northwind.com', 'gravel-oboe-lantern')).status, 200);
     // Not `=== 401`: several sign-ins this close together trip the login
     // throttle, and a 429 is a refusal too. The claim is that the old
     // password does not get anybody in, which is what this says.

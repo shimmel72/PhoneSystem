@@ -51,6 +51,7 @@ type NumberRow = {
   texting: boolean;
   campaign_id: number | null;
   assignment: string;
+  messaging_profile: { id: string; checked_at: string | null };
   tollfree: { status: State; reason: string; request_id: string; mode: string; checked_at: string | null };
   people: number[];
   can_send: boolean;
@@ -67,6 +68,8 @@ type Setup = {
   is_platform: boolean;
   brand: Brand;
   brand_gaps: string[];
+  brand_awaiting_code: boolean;
+  brand_locked: boolean;
   campaigns: Campaign[];
   numbers: NumberRow[];
   people: { id: number; name: string; email: string; role: string }[];
@@ -268,12 +271,43 @@ const BRAND_FIELDS: [string, string, string?][] = [
   ['postal_code', 'ZIP code'],
 ];
 
+/** A sole proprietor has no EIN to check, so the registry texts them a code instead. */
+function BrandCode({ data, q, keyOf }: Props) {
+  const [code, setCode] = useState('');
+  const send = useAction({ request: () => post(q('/brand/code')), invalidate: [keyOf], success: 'Code sent' });
+  const confirm = useAction({
+    request: () => post(q('/brand/code/confirm'), { code }),
+    invalidate: [keyOf],
+    success: 'The registry accepted the code',
+    onDone: () => setCode(''),
+  });
+  return (
+    <div className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-700/60 dark:bg-amber-950/40">
+      <p>
+        One step is left: the registry texts a code to {data.brand.mobile_phone ? fmtPhone(data.brand.mobile_phone) : 'the mobile number below'},
+        and it has to be typed in here. No campaign can be registered until then.
+        {data.brand.code_sent_at ? ` Last sent ${dateTime(data.brand.code_sent_at)}.` : ''}
+      </p>
+      <form className="flex flex-wrap items-end gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); confirm.mutate(undefined); }}>
+        <Button type="button" size="sm" disabled={!data.telnyx_ready || send.isPending} onClick={() => send.mutate(undefined)}>
+          {data.brand.code_sent_at ? 'Send another code' : 'Send the code'}
+        </Button>
+        <Field label="Code from the text">
+          <Input value={code} inputMode="numeric" autoComplete="one-time-code" onChange={(e) => setCode(e.target.value)} />
+        </Field>
+        <Button type="submit" size="sm" variant="primary" disabled={!code.trim() || confirm.isPending}>Confirm</Button>
+      </form>
+      <ErrorNote error={send.error ?? confirm.error} />
+    </div>
+  );
+}
+
 function BrandCard({ data, q, keyOf }: Props) {
   const [form, setForm] = useState<Record<string, string>>({});
   useEffect(() => {
     setForm({ ...data.brand });
   }, [data.brand]);
-  const locked = data.brand.status === 'pending' || data.brand.status === 'approved';
+  const locked = data.brand_locked;
   const save = useAction({
     request: () => {
       const body: Record<string, string> = {};
@@ -304,6 +338,7 @@ function BrandCard({ data, q, keyOf }: Props) {
         {data.brand.provider_status && (
           <p className="text-xs text-slate-500 dark:text-neutral-400">Telnyx says: {data.brand.provider_status}{data.brand.provider_id ? ` (id ${data.brand.provider_id})` : ''}</p>
         )}
+        {data.brand_awaiting_code && <BrandCode data={data} q={q} keyOf={keyOf} />}
         {locked && <p className="text-slate-600 dark:text-neutral-400">These details are with the registry, so they cannot be changed here.</p>}
         <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
           <Field label="Kind of organisation">
@@ -449,6 +484,7 @@ function CampaignModal({ data, q, keyOf, campaign, onClose }: Props & { campaign
 function Numbers({ data, q, keyOf }: Props) {
   const [people, setPeople] = useState<NumberRow | null>(null);
   const [tollFree, setTollFree] = useState<NumberRow | null>(null);
+  const [profile, setProfile] = useState<NumberRow | null>(null);
   const change = useAction({
     request: ({ id, body }: { id: number; body: Record<string, unknown> }) => put(q(`/numbers/${id}`), body),
     invalidate: [keyOf, ['texting']],
@@ -506,9 +542,16 @@ function Numbers({ data, q, keyOf }: Props) {
                 </div>
               )}
               {n.texting && !n.can_send && <p className="text-red-700 dark:text-red-300">{n.reason}</p>}
+              {n.texting && n.messaging_profile.checked_at && !n.messaging_profile.id && (
+                <p className="text-red-700 dark:text-red-300">
+                  On no messaging profile at the carrier, so nothing sent from it goes out.
+                  {data.is_platform ? ' Choose one below.' : ' Your provider has to choose one.'}
+                </p>
+              )}
               {n.texting && data.is_platform && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
+                  <Button size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => setProfile(n)}>Messaging profile</Button>
                   {n.kind === 'local' && campaign?.mode === 'telnyx' && campaign.provider_id && (
                     <>
                       <Button size="sm" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'assign' })}>Attach to campaign at Telnyx</Button>
@@ -531,6 +574,7 @@ function Numbers({ data, q, keyOf }: Props) {
       </ul>
       <div className="px-5 pb-4"><ErrorNote error={change.error ?? platform.error} /></div>
       {people && <PeopleModal data={data} q={q} keyOf={keyOf} number={people} onClose={() => setPeople(null)} />}
+      {profile && <ProfileModal q={q} keyOf={keyOf} number={profile} onClose={() => setProfile(null)} />}
       {tollFree && (
         <ManualModal
           what="Toll-free verification"
@@ -542,6 +586,52 @@ function Numbers({ data, q, keyOf }: Props) {
         />
       )}
     </Card>
+  );
+}
+
+/** Which of the platform's messaging profiles a number is on at Telnyx. A number on none cannot send. */
+function ProfileModal({ q, keyOf, number, onClose }: Pick<Props, 'q' | 'keyOf'> & { number: NumberRow; onClose: () => void }) {
+  const [chosen, setChosen] = useState('');
+  const profiles = useQuery({
+    queryKey: ['texting', 'messaging-profiles'],
+    queryFn: () => api<{ id: string; name: string; enabled: boolean; usual: boolean }[]>(q('/platform/messaging-profiles')),
+  });
+  const now = useQuery({
+    queryKey: ['texting', 'messaging-profile', number.id],
+    queryFn: () => api<{ numbers: NumberRow[] }>(q(`/platform/numbers/${number.id}/profile-refresh`), { method: 'POST' }),
+    staleTime: 0,
+  });
+  const current = now.data?.numbers.find((n) => n.id === number.id)?.messaging_profile.id;
+  const list = profiles.data ?? [];
+  const name = (id: string) => list.find((p) => p.id === id)?.name ?? id;
+  const value = chosen || current || list.find((p) => p.usual)?.id || '';
+  const save = useAction({
+    request: () => post(q(`/platform/numbers/${number.id}/profile`), { profile_id: value }),
+    invalidate: [keyOf, ['texting', 'messaging-profile', number.id]],
+    success: 'Messaging profile set',
+    onDone: onClose,
+  });
+  return (
+    <Modal open onClose={onClose} title={`Messaging profile for ${fmtPhone(number.e164)}`}>
+      <form className="space-y-3 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); save.mutate(undefined); }}>
+        <p className="text-slate-600 dark:text-neutral-400">
+          {now.isLoading && 'Asking Telnyx...'}
+          {current === '' && 'Telnyx has this number on no messaging profile, so it cannot send texts.'}
+          {current && `Telnyx has this number on "${name(current)}".`}
+        </p>
+        <Field label="Messaging profile" hint="Replies and STOP reach the portal only if the profile's webhook is this portal's.">
+          <Select value={value} onChange={(e) => setChosen(e.target.value)}>
+            <option value="">Choose…</option>
+            {list.map((p) => <option key={p.id} value={p.id} disabled={!p.enabled}>{p.name}{p.enabled ? '' : ' (turned off at Telnyx)'}</option>)}
+          </Select>
+        </Field>
+        <ErrorNote error={save.error ?? profiles.error ?? now.error} />
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={!value || value === current || save.isPending}>Save</Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -607,6 +697,12 @@ function Keeping({ data, q, keyOf }: Props) {
       void optOuts.refetch();
     },
   });
+  const undo = useAction({
+    request: (n: string) => post(q('/platform/opt-outs/undo'), { number: n }),
+    invalidate: [keyOf],
+    success: 'Taken off the opt-out list',
+    onDone: () => void optOuts.refetch(),
+  });
   const SOURCE: Record<string, string> = { text: 'texted STOP', carrier: 'blocked by the carrier', admin: 'added by an administrator' };
   return (
     <Card>
@@ -637,10 +733,22 @@ function Keeping({ data, q, keyOf }: Props) {
               {(optOuts.data ?? []).map((o) => (
                 <li key={o.number}>
                   {fmtPhone(o.number)} <span className="text-slate-500 dark:text-neutral-400">· {SOURCE[o.source] ?? o.source} · {dateTime(o.opted_out_at)}</span>
+                  {data.is_platform && o.source === 'carrier' && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!data.telnyx_ready || undo.isPending}
+                      title="Asks Telnyx first, and does nothing if it holds a STOP from this person"
+                      onClick={() => undo.mutate(o.number)}
+                    >
+                      Recorded by mistake
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
           )}
+          <ErrorNote error={undo.error} />
         </div>
       </div>
     </Card>

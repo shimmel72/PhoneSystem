@@ -335,7 +335,7 @@ describe('setting a password from a welcome link', () => {
       body: {
         email: `setup-${stamp}@acme.example`,
         name: 'Setup Tester',
-        password: 'a-temporary-one',
+        password: 'lantern-kettle-29',
         role: 'customer_admin',
         ...over,
       },
@@ -408,11 +408,11 @@ describe('setting a password from a welcome link', () => {
     // over some other channel -- outlives the person choosing their own.
     const user = await invite();
     const token = linkFrom(user.email);
-    await api('/auth/set-password', { method: 'POST', body: { token, password: 'a-real-password' } });
+    await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-oboe-real-1' } });
 
     const old = await api('/auth/login', {
       method: 'POST',
-      body: { email: user.email, password: 'a-temporary-one' },
+      body: { email: user.email, password: 'lantern-kettle-29' },
     });
     assert.equal(old.status, 401);
   });
@@ -420,10 +420,10 @@ describe('setting a password from a welcome link', () => {
   test('the link works exactly once', async () => {
     const user = await invite();
     const token = linkFrom(user.email);
-    const first = await api('/auth/set-password', { method: 'POST', body: { token, password: 'first-choice' } });
+    const first = await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-first-choice' } });
     assert.equal(first.status, 200);
 
-    const second = await api('/auth/set-password', { method: 'POST', body: { token, password: 'second-choice' } });
+    const second = await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-second-choice' } });
     // 410 rather than 401: the link was real and is finished. A 401 sends
     // somebody looking for a permission problem that does not exist.
     assert.equal(second.status, 410);
@@ -431,7 +431,7 @@ describe('setting a password from a welcome link', () => {
     // And the second password never took.
     const login = await api('/auth/login', {
       method: 'POST',
-      body: { email: user.email, password: 'second-choice' },
+      body: { email: user.email, password: 'gravel-second-choice' },
     });
     assert.equal(login.status, 401);
   });
@@ -439,7 +439,7 @@ describe('setting a password from a welcome link', () => {
   test('a used link is reported as used rather than as broken', async () => {
     const user = await invite();
     const token = linkFrom(user.email);
-    await api('/auth/set-password', { method: 'POST', body: { token, password: 'first-choice' } });
+    await api('/auth/set-password', { method: 'POST', body: { token, password: 'gravel-first-choice' } });
 
     const check = await api(`/auth/set-password/${encodeURIComponent(token)}`);
     assert.equal(check.status, 200);
@@ -474,7 +474,7 @@ describe('setting a password from a welcome link', () => {
     const user = await invite();
     const before = await api('/auth/login', {
       method: 'POST',
-      body: { email: user.email, password: 'a-temporary-one' },
+      body: { email: user.email, password: 'lantern-kettle-29' },
     });
     assert.equal(before.status, 200);
     assert.equal((await api('/auth/me', { token: before.body.token })).status, 200);
@@ -509,7 +509,7 @@ describe('setting a password from a welcome link', () => {
         name: `Test Reseller ${stamp}`,
         admin_email: email,
         admin_name: 'Reseller Owner',
-        admin_password: 'a-temporary-one',
+        admin_password: 'lantern-kettle-29',
       },
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
@@ -522,14 +522,14 @@ describe('setting a password from a welcome link', () => {
 
     const set = await api('/auth/set-password', {
       method: 'POST',
-      body: { token, password: 'chosen-by-the-owner' },
+      body: { token, password: 'gravel-oboe-chosen-1' },
     });
     assert.equal(set.status, 200, JSON.stringify(set.body));
 
     // And it is a staff login that works at the front door.
     const login = await api('/auth/login', {
       method: 'POST',
-      body: { email, password: 'chosen-by-the-owner' },
+      body: { email, password: 'gravel-oboe-chosen-1' },
     });
     assert.equal(login.status, 200, JSON.stringify(login.body));
     assert.equal(login.body.user.role, 'reseller_admin');
@@ -544,7 +544,7 @@ describe('setting a password from a welcome link', () => {
       body: {
         email,
         name: 'A Technician',
-        password: 'a-temporary-one',
+        password: 'lantern-kettle-29',
         role: 'reseller_tech',
         reseller_id: 1,
       },
@@ -554,7 +554,7 @@ describe('setting a password from a welcome link', () => {
 
     const set = await api('/auth/set-password', {
       method: 'POST',
-      body: { token: linkFrom(email), password: 'chosen-by-the-tech' },
+      body: { token: linkFrom(email), password: 'gravel-oboe-chosen-2' },
     });
     assert.equal(set.status, 200, JSON.stringify(set.body));
   });
@@ -1118,12 +1118,12 @@ describe('portal logins and phone accounts are separate', () => {
     const made = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { name: 'No Line', email: 'noline@acme.demo.com', password: 'demo1234-long', role: 'customer_admin', tenant_id: 1 },
+      body: { name: 'No Line', email: 'noline@acme.demo.com', password: 'gravel-oboe-long-1', role: 'customer_admin', tenant_id: 1 },
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     const res = await api('/auth/app/login', {
       method: 'POST',
-      body: { email: 'noline@acme.demo.com', password: 'demo1234-long' },
+      body: { email: 'noline@acme.demo.com', password: 'gravel-oboe-long-1' },
     });
     assert.equal(res.status, 403);
     assert.match(res.body.error, /Endpoint users/);
@@ -1300,7 +1300,7 @@ describe('privilege boundaries', () => {
     const res = await api('/users', {
       token: tokens.northwind,
       method: 'POST',
-      body: { email: 'escalate@test.com', name: 'Escalate', password: 'password12345', role: 'super_admin' },
+      body: { email: 'escalate@test.com', name: 'Escalate', password: 'lantern-kettle-29', role: 'super_admin' },
     });
     assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
     const check = await api('/users', { token: tokens.super });
@@ -1315,7 +1315,7 @@ describe('privilege boundaries', () => {
     const res = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'escalate2@test.com', name: 'Escalate', password: 'password12345', role: 'reseller_admin' },
+      body: { email: 'escalate2@test.com', name: 'Escalate', password: 'lantern-kettle-29', role: 'reseller_admin' },
     });
     assert.ok(res.status === 403 || res.status === 422, `created it: ${res.status}`);
     const check = await api('/users', { token: tokens.super });
@@ -2164,7 +2164,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'temp.holder@acme.test', name: 'Temp Holder', password: 'password12345', role: 'customer_user' },
+      body: { email: 'temp.holder@acme.test', name: 'Temp Holder', password: 'lantern-kettle-29', role: 'customer_user' },
     });
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
     await api(`/extensions/${spare.id}`, {
@@ -2195,7 +2195,7 @@ describe('extension ownership', () => {
     const reused = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'temp.holder@acme.test', name: 'Their Replacement', password: 'password12345', role: 'customer_user' },
+      body: { email: 'temp.holder@acme.test', name: 'Their Replacement', password: 'lantern-kettle-29', role: 'customer_user' },
     });
     assert.equal(reused.status, 201, `could not reuse the address: ${reused.body.error}`);
   });
@@ -2209,7 +2209,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'preview.check@acme.test', name: 'Preview Check', password: 'password12345', role: 'customer_user' },
+      body: { email: 'preview.check@acme.test', name: 'Preview Check', password: 'lantern-kettle-29', role: 'customer_user' },
     });
     const uid = created.body.data.id;
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
@@ -2240,7 +2240,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'holds.nothing@acme.test', name: 'Holds Nothing', password: 'password12345', role: 'customer_user' },
+      body: { email: 'holds.nothing@acme.test', name: 'Holds Nothing', password: 'lantern-kettle-29', role: 'customer_user' },
     });
     const preview = await api(`/users/${created.body.data.id}/deletion`, { token: tokens.acme });
     assert.equal(preview.status, 200);
@@ -2255,7 +2255,7 @@ describe('extension ownership', () => {
     const created = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email: 'on.leave@acme.test', name: 'On Leave', password: 'password12345', role: 'customer_user' },
+      body: { email: 'on.leave@acme.test', name: 'On Leave', password: 'lantern-kettle-29', role: 'customer_user' },
     });
     const spare = (await api('/extensions', { token: tokens.acme })).body.data.find((e) => !e.user_id);
     await api(`/extensions/${spare.id}`, {
@@ -5766,7 +5766,7 @@ describe('sessions end when they should', () => {
     const res = await api('/users', {
       token: tokens.acme,
       method: 'POST',
-      body: { email, name: 'Session Test', password: 'demo1234demo', role },
+      body: { email, name: 'Session Test', password: 'gravel-oboe-4412', role },
     });
     assert.equal(res.status, 201, JSON.stringify(res.body));
     return { id: res.body.data.id, email };
@@ -5778,7 +5778,7 @@ describe('sessions end when they should', () => {
   // rather than about the limiter -- which is tested deliberately below.
   const signIn = async (email, door = '/auth/login') => {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await api(door, { method: 'POST', body: { email, password: 'demo1234demo' } });
+      const res = await api(door, { method: 'POST', body: { email, password: 'gravel-oboe-4412' } });
       if (res.status === 200) return res.body.token;
       if (res.status !== 429) assert.fail(`sign-in failed: ${JSON.stringify(res.body)}`);
       await new Promise((r) => setTimeout(r, 2000));
@@ -5815,7 +5815,7 @@ describe('sessions end when they should', () => {
     const changed = await api('/auth/change-password', {
       token: mine,
       method: 'POST',
-      body: { current_password: 'demo1234demo', new_password: 'demo1234demo' },
+      body: { current_password: 'gravel-oboe-4412', new_password: 'gravel-oboe-4412' },
     });
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
 
@@ -5832,7 +5832,7 @@ describe('sessions end when they should', () => {
     const changed = await api('/auth/change-password', {
       token: mine,
       method: 'POST',
-      body: { current_password: 'demo1234demo', new_password: 'demo1234demo' },
+      body: { current_password: 'gravel-oboe-4412', new_password: 'gravel-oboe-4412' },
     });
     assert.ok(changed.body.token, 'no replacement token came back');
     assert.equal((await api('/auth/me', { token: changed.body.token })).status, 200);
@@ -5847,7 +5847,7 @@ describe('sessions end when they should', () => {
     const reset = await api(`/users/${who.id}/reset-password`, {
       token: tokens.acme,
       method: 'POST',
-      body: { password: 'demo1234demo' },
+      body: { password: 'gravel-oboe-4412' },
     });
     assert.equal(reset.status, 200, JSON.stringify(reset.body));
 

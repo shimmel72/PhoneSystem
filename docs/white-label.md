@@ -5,7 +5,12 @@
 **Settings → Branding** (platform administrator): one name, one colour and a
 tab icon. Once a name is saved it is used everywhere:
 
-- the portal's corner, the sign-in page and the browser tab,
+- the portal's corner, the sign-in page, the page a welcome or
+  reset-password link opens, and the browser tab,
+- the web app when somebody installs it on a phone or a desktop (with the tab
+  icon as its picture if that is a PNG of at least 144 by 144, otherwise the
+  first letter of the name in the chosen colour; a copy already installed
+  changes when its browser next checks, which can take a day),
 - the label an authenticator app files the sign-in code under (unless
   `MFA_ISSUER` is set in `server/.env`, which still wins),
 - the text with a sign-in code, and every email the platform sends as itself
@@ -28,6 +33,18 @@ People who already added the portal to an authenticator app keep the old
 label on that entry; only new set-ups get the new name. Their codes keep
 working either way.
 
+## Whose name a customer sees
+
+A **wholesale** reseller is its customers' provider, so their emails, the
+portal, the page their welcome link opens and a new authenticator entry carry
+the reseller's name (its brand name, or its company name if it has set none).
+
+Under **Co-Op** and **revenue share** the platform is the provider, whatever
+brand name the reseller has typed, so all of those carry the platform's name.
+The reseller's own staff still see their own name and logo in their console.
+
+`MFA_ISSUER`, where it is set in `server/.env`, is used for everybody.
+
 ## A reseller's logo
 
 A reseller administrator uploads their logo under **Settings → Branding**
@@ -39,7 +56,9 @@ address, below.
 
 A reseller can have its customers sign in at an address of its own, such as
 `portal.resellerco.com`, which shows the reseller's logo and name instead of
-the platform's. Three things are needed, in this order. The first is the
+the platform's. This is for a wholesale reseller: at the address of a Co-Op or
+revenue-share reseller the sign-in page shows the platform's name, like their
+emails. Three things are needed, in this order. The first is the
 reseller's; the other two are typed on the server.
 
 ### 1. DNS (the reseller does this)
