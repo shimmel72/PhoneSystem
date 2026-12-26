@@ -175,18 +175,179 @@ describe('what the first review found', () => {
   });
 });
 
+describe('a phone that needs its serial number', () => {
+  const HEAD = 'name,email,role,extension,number,plan,device_label,device_kind,mac_address,phone_model,serial_number';
+  const spare = (...numbers) =>
+    portal.inDb(`const ins = db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (1, 1, ?, 'active', 'unrouted')");
+      for (const n of ${JSON.stringify(numbers)}) ins.run(n); return 1;`);
+  const check = async (...lines) =>
+    (await as(ADMIN, '/onboarding/import/preview?tenantId=1', { method: 'POST', body: { csv: [HEAD, ...lines].join('\n') } })).body.data.rows;
+
+  test('the check says so, instead of the import finding out', async () => {
+    spare('+12165559021', '+12165559022');
+    const [yealink, old, rounded, polycom] = await check(
+      'Yea One,yea1@acme.example,user,4121,+12165559021,,Desk,desk_phone,00:15:65:21:00:01,Yealink T4x / T5x series,',
+      'Yea Two,yea2@acme.example,user,4122,+12165559022,,Desk,desk_phone,00:15:65:21:00:02,Yealink T4x / T5x series,3146010101234567',
+      'Yea Three,yea3@acme.example,user,,,,,,,,3.14601E+15',
+      'No Need,noneed@acme.example,user,4123,+12165559022,,Desk,desk_phone,,,',
+    );
+    assert.equal(yealink.ok, false);
+    assert.ok(yealink.errors.some((e) => /serial_number is needed/.test(e)), yealink.errors.join());
+    assert.equal(old.ok, true, old.errors.join());
+    assert.ok(rounded.errors.some((e) => /rounded/.test(e)), rounded.errors.join());
+    assert.ok(!polycom.errors.some((e) => /serial/.test(e)));
+  });
+
+  test('with it the phone goes in, serial and all, and a second run changes nothing', async () => {
+    const csv = [HEAD, 'Yea Two,yea2@acme.example,user,4122,+12165559022,,Desk,desk_phone,00:15:65:21:00:02,Yealink T4x / T5x series,3146010101234567'].join('\n');
+    const first = await runImport(ADMIN, csv);
+    assert.equal(first.body.data.done, 1, JSON.stringify(first.body.data.results));
+    const phones = () =>
+      portal.inDb(`return db.prepare("SELECT d.mac_address, d.serial_number, d.phone_model_id IS NOT NULL AS model FROM devices d JOIN users u ON u.id = d.user_id WHERE u.email = 'yea2@acme.example'").all()`);
+    assert.deepEqual(phones(), [{ mac_address: '001565210002', serial_number: '3146010101234567', model: 1 }]);
+    const again = await runImport(ADMIN, csv);
+    assert.equal(again.body.data.already, 1, JSON.stringify(again.body.data.results));
+    assert.equal(phones().length, 1);
+  });
+
+  test('a person and line an earlier import left without a phone get it from the same file', async () => {
+    // As the old import left them: no phone but the one a line comes with.
+    const csv = [HEAD, 'Yea One,yea1@acme.example,user,4121,+12165559021,,,,,,'].join('\n');
+    assert.equal((await runImport(ADMIN, csv)).body.data.done, 1);
+    const fixed = await runImport(ADMIN, [HEAD, 'Yea One,yea1@acme.example,user,4121,+12165559021,,Desk,desk_phone,00:15:65:21:00:01,Yealink T4x / T5x series,3146010101234568'].join('\n'));
+    assert.equal(fixed.body.data.done, 1, JSON.stringify(fixed.body.data.results));
+    assert.deepEqual(
+      portal.inDb(`return db.prepare("SELECT mac_address FROM devices WHERE user_id = (SELECT id FROM users WHERE email = 'yea1@acme.example')").all()`),
+      [{ mac_address: '001565210001' }],
+    );
+  });
+
+  test('the check counts the seats the account has left, and sees a number a group already has', async () => {
+    const { held, group } = portal.inDb(`
+      const held = db.prepare('SELECT count(*) n FROM users WHERE tenant_id = 1 AND plan_id IS NOT NULL').get().n;
+      db.prepare('UPDATE tenants SET max_subscriptions = ? WHERE id = 1').run(held + 1);
+      return { held, group: db.prepare("SELECT number FROM ring_groups WHERE tenant_id = 1 AND number != '' LIMIT 1").get().number };`);
+    spare('+12165559031', '+12165559032', '+12165559033');
+    const rows = await check(
+      `On Group,ongroup@acme.example,user,${group},+12165559031,,,,,,`,
+      'Seat One,seat1@acme.example,user,4132,+12165559032,,,,,,',
+      'Seat Two,seat2@acme.example,user,4133,+12165559033,,,,,,',
+    );
+    portal.inDb('db.prepare("UPDATE tenants SET max_subscriptions = NULL WHERE id = 1").run(); return 1;');
+    assert.ok(rows[0].errors.some((e) => /already used/.test(e)), rows[0].errors.join());
+    assert.equal(rows[1].ok, true, rows[1].errors.join());
+    assert.ok(rows[2].errors.some((e) => new RegExp(`limit of ${held + 1} subscription`).test(e)), rows[2].errors.join());
+  });
+
+  test('a row refused half way leaves nothing behind, and goes in whole the next time', async () => {
+    // One number spare on the account, one still in the reseller's stock, and
+    // one person already there with no line.
+    portal.inDb(`
+      db.prepare("INSERT INTO dids (tenant_id, reseller_id, e164, status, destination_type) VALUES (NULL, 1, '+12165559042', 'active', 'unrouted')").run();
+      db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('half2@acme.example', 'Half Two', 'x', 'customer_user', 1, 1)").run(); return 1;`);
+    spare('+12165559041');
+    const csv = [
+      HEAD,
+      'Half One,half1@acme.example,user,4141,+12165559041,,Desk,desk_phone,00:15:65:41:00:01,,',
+      'Half Two,half2@acme.example,user,4142,+12165559042,,Desk,desk_phone,00:15:65:41:00:02,,',
+    ].join('\n');
+    const state = () =>
+      portal.inDb(`return {
+        people: db.prepare("SELECT email, plan_id FROM users WHERE email LIKE 'half%' ORDER BY email").all(),
+        lines: db.prepare("SELECT number FROM extensions WHERE number IN ('4141','4142')").all(),
+        phones: db.prepare("SELECT count(*) n FROM devices WHERE label LIKE 'Half%' OR mac_address LIKE '0015654100%'").get().n,
+        numbers: db.prepare("SELECT e164, tenant_id, destination_id FROM dids WHERE e164 IN ('+12165559041','+12165559042') ORDER BY e164").all() }`);
+    const before = state();
+
+    // The portal, with something in front of it that loses the phone step.
+    const out = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const http = await import('node:http');
+           const { spawn } = await import('node:child_process');
+           const { db } = await import('./src/db/index.js');
+           const { apply } = await import('./src/services/bulk-import.js');
+           const front = http.createServer(async (req, res) => {
+             if (/^\\/api\\/devices/.test(req.url) && req.method !== 'DELETE') { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":"the phone step was lost"}'); }
+             let body = ''; for await (const c of req) body += c;
+             const r = await fetch(process.env.PORTAL + req.url, { method: req.method, headers: { 'content-type': 'application/json', authorization: req.headers.authorization }, ...(body ? { body } : {}) });
+             res.writeHead(r.status, { 'content-type': 'application/json' }); res.end(await r.text());
+           });
+           await new Promise((r) => front.listen(0, '127.0.0.1', r));
+           const tenant = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+           const out = await apply(tenant, process.env.CSV, { origin: 'http://127.0.0.1:' + front.address().port, authorization: 'Bearer ' + process.env.TOKEN });
+           console.log('OUT' + JSON.stringify(out)); process.exit(0);`,
+        ],
+        {
+          cwd: ROOT,
+          env: { ...process.env, NODE_PATH: '', DB_PATH: portal.dbPath, CSV: csv, TOKEN: await portal.login(ADMIN), PORTAL: portal.origin },
+          stdio: 'pipe',
+        },
+      ).toString().split('OUT').pop(),
+    );
+    assert.equal(out.failed, 2, JSON.stringify(out.results));
+    for (const r of out.results) {
+      assert.match(r.detail, /the phone step was lost/);
+      assert.match(r.detail, /Nothing from this line was kept/);
+    }
+    assert.deepEqual(state(), before);
+
+    const whole = await runImport(ADMIN, csv);
+    assert.equal(whole.body.data.done, 2, JSON.stringify(whole.body.data.results));
+    assert.equal(state().phones, 2);
+  });
+});
+
 describe('the setup checklist', () => {
   test('reads the account as it is', async () => {
     const res = await as(ADMIN, '/onboarding/checklist');
     assert.equal(res.status, 200);
     const keys = res.body.data.items.map((i) => i.key);
-    assert.deepEqual(keys, ['numbers', 'users', 'devices', 'e911', 'voicemail', 'routing', 'test933']);
+    assert.deepEqual(keys.filter((k) => k !== 'port_date'), ['trunk', 'numbers', 'users', 'devices', 'e911', 'e911_contact', 'voicemail', 'routing', 'hours', 'test933']);
     assert.equal(res.body.data.items.find((i) => i.key === 'numbers').done, true);
     const empty = portal.inDb(`
       db.prepare("INSERT INTO tenants (id, reseller_id, name, slug, sip_domain) VALUES (90, 1, 'Empty Co', 'emptyco', 'emptyco.example')").run(); return 1;`);
     assert.ok(empty);
     const blank = await as(SUPER, '/onboarding/checklist?tenantId=90');
     assert.equal(blank.body.data.done, 0);
+  });
+
+  test('says who is told about a 911 call, the hours, the trunk and the port date, and each ticks off when done', async () => {
+    const item = async (who, key) => (await as(who, '/onboarding/checklist?tenantId=90')).body.data.items.find((i) => i.key === key);
+    const trunk = await item(SUPER, 'trunk');
+    assert.equal(trunk.done, false);
+    assert.match(trunk.detail, /no carrier trunk/);
+    assert.equal(trunk.link, '/customers');
+    assert.equal((await item(SUPER, 'e911_contact')).done, false);
+    assert.equal((await item(SUPER, 'hours')).done, false);
+    // Not a thing to do for an account that is moving no numbers.
+    assert.equal(await item(SUPER, 'port_date'), undefined);
+
+    portal.inDb(`
+      db.prepare("INSERT INTO port_orders (reseller_id, tenant_id, reference, status) VALUES (1, 90, 'PORT-9001', 'submitted')").run();
+      db.prepare("INSERT INTO business_hours (tenant_id, weekday) VALUES (90, 1)").run();
+      // An extension with no phone on it is somewhere an alert reaches nobody.
+      db.prepare("UPDATE tenants SET emergency_notify = '100' WHERE id = 90").run(); return 1;`);
+    const undated = await item(SUPER, 'port_date');
+    assert.equal(undated.done, false);
+    assert.match(undated.detail, /PORT-9001/);
+    assert.equal((await item(SUPER, 'hours')).done, true);
+    const nobody = await item(SUPER, 'e911_contact');
+    assert.equal(nobody.done, false);
+    assert.match(nobody.detail, /reaches nobody/);
+
+    portal.inDb(`
+      db.prepare("UPDATE port_orders SET foc_date = '2027-02-03' WHERE reference = 'PORT-9001'").run();
+      db.prepare("UPDATE tenants SET emergency_notify = 'desk@empty.example' WHERE id = 90").run(); return 1;`);
+    assert.equal((await item(SUPER, 'port_date')).done, true);
+    assert.match((await item(SUPER, 'port_date')).detail, /2027-02-03/);
+    assert.equal((await item(SUPER, 'e911_contact')).done, true);
+
+    assert.equal((await as(SUPER, '/tenants/90/trunk', { method: 'POST', body: {} })).status, 200);
+    assert.equal((await item(SUPER, 'trunk')).done, true);
   });
 });
 
@@ -228,6 +389,25 @@ describe('the port status email', () => {
   });
 });
 
+describe('an account opened from an accepted quote', () => {
+  test('has its own carrier trunk, as one opened by hand does', async () => {
+    const id = portal.inDb(`
+      const plan = db.prepare("SELECT id FROM plans WHERE status = 'active' AND (reseller_id IS NULL OR reseller_id = 1) LIMIT 1").get();
+      const q = db.prepare("INSERT INTO quotes (reference, reseller_id, prospect_name, status) VALUES ('Q-TRUNK', 1, 'Quoted Co', 'accepted')").run().lastInsertRowid;
+      db.prepare("INSERT INTO quote_items (quote_id, kind, plan_id, description, quantity, unit_cents) VALUES (?, 'seat', ?, 'Seats', 3, 2000)").run(q, plan.id);
+      return Number(q);`);
+    const res = await as(SUPER, `/quotes/${id}/convert`, { method: 'POST', body: {} });
+    assert.equal(res.status, 201, res.text);
+    const tenant = res.body.data.converted_tenant_id;
+    assert.equal(portal.inDb(`return db.prepare("SELECT count(*) n FROM trunks WHERE owner_type = 'tenant' AND owner_id = ${tenant}").get().n`), 1);
+    // What the carrier said is told to whoever opened it.
+    assert.match(res.body.trunk.warning, /simulated/);
+    // The button for a missing trunk finds this one, and makes no second.
+    assert.equal((await as(SUPER, `/tenants/${tenant}/trunk`, { method: 'POST', body: {} })).body.state, 'existing');
+    assert.equal(portal.inDb(`return db.prepare("SELECT count(*) n FROM audit_log WHERE action = 'tenant.trunk_created' AND tenant_id = ${tenant}").get().n`), 1);
+  });
+});
+
 describe('self-service sign-up', () => {
   const form = { company: 'Brightside Bakery', name: 'Robin Baker', email: 'robin@brightside.example', phone: '+12165550142', password: 'kettle-harbour-29-tulip' };
 
@@ -261,6 +441,33 @@ describe('self-service sign-up', () => {
     assert.equal(t.calling_restricted, 1);
     assert.equal(t.restricted_by, 'signup');
     assert.equal(t.reseller_id, 3);
+    // It has a trunk like any other account, and until it is checked nothing
+    // but the numbers that are never blocked goes out on it.
+    const dialsOut = () =>
+      portal.inDb(`
+        const ast = await import('./src/services/asterisk.js');
+        const trunk = db.prepare("SELECT id FROM trunks WHERE owner_type = 'tenant' AND owner_id = ${t.id}").get();
+        const plan = ast.renderOutbound().split('\\n');
+        const from = plan.findIndex((l) => l.startsWith('[outbound-tenant-${t.id}]'));
+        const section = plan.slice(from + 1);
+        const end = section.findIndex((l) => l.startsWith('['));
+        let exten = '';
+        const out = new Set();
+        for (const l of end < 0 ? section : section.slice(0, end)) {
+          const m = /^exten => ([^,]+),/.exec(l);
+          if (m) exten = m[1];
+          if (/Dial\\(PJSIP/.test(l) && /^_?[+0-9NXZ]/.test(exten)) out.add(exten);
+        }
+        return { trunk: Boolean(trunk), found: from >= 0, out: [...out] };`);
+    let held = dialsOut();
+    for (let i = 0; i < 50 && !held.trunk; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      held = dialsOut();
+    }
+    assert.equal(held.trunk, true, 'a confirmed sign-up was given no trunk');
+    assert.equal(held.found, true);
+    assert.deepEqual(held.out.filter((e) => !/^\d11$|^933$|^988$/.test(e)), [], 'an unchecked account can dial out');
+    assert.ok(held.out.includes('911'));
     // The login works and is the account's administrator.
     const login = await portal.call('/auth/login', { method: 'POST', body: { email: form.email, password: form.password } });
     assert.equal(login.status, 200, login.text);
@@ -287,6 +494,8 @@ describe('self-service sign-up', () => {
     await as(SUPER, `/trust/kyc/${t.id}`, { method: 'PUT', body: { id_type: 'ein', id_value: '55-5555555' } });
     assert.equal((await as(SUPER, `/trust/kyc/${t.id}/verify`, { method: 'POST', body: { verified: true } })).status, 200);
     assert.equal(portal.inDb(`return db.prepare('SELECT calling_restricted FROM tenants WHERE id = ${t.id}').get().calling_restricted`), 0);
+
+    assert.ok(dialsOut().out.some((e) => e.startsWith('_')), 'an approved account still cannot dial out');
 
     // A restriction for something else is left alone by verifying.
     portal.inDb(`db.prepare("UPDATE tenants SET calling_restricted = 1, restricted_by = 'auto' WHERE id = ${t.id}").run(); return 1`);

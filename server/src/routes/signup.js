@@ -12,6 +12,7 @@ import { uniqueSlug } from '../lib/slug.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { escapeHtml, p as para, renderEmail } from '../lib/email-layout.js';
 import { brandForTenant } from '../services/branding.js';
+import { giveAccountTrunk } from '../services/account-trunk.js';
 import { sendQuietly } from '../services/account-notices.js';
 
 /**
@@ -87,8 +88,8 @@ router.post(
     const state = signupState();
     if (!state.enabled) throw new HttpError(404, 'Sign-up is not open. Contact us to open an account.');
     const body = parse(signupSchema, req.body ?? {}, signInPassword);
-    purgeStaleSignups();
     refusePersonalPassword(body.password, [body.name, body.email, body.company, body.phone.replace(/\D/g, '')]);
+    purgeStaleSignups();
     const email = body.email.toLowerCase();
     const taken =
       db.prepare('SELECT 1 FROM users WHERE lower(email) = ?').get(email) ||
@@ -181,6 +182,16 @@ router.post(
       db.prepare('DELETE FROM signup_confirmations WHERE token_hash = ?').run(sha(token));
     })();
     audit(req, { action: 'signup.confirmed', entity: 'tenant', entityId: row.tenant_id, tenantId: row.tenant_id });
+    // The account's carrier trunk, as every other account gets. Now rather
+    // than when the form was filled in, so a form filled in by nobody real
+    // leaves nothing behind at the carrier. Calling stays restricted until
+    // staff have checked the business: until then the trunk carries 911,
+    // 933, 988 and 711 and nothing else. Not waited for -- the person at the
+    // other end confirmed an email address, and a slow carrier is not theirs
+    // to sit through.
+    giveAccountTrunk(req, row.tenant_id).then(({ warning }) => {
+      if (warning) console.error(`[signup] account ${row.tenant_id}: ${warning}`);
+    });
     res.json({ data: { confirmed: true, message: 'Your email is confirmed. Sign in to set up your account.' } });
   }),
 );

@@ -356,9 +356,14 @@ function QuoteDetail({
     },
   });
   const convert = useAction({
-    request: () => post(`/quotes/${id}/convert`),
-    invalidate: [invalidate, ['quote', id], ['tenants']],
-    success: (d: any) => `${d.converted_tenant_name} is open — add people and numbers next`,
+    // envelope: what happened to the account's carrier trunk sits beside the
+    // quote, and an account without a working one cannot call out.
+    request: () => api<any>(`/quotes/${id}/convert`, { method: 'POST', body: {}, envelope: true }),
+    invalidate: [invalidate, ['quote', id], ['tenants'], ['trunks']],
+    success: (d: any) =>
+      d.trunk?.warning
+        ? `${d.data.converted_tenant_name} is open. ${d.trunk.warning}`
+        : `${d.data.converted_tenant_name} is open — add people and numbers next`,
   });
   const link = useAction({
     request: (rotate: boolean) => post(`/quotes/${id}/link`, { rotate }),

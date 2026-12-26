@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
+import { giveAccountTrunk } from '../services/account-trunk.js';
 import { audit } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
@@ -246,6 +247,10 @@ router.post(
     const body = parse(z.object({ verified: z.boolean() }), req.body ?? {});
     const kyc = setKycVerified(tenant.id, body.verified, who(req));
     audit(req, { action: body.verified ? 'kyc.verified' : 'kyc.unverified', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id });
+    // Approving a sign-up is what lets it call out, so it is given the trunk
+    // to call out on if it has none -- one made before sign-ups got theirs on
+    // their own, or while the carrier could not be reached.
+    if (body.verified && tenant.calling_restricted && tenant.restricted_by === 'signup') await giveAccountTrunk(req, tenant.id);
     res.json({ data: withHold(tenant, kyc) });
   }),
 );

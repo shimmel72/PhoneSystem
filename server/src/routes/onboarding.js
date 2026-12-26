@@ -9,6 +9,8 @@ import { audit } from '../lib/audit.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { coverage } from '../services/e911.js';
+import { noticeState } from '../lib/emergency-notify.js';
+import { accountTrunk } from '../services/account-trunk.js';
 import { COLUMNS, apply, preview, templateCsv } from '../services/bulk-import.js';
 
 /**
@@ -24,8 +26,11 @@ export const router = Router();
  * What a new account still has to do before its phones are really in
  * service, each with where to do it. Read from the account as it is, so an
  * item ticks itself off when the thing is done, wherever it was done.
+ *
+ * `staff` is who is reading. The carrier trunk is theirs to make and not the
+ * customer's, so the two are sent to different places about it.
  */
-export function setupChecklist(tenantId) {
+export function setupChecklist(tenantId, { staff = false } = {}) {
   const count = (sql) => db.prepare(sql).get(tenantId).n;
   const numbers = count("SELECT count(*) AS n FROM dids WHERE tenant_id = ? AND status = 'active'");
   const people = count("SELECT count(*) AS n FROM extensions WHERE tenant_id = ? AND status = 'active' AND user_id IS NOT NULL");
@@ -42,8 +47,15 @@ export function setupChecklist(tenantId) {
     e911 = { total: live.length, covered: live.filter((d) => d.dispatchable).length };
   } catch {}
 
+  const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  const trunk = trunkItem(tenant, { staff });
+  const alert = noticeState(tenant);
+  const hours = count('SELECT count(*) AS n FROM business_hours WHERE tenant_id = ?') + count('SELECT count(*) AS n FROM schedules WHERE tenant_id = ?');
+
   const items = [
+    trunk,
     { key: 'numbers', label: 'Phone numbers', done: numbers > 0, detail: numbers ? `${numbers} on the account` : 'Order or port in the numbers people will call', link: '/numbers' },
+    ...portItem(tenantId),
     { key: 'users', label: 'People and their lines', done: people > 0, detail: people ? `${people} with a line` : 'Add the people who answer the phone, or import them from a spreadsheet', link: '/users' },
     { key: 'devices', label: 'Phones', done: devices > 0, detail: devices ? `${devices} phone(s)` : 'Add each desk phone or softphone', link: '/devices' },
     {
@@ -53,18 +65,88 @@ export function setupChecklist(tenantId) {
       detail: e911.total ? `${e911.covered} of ${e911.total} phones registered` : 'Each phone needs the address it is used at',
       link: '/emergency',
     },
+    {
+      key: 'e911_contact',
+      label: 'Who is told when somebody dials 911',
+      done: Boolean(alert.target) && !alert.problem,
+      detail: !alert.target
+        ? 'Name somebody on site to be told, by email or on an extension'
+        : alert.problem
+          ? `That alert reaches nobody: ${alert.problem}`
+          : `Alerts go to ${alert.target}`,
+      link: '/emergency',
+    },
     { key: 'voicemail', label: 'Voicemail', done: mailboxes > 0, detail: mailboxes ? `${mailboxes} mailbox(es)` : 'Set up mailboxes and greetings', link: '/voicemail' },
     { key: 'routing', label: 'Where calls go', done: routed > 0, detail: routed ? `${routed} number(s) routed` : 'Point each number at a person, a group or a menu', link: '/numbers' },
+    {
+      key: 'hours',
+      label: 'Opening hours',
+      done: hours > 0,
+      detail: hours ? 'Set' : 'Until they are set, calls are answered the same way day and night',
+      link: '/opening-hours',
+    },
     { key: 'test933', label: '933 test call', done: tests > 0, detail: tests ? 'Passed' : 'Dial 933 from a phone: it reads back the 911 address and number', link: '/emergency' },
   ];
   return { items, done: items.filter((i) => i.done).length, total: items.length };
+}
+
+/**
+ * Whether the account has a way out to the telephone network at all.
+ *
+ * Accounts are given one as they are opened. One that predates that, or was
+ * opened while the carrier could not be reached, looks complete on every
+ * other line here and cannot place a call.
+ */
+function trunkItem(tenant, { staff }) {
+  const trunk = accountTrunk(tenant.id);
+  const problem = !trunk
+    ? 'This account has no carrier trunk, so it cannot make or receive outside calls'
+    : trunk.status === 'disabled'
+      ? 'The carrier trunk is switched off, so outside calls do not go through'
+      : trunk.provider_state === 'failed' && !trunk.username
+        ? 'The carrier trunk was recorded, but the carrier did not make its end of it'
+        : '';
+  return {
+    key: 'trunk',
+    label: 'Connection to the telephone network',
+    done: !problem,
+    detail: problem
+      ? `${problem}. ${staff ? (trunk ? 'Platform staff put it right under SIP trunks' : 'Open the account under Accounts, choose Edit, and press Provision') : 'Your provider sets this up: contact them'}`
+      : trunk.provider_state === 'simulated'
+        ? 'A simulated carrier trunk: it behaves like one and carries no real calls'
+        : 'The account has its own carrier trunk',
+    link: staff ? (trunk ? '/trunks' : '/customers') : '/support',
+  };
+}
+
+/** Numbers on their way from another carrier: only for an account that has some. */
+function portItem(tenantId) {
+  const moving = db
+    .prepare(
+      `SELECT reference, status, substr(coalesce(foc_date, ''), 1, 10) AS date FROM port_orders
+        WHERE tenant_id = ? AND status NOT IN ('completed', 'rejected', 'cancelled', 'cancel_pending') ORDER BY id`,
+    )
+    .all(tenantId);
+  if (!moving.length) return [];
+  const undated = moving.filter((o) => !o.date);
+  return [
+    {
+      key: 'port_date',
+      label: 'Date your numbers move to us',
+      done: !undated.length,
+      detail: undated.length
+        ? `${undated.length} transfer(s) with no date agreed yet (${undated.map((o) => o.reference).join(', ')}). Keep the old service on until they have moved`
+        : `Moving on ${[...new Set(moving.map((o) => o.date))].sort().join(', ')}. Keep the old service on until then`,
+      link: '/porting/status',
+    },
+  ];
 }
 
 router.get(
   '/checklist',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    res.json({ data: setupChecklist(tenant.id) });
+    res.json({ data: setupChecklist(tenant.id, { staff: Boolean(req.user.is_staff) }) });
   }),
 );
 

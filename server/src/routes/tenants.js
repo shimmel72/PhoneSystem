@@ -12,7 +12,7 @@ import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { assertPlanUsable } from '../lib/plans.js';
-import { ensureTenantTrunk } from '../services/trunk-provider.js';
+import { giveAccountTrunk } from '../services/account-trunk.js';
 import { countiesOf } from '../services/tax-surcharges.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import {
@@ -487,33 +487,7 @@ router.post(
     // third party is how a slow API turns into a locked database. A carrier
     // that cannot be reached leaves the customer created and the trunk to be
     // finished -- losing the account record over it would be worse.
-    const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(id);
-    const trunk = await ensureTenantTrunk({
-      db,
-      tenant,
-      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
-    }).catch((err) => ({ trunk: null, state: 'failed', warning: err.message }));
-
-    if (trunk.trunk) {
-      audit(req, {
-        action: 'tenant.trunk_created',
-        entity: 'trunk',
-        entityId: trunk.trunk.id,
-        tenantId: id,
-        // The connection id, never the credential that came with it.
-        detail: { name: trunk.trunk.name, carrier: trunk.state, connection_id: trunk.trunk.provider_connection_id || null },
-      });
-    }
-
-    if (trunk.connection) {
-      audit(req, {
-        action: 'tenant.connection_created',
-        entity: 'tenant',
-        entityId: id,
-        tenantId: id,
-        detail: { connection_id: trunk.connection, from: 'trunk' },
-      });
-    }
+    const trunk = await giveAccountTrunk(req, id);
 
     res.status(201).json({
       // Re-read: the trunk may have just written the carrier connection onto
@@ -920,34 +894,8 @@ router.post(
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
     const tenant = req.scope.assertTenant(req.params.id);
-    const result = await ensureTenantTrunk({
-      db,
-      tenant,
-      provider: process.env.TRUNK_PROVIDER || process.env.NUMBER_PROVIDER || 'simulated',
-    });
-    if (result.state !== 'existing') {
-      audit(req, {
-        action: 'tenant.trunk_created',
-        entity: 'trunk',
-        entityId: result.trunk.id,
-        tenantId: tenant.id,
-        // The connection id, never the credential that came with it.
-        detail: {
-          name: result.trunk.name,
-          carrier: result.state,
-          connection_id: result.trunk.provider_connection_id || null,
-        },
-      });
-    }
-    if (result.connection) {
-      audit(req, {
-        action: 'tenant.connection_created',
-        entity: 'tenant',
-        entityId: tenant.id,
-        tenantId: tenant.id,
-        detail: { connection_id: result.connection, from: 'trunk' },
-      });
-    }
+    const result = await giveAccountTrunk(req, tenant.id);
+    if (!result.trunk) throw new HttpError(502, `The trunk could not be made: ${result.warning}`);
     res.json({
       data: { id: result.trunk.id, name: result.trunk.name },
       state: result.state,
