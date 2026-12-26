@@ -37,8 +37,8 @@ import {
 } from '../services/reseller-payouts.js';
 import { brandForTenant } from '../services/branding.js';
 import {
-  addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, giveBackAppliedCredit, issueCredit, removeCharge,
-  usageDetailFor,
+  addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, keepStranded, removeCharge,
+  strandedOn, usageDetailFor, voidInvoice,
 } from '../services/account-billing.js';
 import { csvRow } from '../lib/csv.js';
 import { billingSettings, saveBillingSettings } from '../services/billing-settings.js';
@@ -580,7 +580,10 @@ router.get(
     // used, for the button that applies it.
     const usage_records = db.prepare('SELECT count(*) AS n FROM invoice_usage WHERE invoice_id = ?').get(invoice.id).n;
     const credit_cents = creditBalance(invoice.tenant_id);
-    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by, usage_records, credit_cents } });
+    // Money recorded on it before payments kept what a bill did not need:
+    // still there, doing nothing, for whoever bills the account to rescue.
+    const stranded_cents = strandedOn(invoice);
+    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by, usage_records, credit_cents, stranded_cents } });
   }),
 );
 
@@ -1019,7 +1022,7 @@ router.post(
 );
 
 const paymentSchema = z.object({
-  amount_cents: z.coerce.number().min(1).optional(),
+  amount_cents: z.coerce.number().int('Enter the amount in whole cents').min(1).optional(),
   // How the money came: a card run through a terminal, a bank transfer, a
   // cheque, cash. 'credit' is kept for what already sends it; account credit
   // is applied with /invoices/:id/apply-credit, which says which credit.
@@ -1047,6 +1050,11 @@ const paymentSchema = z.object({
  *
  * Customers can still see every invoice and what is outstanding. Paying is a
  * conversation with whoever bills them.
+ *
+ * More than the invoice comes to is taken: customers round up and pay ahead.
+ * All of it is recorded, and what the invoice does not need becomes the
+ * account's credit (`credited_cents` in the answer says how much), used at
+ * once on anything else owed and otherwise on the next invoice.
  */
 router.post(
   '/invoices/:id/pay',
@@ -1082,6 +1090,7 @@ router.post(
         amount_cents: body.amount_cents ?? invoice.total_cents,
         method: body.method ?? 'card',
         ...(body.reference ? { reference: body.reference } : {}),
+        ...(updated.credited_cents ? { credited_cents: updated.credited_cents } : {}),
       },
     });
     // Calling restricted for non-payment comes back the moment it is paid,
@@ -1097,24 +1106,60 @@ router.post(
   wrap(async (req, res) => {
     const invoice = loadInvoice(req);
     assertMayBill(req, invoice.tenant_id);
-    if (invoice.status === 'paid') throw new HttpError(409, 'A paid invoice cannot be voided');
-    // Account credit applied to it goes back to the account with the bill,
-    // and stops being counted as a payment received.
-    const creditReturned = db.transaction(() => {
-      db.prepare(`UPDATE invoices SET status='void' WHERE id = ?`).run(invoice.id);
-      return giveBackAppliedCredit(invoice.id);
-    })();
+    // What was paid on it is kept: credit goes back where it came from, and
+    // money becomes the account's credit.
+    const done = voidInvoice(invoice.id);
     audit(req, {
       action: 'invoice.voided',
       entity: 'invoice',
       entityId: invoice.id,
       tenantId: invoice.tenant_id,
-      ...(creditReturned ? { detail: { credit_returned_cents: creditReturned } } : {}),
+      ...(done.credit_returned_cents || done.payment_credited_cents
+        ? {
+            detail: {
+              ...(done.credit_returned_cents ? { credit_returned_cents: done.credit_returned_cents } : {}),
+              ...(done.payment_credited_cents ? { payment_credited_cents: done.payment_credited_cents } : {}),
+            },
+          }
+        : {}),
     });
     // Nothing is owed on a void invoice, so a restriction the collections
     // run made for it goes with it.
     liftIfPaid(invoice.tenant_id, { req });
-    res.json({ data: db.prepare('SELECT * FROM invoices WHERE id=?').get(invoice.id) });
+    res.json({
+      data: {
+        ...done.invoice,
+        ...(done.payment_credited_cents ? { credited_cents: done.payment_credited_cents } : {}),
+      },
+    });
+  }),
+);
+
+/**
+ * Keeps, as the account's credit, money recorded on an invoice that did not
+ * need it: an overpayment, or a payment on an invoice since voided.
+ *
+ * Payments and voiding do this themselves now. This is for what was recorded
+ * before they did, and it is a button rather than something an update does by
+ * itself: whoever bills the account may have settled it another way since, and
+ * credit appearing on its own would then be given twice.
+ */
+router.post(
+  '/invoices/:id/keep-as-credit',
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const invoice = loadInvoice(req);
+    assertMayBill(req, invoice.tenant_id);
+    const done = keepStranded(invoice);
+    audit(req, {
+      action: 'credit.kept',
+      entity: 'invoice',
+      entityId: invoice.id,
+      tenantId: invoice.tenant_id,
+      detail: { number: invoice.number, amount_cents: done.credited_cents, used: done.used },
+    });
+    liftIfPaid(invoice.tenant_id, { req });
+    res.json({ data: { ...db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id), ...done } });
   }),
 );
 

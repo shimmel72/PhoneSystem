@@ -641,7 +641,7 @@ export function faxEmail(msg, { received, attachable, attachment, bytes, tenant 
 // ----------------------------------------------------------------- quotes ---
 
 export const dollars = (cents) =>
-  `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** The reseller's brand as a proposal carries it: name, contact, and their colour. */
 const sellerBrand = (from) =>

@@ -53,6 +53,13 @@ const KIND_LABEL: Record<string, string> = {
   credit: 'credit',
 };
 
+/** A payment's method, as the invoice lists it. */
+const PAYMENT_WORDS: Record<string, string> = {
+  refund: 'refund to card',
+  credit: 'account credit',
+  to_credit: 'not needed here, kept',
+};
+
 /** How money arrived, as the person recording it would say it. */
 const PAYMENT_METHODS: [string, string][] = [
   ['check', 'Cheque'],
@@ -441,9 +448,22 @@ export function InvoiceDetail({
         ...(card ? { payment_method_id: card } : {}),
       });
     },
-    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage']],
+    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage'], ['credits']],
     success: 'Payment recorded',
     onDone: onClose,
+  });
+  // More than is owed is usually a slip of the decimal point, and sometimes a
+  // customer paying ahead. Said before it is recorded, with what happens to it.
+  const recordPayment = () => {
+    const typed = Math.round(Number(payment.amount.replace(/[$,\s]/g, '')) * 100);
+    const over = typed - (invoice.total_cents - paid);
+    if (over > 0 && !confirm(`That is ${money(over)} more than is owed on this invoice. Record all of it, and keep the ${money(over)} as the account's credit? It pays anything else the account owes, then its next invoices.`)) return;
+    pay.mutate(undefined);
+  };
+  const keepStranded = useAction({
+    request: () => post(`/billing/invoices/${invoiceId}/keep-as-credit`, {}),
+    invalidate: [['invoices'], ['invoice', invoiceId], ['dashboard'], ['usage'], ['credits']],
+    success: 'Kept as the account\'s credit',
   });
 
   // The account's credit, used on this invoice the way a payment is.
@@ -480,7 +500,7 @@ export function InvoiceDetail({
 
   const voidIt = useAction({
     request: () => post(`/billing/invoices/${invoiceId}/void`),
-    invalidate: [['invoices'], ['invoice', invoiceId]],
+    invalidate: [['invoices'], ['invoice', invoiceId], ['usage'], ['credits']],
     success: 'Invoice voided',
     onDone: onClose,
   });
@@ -546,7 +566,10 @@ export function InvoiceDetail({
   // A paid invoice with nothing paid is one credit brought to $0.00 as it
   // was made, and can be taken back like any other run made by mistake.
   const deletable = invoice && !invoice.payments?.length && (invoice.status !== 'paid' || invoice.total_cents === 0);
-  const paid = invoice?.payments?.reduce((s: number, p: any) => s + p.amount_cents, 0) ?? 0;
+  // Settled with credit alone: no money was for it, so it can still be voided.
+  const paidByCredit =
+    invoice?.status === 'paid' && invoice.payments?.length > 0 && invoice.payments.every((p: any) => p.credit_id || p.status !== 'succeeded');
+  const paid = invoice?.payments?.reduce((s: number, p: any) => s + (p.status === 'succeeded' ? p.amount_cents : 0), 0) ?? 0;
 
   return (
     <Modal
@@ -586,8 +609,14 @@ export function InvoiceDetail({
               {issue.isPending ? 'Issuing…' : 'Issue'}
             </Button>
           )}
-          {manage && payable && (
-            <Button onClick={() => voidIt.mutate(undefined)} disabled={voidIt.isPending}>
+          {manage && (payable || paidByCredit) && (
+            <Button
+              onClick={() =>
+                (paid <= 0 || confirm(`Void ${invoice.number}? The ${money(paid)} on it goes back to the account as credit, and pays whatever it owes next.`)) &&
+                voidIt.mutate(undefined)
+              }
+              disabled={voidIt.isPending}
+            >
               Void
             </Button>
           )}
@@ -759,7 +788,7 @@ export function InvoiceDetail({
               </div>
               <div className="flex justify-end gap-2">
                 <Button size="sm" onClick={() => setRecording(false)}>Cancel</Button>
-                <Button size="sm" variant="primary" disabled={pay.isPending} onClick={() => pay.mutate(undefined)}>
+                <Button size="sm" variant="primary" disabled={pay.isPending} onClick={recordPayment}>
                   {pay.isPending ? 'Recording…' : 'Record payment'}
                 </Button>
               </div>
@@ -775,7 +804,7 @@ export function InvoiceDetail({
                 {invoice.payments.map((p: any) => (
                   <li key={p.id} className="flex items-center justify-between gap-3 text-slate-600 dark:text-neutral-300">
                     <span className="min-w-0 truncate">
-                      {date(p.created_at)} · {p.method === 'refund' ? 'refund to card' : p.method === 'credit' ? 'account credit' : p.method}
+                      {date(p.created_at)} · {PAYMENT_WORDS[p.method] ?? p.method}
                       {p.reference && p.method !== 'refund' && !/^pi_/.test(p.reference) ? ` · ${p.reference}` : ''}
                       {p.status === 'reversed' ? ' · given back to the account' : ''}
                     </span>
@@ -795,6 +824,23 @@ export function InvoiceDetail({
             </div>
           )}
 
+          {/* Recorded before the portal kept what an invoice did not need. */}
+          {manage && invoice.stranded_cents > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              <span>
+                {money(invoice.stranded_cents)} was recorded here that this invoice {invoice.status === 'void' ? 'no longer needs' : 'did not need'}, and
+                nothing else has used it. If it has not been returned or credited some other way, keep it as the account's credit.
+              </span>
+              <Button
+                size="sm"
+                disabled={keepStranded.isPending}
+                onClick={() => confirm(`Keep ${money(invoice.stranded_cents)} as the account's credit?`) && keepStranded.mutate(undefined)}
+              >
+                {keepStranded.isPending ? 'Keeping…' : 'Keep as credit'}
+              </Button>
+            </div>
+          )}
+
           {/* Why it is still unpaid, when a card was tried: what the bank
               said, and whether autopay will try again. */}
           {payable && invoice.pay_error && (
@@ -808,7 +854,7 @@ export function InvoiceDetail({
             </div>
           )}
 
-          <ErrorNote error={pay.error ?? applyCredit.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
+          <ErrorNote error={pay.error ?? keepStranded.error ?? applyCredit.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
         </div>
       )}
     </Modal>

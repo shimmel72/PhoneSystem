@@ -938,6 +938,10 @@ export const ADDED_COLUMNS = [
   // billing anybody's calls.
   ['invoice_items', 'credit_id', 'INTEGER'],
   ['payments', 'credit_id', 'INTEGER'],
+  // The payments row that moved money off an invoice into this credit, when
+  // the credit is the customer's own money: what they paid beyond a bill, or
+  // had paid on one that was voided. NULL for every other credit.
+  ['account_credits', 'from_payment_id', 'INTEGER'],
   ['plans', 'usage_billed', 'INTEGER NOT NULL DEFAULT 0'],
   ['plans', 'call_markup_pct', 'REAL NOT NULL DEFAULT 0'],
   ['plans', 'ai_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],

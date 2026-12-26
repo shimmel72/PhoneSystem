@@ -606,3 +606,26 @@ describe('turning proration on', () => {
     }
   });
 });
+
+describe('a credit on a quote', () => {
+  test('is a minus wherever the customer reads the quote, so the lines add up to the total', async () => {
+    db.prepare("INSERT INTO quotes (id, reference, reseller_id, prospect_name, status) VALUES (901, 'Q-901', 1, 'Prospect', 'draft')").run();
+    const add = db.prepare(
+      'INSERT INTO quote_items (quote_id, kind, plan_id, description, quantity, unit_cents, wholesale_unit_cents, recurring) VALUES (901,?,?,?,?,?,0,?)',
+    );
+    add.run('seat', 1, 'Business', 2, 3000, 1);
+    add.run('onetime', null, 'Handset', 3, 12999, 0);
+    add.run('credit', null, 'Welcome credit', 1, 2500, 0);
+    const proposal = quotes.proposalFor(901);
+    const credit = proposal.items.find((i) => i.kind === 'credit');
+    assert.deepEqual([credit.unit_cents, credit.amount_cents], [-2500, -2500]);
+    assert.equal(proposal.items.filter((i) => !i.recurring).reduce((t, i) => t + i.amount_cents, 0), proposal.totals.onetime_cents);
+    assert.equal(proposal.totals.onetime_cents, 36497);
+    const { quoteEmail } = await import('../src/services/email-templates.js');
+    const mail = quoteEmail(proposal);
+    assert.match(mail.text, /Welcome credit . 1 \u00d7 -\$25\.00 = -\$25\.00/);
+    assert.match(mail.html, /-\$25\.00/);
+    // The seller types it as a plain amount, and still does.
+    assert.equal(quotes.detailFor(901).items.find((i) => i.kind === 'credit').unit_cents, 2500);
+  });
+});

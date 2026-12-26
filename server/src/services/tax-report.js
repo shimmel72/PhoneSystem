@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { earningsOn, resellerAgreement } from './billing.js';
+import { earningsOn, receivedSql, resellerAgreement } from './billing.js';
 import { rateFor } from './tax.js';
 import { csvRow } from '../lib/csv.js';
 
@@ -109,7 +109,7 @@ function invoicesIn(year) {
               coalesce((SELECT sum(p.amount_cents) FROM payments p
                          WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0) AS paid_cents,
               coalesce((SELECT sum(p.amount_cents) FROM payments p
-                         WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND p.credit_id IS NULL), 0) AS received_cents,
+                         WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND ${receivedSql()}), 0) AS received_cents,
               (SELECT coalesce(sum(ii.wholesale_cents), 0) FROM invoice_items ii
                 WHERE ii.invoice_id = i.id) AS wholesale_cents,
               (SELECT coalesce(sum(ii.quantity), 0) FROM invoice_items ii
@@ -159,7 +159,8 @@ function invoicesIn(year) {
       total_cents: i.total_cents,
       paid_cents: i.paid_cents,
       // Of what was paid, the money that arrived: less account credit
-      // applied as a payment, which settles the bill but was never received.
+      // somebody gave, which settles the bill but was never received. What
+      // the customer overpaid is on the invoice that used it.
       received_cents: i.received_cents,
       outstanding_cents: i.status === 'void' ? 0 : Math.max(0, i.total_cents - i.paid_cents),
       wholesale_cents: kept ? cents(i.wholesale_cents) : null,
@@ -172,7 +173,8 @@ function invoicesIn(year) {
 /**
  * Every payment received in the year. Account credit applied to an invoice
  * is recorded as a payment against it, but no money came in, so it is not
- * listed or counted here; the invoice still shows it as paid.
+ * listed or counted here; the invoice still shows it as paid. A payment of
+ * more than its invoice is listed whole, as it arrived.
  */
 function paymentsIn(year) {
   return db
@@ -185,6 +187,7 @@ function paymentsIn(year) {
          JOIN resellers r ON r.id = t.reseller_id
          LEFT JOIN invoices i ON i.id = p.invoice_id
         WHERE substr(p.created_at, 1, 4) = ? AND p.credit_id IS NULL
+          AND p.method != 'to_credit'
         ORDER BY p.created_at, p.id`,
     )
     .all(String(year))
@@ -431,6 +434,22 @@ export function taxReport(year) {
     'Carrier cost is the wholesale rate deck applied to every call carried, plus the state tax on that cost. What the carrier actually charged for number rental is not recorded in the portal and is not here.',
     'A voided invoice is listed and counted in nothing.',
   ];
+  // Collected is everything that arrived; the invoices show what each used.
+  // Where they differ, this is the difference.
+  const held = db
+    .prepare(
+      `SELECT coalesce(-sum(CASE WHEN p.method = 'to_credit' THEN p.amount_cents END), 0) AS kept_cents,
+              coalesce(sum(CASE WHEN c.funded_by = 'customer' THEN p.amount_cents END), 0) AS used_cents
+         FROM payments p LEFT JOIN account_credits c ON c.id = p.credit_id
+        WHERE substr(p.created_at, 1, 4) = ? AND p.status = 'succeeded'`,
+    )
+    .get(String(y));
+  if (held.kept_cents || held.used_cents) {
+    notes.push(
+      `Customers paid $${dollars(held.kept_cents)} during the year that the invoice it was recorded on did not need, and $${dollars(held.used_cents)} of what they had paid that way was used on other invoices. ` +
+        'It is in "collected" once, when it arrived, and counts towards a reseller\'s payout on the invoice that used it.',
+    );
+  }
   if (summary.estimated) {
     notes.push(
       `${summary.estimated} invoice${summary.estimated === 1 ? ' was' : 's were'} issued before the tax split was kept on the invoice. ` +
@@ -443,6 +462,7 @@ export function taxReport(year) {
     generated_at: new Date().toISOString(),
     years: reportYears(),
     notes,
+    customer_credit: held,
     summary,
     months: monthRows,
     quarters,

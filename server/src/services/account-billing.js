@@ -151,7 +151,7 @@ export function removeCharge(chargeId) {
 export function creditsFor(tenantId) {
   return db
     .prepare(
-      `SELECT c.*,
+      `SELECT c.*, ${buyPriceSql} AS buy_cents,
               coalesce((SELECT -sum(x.amount_cents) FROM invoice_items x JOIN invoices i ON i.id = x.invoice_id
                          WHERE x.credit_id = c.id AND i.status != 'void'), 0) AS used_on_invoices_cents,
               coalesce((SELECT sum(p.amount_cents) FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
@@ -172,14 +172,154 @@ export function creditsFor(tenantId) {
 /** What an account has in credit, still to be used. */
 export const creditBalance = (tenantId) => creditsFor(tenantId).reduce((t, c) => t + c.remaining_cents, 0);
 
-export function issueCredit(tenantId, { amountCents, reason, fundedBy = 'platform', by = '', fromInvoiceId = null }) {
+export function issueCredit(
+  tenantId,
+  { amountCents, reason, fundedBy = 'platform', by = '', fromInvoiceId = null, fromPaymentId = null },
+) {
   const info = db
     .prepare(
-      `INSERT INTO account_credits (tenant_id, amount_cents, reason, funded_by, created_by, from_invoice_id)
-       VALUES (?,?,?,?,?,?)`,
+      `INSERT INTO account_credits (tenant_id, amount_cents, reason, funded_by, created_by, from_invoice_id, from_payment_id)
+       VALUES (?,?,?,?,?,?,?)`,
     )
-    .run(Number(tenantId), amountCents, reason, fundedBy, by, fromInvoiceId);
+    .run(Number(tenantId), amountCents, reason, fundedBy, by, fromInvoiceId, fromPaymentId);
   return creditsFor(tenantId).find((c) => c.id === Number(info.lastInsertRowid));
+}
+
+// ---------------------------------------------------- the customer's money ---
+
+/** The method of the payments row that moves money off an invoice into credit. */
+export const TO_CREDIT = 'to_credit';
+
+/**
+ * Moves money an invoice does not need onto the account, as credit.
+ *
+ * Two rows, so the books balance wherever they are added up: a payment of
+ * minus the amount against the invoice -- which is then paid exactly what it
+ * was for, on every screen and report that adds its payments -- and a credit
+ * of the same amount, funded by the customer. The payment as it arrived is
+ * left alone: that is the figure at the bank.
+ */
+export function keepAsCredit(invoice, amountCents, reason) {
+  return db.transaction(() => {
+    const row = db
+      .prepare(`INSERT INTO payments (tenant_id, invoice_id, amount_cents, method, reference) VALUES (?,?,?,?,'')`)
+      .run(invoice.tenant_id, invoice.id, -amountCents, TO_CREDIT);
+    const credit = issueCredit(invoice.tenant_id, {
+      amountCents,
+      reason,
+      fundedBy: 'customer',
+      by: 'billing',
+      fromPaymentId: Number(row.lastInsertRowid),
+    });
+    db.prepare('UPDATE payments SET reference = ? WHERE id = ?').run(`Kept as account credit ${credit.id}`, row.lastInsertRowid);
+    return credit;
+  })();
+}
+
+/**
+ * Uses what the account has paid beyond its bills on whatever it owes, the
+ * longest owed first. Nobody has to press anything: it is the customer's own
+ * payment, and an account must not be chased for one bill while its money is
+ * being held from another. Credit somebody *gave* still waits to be applied.
+ *
+ * As a payment, after tax. The bill, its tax and what a reseller earns on it
+ * are what they would be had the money arrived for this invoice.
+ */
+export function useCustomerMoney(tenantId) {
+  const used = [];
+  const owed = db.prepare(
+    `SELECT id, number FROM invoices WHERE tenant_id = ? AND status IN ('open','overdue') ORDER BY due_date, id`,
+  );
+  db.transaction(() => {
+    for (const c of creditsFor(tenantId)) {
+      if (c.funded_by !== 'customer') continue;
+      let left = c.remaining_cents;
+      for (const invoice of left > 0 ? owed.all(Number(tenantId)) : []) {
+        const take = Math.min(left, outstandingOnInvoice(invoice.id));
+        if (take <= 0) continue;
+        payInvoice(invoice.id, { amountCents: take, method: 'credit', reference: creditReference(c), creditId: c.id });
+        used.push({ invoice_id: invoice.id, number: invoice.number, credit_id: c.id, amount_cents: take });
+        left -= take;
+        if (left <= 0) break;
+      }
+    }
+  })();
+  return used;
+}
+
+const creditReference = (c) => `Credit ${c.id}: ${c.reason}`.slice(0, 200);
+
+/** Money on an invoice by where it is: taken through a card processor, or recorded by hand. */
+const moneyOn = (invoiceId) =>
+  db
+    .prepare(
+      `SELECT coalesce(sum(amount_cents), 0) AS all_cents,
+              coalesce(sum(CASE WHEN credit_id IS NULL AND processor_id IS NOT NULL THEN amount_cents END), 0) AS card_cents,
+              coalesce(sum(CASE WHEN credit_id IS NULL AND processor_id IS NULL THEN amount_cents END), 0) AS manual_cents,
+              count(*) AS n
+         FROM payments WHERE invoice_id = ? AND status = 'succeeded'`,
+    )
+    .get(Number(invoiceId));
+
+/**
+ * What was recorded by hand on an invoice and is doing nothing there: more
+ * than a paid one came to, or anything at all on a void one. Since payments
+ * keep it as credit themselves this is only ever money from before they did.
+ */
+export function strandedOn(invoice) {
+  if (!['paid', 'void'].includes(invoice.status)) return 0;
+  const m = moneyOn(invoice.id);
+  const spare = invoice.status === 'void' ? m.all_cents : m.all_cents - invoice.total_cents;
+  return Math.max(0, Math.min(spare, m.manual_cents));
+}
+
+/** Keeps that as the account's credit, and uses it on what the account owes. */
+export function keepStranded(invoice) {
+  const cents = strandedOn(invoice);
+  if (!cents) throw new HttpError(409, `Everything recorded on ${invoice.number} was used on it, so there is nothing to keep as credit.`);
+  return db.transaction(() => {
+    keepAsCredit(invoice, cents, invoice.status === 'void' ? `Paid on ${invoice.number}, which was voided` : `Overpayment on ${invoice.number}`);
+    return { credited_cents: cents, used: useCustomerMoney(invoice.tenant_id) };
+  })();
+}
+
+/**
+ * Voids an invoice: the bill is taken back, and nothing paid on it is lost.
+ *
+ * Credit used on it goes back to where it came from. Money that arrived for
+ * it is kept as the account's credit, and pays whatever else the account owes
+ * or the invoice that replaces this one. It used to be left on the void
+ * invoice, where nothing counted it. A payment taken by card is refused
+ * instead: it is refunded to the card it came from, or it would be given back
+ * twice.
+ *
+ * A paid invoice stays paid, unless credit alone paid it: then no money was
+ * for it, and since held money pays a new invoice as it is made there has to
+ * be a way to take back one made wrongly.
+ */
+export function voidInvoice(invoiceId) {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(invoiceId));
+  if (!invoice) throw new HttpError(404, 'Invoice not found');
+  const paid = moneyOn(invoice.id);
+  if (invoice.status === 'paid' && !(paid.n && !paid.card_cents && !paid.manual_cents)) {
+    throw new HttpError(409, 'A paid invoice cannot be voided');
+  }
+  if (invoice.status !== 'void' && paid.card_cents > 0) {
+    throw new HttpError(
+      409,
+      `${invoice.number} has ${money(paid.card_cents)} paid by card on it. Refund that payment first, then void the invoice.`,
+    );
+  }
+  carriedCreditInUse(invoice, 'voided');
+  return db.transaction(() => {
+    db.prepare(`UPDATE invoices SET status = 'void', paid_at = NULL WHERE id = ?`).run(invoice.id);
+    const creditReturned = giveBackAppliedCredit(invoice.id);
+    const after = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoice.id);
+    const kept = strandedOn(after) ? keepStranded(after).credited_cents : 0;
+    // The credit just given back may itself have been the customer's money.
+    if (creditReturned) useCustomerMoney(invoice.tenant_id);
+    return { invoice: after, credit_returned_cents: creditReturned, payment_credited_cents: kept };
+  })();
 }
 
 /**
@@ -219,7 +359,7 @@ export function applyCreditToInvoice(invoiceId, { amountCents } = {}) {
       payInvoice(invoice.id, {
         amountCents: take,
         method: 'credit',
-        reference: `Credit ${c.id}: ${c.reason}`.slice(0, 200),
+        reference: creditReference(c),
         creditId: c.id,
       });
       applied.push({ credit_id: c.id, amount_cents: take });
@@ -481,7 +621,7 @@ export function invoiceExtras(tenant, periodStart) {
     })),
     usage: usage.lines,
     usageDetail: usage.detail,
-    credits: creditsFor(tenant.id).filter((c) => c.remaining_cents > 0),
+    credits: creditsFor(tenant.id).filter((c) => c.remaining_cents > 0 && c.funded_by !== 'customer'),
   };
 }
 
@@ -493,7 +633,8 @@ export function invoiceExtras(tenant, periodStart) {
  * A credit the platform gave is the platform's to fund, so its line carries
  * the same amount off the invoice's wholesale value and a Co-Op reseller's
  * margin is where it was; one a reseller gave comes out of their margin, the
- * way their discount does.
+ * way their discount does. One carried from a proration takes off what the
+ * seats cost at buy price (see buyPriceSql).
  */
 export function creditLines(credits, roomCents) {
   const lines = [];
@@ -508,11 +649,63 @@ export function creditLines(credits, roomCents) {
       description: `Account credit: ${c.reason}`,
       quantity: 1,
       unit_cents: -take,
-      wholesale_cents: c.funded_by === 'platform' ? -take : 0,
+      // Worked out from what the credit has been worth so far, so one used
+      // over several invoices comes to its whole buy price and not a cent over.
+      wholesale_cents: -(Math.round((c.buy_cents * (c.used_cents + take)) / c.amount_cents) - Math.round((c.buy_cents * c.used_cents) / c.amount_cents)) || 0,
       credit_id: c.id,
     });
   }
   return lines;
+}
+
+/** How an invoice says that prorated credit was more than it could take. */
+export const CARRIED_CREDIT = 'Prorated credit beyond this bill, carried to the next one as account credit';
+
+/**
+ * What a credit is worth at buy price, as a share of `cents` of it.
+ *
+ * A credit the platform gave is worth all of itself: the platform pays for
+ * it, and the reseller earns on the bill as if it were not there. A credit a
+ * reseller gave is worth nothing at buy price, so it comes out of theirs.
+ *
+ * One carried over from a proration is neither. It is service given back, at
+ * the customer's price for the customer and the buy price for the reseller,
+ * and only the buy price is the platform's to give. That is what the invoice
+ * it came from held back, on the line that carried it. Treated as the
+ * platform's gift, the reseller was paid the margin on seats nobody had.
+ */
+const buyPriceSql = `CASE
+  WHEN c.funded_by = 'reseller' THEN 0
+  WHEN c.from_invoice_id IS NOT NULL THEN min(c.amount_cents, coalesce(
+    (SELECT sum(x.wholesale_cents) FROM invoice_items x
+      WHERE x.invoice_id = c.from_invoice_id AND x.kind = 'prorated' AND x.description = '${CARRIED_CREDIT}'), 0))
+  ELSE c.amount_cents END`;
+
+/**
+ * The part of the credit paid towards an invoice that is the reseller's to
+ * bear: their own credits in full, and the margin in a prorated one.
+ */
+export const RESELLER_CREDIT_SQL = `round(p.amount_cents * (c.amount_cents - (${buyPriceSql})) * 1.0 / c.amount_cents)`;
+
+/**
+ * Refuses to take back an invoice whose carried-over credit a later one has
+ * used: the seats would be credited again on the next bill, and the credit
+ * already spent would have come from nowhere.
+ */
+export function carriedCreditInUse(invoice, what) {
+  const on = db
+    .prepare(
+      `SELECT i.number FROM account_credits c JOIN invoices i ON i.status != 'void' AND (
+          i.id IN (SELECT invoice_id FROM invoice_items WHERE credit_id = c.id)
+          OR i.id IN (SELECT invoice_id FROM payments WHERE credit_id = c.id AND status = 'succeeded'))
+        WHERE c.from_invoice_id = ? LIMIT 1`,
+    )
+    .get(invoice.id);
+  if (invoice.status === 'void' || !on) return;
+  throw new HttpError(
+    409,
+    `${invoice.number} left a credit that ${on.number} has used, so it cannot be ${what} on its own. Take back ${on.number} first.`,
+  );
 }
 
 /**

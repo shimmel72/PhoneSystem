@@ -2206,7 +2206,9 @@ left off, is billed exactly as before.
   pays it from the credit the way a payment would (it is recorded as a payment
   with method `credit`; it is not money received, so revenue-share earnings
   and the tax report's payments leave it out, and voiding the invoice gives
-  it back). Both are in the audit log, and the credit shows on the
+  it back). Money a customer paid beyond a bill, or on one since voided, is
+  kept as credit too, but as their own payment: it pays what they owe by itself
+  (see [docs/payments.md](docs/payments.md)). Both are in the audit log, and the credit shows on the
   invoice and on the customer's Billing page. API: `POST /api/billing/credits`
   `{tenant_id, amount_cents, reason}`, `POST
   /api/billing/invoices/:id/apply-credit`.

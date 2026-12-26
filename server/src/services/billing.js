@@ -5,7 +5,8 @@ import { taxOn } from './tax.js';
 import { resolveBillingPlace } from './tax-surcharges.js';
 import { activeExemption, applyExemption } from './tax-exemptions.js';
 import {
-  creditBalance, creditLines, invoiceExtras, issueCredit, markTaken, pendingCharges, releaseTaken, usagePlanFor,
+  CARRIED_CREDIT, carriedCreditInUse, creditBalance, creditLines, invoiceExtras, issueCredit, keepAsCredit, markTaken,
+  pendingCharges, releaseTaken, usagePlanFor, useCustomerMoney,
 } from './account-billing.js';
 
 /**
@@ -508,7 +509,7 @@ export function generateInvoice(
     const wholesale = items.reduce((t, i) => t + (i.wholesale_cents ?? 0), 0);
     items.push({
       kind: 'prorated',
-      description: 'Prorated credit beyond this bill, carried to the next one as account credit',
+      description: CARRIED_CREDIT,
       quantity: 1,
       unit_cents: carried,
       wholesale_cents: wholesale < 0 ? -wholesale : 0,
@@ -653,6 +654,9 @@ export function generateInvoice(
     if (subtotal + tax === 0 && status === 'open' && items.some((i) => i.credit_id || i.kind === 'prorated')) {
       db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?`).run(info.lastInsertRowid);
     }
+    // Money the account has already paid and no invoice has used goes to this
+    // one, as a payment. A draft is not owed yet: it is done when issued.
+    if (status === 'open') useCustomerMoney(tenantId);
     return info.lastInsertRowid;
   });
 
@@ -796,13 +800,14 @@ export function resellerEarnings(resellerId) {
   // Money that arrived. Account credit applied to an invoice is recorded as
   // a payment so the invoice reads as settled, but nobody paid anything: a
   // revenue share of it would be a share of money the platform never got.
+  // Money paid beyond a bill counts once a bill uses it, not while it waits.
   const collected = db
     .prepare(
       `SELECT coalesce(sum(pay.amount_cents), 0) AS cents
          FROM payments pay
          JOIN tenants t ON t.id = pay.tenant_id
         WHERE t.reseller_id = ? AND pay.status = 'succeeded'
-          AND pay.credit_id IS NULL
+          AND ${receivedSql('pay')}
           AND date(pay.created_at) >= date(?)`,
     )
     .get(resellerId, monthStart()).cents;
@@ -821,6 +826,19 @@ export function resellerEarnings(resellerId) {
     }),
   };
 }
+
+/**
+ * The SQL test for a payments row that is money received *for an invoice*.
+ *
+ * Added up over an invoice, or over everything, these rows are the money that
+ * arrived and was used on a bill. Credit somebody gave is not (nothing
+ * arrived). An overpayment is counted where it was used: the row that moves
+ * it off its invoice takes it out, and the row that uses it on another puts
+ * it back, so it is never counted twice and never paid a share on while it is
+ * only being held for the customer.
+ */
+export const receivedSql = (alias = 'p') =>
+  `(${alias}.credit_id IS NULL OR ${alias}.credit_id IN (SELECT id FROM account_credits WHERE funded_by = 'customer'))`;
 
 /**
  * What is actually still owed on an invoice, and on an account.
@@ -1041,6 +1059,8 @@ export function issueInvoice(invoiceId) {
   if (invoice.total_cents === 0 && settledByCredit(invoiceId)) {
     db.prepare(`UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?`).run(invoiceId);
   }
+  // Now that it is owed, money the account paid beyond an earlier bill pays it.
+  useCustomerMoney(invoice.tenant_id);
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
 }
 
@@ -1081,7 +1101,17 @@ export function deleteInvoice(invoiceId) {
       `${invoice.number} has ${payments === 1 ? 'a payment' : 'payments'} recorded against it, so it cannot be deleted. Void it instead.`,
     );
   }
+  carriedCreditInUse(invoice, 'deleted');
   db.transaction(() => {
+    // What a reseller had earned on it (only a bill that credit brought to
+    // $0.00 can have earned anything and still be deleted) goes with it: the
+    // ledger is brought up to date from invoices, and this one will not be
+    // there to be read again.
+    db.prepare(
+      `INSERT INTO reseller_earnings (reseller_id, tenant_id, invoice_id, tenant_name, invoice_number, kind, amount_cents)
+       SELECT reseller_id, tenant_id, invoice_id, max(tenant_name), invoice_number, 'reversal', -sum(amount_cents)
+         FROM reseller_earnings WHERE invoice_id = ? GROUP BY reseller_id HAVING sum(amount_cents) != 0`,
+    ).run(invoiceId);
     // Charges and seat changes it took wait for the next invoice again, and
     // the usage records behind it are free to be billed; credit it used is
     // given back by its lines going.
@@ -1093,7 +1123,18 @@ export function deleteInvoice(invoiceId) {
   return invoice;
 }
 
-/** Applies a payment and flips the invoice to paid when fully covered. */
+/**
+ * Applies a payment and flips the invoice to paid when fully covered.
+ *
+ * More than is owed is still recorded as it arrived, all of it, because that
+ * is the figure on the cheque and at the bank. What the invoice does not need
+ * is then moved to the account as credit (keepAsCredit), and used at once on
+ * anything else the account owes. It used to stay on the invoice, where
+ * nothing counted it again: the customer was billed in full the next month
+ * and chased for it.
+ *
+ * Returns the invoice, with `credited_cents` when some of it was kept.
+ */
 export function payInvoice(invoiceId, { amountCents, method = 'card', reference = '', creditId = null }) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   if (!invoice) throw new HttpError(404, 'Invoice not found');
@@ -1109,6 +1150,13 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
   const due = invoice.total_cents - paid;
   const amount = amountCents ?? due;
   if (amount <= 0) throw new HttpError(400, 'Payment amount must be positive');
+  const extra = Math.max(0, Math.min(amount, amount - due));
+  // Credit is not money that arrived, so there is nothing to keep of it.
+  if (extra && (creditId || method === 'credit')) {
+    throw new HttpError(422, `That is more than is owed on ${invoice.number}, which is $${(Math.max(0, due) / 100).toFixed(2)}`, {
+      amount_cents: 'More than is owed',
+    });
+  }
 
   const run = db.transaction(() => {
     db.prepare(
@@ -1120,6 +1168,10 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
       db.prepare(`UPDATE invoices SET status='paid', paid_at=datetime('now') WHERE id=?`).run(
         invoiceId,
       );
+    }
+    if (extra) {
+      keepAsCredit(invoice, extra, `Overpayment on ${invoice.number}`);
+      useCustomerMoney(invoice.tenant_id);
     }
     // `tenants.balance_cents` is deliberately no longer touched.
     //
@@ -1134,7 +1186,8 @@ export function payInvoice(invoiceId, { amountCents, method = 'card', reference 
     // record that can be checked: see outstandingForTenant.
   });
   run();
-  return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  const after = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  return extra ? { ...after, credited_cents: extra } : after;
 }
 
 /** The surcharge lines an invoice was charged, in the order they print. */

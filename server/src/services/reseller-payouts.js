@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { isWholesale } from './branding.js';
 import { HttpError } from '../lib/http.js';
 import { localDate, resellerAgreement } from './billing.js';
+import { RESELLER_CREDIT_SQL } from './account-billing.js';
 
 /**
  * What a Co-Op reseller is owed, and paying it.
@@ -153,8 +154,8 @@ export function reconcileEarnings({ resellerId } = {}) {
                 coalesce((SELECT sum(x.wholesale_cents) FROM invoice_items x WHERE x.invoice_id = i.id), 0) AS wholesale_cents,
                 coalesce((SELECT sum(p.amount_cents) FROM payments p
                            WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0) AS paid_cents,
-                coalesce((SELECT sum(p.amount_cents) FROM payments p JOIN account_credits c ON c.id = p.credit_id
-                           WHERE p.invoice_id = i.id AND p.status = 'succeeded' AND c.funded_by = 'reseller'), 0)
+                coalesce((SELECT sum(${RESELLER_CREDIT_SQL}) FROM payments p JOIN account_credits c ON c.id = p.credit_id
+                           WHERE p.invoice_id = i.id AND p.status = 'succeeded'), 0)
                   AS reseller_credit_cents,
                 coalesce((SELECT sum(e.amount_cents) FROM reseller_earnings e
                            WHERE e.invoice_id = i.id AND e.reseller_id = ?), 0) AS booked_cents
@@ -172,6 +173,7 @@ export function reconcileEarnings({ resellerId } = {}) {
         // Less a credit the reseller gave that was applied to this invoice as
         // a payment: the reseller's concession, paid for out of their margin
         // exactly as the same credit taken off as a line on the invoice is.
+        // So is the margin in a prorated credit: seats nobody had.
         // A credit the platform gave counts as collected, as the platform's
         // money, and leaves the margin where it was.
         const margin = Math.max(0, i.subtotal_cents - wholesale - i.reseller_credit_cents);

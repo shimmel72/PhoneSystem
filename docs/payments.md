@@ -143,7 +143,29 @@ to the portal or the processor's notice — so nothing is counted twice.
 - **A dispute** (chargeback) is put on the invoice and in the activity log.
   It is answered at the processor, not here.
 - **An invoice with a payment against it cannot be deleted** — refund it and
-  void it.
+  void it. One with a card payment still on it cannot be voided until that is
+  refunded.
+
+## Paying more than is owed
+
+Every cent recorded as received stays on the books. When a cheque or transfer
+is recorded for more than an invoice comes to, all of it is recorded, and what
+the invoice did not need becomes the account's own credit. It pays anything
+else the account owes at once, oldest first, and otherwise the next invoice as
+it is issued — after tax, as the payment it is. Voiding a part-paid invoice
+does the same with what was paid on it.
+
+On the invoice it is a second line in **Payments**, "not needed here, kept";
+in the API and `payments.csv` its method is `to_credit` and its amount is
+negative. The tax report lists the payment once, whole, as it arrived. A
+revenue-share or Co-Op reseller earns on it when an invoice uses it.
+
+To send it back instead, add a one-time charge for the amount ("Overpayment
+returned, cheque 204", not taxable): the credit pays that.
+
+Payments recorded before the portal did this are not changed by the update.
+Open the invoice: if money on it was never used, it says how much, with
+**Keep as credit**.
 
 ## Settings
 

@@ -2658,7 +2658,9 @@ CREATE TABLE IF NOT EXISTS account_credits (
   -- Who gives the money up: 'platform' when the platform issued it, which
   -- leaves a Co-Op reseller's margin where it was, or 'reseller' when the
   -- reseller did, which comes out of theirs -- the rule the agreed discount
-  -- follows.
+  -- follows. Or 'customer': nobody gave it, it is money the account paid that
+  -- its invoice did not need. It pays bills after tax, as the payment it is,
+  -- where the other two come off them before tax.
   funded_by     TEXT    NOT NULL DEFAULT 'platform',
   -- Set when an invoice made the credit: prorated credits that came to more
   -- than the bill they were on. It counts only while that invoice does.
