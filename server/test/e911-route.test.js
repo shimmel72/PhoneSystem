@@ -147,7 +147,7 @@ function raisedAs(line, variables) {
 }
 
 /** Every call-time value an event carries, in the one form the generator filters them. */
-const F = (variable) => `\${FILTER(A-Za-z0-9 .#/@+_-,\${${variable}})}`;
+const F = (variable) => `\${FILTER(-A-Za-z0-9 .#/@+_,\${${variable}})}`;
 
 /**
  * The 911 and 933 entries of an account with no trunk and no alert target,

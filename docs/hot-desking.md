@@ -14,7 +14,7 @@ no hot desk phones, gets exactly the switch configuration it had before.
 | On a hot desk phone | What happens |
 | --- | --- |
 | Dial **`*60`**, then your extension and **#**, then your voicemail PIN | You are signed in. You hear "logged in". |
-| Dial **`*61`** | Whoever is signed in is signed out. You hear "logged off". |
+| Dial **`*61`** | Whoever is signed in is signed out. You hear "logged off", or an error tone and "I'm sorry, please try again" if the portal did not do it. |
 | Sign in at another hot desk | You are signed out of the first one. One desk per person. |
 
 The switch itself checks the PIN (three tries per call). The PIN must be the

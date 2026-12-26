@@ -54,6 +54,7 @@ import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } fr
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
 import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { keep, phoneNamed } from '../lib/dialplan-filter.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
@@ -451,6 +452,10 @@ class MockDriver {
 
   async setHotDeskResult(tenantId, endpoint, verdict) {
     return { success: true, simulated: true, message: `hot desk ${tenantId}/${endpoint}: ${verdict} (simulated)` };
+  }
+
+  async setFeatureResult(tenantId, endpoint, id, verdict) {
+    return { success: true, simulated: true, message: `phone code ${tenantId}/${endpoint} ${id}: ${verdict} (simulated)` };
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
@@ -912,7 +917,7 @@ export class AmiDriver {
         // A supervisor started listening, whispering or barging from a phone.
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
         // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
-        else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e);
+        else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e, this);
         // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
         // 911 was dialled, or 933 to test it. The emergency block raises this
@@ -1326,7 +1331,7 @@ export class AmiDriver {
              LEFT JOIN users u ON u.id = e.user_id
             WHERE d.sip_username = ? AND d.tenant_id = ?`,
         )
-        .get(String(e.MEndpoint ?? ''), tenantId);
+        .get(phoneNamed(tenantId, e.MEndpoint), tenantId);
       if (!device) return;
       audit(
         { user: { id: device.user_id ?? null, email: device.email ?? `extension ${device.number}`, role: device.role ?? '' } },
@@ -2471,6 +2476,18 @@ export class AmiDriver {
       Family: `hotdesk/${Number(tenantId)}`,
       Key: `result-${String(endpoint).replace(/[^A-Za-z0-9._-]/g, '')}`,
       Val: String(verdict).replace(/[^a-z]/g, ''),
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
+  }
+
+  /** What became of a forwarding or do-not-disturb code, which the call is waiting for (renderStarCodes). */
+  async setFeatureResult(tenantId, endpoint, id, verdict) {
+    const name = (v) => String(v).replace(/[^A-Za-z0-9._-]/g, '');
+    const res = await this.client.action({
+      Action: 'DBPut',
+      Family: `feature/${Number(tenantId)}`,
+      Key: `result-${name(endpoint)}`,
+      Val: `${String(verdict).replace(/[^a-z]/g, '')}.${name(id)}`,
     });
     return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
   }
@@ -4368,6 +4385,7 @@ function renderQueueSignIn(tenant, queues) {
         );
         continue;
       }
+      const paused = `\${QUEUE_MEMBER(${tenant.slug}-${q.number},paused,${ifaces[0]})}`;
       L.push(
         `exten => ${code},1,NoOp(${m} signing in or out of ${sanitize(q.name)})`,
         ' same => n,Answer()',
@@ -4376,14 +4394,19 @@ function renderQueueSignIn(tenant, queues) {
         //
         // By the queue's name on the switch, `<account>-<number>`. These used
         // the bare number, which names no queue, so the key paused nobody.
-        ` same => n,GotoIf($["\${QUEUE_MEMBER(${tenant.slug}-${q.number},paused,${ifaces[0]})}" = "1"]?in)`,
+        ` same => n,GotoIf($["${paused}" = "1"]?in)`,
         ...ifaces.map((iface) => ` same => n,PauseQueueMember(${tenant.slug}-${q.number},${iface},,${PAUSE_REASONS.logged_out})`),
+        // Said, and the lamp turned, only once the queue agrees.
+        ` same => n,GotoIf($["${paused}" != "1"]?notdone)`,
         ` same => n,Set(DEVICE_STATE(${state})=NOT_INUSE)`,
         ' same => n,Playback(agent-loggedoff)',
         ' same => n,Hangup()',
         ...ifaces.map((iface, i) => ` same => n${i === 0 ? '(in)' : ''},UnpauseQueueMember(${tenant.slug}-${q.number},${iface})`),
+        ` same => n,GotoIf($["${paused}" != "0"]?notdone)`,
         ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
-        ' same => n,Playback(agent-loggedon)',
+        ' same => n,Playback(agent-loginok)',
+        ' same => n,Hangup()',
+        ' same => n(notdone),Playback(beeperr&im-sorry&please-try-again)',
         ' same => n,Hangup()',
         `exten => ${code},hint,${state}`,
         '',
@@ -6511,22 +6534,18 @@ function renderEmergencyOutbound(tenant) {
  * Every call-time value goes through FILTER() -- see shellArg. In the event
  * that is not about a shell: a UserEvent's fields are separated by commas and
  * named with a colon, so a registered address of "1 Main St,ETenant: 2" would
- * otherwise be a second field, naming another account. SHELL_SAFE has neither
- * character in it.
+ * otherwise be a second field, naming another account. Neither character is
+ * on the list (lib/dialplan-filter.js), and what the list lets through to the
+ * shell is checked letter for letter by lib/config-tripwire.js.
  *
- * It has no hyphen in it either, whatever it looks like: FILTER() reads a
- * dash as a range, and one at the very end of the list is a range that ends
- * where it began, so the filter lets `_` through and takes every `-` out.
- * Every SIP username here has one (`acme-1001`), which means EEndpoint
- * arrives as `acme1001` and names no phone. So the phone that dialled is
- * named by EDevice instead -- its id in the portal, written into the location
- * table by renderEmergencyLocations, digits only -- and EEndpoint is kept for
- * the record. The filter is left as it is on purpose: it is the shell's
- * filter as well, and what it lets through is checked letter for letter by
- * lib/config-tripwire.js.
+ * The phone that dialled is named twice: by EEndpoint, and by EDevice -- its id
+ * in the portal, written into the location table by renderEmergencyLocations,
+ * digits only -- which is the one the portal goes by. For a long time the
+ * filter took every hyphen out, `acme-1001` arrived as `acme1001` and named no
+ * phone, and a switch still running an older dialplan sends that today.
  *
- * EName and ELocation lose the same hyphens, and their commas and apostrophes
- * with them: "37-11 30th Ave, Suite 2-B" arrives as "3711 30th Ave Suite 2B".
+ * EName and ELocation lose their commas and apostrophes: "37-11 30th Ave,
+ * Suite 2-B" arrives as "37-11 30th Ave Suite 2-B".
  * The portal does not print them like that. Knowing the phone, it reads the
  * name and the address from its own record -- the one the location table was
  * written from -- and uses what arrived here only to check that the record is
@@ -6640,7 +6659,7 @@ function renderEmergencyAlert(tenant, appOnLine) {
     { kind: '911', shows: '911 CALL', what: 'On-site alert -- 911 was dialled' },
     { kind: '933', shows: 'TEST 933', what: 'On-site alert TEST -- 933 was dialled' },
   ];
-  const ALERT_ID = '${FILTER(A-Za-z0-9._-,${CUT(EXTEN,*,3)})}';
+  const ALERT_ID = keep('name', '${CUT(EXTEN,*,3)}');
   // The alert is the switch talking to the front desk, not a call anybody on
   // the account made: it has no place in their call history or on a bill.
   const NOT_A_CALL = ' same => n,Set(CDR_PROP(disable)=1)';
@@ -7005,16 +7024,16 @@ const SERVICE_FAILURES = {
  * to check. The values come off the manager interface, so each is cut down to
  * what a name or a status can contain before it is put in a log line.
  *
- * The phone is named from the portal's own records, not from the event. The
- * event's filter takes the hyphen out of every name it carries (see
- * onSiteNotice), every SIP username has one, and `acme-1001` arrives as
+ * The phone is named from the portal's own records, not from the event. An
+ * older dialplan's filter takes the hyphen out of every name it carries (see
+ * lib/dialplan-filter.js), every SIP username has one, and `acme-1001` arrives as
  * `acme1001` -- which is no phone on the Devices page and no endpoint in the
  * switch's log. So the name is matched back to the account's phone the way
  * the 911 notice matches it (deviceFor), and the line gives the real name and
  * the extension. When no one phone fits -- a trunk's endpoint, on a caller
  * transferred in; two phones whose names differ only by a hyphen -- it prints
- * what arrived and says that the hyphens are missing, rather than passing it
- * off as a name to search for.
+ * what arrived, and where that has no hyphen in it says that one may be
+ * missing, rather than passing it off as a name to search for.
  *
  * Never throws -- see #serviceCallFailed. An event with no account on it, or
  * a database that cannot be read, still produces a line.
@@ -7043,7 +7062,7 @@ export function serviceCallFailure(event) {
 
   let from = '';
   if (reported) {
-    from = `, dialled from ${reported} (as the switch reports it, which is without any hyphen the phone's name has)`;
+    from = `, dialled from ${reported} (as the switch reports it${reported.includes('-') ? '' : ", which may be without a hyphen the phone's name has"})`;
     try {
       const phone = Number.isInteger(id) && id > 0 ? deviceFor(id, { endpoint: reported }) : null;
       const name = clean(phone?.sip_username);
@@ -7298,18 +7317,20 @@ function soundOf(tenant, value, fallback) {
  * do anything.
  */
 
-/** Letters, digits, space and `. # / @ + _ -`: enough for a name, an address or an email, and nothing a shell acts on. */
-const SHELL_SAFE = 'A-Za-z0-9 .#/@+_-';
-
-/** A channel variable as one double-quoted shell word that cannot contain anything but SHELL_SAFE. */
-const shellArg = (variable) => `"\${FILTER(${SHELL_SAFE},\${${variable}})}"`;
+/**
+ * A channel variable as one double-quoted shell word that cannot contain
+ * anything but letters, digits, space and `. # / @ + _ -`: enough for a name,
+ * an address or an email, and nothing a shell acts on. The list itself, and why
+ * its hyphen comes first, are in lib/dialplan-filter.js.
+ */
+const shellArg = (variable) => `"${keep('text', `\${${variable}}`)}"`;
 
 /**
  * A call-time value as one field of a UserEvent: the same filter, without the
  * shell's quotes. What is left has no comma to begin another field and no
  * colon to name one.
  */
-const eventArg = (variable) => `\${FILTER(${SHELL_SAFE},\${${variable}})}`;
+const eventArg = (variable) => keep('text', `\${${variable}}`);
 
 /*
  * Where the 911 alert goes, and the rule for what may be stored as one, live
@@ -7663,7 +7684,7 @@ function renderRingGroupContexts(tenant, groups) {
       ` same => n,UserEvent(RingGroup,RGTenant: ${tenant.id},RGGroup: ${g.id},RGId: \${UNIQUEID},`
         + `RGOutcome: \${RGOUTCOME_${g.id}},RGStart: \${RGSTART_${g.id}},RGWait: \${RGWAIT_${g.id}},`
         + `RGTalk: \${RGTALK_${g.id}},RGAgent: \${RGAGENT_${g.id}},RGCaller: \${CALLERID(num)},`
-        + `RGCallerName: \${FILTER(A-Za-z0-9 .'-,\${CALLERID(name)})})`,
+        + `RGCallerName: ${keep('caller', '${CALLERID(name)}')})`,
       ' same => n,Return()',
       '',
     );
@@ -8105,7 +8126,7 @@ function renderAiReceptionists(tenant, bots) {
       `[ai-headers-${tenant.id}]`,
       '; on the agent leg, before it is sent -- who is calling, for the agent to read',
       'exten => s,1,Set(PJSIP_HEADER(add,X-Caller-Number)=${CALLERID(num)})',
-      " same => n,Set(PJSIP_HEADER(add,X-Caller-Name)=${FILTER(A-Za-z0-9 .'-,${CALLERID(name)})})",
+      ` same => n,Set(PJSIP_HEADER(add,X-Caller-Name)=${keep('caller', '${CALLERID(name)}')})`,
       ` same => n,Set(PJSIP_HEADER(add,X-Account-Name)=${sanitize(tenant.name)})`,
       ' same => n,Return()',
     );
@@ -8266,6 +8287,9 @@ function queueOverflow(tenant, queue) {
   return [` same => n,Goto(tenant-${tenant.id},${row.number},1)`];
 }
 
+/** What tells two files made in the same second apart: the last twelve characters of the call's id. */
+const CALL_TAIL = `${keep('file', '${UNIQUEID}').slice(0, -1)}:-12}`;
+
 /**
  * Recording a queue call, which nothing else in the dialplan can do for it.
  *
@@ -8292,7 +8316,7 @@ function queueRecording(tenant, queue, settings, touch) {
     // is indexed, from the channel.
     const base =
       `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_q${queue.number}_inbound_` +
-      '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}';
+      CALL_TAIL;
     return [
       ` same => n,Set(QREC_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${base})`,
       ...ensureDir(dir),
@@ -8432,7 +8456,7 @@ function didFax(tenant, lineId, dialled) {
   }
 
   const dir = `${faxRoot()}/tenant-${tenant.id}`;
-  const file = `${dir}/\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${line.id}_\${FILTER(A-Za-z0-9_-,\${UNIQUEID}):-12}.tif`;
+  const file = `${dir}/\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${line.id}_${CALL_TAIL}.tif`;
   return [
     ' same => n,Answer()',
     // Give the sending machine a moment before ReceiveFax starts listening;
@@ -8851,7 +8875,7 @@ function renderRecording(tenant) {
     const dir = `${root}/\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}`;
     const name =
       `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${e.number}_\${ARG1}_` +
-      '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}.wav';
+      `${CALL_TAIL}.wav`;
 
     L.push(
       ` same => n,Set(REC_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${name})`,
@@ -8938,7 +8962,7 @@ function touchSetup(tenant, settings, lineNumber, { direction = '${ARG1}', optio
   // appends TOUCH_MIXMONITOR_FORMAT to it.
   const base =
     `\${STRFTIME(\${EPOCH},UTC,%Y-%m-%dT%H-%M-%S)}_${lineNumber}_${direction}_` +
-    '${FILTER(A-Za-z0-9_-,${UNIQUEID}):-12}-otr';
+    `${CALL_TAIL}-otr`;
 
   return [
     ` same => n,Set(OTR_REL=\${STRFTIME(\${EPOCH},UTC,%Y/%m)}/tenant-${tenant.id}/${base})`,
@@ -9168,10 +9192,9 @@ const refusalLines = (tenant, reason, said) => [
 
 /**
  * Only what a number or the name of a phone is made of, so that nothing in it
- * can start a header or a line of its own. The hyphen is first: anywhere else
- * FILTER() reads it as a range, and "trunk-1" comes out as "trunk1".
+ * can start a header or a line of its own.
  */
-const refusedArg = (variable) => `\${FILTER(-A-Za-z0-9 .#*/@+_,\${${variable}})}`;
+const refusedArg = (variable) => keep('dialled', `\${${variable}}`);
 
 function refusedRecord(tenant, reason, said) {
   return [
@@ -10340,7 +10363,7 @@ function renderDialplanUnguarded(tenantId) {
         ' same => n,Hangup()',
         ` same => n(in),Set(DB(hunt/${tenant.id}/${g.number}/${m})=in)`,
         ` same => n,Set(DEVICE_STATE(${state})=INUSE)`,
-        ' same => n,Playback(agent-loggedon)',
+        ' same => n,Playback(agent-loginok)',
         ' same => n,Hangup()',
         `exten => ${code},hint,${state}`,
         '',

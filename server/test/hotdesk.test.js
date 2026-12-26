@@ -348,7 +348,9 @@ describe('hot desking', () => {
     await send('in', '100');
     await send('in', '190'); // the phone's own line: refused
     await hd.hotDeskEvent({ HTenant: '1', HStep: 'out', HEndpoint: DESK }, driver);
-    assert.deepEqual(told, [`1/${DESK}/go`, `1/${DESK}/ok`, `1/${DESK}/no`]);
+    // Signing out of a phone nobody is at is not a failure: it is signed out.
+    await hd.hotDeskEvent({ HTenant: '1', HStep: 'out', HEndpoint: DESK }, driver);
+    assert.deepEqual(told, [`1/${DESK}/go`, `1/${DESK}/ok`, `1/${DESK}/no`, `1/${DESK}/ok`, `1/${DESK}/ok`]);
 
     const code = block(pbx.renderDialplan(1), '*60').split('\n');
     const at = (re) => code.findIndex((l) => re.test(l));
@@ -356,8 +358,11 @@ describe('hot desking', () => {
     const goCheck = at(/HD_VERDICT\}" != "go"/);
     const pin = at(/VMAuthenticate/);
     const okCheck = at(/HD_VERDICT\}" != "ok"/);
-    const loggedOn = at(/agent-loggedon/);
+    const loggedOn = at(/agent-loginok/);
     assert.ok(tryEv < goCheck && goCheck < pin && pin < okCheck && okCheck < loggedOn, code.join('\n'));
+    // And signing out says so only once the portal has.
+    const out = block(pbx.renderDialplan(1), '*61');
+    assert.match(out, /HStep: out[^\n]*\n same => n,Gosub\(\*60,verdict\)\n same => n,GotoIf\(\$\["\$\{HD_VERDICT\}" != "ok"\]\?notdone\)\n same => n,Playback\(agent-loggedoff\)/);
     // No answer is a no: the wait gives up and returns an empty verdict.
     assert.match(code.join('\n'), /GotoIf\(\$\[\$\{HD_I\} < 8\]\?wait\)\n same => n,Return\(\)/);
   });

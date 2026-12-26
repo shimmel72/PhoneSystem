@@ -26,8 +26,12 @@
  * so the day it is written rather than the day it is deployed.
  */
 
-/** Letters, digits and `. # / @ + _ -` -- the FILTER() the 911 alert passes every call-time value through. */
-const FILTERED = (variable) => `"\\$\\{FILTER\\(A-Za-z0-9 \\.#/@\\+_-,\\$\\{${variable}\\}\\)\\}"`;
+/**
+ * Letters, digits and `. # / @ + _ -` -- the FILTER() the 911 alert passes
+ * every call-time value through. Written out here rather than taken from
+ * lib/dialplan-filter.js, so that a list loosened there is refused here.
+ */
+const FILTERED = (variable) => `"\\$\\{FILTER\\(-A-Za-z0-9 \\.#/@\\+_,\\$\\{${variable}\\}\\)\\}"`;
 
 /** A directory the generator creates: a path, with the month folded in for recordings. */
 const DIR = String.raw`(?:[A-Za-z0-9/_.-]|\$\{STRFTIME\(\$\{EPOCH\},UTC,%Y/%m\)\})+`;

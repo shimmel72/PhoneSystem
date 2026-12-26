@@ -59,8 +59,10 @@ export const AMI_SECRET = 'scratch-manager-secret';
  * `write(put, { port })` puts the suite's files in the switch's etc folder,
  * before it starts. pjsip.conf must be one of them and starts with the
  * transport given in `transport`. `options` is added to asterisk.conf.
+ * `scripts` is { name: text } to put where the dialplan finds its scripts; it
+ * keeps its own recordings.
  */
-export async function startSwitch({ dir, write, options = '', noload = [] }) {
+export async function startSwitch({ dir, write, options = '', noload = [], scripts = null }) {
   const etc = path.join(dir, 'etc');
   const port = await freeUdp();
   const amiPort = await freeTcp();
@@ -70,8 +72,16 @@ export async function startSwitch({ dir, write, options = '', noload = [] }) {
     fs.writeFileSync(path.join(etc, name), text);
   };
   const conf = path.join(etc, 'asterisk.conf');
+  let data = '';
+  if (scripts) {
+    data = path.join(dir, 'data');
+    fs.mkdirSync(path.join(data, 'scripts'), { recursive: true });
+    const own = [beside('var/lib/asterisk'), '/usr/share/asterisk', '/var/lib/asterisk'].find((d) => fs.existsSync(path.join(d, 'sounds')));
+    for (const name of own ? fs.readdirSync(own) : []) if (name !== 'scripts') fs.symlinkSync(path.join(own, name), path.join(data, name));
+    for (const [name, text] of Object.entries(scripts)) fs.writeFileSync(path.join(data, 'scripts', name), text, { mode: 0o755 });
+  }
   const rtp = 20_000 + Math.floor(Math.random() * 400) * 100;
-  put('asterisk.conf', `[directories]\nastetcdir => ${etc}\nastrundir => ${dir}/run\nastlogdir => ${dir}/log\nastspooldir => ${dir}/spool\nastdbdir => ${dir}/db\nastkeydir => ${dir}/db\n[options]\nverbose = 4\n${options}\n`);
+  put('asterisk.conf', `[directories]\nastetcdir => ${etc}\nastrundir => ${dir}/run\nastlogdir => ${dir}/log\nastspooldir => ${dir}/spool\nastdbdir => ${dir}/db\nastkeydir => ${dir}/db\n${data ? `astdatadir => ${data}\n` : ''}[options]\nverbose = 4\n${options}\n`);
   put('modules.conf', `[modules]\nautoload=yes\n${['chan_iax2', 'chan_unistim', 'chan_dahdi', 'chan_sip', 'pbx_dundi', 'pbx_ael', 'res_hep', 'cdr_csv', 'res_phoneprov', 'app_voicemail_imap', 'app_voicemail_odbc', ...noload].map((m) => `noload => ${m}.so\n`).join('')}`);
   put('rtp.conf', `[general]\nrtpstart=${rtp}\nrtpend=${rtp + 98}\n`);
   put('logger.conf', '[logfiles]\nfull => notice,warning,error,verbose(4)\n');

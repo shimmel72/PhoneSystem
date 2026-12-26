@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { lineTargets, toE164 } from './asterisk.js';
 import { usesForwarding, externalRefusal, internalStillThere } from '../lib/forwarding.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
+import { keep } from '../lib/dialplan-filter.js';
 
 /**
  * The dialplan for conditional forwarding, find-me and simultaneous ring
@@ -192,10 +193,13 @@ export function renderForwardOut(tenant, exts) {
 
 // --------------------------------------------------------------- star codes ---
 
-/** The codes switched on per account, and what each says back. */
+/**
+ * The codes switched on per account, and what each says once it is done. Every
+ * recording named is in the core sounds that come with Asterisk.
+ */
 export const STAR_CODES = [
   { code: FEATURE_CODES.forward_on, name: 'forward_on', label: 'Forward all calls: dial it, then the number', pattern: true, reply: 'call-fwd-unconditional&activated' },
-  { code: FEATURE_CODES.forward_off, name: 'forward_off', label: 'Stop forwarding all calls', reply: 'call-fwd-cancelled' },
+  { code: FEATURE_CODES.forward_off, name: 'forward_off', label: 'Stop forwarding all calls', reply: 'call-fwd-unconditional&de-activated' },
   { code: FEATURE_CODES.dnd_on, name: 'dnd_on', label: 'Do not disturb on', reply: 'do-not-disturb&activated' },
   { code: FEATURE_CODES.dnd_off, name: 'dnd_off', label: 'Do not disturb off', reply: 'do-not-disturb&de-activated' },
 ];
@@ -206,24 +210,49 @@ export const STAR_CODES = [
  * line's setting, records it in the activity log and applies it to the
  * switch within seconds -- one place deciding what a line does, whether the
  * change was made on a screen or a keypad.
+ *
+ * The call waits to be told, and says "activated" only then. The portal writes
+ * its answer into the switch's own database under the phone's name, with this
+ * call's id beside it, so an answer that comes late cannot be taken for the
+ * answer to the next call. No answer within four seconds is a no: a portal that
+ * is down, or does not know the phone, has changed nothing, and somebody told
+ * their calls are forwarded leaves the building believing it.
  */
 export function renderStarCodes(tenant) {
   if (!Number(tenant.star_codes_enabled)) return [];
   const L = ['; ---- star codes: forwarding and do-not-disturb from the phone'];
+  const answer = `feature/${tenant.id}/result-\${FC_PHONE}`;
   for (const c of STAR_CODES) {
     const exten = c.pattern ? `_${c.code}X.` : c.code;
     const value = c.pattern ? `\${FILTER(0-9+,\${EXTEN:${c.code.length}})}` : '';
     L.push(
       `exten => ${exten},1,NoOp(${c.name} from \${CHANNEL(endpoint)})`,
       ' same => n,Answer()',
+      ` same => n,Set(FC_PHONE=${keep('name', '${CHANNEL(endpoint)}')})`,
+      ` same => n,Set(FC_ID=${keep('name', '${UNIQUEID}')})`,
       // Only the shape of a number in North America -- ten digits, or eleven
-      // starting 1 -- is said back as accepted; the portal checks the rest
-      // (where it may be called) and records a refusal in the activity log.
+      // starting 1 -- is sent on; the portal checks the rest (where it may be
+      // called) and records a refusal in the activity log.
       ...(c.pattern ? [` same => n,GotoIf($[\${REGEX("^1?[2-9][0-9][0-9][2-9][0-9]+$" ${value})} = 0 | \${LEN(${value})} < 10 | \${LEN(${value})} > 11]?short)`] : []),
       ` same => n,UserEvent(FeatureCode,FTenant: ${tenant.id},FCode: ${c.name},FValue: ${value},` +
-        'FEndpoint: ${FILTER(A-Za-z0-9._-,${CHANNEL(endpoint)})})',
-      ' same => n,Wait(1)',
+        'FEndpoint: ${FC_PHONE},FId: ${FC_ID})',
+      ' same => n,Set(FC_I=0)',
+      ' same => n(wait),Wait(0.25)',
+      ` same => n,Set(FC_SAID=\${DB(${answer})})`,
+      ' same => n,GotoIf($["${FC_SAID}" = "ok.${FC_ID}"]?done)',
+      ' same => n,GotoIf($["${FC_SAID}" = "number.${FC_ID}"]?number)',
+      ' same => n,GotoIf($["${FC_SAID}" = "no.${FC_ID}"]?no)',
+      ' same => n,Set(FC_I=$[${FC_I} + 1])',
+      ' same => n,GotoIf($[${FC_I} < 16]?wait)',
+      ' same => n,Playback(beeperr&im-sorry&please-try-again)',
+      ' same => n,Hangup()',
+      ` same => n(done),NoOp(\${DB_DELETE(${answer})})`,
       ` same => n,Playback(${c.reply})`,
+      ' same => n,Hangup()',
+      // Turned down: "that number is not valid", or "that feature is not available on this line".
+      ' same => n(number),Playback(beeperr&privacy-incorrect)',
+      ' same => n,Hangup()',
+      ' same => n(no),Playback(beeperr&im-sorry&feature-not-avail-line)',
       ' same => n,Hangup()',
       // Too short to be a phone number: said, rather than forwarding calls
       // to an extension number dialled out through the carrier.

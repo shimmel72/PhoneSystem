@@ -1065,8 +1065,9 @@ again as an unregistered caller with no failure reported since; and empty —
 recorded.
 
 The name and the address are shown **as they were registered**. What the
-switch reports on the event has lost its hyphens, commas, apostrophes and
-accents — `37-11 30th Ave, Suite 2-B` arrives as `3711 30th Ave Suite 2B` —
+switch reports on the event has lost its commas, apostrophes and accents —
+`37-11 30th Ave, Suite 2-B` arrives as `37-11 30th Ave Suite 2-B`, and from a
+dialplan older than `lib/dialplan-filter.js` with no hyphen either —
 so where the phone is known the notice, the row and the page take both from
 the portal's own record of that phone, the one the dialplan was written
 from. Only when that record is still what the switch sent: an address saved
@@ -1857,7 +1858,10 @@ administrator turns them on there: `*72` + number forwards every call to an
 outside number, `*73` stops it, `*78` / `*79` turn do-not-disturb on and off.
 The phone tells the portal, which checks the number like the screen does,
 saves it on the line, writes it in the activity log and applies it to the
-switch within seconds. "Forward every call" (the older setting) is checked the
+switch within seconds. The caller hears "activated" only once the portal has
+answered that it is saved; a number it may not forward to, a code that is not
+switched on, and a portal that does not answer within four seconds are each
+said to have failed. "Forward every call" (the older setting) is checked the
 same way when saved, from the portal or the mobile app, and an outside number
 goes through the same path; a stored value that is neither a number on the
 account nor one it may dial (it used to be sent straight to the carrier) is

@@ -518,8 +518,8 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
             ` same => n,Log(ERROR,Skyway: tenant-${id} (${name}) could not connect ${number} ` +
               'from ${CHANNEL(endpoint)} -- ${DIALSTATUS} cause ${HANGUPCAUSE})',
             ` same => n,UserEvent(ServiceCallFailed,STenant: ${id},SNumber: ${number},` +
-              'SStatus: ${FILTER(A-Za-z0-9 .#/@+_-,${DIALSTATUS})},SCause: ${FILTER(A-Za-z0-9 .#/@+_-,${HANGUPCAUSE})},' +
-              'SEndpoint: ${FILTER(A-Za-z0-9 .#/@+_-,${CHANNEL(endpoint)})},SId: ${FILTER(A-Za-z0-9 .#/@+_-,${UNIQUEID})})',
+              'SStatus: ${FILTER(-A-Za-z0-9 .#/@+_,${DIALSTATUS})},SCause: ${FILTER(-A-Za-z0-9 .#/@+_,${HANGUPCAUSE})},' +
+              'SEndpoint: ${FILTER(-A-Za-z0-9 .#/@+_,${CHANNEL(endpoint)})},SId: ${FILTER(-A-Za-z0-9 .#/@+_,${UNIQUEID})})',
             ' same => n,Hangup()',
           ],
           `tenant-${id} ${number}`,
@@ -579,7 +579,7 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
       // ends in a dash, which Asterisk reads as a range and not as a hyphen,
       // so the hyphen every SIP username has does not arrive -- and this test
       // used to hand over `held-1001`, which no switch can send.
-      assert.match(block(tenantContext(2), '988'), /SEndpoint: \$\{FILTER\(A-Za-z0-9 \.#\/@\+_-,\$\{CHANNEL\(endpoint\)\}\)\}/);
+      assert.match(block(tenantContext(2), '988'), /SEndpoint: \$\{FILTER\(-A-Za-z0-9 \.#\/@\+_,\$\{CHANNEL\(endpoint\)\}\)\}/);
       const line = asterisk.serviceCallFailure({
         Event: 'UserEvent', UserEvent: 'ServiceCallFailed', STenant: '2', SNumber: '988',
         SStatus: 'CONGESTION', SCause: '34', SEndpoint: 'held1001', SId: '1733650000.9',
@@ -597,11 +597,14 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
   test('a name that is no one phone on the account is printed as it arrived, and said to be missing its hyphens', () => {
     const failed = (tenantId, endpoint) =>
       asterisk.serviceCallFailure({ STenant: String(tenantId), SNumber: '988', SStatus: 'CHANUNAVAIL', SEndpoint: endpoint });
-    const AS_REPORTED = /dialled from held1001 \(as the switch reports it, which is without any hyphen the phone's name has\): /;
+    const AS_REPORTED = /dialled from held1001 \(as the switch reports it, which may be without a hyphen the phone's name has\): /;
 
     // No phone of that name: a trunk's endpoint on a caller transferred in, say.
     assert.match(failed(2, 'held1001'), AS_REPORTED);
     assert.doesNotMatch(failed(2, 'held1001'), /held-1001/);
+
+    // One that has its hyphen is a name to look for, and nothing is said to be missing.
+    assert.match(failed(2, 'held-1001'), /dialled from held-1001 \(as the switch reports it\): /);
 
     // Two phones it could be. Naming the wrong one is worse than naming neither.
     withPhones([[2, 'held-1001'], [2, 'held-10-01']], () => {

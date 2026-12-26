@@ -106,16 +106,15 @@ export function whenIn(at, timezone) {
  * By its id in the portal, which the location table writes beside the
  * extension and the event carries as digits. Not by its endpoint name, which
  * is what this used to match on and never could: the filter every value on
- * the event goes through takes hyphens out (see onSiteNotice in
- * services/asterisk.js), every SIP username has one, and `acme-1001` arrives
- * as `acme1001`. Nothing matched, so every notice went out without the
- * person's name or the phone's.
+ * the event goes through took hyphens out (see lib/dialplan-filter.js), every
+ * SIP username has one, and `acme-1001` arrived as `acme1001`. Nothing
+ * matched, so every notice went out without the person's name or the phone's.
  *
  * The name is still tried when there is no id, because a switch can be
  * running a dialplan written before the id was added -- the file is only
  * replaced when a new one passes every check, and a refused one leaves the
- * old copy in place. First as it arrived, then with the hyphens the filter
- * took out ignored, and that only when exactly one phone on the account fits:
+ * old copy in place, with the old filter in it. First as it arrived, then with
+ * the hyphens that filter took out ignored, and that only when exactly one phone on the account fits:
  * a guess between two phones would put the wrong person's name on a 911
  * notice.
  *
@@ -157,9 +156,10 @@ export function deviceFor(tenantId, { deviceId, endpoint }) {
  * Two things happen to the text on the way. Writing it into the dialplan
  * turns quotes, semicolons, parentheses and line breaks into spaces
  * (sanitize() in services/asterisk.js). Then the event's filter keeps
- * letters, digits, spaces and `. # / @ + _` and drops everything else --
- * hyphens, commas, apostrophes and every accented letter among them. Done to
- * both the text on file and the text that arrived, what is left is the same
+ * letters, digits, spaces and `. # / @ + _ -` and drops everything else --
+ * commas, apostrophes and every accented letter among them, and in a dialplan
+ * from before the filter was put right, every hyphen, which is why they are
+ * left out of the comparison. Done to both the text on file and the text that arrived, what is left is the same
  * when the one is the other as the switch would have sent it.
  *
  * An underscore is read as a space on both sides, though the filter keeps
@@ -180,9 +180,9 @@ const asSent = (text) =>
  * The name sent to 911 and the registered address, as the notice shows them.
  *
  * The event carries both, and neither as it was registered: the filter every
- * value on the event goes through takes out hyphens, commas and apostrophes
- * (see onSiteNotice in services/asterisk.js), so "37-11 30th Ave, Suite 2-B"
- * arrives as "3711 30th Ave Suite 2B". That is the house number, in the one
+ * value on the event goes through takes out commas, apostrophes and accents,
+ * and an older dialplan's takes out hyphens, so "37-11 30th Ave, Suite 2-B"
+ * can arrive as "3711 30th Ave Suite 2B". That is the house number, in the one
  * message whose reader has to find the door. The call itself is not affected
  * -- the carrier is sent ids, not this text -- but the people on site were.
  *
@@ -511,8 +511,8 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
 
     const named = clean(event.endpoint, 80);
     const device = deviceFor(tenantId, { deviceId: event.deviceId, endpoint: named });
-    // The phone's real name where the phone is known: the one the switch
-    // reported has lost its hyphens, and is no use for finding it in a log.
+    // The phone's real name where the phone is known: the one an older dialplan
+    // reports has lost its hyphens, and is no use for finding it in a log.
     const endpoint = clean(device?.sip_username, 80) || named;
     const extension = clean(device?.number || String(event.extension ?? '').replace(/\D/g, ''), 10);
     // The name and the address in full where the portal's record of the phone

@@ -3,7 +3,7 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
 
 /**
  * A handset, or any other program holding a SIP password, for the suites that
- * ring a real switch.
+ * ring a real switch. `shows` is the caller's name, whatever is in it.
  *
  * It does what the portal's own virtual phone never would, which is the point:
  * answers a ring with "try this number instead", and dials whatever it is told
@@ -14,7 +14,7 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *     reply(message)   -> { status, reason, contact?, body? } for a call that comes in
  *     .register(from)  -> the final status
  *     .dial(number)    -> { status, seen, call } once it is refused, or answered
- *     .rung            -> what it was sent an INVITE for
+ *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
@@ -28,7 +28,7 @@ export const sdp = (address) => [
   'v=0', `o=- 1 1 IN IP4 ${address}`, 's=-', `c=IN IP4 ${address}`, 't=0 0', 'm=audio 40000 RTP/AVP 0', 'a=rtpmap:0 PCMU/8000', '',
 ].join('\r\n');
 
-export async function sipHandset({ port, user = 'carrier', password = '', domain = '127.0.0.1', address = '127.0.0.1', reply = () => ({ status: 486, reason: 'Busy Here' }) }) {
+export async function sipHandset({ port, user = 'carrier', password = '', shows = '', domain = '127.0.0.1', address = '127.0.0.1', reply = () => ({ status: 486, reason: 'Busy Here' }) }) {
   const socket = dgram.createSocket('udp4');
   await new Promise((resolve) => socket.bind(0, address, resolve));
   const mine = socket.address().port;
@@ -36,12 +36,12 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
   const waiting = new Map();
   const ringing = new Map();
   const over = new Set();
-  const state = { port: mine, rung: [], cancelled: [] };
+  const state = { port: mine, rung: [], invites: [], cancelled: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
     ['Via', `SIP/2.0/UDP ${address}:${mine};branch=z9hG4bK${token()};rport`], ['Max-Forwards', '70'],
-    ['From', `<sip:${user}@${domain}>;tag=${id.slice(0, 8)}`], ['To', to], ['Call-ID', id], ['CSeq', `${n} ${method}`], ['Contact', contact], ...extra,
+    ['From', `${shows ? `"${shows.replace(/[\\"]/g, '\\$&')}" ` : ''}<sip:${user}@${domain}>;tag=${id.slice(0, 8)}`], ['To', to], ['Call-ID', id], ['CSeq', `${n} ${method}`], ['Contact', contact], ...extra,
   ], body));
 
   const respond = (m, answer, from) => {
@@ -62,6 +62,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', domain
     let answer = { status: 200, reason: 'OK' };
     if (m.method === 'INVITE') {
       state.rung.push(m.uri);
+      state.invites.push(m);
       answer = reply(m);
     }
     respond(m, answer, from);

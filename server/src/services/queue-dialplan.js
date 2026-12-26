@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { lineDevices, ringingDevices } from './asterisk.js';
 import { queueName } from './queue-config.js';
+import { keep } from '../lib/dialplan-filter.js';
 
 /**
  * The dialplan behind queue agents and supervisors.
@@ -129,6 +130,7 @@ export function renderQueueAgents(tenant, queues) {
       ' same => n,Answer()',
       ` same => n,GotoIf($["\${DB(${key})}" = "1"]?back)`,
       ` same => n,Set(DB(${key})=1)`,
+      ' same => n,Set(BREAK_OK=)',
     );
     for (const m of memberships) {
       const q = word(m.queue.number);
@@ -139,11 +141,22 @@ export function renderQueueAgents(tenant, queues) {
         ` same => n,GotoIf($["${paused}" = "1"]?skip${q})`,
         ...m.ifaces.map((i) => ` same => n,PauseQueueMember(${m.name},${i},,${PAUSE_REASONS.break})`),
         ` same => n,Set(DB(${key}/${q})=1)`,
-        ` same => n,Set(DEVICE_STATE(${lamp(m.queue, number)})=NOT_INUSE)`,
-        ` same => n(skip${q}),NoOp()`,
+        ` same => n,ExecIf($["${paused}" = "1"]?Set(DEVICE_STATE(${lamp(m.queue, number)})=NOT_INUSE))`,
+        // The queue's own answer, asked again: a break is only said to have
+        // begun if calls have stopped coming from somewhere.
+        ` same => n(skip${q}),ExecIf($["${paused}" = "1"]?Set(BREAK_OK=1))`,
       );
     }
-    tenantLines.push(' same => n,Playback(agent-loggedoff)', ' same => n,Hangup()', ` same => n(back),NoOp(${number} back from a break)`);
+    tenantLines.push(
+      ' same => n,GotoIf($["${BREAK_OK}" = ""]?notdone)',
+      ' same => n,Playback(agent-loggedoff)',
+      ' same => n,Hangup()',
+      ...memberships.map((m, i) => ` same => n${i === 0 ? '(notdone)' : ''},Set(DB_DELETE(${key}/${word(m.queue.number)})=)`),
+      ` same => n,Set(DB_DELETE(${key})=)`,
+      ' same => n,Playback(beeperr&im-sorry&please-try-again)',
+      ' same => n,Hangup()',
+      ` same => n(back),NoOp(${number} back from a break)`,
+    );
     for (const m of memberships) {
       const q = word(m.queue.number);
       tenantLines.push(
@@ -280,7 +293,7 @@ export function renderSupervisor(tenant) {
       ' same => n,GotoIf($["${SPYOK}" != "1"]?refused)',
       // The portal writes this into the activity log: who monitored whom, how.
       ` same => n,UserEvent(Monitoring,MTenant: ${tenant.id},MMode: ${mode},MTarget: ${digits},` +
-        'MEndpoint: ${FILTER(A-Za-z0-9._-,${CHANNEL(endpoint)})})',
+        `MEndpoint: ${keep('name', '${CHANNEL(endpoint)}')})`,
       ` same => n,Goto(spy-${tenant.id},${m.letter}${digits},1)`,
       ' same => n(refused),Answer()',
       ' same => n,Playback(beeperr)',

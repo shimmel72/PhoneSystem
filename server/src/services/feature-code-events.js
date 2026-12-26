@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
 import { checkForwardTarget } from '../lib/forwarding.js';
 import { configurationTouched } from './auto-apply.js';
+import { phoneNamed } from '../lib/dialplan-filter.js';
 
 /**
  * A forwarding or do-not-disturb code dialled on a phone (*72 / *73 / *78 /
@@ -15,9 +16,28 @@ import { configurationTouched } from './auto-apply.js';
  * log under the person who holds the line -- and the switch is asked to
  * apply it, which takes a few seconds.
  *
+ * The phone is waiting to hear whether it was done (renderStarCodes), so every
+ * way out of here is answered: `ok`, `number` when the number to forward to was
+ * turned down, `no` for anything else. A switch still running the dialplan from
+ * before it waited sends no call id, and is not answered.
+ *
  * Never throws: this runs on the AMI event loop.
  */
-export function featureCodeUsed(e) {
+export function featureCodeUsed(e, driver = null) {
+  const done = change(e);
+  if (driver?.setFeatureResult && e?.FId && Number(e.FTenant)) {
+    const verdict = done.ok ? 'ok' : done.number ? 'number' : 'no';
+    Promise.resolve()
+      .then(() => driver.setFeatureResult(Number(e.FTenant), String(e.FEndpoint ?? ''), String(e.FId), verdict))
+      .then((r) => {
+        if (r?.success === false) console.warn(`[ami] the phone was not told its code ${done.ok ? 'worked' : 'was refused'}: ${r.message}`);
+      })
+      .catch((err) => console.warn(`[ami] the phone was not told what became of its code: ${err.message}`));
+  }
+  return done;
+}
+
+function change(e) {
   try {
     const tenantId = Number(e.FTenant) || 0;
     const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
@@ -31,7 +51,7 @@ export function featureCodeUsed(e) {
            LEFT JOIN users u ON u.id = e.user_id
           WHERE d.sip_username = ? AND d.tenant_id = ? AND e.tenant_id = ?`,
       )
-      .get(String(e.FEndpoint ?? ''), tenantId, tenantId);
+      .get(phoneNamed(tenantId, e.FEndpoint), tenantId, tenantId);
     if (!line) return { ok: false, reason: 'no such phone on this account' };
 
     const actor = { user: { id: line.user_id ?? null, email: line.holder_email ?? `extension ${line.number}`, role: line.holder_role ?? '' } };
@@ -45,13 +65,13 @@ export function featureCodeUsed(e) {
           target = checkForwardTarget(tenantId, String(e.FValue ?? ''), { label: 'Forwarding' });
         } catch (err) {
           record('extension.forward_refused', { reason: err.message });
-          return { ok: false, reason: err.message };
+          return { ok: false, number: true, reason: err.message };
         }
         // Always-forward dials an outside number; an extension is set on the
         // line's settings page instead.
         if (!target || target.kind !== 'external') {
           record('extension.forward_refused', { reason: 'not an outside number' });
-          return { ok: false, reason: 'not an outside number' };
+          return { ok: false, number: true, reason: 'not an outside number' };
         }
         db.prepare('UPDATE extensions SET call_forward = ? WHERE id = ?').run(target.value, line.id);
         record('extension.forward_set', { to: target.value });

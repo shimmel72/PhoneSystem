@@ -197,8 +197,8 @@ export const UNREGISTERED = 'UNREGISTERED';
  * writes these into the dialplan, and the on-site notice
  * (services/emergency-notice.js) prints them for the people who will meet the
  * responders. The notice cannot take them from the switch: what the switch
- * reports has been through a filter that removes hyphens, commas and
- * apostrophes, and "37-11 30th Ave" arrives as "3711 30th Ave". Worked out
+ * reports has been through a filter that removes commas, apostrophes and
+ * accents, and until the switch has its new dialplan, hyphens. Worked out
  * here, once, the two cannot come to differ in substance.
  *
  * `device` needs its id, the name of whoever holds it (`holder`) and its

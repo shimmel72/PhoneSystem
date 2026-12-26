@@ -3,6 +3,7 @@ import { audit } from '../lib/audit.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { locationFor, isDispatchable } from './e911.js';
 import { configurationTouched } from './auto-apply.js';
+import { keep, phoneNamed } from '../lib/dialplan-filter.js';
 
 /**
  * Hot desking: a shared desk phone that anybody on the account can sign in
@@ -78,7 +79,7 @@ export function readiness(tenant, device) {
 /** A device of this account, by id or by the name it registers with. */
 function deviceOf(tenantId, { id = null, endpoint = null }) {
   if (id) return db.prepare('SELECT * FROM devices WHERE id = ? AND tenant_id = ?').get(Number(id), Number(tenantId));
-  const name = String(endpoint ?? '');
+  const name = phoneNamed(tenantId, endpoint);
   // The dialplan sends the endpoint name through FILTER, so compare the same
   // filtered form; an exact match is tried first.
   return (
@@ -170,7 +171,7 @@ const numberOf = (extensionId) => db.prepare('SELECT number FROM extensions WHER
 
 /** Signs whoever is at a hot desk out of it. `why` is said in the activity log. */
 export function signOut({ tenant, device, why = 'phone code', by = null, driver = null }) {
-  if (!device?.hotdesk_extension_id) return { ok: false, reason: 'Nobody is signed in to this phone.' };
+  if (!device?.hotdesk_extension_id) return { ok: false, already: true, reason: 'Nobody is signed in to this phone.' };
   const number = numberOf(device.hotdesk_extension_id);
   db.prepare('UPDATE devices SET hotdesk_extension_id = NULL, hotdesk_signed_in_at = NULL WHERE id = ?').run(device.id);
   const line = number ? lineByNumber(tenant.id, number) : null;
@@ -258,13 +259,14 @@ export async function unlock({ tenant, number, by, driver = null }) {
 export async function hotDeskEvent(e, driver = null) {
   const r = await decide(e, driver);
   // Tell the call what was decided: the dialplan waits for this before it
-  // asks for a PIN ('try') and before it says "logged on" ('in'), and treats
-  // no answer as no. So a lock holds even if the switch lost its own copy of
+  // asks for a PIN ('try') and before it says "logged in" ('in') or "logged
+  // off" ('out'), and treats no answer as no. So a lock holds even if the switch lost its own copy of
   // it, a server that is not hearing these events lets nobody guess PINs, and
   // nobody is told they are signed in when they are not.
   const step = String(e.HStep ?? '');
-  if (step === 'try' || step === 'in') {
-    const verdict = step === 'try' ? (r.ok && !r.locked ? 'go' : 'no') : r.ok ? 'ok' : 'no';
+  if (step === 'try' || step === 'in' || step === 'out') {
+    // A phone nobody is signed in to is signed out, which is what was asked for.
+    const verdict = step === 'try' ? (r.ok && !r.locked ? 'go' : 'no') : r.ok || r.already ? 'ok' : 'no';
     const endpoint = safeEndpoint(e.HEndpoint);
     if (endpoint && Number(e.HTenant)) {
       await Promise.resolve(driver?.setHotDeskResult?.(Number(e.HTenant), endpoint, verdict)).catch(() => {});
@@ -423,7 +425,7 @@ export function renderHotDesk(tenant) {
     .all(tenant.id);
   if (!desks.length) return [];
   const t = tenant.id;
-  const endpoint = '${FILTER(A-Za-z0-9._-,${CHANNEL(endpoint)})}';
+  const endpoint = keep('name', '${CHANNEL(endpoint)}');
   const result = `hotdesk/${t}/result-\${HD_ENDPOINT}`;
   const event = (step, ext) =>
     `UserEvent(HotDesk,HTenant: ${t},HStep: ${step},HExt: ${ext},HEndpoint: \${HD_ENDPOINT})`;
@@ -436,7 +438,7 @@ export function renderHotDesk(tenant) {
     // Not a hot desk, or one with no registered 911 address.
     ' same => n,Playback(pbx-invalid)',
     ' same => n,Hangup()',
-    ' same => n(ask),Read(HD_EXT,please-enter-your&vm-extension&vm-then-pound,10,,1,8)',
+    ' same => n(ask),Read(HD_EXT,vm-extension&vm-then-pound,10,,1,8)',
     ' same => n,Set(HD_EXT=${FILTER(0-9,${HD_EXT})})',
     ' same => n,GotoIf($["${HD_EXT}" = ""]?bad)',
     // Locked after repeated wrong PINs: turned away before any PIN is asked.
@@ -453,7 +455,7 @@ export function renderHotDesk(tenant) {
     ` same => n,${event('in', '${HD_EXT}')}`,
     ' same => n,Gosub(verdict)',
     ' same => n,GotoIf($["${HD_VERDICT}" != "ok"]?refused)',
-    ' same => n,Playback(agent-loggedon)',
+    ' same => n,Playback(agent-loginok)',
     ' same => n,Hangup()',
     ' same => n(verdict),Set(HD_VERDICT=)',
     ' same => n,Set(HD_I=0)',
@@ -472,9 +474,14 @@ export function renderHotDesk(tenant) {
     `exten => ${SIGN_OUT_CODE},1,NoOp(hot desk sign-out from \${CHANNEL(endpoint)})`,
     ' same => n,Answer()',
     ` same => n,Set(HD_ENDPOINT=${endpoint})`,
+    ` same => n,NoOp(\${DB_DELETE(${result})})`,
     ` same => n,${event('out', '')}`,
-    ' same => n,Wait(1)',
+    ` same => n,Gosub(${SIGN_IN_CODE},verdict)`,
+    ' same => n,GotoIf($["${HD_VERDICT}" != "ok"]?notdone)',
     ' same => n,Playback(agent-loggedoff)',
+    ' same => n,Hangup()',
+    // Nobody confirmed it: whoever signed in is still at this phone.
+    ' same => n(notdone),Playback(beeperr&im-sorry&please-try-again)',
     ' same => n,Hangup()',
     '',
   ];

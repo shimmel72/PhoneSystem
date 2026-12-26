@@ -136,9 +136,9 @@ function bodies(raw) {
  * characters: one at a time, a dash after one making a range up to the next.
  *
  * The part that matters is the dash with nothing after it. It is not a
- * literal hyphen -- that has to be written `\-` -- but a range whose end
- * could not be read, which Asterisk closes where it began. So a list ending
- * `_-` allows the underscore and no hyphen. (The `\x` and octal escapes are
+ * literal hyphen -- that has to be written `\-`, or come first -- but a range
+ * whose end could not be read, which Asterisk closes where it began. So a list
+ * ending `_-` allows the underscore and no hyphen, and every list here did. (The `\x` and octal escapes are
  * left out: nothing the generator writes uses them.)
  */
 function asteriskFilter(allowed, value) {
@@ -299,8 +299,10 @@ describe('the on-site 911 notice', () => {
    * table sets the variables, the emergency block raises the event through
    * FILTER(), and the manager interface hands the portal the result. `plan`
    * is the dialplan the switch was last given, which need not be what the
-   * database says now.
+   * database says now -- nor written by this version: older ones had lists that
+   * dropped every hyphen, and a switch goes on running one until its next sync.
    */
+  const OLDER = (plan) => plan.replaceAll('FILTER(-A-Za-z0-9 .#/@+_,', 'FILTER(A-Za-z0-9 .#/@+_-,').replaceAll('FILTER(-A-Za-z0-9._,', 'FILTER(A-Za-z0-9._-,');
   const raisedBy = (plan, tenantId, endpoint, { kind = '911', uniqueid = `1733650000.${++serial}` } = {}) => {
     const variables = { 'CHANNEL(endpoint)': endpoint, UNIQUEID: uniqueid };
     for (const l of block(context(plan, `e911-loc-${tenantId}`), endpoint)) {
@@ -364,12 +366,12 @@ describe('the on-site 911 notice', () => {
             assert.equal(f, 'EDevice: ${FILTER(0-9,${E911_DEVICE})}');
             continue;
           }
-          assert.match(f, /^E[A-Za-z]+: \$\{FILTER\(A-Za-z0-9 \.#\/@\+_-,\$\{[A-Z0-9_]+(?:\(endpoint\))?\}\)\}$/, `not filtered: ${f}`);
+          assert.match(f, /^E[A-Za-z]+: \$\{FILTER\(-A-Za-z0-9 \.#\/@\+_,\$\{[A-Z0-9_]+(?:\(endpoint\))?\}\)\}$/, `not filtered: ${f}`);
         }
       }
       // What the filter lets through has no comma to begin a field and no
       // colon to name one.
-      assert.doesNotMatch('A-Za-z0-9 .#/@+_-', /[,:"'`$\\;()]/);
+      assert.doesNotMatch('-A-Za-z0-9 .#/@+_', /[,:"'`$\\;()]/);
     });
 
     test('a name with quotes, commas and a line break in it breaks nothing', () => {
@@ -431,7 +433,7 @@ describe('the on-site 911 notice', () => {
     });
 
     test('the tripwire still refuses the alert in any other shape', () => {
-      const filtered = (v) => `"\${FILTER(A-Za-z0-9 .#/@+_-,\${${v}})}"`;
+      const filtered = (v) => `"\${FILTER(-A-Za-z0-9 .#/@+_,\${${v}})}"`;
       const values = `${filtered('E911_EXTEN')} ${filtered('E911_NAME')} ${filtered('E911_ADDRESS')} "1" ${filtered('UNIQUEID')}`;
       const good = ` same => n,TrySystem(\${ASTDATADIR}/scripts/notify-911.sh "a@b.co" ${values} "911" &)`;
       assert.deepEqual(shellEscapes(good), []);
@@ -478,7 +480,7 @@ describe('the on-site 911 notice', () => {
       assert.equal(say.match(/^ same => n,Set\(CDR_PROP\(disable\)=1\)$/gm).length, 2);
       // One ring per emergency call, whichever of the two paths gets there
       // second.
-      assert.match(ring, /GotoIf\(\$\["\$\{TRYLOCK\(e911-alert-2-\$\{FILTER\(A-Za-z0-9\._-,\$\{CUT\(EXTEN,\*,3\)\}\)\}\)\}" = "0"\]\?dup\)/);
+      assert.match(ring, /GotoIf\(\$\["\$\{TRYLOCK\(e911-alert-2-\$\{FILTER\(-A-Za-z0-9\._,\$\{CUT\(EXTEN,\*,3\)\}\)\}\)\}" = "0"\]\?dup\)/);
       assert.deepEqual(shellEscapes(plan), []);
     });
 
@@ -555,7 +557,7 @@ describe('the on-site 911 notice', () => {
       const plan = pbx.renderDialplan(2);
       assert.match(
         context(plan, 'e911-say-2'),
-        /Answer\(\)\n same => n,UserEvent\(EmergencyAlert,ETenant: 2,EKind: 911,EId: \$\{FILTER\(A-Za-z0-9\._-,\$\{CUT\(EXTEN,\*,3\)\}\)\},EResult: ANSWER\)/,
+        /Answer\(\)\n same => n,UserEvent\(EmergencyAlert,ETenant: 2,EKind: 911,EId: \$\{FILTER\(-A-Za-z0-9\._,\$\{CUT\(EXTEN,\*,3\)\}\)\},EResult: ANSWER\)/,
       );
       assert.match(
         context(plan, 'e911-alert-2'),
@@ -886,16 +888,18 @@ describe('the on-site 911 notice', () => {
       assert.equal((await notice.recordEmergencyCall(null)).recorded, false);
     });
 
-    test('the phone is identified from what the switch really sends, where the endpoint name has lost its hyphen', async () => {
-      // What a list ending in a dash does, which is the whole of the problem:
-      // every SIP username on the platform has a hyphen and none arrives.
+    test('the phone is identified from what the switch really sends, by an older dialplan with no hyphen in it too', async () => {
+      // What a list ending in a dash does: every SIP username on the platform
+      // has a hyphen, and none arrived. The hyphen comes first now.
       assert.equal(asteriskFilter('A-Za-z0-9 .#/@+_-', 'acme-1001'), 'acme1001');
-      assert.equal(asteriskFilter('A-Za-z0-9 .#/@+_-', 'a_b c,d:e"f'), 'a_b cdef');
+      assert.equal(asteriskFilter('-A-Za-z0-9 .#/@+_', 'acme-1001'), 'acme-1001');
+      assert.equal(asteriskFilter('-A-Za-z0-9 .#/@+_', 'a_b c,d:e"f'), 'a_b cdef');
       assert.equal(asteriskFilter('0-9', 'x100-'), '100');
       assert.equal(asteriskFilter('a\\-z', 'a-mz'), 'a-z');
 
       // The call as the switch runs it, handed over by the manager interface.
-      const raised = raisedBy(pbx.renderDialplan(1), 1, 'acme-1001');
+      assert.equal(raisedBy(pbx.renderDialplan(1), 1, 'acme-1001').EEndpoint, 'acme-1001');
+      const raised = raisedBy(OLDER(pbx.renderDialplan(1)), 1, 'acme-1001');
       assert.equal(raised.EEndpoint, 'acme1001', 'the test is not filtering the way the switch does');
       assert.equal(raised.EDevice, '100');
       assert.equal(raised.ETenant, '1');
@@ -997,7 +1001,8 @@ describe('the on-site 911 notice', () => {
    */
   describe('the name and the address on the notice', () => {
     const ADDRESS = '37-11 30th Ave, Suite 2-B, Astoria, NY, 11103';
-    const AS_THE_SWITCH_SENDS_IT = '3711 30th Ave Suite 2B Astoria NY 11103';
+    const AS_THE_SWITCH_SENDS_IT = '37-11 30th Ave Suite 2-B Astoria NY 11103';
+    const AS_AN_OLDER_DIALPLAN_DID = '3711 30th Ave Suite 2B Astoria NY 11103';
     const NAME = 'Acme - Ana-Mar\u00eda Pe\u00f1a';
     const onFile = (columns) => {
       const names = Object.keys(columns);
@@ -1033,8 +1038,17 @@ describe('the on-site 911 notice', () => {
       const raised = raisedBy(pbx.renderDialplan(1), 1, 'acme-1002');
       // What the switch sends, which is all the notice used to have.
       assert.equal(raised.ELocation, AS_THE_SWITCH_SENDS_IT, 'the test is not filtering the way the switch does');
-      assert.equal(raised.EName, 'Acme  AnaMara Pea');
+      assert.equal(raised.EName, 'Acme - Ana-Mara Pea');
       assert.equal(raised.EDevice, '110');
+
+      // The same call from a switch that has not had its new dialplan yet.
+      const older = raisedBy(OLDER(pbx.renderDialplan(1)), 1, 'acme-1002');
+      assert.equal(older.ELocation, AS_AN_OLDER_DIALPLAN_DID);
+      assert.equal(older.EName, 'Acme  AnaMara Pea');
+      const before = await delivered(1, older);
+      assert.deepEqual([before.device_id, before.location, before.caller_id], [110, ADDRESS, NAME]);
+      smtp.state.accepted.length = 0;
+      db.prepare('DELETE FROM emergency_calls WHERE id = ?').run(before.id);
 
       const row = await delivered(1, raised);
       assert.equal(row.device_id, 110);
@@ -1046,7 +1060,7 @@ describe('the on-site 911 notice', () => {
       const mail = bodies(smtp.state.accepted[0].raw);
       assert.equal(mail.split(ADDRESS).length - 1 >= 2, true, `the email does not carry the address as registered:\n${mail}`);
       assert.ok(mail.includes(`Name sent to 911: ${NAME}`), mail);
-      assert.ok(!mail.includes(AS_THE_SWITCH_SENDS_IT), 'the email still carries the address without its hyphens');
+      assert.ok(!mail.includes(AS_THE_SWITCH_SENDS_IT), 'the email carries the address without its commas');
 
       // And in what the Emergency page is given.
       const [shown] = notice.recentEmergencyCalls(1);
@@ -1059,7 +1073,7 @@ describe('the on-site 911 notice', () => {
       const typed = "O'Brien-Smith & Sons, Inc. (MONITOR_EXEC)";
       onFile({ caller_name: typed });
       const again = raisedBy(pbx.renderDialplan(1), 1, 'acme-1002');
-      assert.equal(again.EName, 'OBrienSmith  Sons Inc. MONITOR EXEC');
+      assert.equal(again.EName, 'OBrien-Smith  Sons Inc. MONITOR EXEC');
       const second = await delivered(1, again);
       assert.equal(second.caller_id, typed);
       assert.equal(second.location, ADDRESS);
@@ -1099,14 +1113,14 @@ describe('the on-site 911 notice', () => {
       onFile({ street: '40-02 Broadway', ...NOT_REGISTERED });
       row = await delivered(1, raisedBy(plan, 1, 'acme-1002'));
       assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
-      assert.equal(row.caller_id, 'Acme AnaMara Pea', 'the notice shows a name the call did not carry');
+      assert.equal(row.caller_id, 'Acme - Ana-Mara Pea', 'the notice shows a name the call did not carry');
       const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), row);
       assert.doesNotMatch(composed.text, /NO REGISTERED LOCATION/);
 
       // The name changed and the address did not.
       onFile({ street: '37-11 30th Ave', caller_name: 'Somebody Else', ...REGISTERED });
       row = await delivered(1, raisedBy(plan, 1, 'acme-1002'));
-      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(row.caller_id, 'Acme - Ana-Mara Pea');
       assert.equal(row.location, ADDRESS);
     });
 
@@ -1115,7 +1129,7 @@ describe('the on-site 911 notice', () => {
       const plan = pbx.renderDialplan(1);
       const raised = () => raisedBy(plan, 1, 'acme-1002');
       assert.equal(raised().ELocation, 'UNREGISTERED');
-      assert.equal(raised().EName, 'Acme  LOCATION UNKNOWN');
+      assert.equal(raised().EName, 'Acme - LOCATION UNKNOWN');
 
       // The portal agrees with the switch: nothing registered. The name is
       // the one the switch was given, hyphen and all.
@@ -1128,7 +1142,7 @@ describe('the on-site 911 notice', () => {
       onFile(REGISTERED);
       row = await delivered(1, raised());
       assert.equal(row.location, 'UNREGISTERED');
-      assert.equal(row.caller_id, 'Acme LOCATION UNKNOWN');
+      assert.equal(row.caller_id, 'Acme - LOCATION UNKNOWN');
       const composed = notice.composeNotice(db.prepare('SELECT * FROM tenants WHERE id = 1').get(), row);
       assert.match(composed.text, /NO REGISTERED LOCATION/);
       assert.ok(!composed.text.includes('37-11'), 'an address the call did not carry is on the notice');
@@ -1139,14 +1153,14 @@ describe('the on-site 911 notice', () => {
     });
 
     test('a phone the portal cannot name is shown as the switch reported it, and another account\'s record is never read', async () => {
-      const reported = { name: 'Acme  AnaMara Pea', location: AS_THE_SWITCH_SENDS_IT };
+      const reported = { name: 'Acme - Ana-Mara Pea', location: AS_THE_SWITCH_SENDS_IT };
 
       // No id, and a name that is nobody's.
       await notice.recordEmergencyCall(event({ endpoint: 'handmade', ...reported }));
       let [row] = rows(1);
       assert.equal(row.device_id, null);
       assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
-      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(row.caller_id, 'Acme - Ana-Mara Pea');
 
       // Cedar's event carrying the id of Acme's phone, and text that matches
       // that phone's record letter for letter. The id is not Cedar's, so the
@@ -1157,7 +1171,7 @@ describe('the on-site 911 notice', () => {
       assert.equal(row.device_label, '');
       assert.equal(row.caller_name, '');
       assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
-      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(row.caller_id, 'Acme - Ana-Mara Pea');
 
       // The same text with the right account on it is the phone's own.
       db.prepare('DELETE FROM emergency_calls').run();
@@ -1177,7 +1191,7 @@ describe('the on-site 911 notice', () => {
       assert.equal(row.notify_status, 'sent');
       assert.equal(row.device_id, 110);
       assert.equal(row.location, AS_THE_SWITCH_SENDS_IT);
-      assert.equal(row.caller_id, 'Acme AnaMara Pea');
+      assert.equal(row.caller_id, 'Acme - Ana-Mara Pea');
       assert.equal(smtp.state.accepted.length, 1);
     });
   });
