@@ -13,6 +13,7 @@ import { deviceCodecs, registrarHost, sipPort, switchKnowsEndpoint } from '../li
 import { formatMessage, token } from '../lib/sip-message.js';
 import { LOOPBACK, ownAddresses } from '../lib/test-phone-calls.js';
 import { asterisk, driverKind } from './asterisk.js';
+import { justCalled911 } from './protected-calls.js';
 import { configurationTouched } from './auto-apply.js';
 import { ensureDeviceCredentials } from './device-redirect.js';
 import { deviceVariables } from './provisioning.js';
@@ -501,6 +502,18 @@ export const unplugAll = () => Promise.all(running().map((s) => stopSession(s, '
 export function onTheLine(session) {
   if (session.status !== 'ready' || !session.sip) throw new HttpError(409, 'This virtual phone is not plugged in any more.');
   return session.sip;
+}
+
+/**
+ * A virtual phone on a real line rings with the others when a 911 dispatcher
+ * calls that line back. Nobody is at it, so it neither answers that call nor
+ * ends it. Asked of the switch; with no answer, an account that has just
+ * called 911 is taken to be rung back.
+ */
+export async function leaveEmergencyCallAlone(device) {
+  const why = await asterisk().endRefusedOn(device.sip_username)
+    .catch(() => justCalled911(device.tenant_id) && 'The switch did not say whether this is the 911 dispatcher calling back.');
+  if (why) throw new HttpError(409, `${why} A virtual phone neither answers nor ends it.`);
 }
 
 /**

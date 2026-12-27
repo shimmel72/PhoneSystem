@@ -19,12 +19,14 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
  *     .on(invite)      -> the call one of .invites brought, once it was answered
+ *     .taken           -> the calls it answered, each as `call` below
  *     .serve(port)     -> the switch is on this port; for a handset made before it was
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
- * other end somewhere else, as a Transfer key does, .handTo(call) puts it on
- * another call of this handset's and drops out of both, .press('1001#') types on
+ * other end somewhere else, as a Transfer key does, .handTo(call) and
+ * .join(call) put it on another call of this handset's and drop out of both,
+ * .hold() puts it on hold, .press('1001#') types on
  * the keypad, .talk(seconds) makes a noise into it, and .bye() hangs up. .ended says the switch hung up first.
  */
 
@@ -44,7 +46,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   const waiting = new Map();
   const ringing = new Map();
   const over = new Set();
-  const state = { port: mine, rung: [], invites: [], cancelled: [] };
+  const state = { port: mine, rung: [], invites: [], cancelled: [], taken: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
@@ -74,6 +76,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
       answer = reply(m);
     }
     respond(m, answer, from);
+    // The same tag respond() gave, so what is asked later is within that call.
+    if (m.method === 'INVITE' && answer.status === 200) {
+      state.taken.push(answered({ id: header(m, 'call-id'), body: m.body, n: 1, to: header(m, 'from'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] }));
+    }
     if (m.method === 'INVITE' && answer.status < 200) ringing.set(header(m, 'call-id'), m);
     const given = m.method === 'CANCEL' && ringing.get(header(m, 'call-id'));
     if (given) {
@@ -119,7 +125,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
       const replaces = `${other.id};to-tag=${/;tag=([^;>\s]+)/.exec(other.to)[1]};from-tag=${other.id.slice(0, 8)}`;
       return (await ask('REFER', dialog.uri, [['Refer-To', `<${other.uri}?Replaces=${encodeURIComponent(replaces)}>`], ['Referred-By', contact]], '', dialog)).status;
     },
+    hold: async () => (await ask('INVITE', dialog.uri, [['Content-Type', 'application/sdp']], `${sdp(address, speaks)}a=sendonly\r\n`, dialog)).status,
     transfer: async (number) => (await ask('REFER', dialog.uri, [['Refer-To', `<sip:${number}@${domain}>`]], '', dialog)).status,
+    join: async (other) => (await ask('REFER', dialog.uri, [['Refer-To', `<sip:${user}@${domain}?Replaces=${encodeURIComponent(other.replaces)}>`]], '', dialog)).status,
+    replaces: `${dialog.id};to-tag=${/;tag=([^;>]+)/.exec(dialog.to)?.[1]};from-tag=${dialog.id.slice(0, 8)}`,
     press: async (keys, gap = 60) => {
       for (const key of String(keys)) {
         await ask('INFO', dialog.uri, [['Content-Type', 'application/dtmf-relay']], `Signal=${key}\r\nDuration=100\r\n`, dialog);

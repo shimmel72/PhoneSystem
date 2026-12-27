@@ -25,7 +25,7 @@ import { withRedirectLock } from '../lib/redirect-lock.js';
 import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
 import { isTestPhone } from '../lib/ring-set.js';
-import { removeTestPhone } from '../services/test-phones.js';
+import { leaveEmergencyCallAlone, removeTestPhone } from '../services/test-phones.js';
 import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
 import { newPhoneWarning } from '../services/e911-missing.js';
 import { EMERGENCY_KINDS, EMERGENCY_ONLY } from '../lib/emergency-only.js';
@@ -697,6 +697,7 @@ router.delete(
     requireCustomerAdmin(req);
     // Unplugged first, and no maker or carrier was ever told of it.
     if (isTestPhone(device)) {
+      await leaveEmergencyCallAlone(device);
       await removeTestPhone(device, { by: req });
       res.json({ ok: true });
       return;

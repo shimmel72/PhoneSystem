@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
 import { audit } from './audit.js';
+import { FEATURE_CODES } from './feature-codes.js';
 import { holderOf, parkedNumbers } from './numbering.js';
 import { isPlainUser, ownLineNumbers } from './own-lines.js';
 import { devicesOnLine, realDevices, silenced } from './ring-set.js';
@@ -116,6 +117,22 @@ async function phoneFor(tenant, line, deviceId) {
   return ready[0];
 }
 
+/**
+ * Click-to-call can dial the codes that answer a call ringing somewhere else,
+ * and a parking slot, so it can take a dispatcher's call away from the phone
+ * they are ringing back. A person can still do either from a phone, where
+ * they are there to talk.
+ */
+async function assertTakesNoEmergencyCall(tenantId, number) {
+  const pickup = [FEATURE_CODES.pickup_direct, FEATURE_CODES.pickup_any_group].some((code) => number.startsWith(code));
+  const parked = pickup ? null : (await asterisk().listParkedCalls([tenantId])).find((p) => p.slot === number);
+  if (!pickup && !parked) return;
+  const channels = await asterisk().listChannels(parked ? null : [tenantId]);
+  if (channels.some((c) => c.end_refused && (parked ? c.uniqueid === parked.uniqueid : c.state !== 'Up'))) {
+    throw new HttpError(409, 'That call is, or may be, an emergency one, so it cannot be collected from here. Dial the code on a phone to answer it.');
+  }
+}
+
 const shown = (c) => ({ call_id: c.id, state: c.state, message: CALL_STATES[c.state], from: c.line, to: c.to, device: c.device });
 
 /**
@@ -133,6 +150,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
   if (!asterisk().connected) {
     throw new HttpError(503, 'The phone system is not answering the portal right now, so the call was not placed. Dial it on your phone.');
   }
+  await assertTakesNoEmergencyCall(tenant.id, number);
 
   const now = Date.now();
   for (const [id, c] of placed) if (c.at < now - KEEP_MS) placed.delete(id);

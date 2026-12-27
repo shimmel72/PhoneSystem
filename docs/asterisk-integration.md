@@ -125,10 +125,10 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 
 | Portal feature | AMI action / event |
 |---|---|
-| Live calls | `CoreShowChannels`, `Newchannel`, `Newstate`, `NewAccountCode`, `Hangup` |
+| Live calls | `CoreShowChannels`, `Newchannel`, `DialBegin`, `BridgeEnter`, `BridgeLeave`, `Newstate`, `NewAccountCode`, `Hangup` |
 | Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
 | Click-to-call | `Originate`, and the `OriginateResponse` event for how it ended |
-| Hang up a channel | `Hangup` |
+| Hang up a channel | `Hangup`; whether it may be is judged from `CoreShowChannels`, `BridgeList` and `Getvar` |
 | Apply changes (fallback) | `Command: dialplan reload`, `module reload res_pjsip.so`, `module reload features`, `module reload app_voicemail.so`, `module reload res_parking.so` — one graceful reload per generated file, never a restart |
 | Re-read (tell a phone to fetch again) | `PJSIPNotify` — **needs `res_pjsip_notify.so`**, see below |
 | CDR capture | `Cdr` event → rated and stored |

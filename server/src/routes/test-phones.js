@@ -10,8 +10,8 @@ import { allowedCall } from '../lib/test-phone-calls.js';
 import { requireRole } from '../middleware/auth.js';
 import { LIMITS, VIRTUAL_PHONES, findVirtualPhone, phonesFor, rehearseAll, rehearseDevice, rehearseTemplate } from '../services/virtual-phone.js';
 import {
-  LIVE_LIMIT, LIVE_LIMITS, TEST_PHONE_HOURS, createTestPhone, findSession, hangUp, liveReady, newTestSipUsername, onTheLine,
-  removeTestPhone, sessionView, sessionsOf, startSession, stopSession, testPhones,
+  LIVE_LIMIT, LIVE_LIMITS, TEST_PHONE_HOURS, createTestPhone, findSession, hangUp, leaveEmergencyCallAlone, liveReady, newTestSipUsername,
+  onTheLine, removeTestPhone, sessionView, sessionsOf, startSession, stopSession, testPhones,
 } from '../services/test-phones.js';
 
 export const router = Router();
@@ -154,6 +154,7 @@ router.delete(
   wrap(async (req, res) => {
     const device = loadDevice(req, req.params.id);
     if (!isTestPhone(device)) throw new HttpError(422, `${device.label} is a real phone. Remove it on the Devices page.`);
+    await leaveEmergencyCallAlone(device);
     await removeTestPhone(device, { by: req });
     res.json({ ok: true });
   }),
@@ -249,6 +250,7 @@ router.post(
   '/sessions/:sid/unplug',
   wrap(async (req, res) => {
     const session = loadSession(req);
+    await leaveEmergencyCallAlone(session.device);
     await stopSession(session, 'Unplugged.', req);
     res.json({ data: sessionView(session) });
   }),
@@ -261,6 +263,7 @@ router.post(
   wrap(async (req, res) => {
     const session = loadSession(req);
     const body = parse(call, req.body);
+    await leaveEmergencyCallAlone(session.device);
     await said(() => onTheLine(session).answer(body.call));
     audit(req, { action: 'test_phone.answered', entity: 'device', entityId: session.device.id, tenantId: session.device.tenant_id, detail: { label: session.device.label } });
     res.json({ data: sessionView(session) });
@@ -272,6 +275,7 @@ router.post(
   wrap(async (req, res) => {
     const session = loadSession(req);
     const body = parse(call, req.body);
+    await leaveEmergencyCallAlone(session.device);
     await said(() => hangUp(session, body.call));
     audit(req, { action: 'test_phone.hung_up', entity: 'device', entityId: session.device.id, tenantId: session.device.tenant_id, detail: { label: session.device.label } });
     res.json({ data: sessionView(session) });
