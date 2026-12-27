@@ -367,6 +367,12 @@ night. What catches that is the day's total, so each account also has a daily
 limit on **international and premium** calling, counted from finished calls
 in the account's own time zone.
 
+Only calls that got through are counted. One the switch refused, or that the
+carrier could not place, is filed as `FAILED` with no seconds; the panel and the
+email say how many of those there were, apart. (Until December 2026 they were
+counted as calls made: an account that may not call abroad was shown "3
+international calls today" when all three had been refused.)
+
 **On by default: the alert.** At **80%** of the limit, and again when it is
 passed, the reseller's support address and the platform's alert address
 (`ALERT_EMAIL`) are emailed — once each per account per day. The default
@@ -388,8 +394,10 @@ itself is as `international.blocked`), and the account is not blocked again
 for the rest of that day — somebody looked and decided.
 
 The same section sets an account's own limits (blank means the platform's;
-0 means none of that kind) and whether it blocks. Platform-wide settings,
-all optional:
+0 means none of that kind) and whether it blocks. The platform's own
+figures are at **Traceback & trust**, *Daily calling limits*. They can be in
+`server/.env` instead, and then the file is what counts and the page says so. All
+optional:
 
 ```
 TOLL_DAILY_LIMIT_DOLLARS=50
@@ -406,7 +414,9 @@ call, not one already in progress. A menu or receptionist option that sends
 callers to an outside number is recorded as an inbound call and is not
 counted; a blocked account cannot place those either. The dollar figure is
 only as good as the rate deck — a destination with no rate costs $0, and only
-the minutes limit applies to it. The block holds whatever
+the minutes limit applies to it. A number is priced as the number that was rung,
+however it was dialled: the deck has no `011`, so until December 2026 a call
+dialled that way counted as $0 here. The block holds whatever
 `OUTBOUND_DIAL_FORMAT` is, and stops faxes to the same places.
 
 Every account, blocked and restricted ones included, has entries of its own
@@ -415,6 +425,74 @@ carrier, so a forward or a menu option that sends one of those numbers there is
 never caught by the dial permissions or the ceiling.
 (A restricted account's entries used to run through both, which refused them
 when international calling was off.)
+
+## A daily limit on every outside call
+
+The limit above does not see a stolen password used inside the country:
+thousands of minutes to conference and chat lines that share the takings, or a
+night of calls to one expensive rural exchange. So there is a second total over
+**every call to an outside number**, in minutes and in what the calls cost at the
+platform's own rates (`server/src/services/spend-guard.js`). International and
+premium calls count in both.
+
+**On by default: the alert**, at 80% and past the limit, once each per account per
+day, to the reseller's support address and `ALERT_EMAIL`. **Off by default: the
+block.** An update turns no blocking on for anybody.
+
+**The figure.** Until somebody saves one, a *starting figure* is used: three times
+the busiest day any account has had in the last 60, and never less than $50 and
+1,000 minutes. **Traceback & trust**, *Daily calling limits* shows it, with the
+account and the day it came from, and *Fill in the starting figure* puts it in
+the boxes to be saved or changed. Today is left out of it, and so is a day that
+was over the limit when it happened. **A starting figure only warns.** With
+blocking on, an account is stopped at a figure a person saved, for the platform or
+for that account, and at nothing else.
+
+An account can have figures and a choice of its own: **Accounts**, *Edit*, *Limit
+on all outside calls* (a reseller administrator or the platform). Blank follows the
+platform; 0 is no limit of that kind.
+
+**What a block does.** Calls to outside numbers are refused with "cannot be
+completed as dialed", by whatever road: a phone, the app, a forward, a mobile rung
+with a desk phone, a menu, a transfer, click-to-call, and a fax. It is one check in
+the account's outbound context. What always works:
+
+- **911, 933, 988 and 711** (with a `+`, a `+1` or a 9 in front as well), and 211,
+  311, 511 and 811. They have entries of their own that do not reach the check;
+- US toll-free numbers;
+- extensions, voicemail, and everybody who rings in. An extension that forwards
+  outside rings its own phone and then its voicemail, as it does on an account on
+  hold for an unpaid bill.
+
+The account's administrators are emailed when it happens, without what the calls
+cost, and their home page says it for as long as it lasts. It lasts **until a
+reseller administrator or the platform presses Unblock** in the same place, not
+until midnight. After that the account is not stopped again that day. Both are in
+the activity log (`outside_calls.blocked`, `outside_calls.unblocked`). To say
+something of your own to the callers, put a recording at `custom/calling-stopped`
+in the sounds directory.
+
+**What counts.** Calls that got through, on the day they started in the account's
+own time zone, **added when the call ends**: it stops the next call, not the one in
+progress. A forward, and a mobile rung beside a desk phone, count once each. A
+caller who rings in and is sent on outside by a menu or a receptionist counts too,
+from the moment the menu answered, because the switch keeps one record for the
+whole call. The record stays an inbound call and the customer is not charged for it
+(`cdrs.sent_out` has the number it went on to). Those are counted from this update
+on; earlier records do not say. Toll-free numbers and the three-digit services
+never count.
+
+Settings, all optional, and each comes before what is saved in the portal:
+
+```
+SPEND_DAILY_LIMIT_DOLLARS=
+SPEND_DAILY_LIMIT_MINUTES=
+SPEND_AUTO_BLOCK=off
+```
+
+`TOLL_ALERT_PERCENT` is the threshold for both limits.
+`server/test/spend-guard-switch.test.js` makes the calls on a real switch, counts
+them, and then rings everything that must still connect.
 
 ### Voicemail PIN guessing
 

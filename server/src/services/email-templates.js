@@ -1044,6 +1044,9 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
   const limitMoney = limits.limit_cents > 0 ? `$${(limits.limit_cents / 100).toFixed(2)}` : 'no limit';
   const limitMinutes = limits.limit_minutes > 0 ? `${limits.limit_minutes} minutes` : 'no limit';
   const over = level === 'limit';
+  // Refused by the switch or never connected: said apart, because they are not
+  // calls the account has made.
+  const tried = usage.failed ? ` ${usage.failed} more did not go through.` : '';
   const subject = blocked
     ? `${name}: international calling blocked after passing its daily limit`
     : over
@@ -1055,7 +1058,7 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
       ? 'Nothing has been blocked: automatic blocking is off for this account. Calls to international and premium numbers continue.'
       : 'Nothing has been blocked. You will be emailed again if it passes the limit today.';
   const lines = [
-    `${name} has made ${usage.calls} international or premium call(s) today (${usage.day}).`,
+    `${name} has made ${usage.calls} international or premium call(s) today (${usage.day}).${tried}`,
     '',
     `Talk time:  ${usage.minutes} minutes (limit ${limitMinutes})`,
     `Cost:       ${money} (limit ${limitMoney})`,
@@ -1064,11 +1067,11 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
     '',
     'Fraud looks like calls at night or at weekends, to countries nobody at the account calls,',
     'from one phone. If that is what this is, suspend the account or the phone first.',
-    ...(blocked ? ['', 'To unblock: open the account, Settings, International calling, Unblock.'] : []),
+    ...(blocked ? ['', 'To unblock: open Accounts, Edit beside the account, International calling limit, Unblock.'] : []),
   ];
   if (base) lines.push('', `Account: ${base}/customers/${tenantId}`);
   const body = [
-    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} international or premium call${usage.calls === 1 ? '' : 's'} today (${escapeHtml(usage.day)}).`),
+    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} international or premium call${usage.calls === 1 ? '' : 's'} today (${escapeHtml(usage.day)}).${escapeHtml(tried)}`),
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
       <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Talk time', `${usage.minutes} min`)}</td>
       <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Cost', money)}</td>
@@ -1095,6 +1098,104 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
       context: name,
       body,
       footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+/**
+ * The same for the limit on every outside call (services/spend-guard.js), to
+ * the same people. `limits.chosen` says which figure somebody picked: a figure
+ * the platform worked out for itself is called that, so that whoever reads it
+ * knows it may simply be low.
+ */
+export function spendAlertEmail({ name, tenantId, usage, limits, over, blocked = false }) {
+  const base = baseUrl();
+  const money = `$${(usage.cost_cents / 100).toFixed(2)}`;
+  const said = (value, chosen, show) => (value > 0 ? `${show(value)}${chosen ? '' : ', a starting figure nobody has changed yet'}` : 'no limit');
+  const limitMoney = said(limits.limit_cents, limits.chosen.cents, (v) => `$${(v / 100).toFixed(2)}`);
+  const limitMinutes = said(limits.limit_minutes, limits.chosen.minutes, (v) => `${v} minutes`);
+  const subject = blocked
+    ? `${name}: calls to outside numbers stopped after passing the daily limit`
+    : over
+      ? `${name}: past its daily limit on outside calls`
+      : `${name}: ${limits.alert_percent}% of its daily limit on outside calls`;
+  const what = blocked
+    ? 'Calls to outside numbers from this account are refused until somebody lets them go on. 911, 933, 988, 711, toll-free numbers, extensions and calls coming in are not affected. The account’s administrators have been emailed that calls out are stopped.'
+    : over
+      ? 'Nothing has been stopped, and calls to outside numbers continue.'
+      : 'Nothing has been stopped. You will be emailed again if it passes the limit today.';
+  const sentOn = usage.sent_on
+    ? ` ${usage.sent_on} of them ${usage.sent_on === 1 ? 'was somebody' : 'were people'} ringing in and being sent on to an outside number.`
+    : '';
+  const looks = 'It may be a busy day, and then the account needs a higher limit. Fraud looks like calls at night or at weekends, one after another, from one phone. If that is what this is, change the password of that phone first.';
+  const where = 'Open Accounts, Edit beside the account, Limit on all outside calls.';
+  const lines = [
+    `${name} has made ${usage.calls} call(s) to outside numbers today (${usage.day}).${sentOn}`,
+    '',
+    `Talk time:  ${usage.minutes} minutes (limit ${limitMinutes})`,
+    `Cost:       ${money} (limit ${limitMoney})`,
+    '',
+    what,
+    '',
+    looks,
+    '',
+    `To ${blocked ? 'let the calls go on, or to ' : ''}change the limit: ${where}`,
+  ];
+  if (base) lines.push('', `Account: ${base}/customers/${tenantId}`);
+  const body = [
+    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} call${usage.calls === 1 ? '' : 's'} to outside numbers today (${escapeHtml(usage.day)}).${escapeHtml(sentOn)}`),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Talk time', `${usage.minutes} min`)}</td>
+      <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Cost', money)}</td>
+    </tr></table>`,
+    facts([
+      ['Daily limit, time', escapeHtml(limitMinutes)],
+      ['Daily limit, cost', escapeHtml(limitMoney)],
+      ['Outside calls stopped', blocked ? 'Yes' : 'No'],
+    ]),
+    callout(blocked ? 'critical' : 'warning', escapeHtml(what)),
+    p(escapeHtml(looks), { size: 14 }),
+    p(escapeHtml(`To ${blocked ? 'let the calls go on, or to ' : ''}change the limit: ${where}`), { size: 14 }),
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+  ].join('');
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: `${usage.minutes} minutes, ${money} of calls to outside numbers today.`,
+      eyebrow: 'Outside calls',
+      tone: blocked || over ? 'critical' : 'warning',
+      title: blocked ? 'Outside calls stopped' : over ? 'Daily limit passed' : 'Approaching the daily limit',
+      context: name,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+/** To an account's own administrators, when its calls to outside numbers are stopped by that limit. */
+export function callsStoppedEmail({ to, name = '', account = '', support = '', brand = PLATFORM_BRAND }) {
+  const subject = 'Your calls to outside numbers have been stopped';
+  const what = `More outside calls have been made from ${account || 'your account'} today than its daily limit allows, so calls to outside numbers are stopped until your provider has looked at it.`;
+  const still = '911, 933, 988 and 711 still connect, and so do toll-free numbers and your own extensions. People can ring you as before, and voicemail still answers. An extension that forwards to an outside number, or rings a mobile phone, does not do that until calls are let through again.';
+  const act = `If your people were making those calls, tell your provider and they can let them go on${support ? `: ${support}` : ''}. If nobody was, somebody may have the password of one of your phones, and your provider needs to know that too.`;
+  const lines = [name ? `Hello ${name},` : 'Hello,', '', what, '', still, '', act];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: 'Emergency calls and incoming calls still work.',
+      eyebrow: 'Calling',
+      tone: 'critical',
+      title: 'Outside calls are stopped',
+      context: account,
+      body: [greeting(name), p(escapeHtml(what)), callout('good', escapeHtml(still), { title: 'Still working' }), p(escapeHtml(act))].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
     }),
   };
 }

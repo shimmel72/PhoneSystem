@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { serviceNumber } from '../lib/service-numbers.js';
+import { outsideE164 } from '../lib/dial-permissions.js';
 
 /**
  * Call rating. Rates are stored in millicents/minute so that fractions of a
@@ -131,16 +132,56 @@ export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxP
   // Inbound to a DID is bundled with the number's monthly fee.
   if (!rate || direction === 'inbound') return { ...none, rateId: rate?.id ?? null };
 
-  const inc = rate.increment_sec || 1;
-  const billable = Math.ceil(billsec / inc) * inc;
-  const millicents = (billable / 60) * rate.millicents_per_min + rate.connect_fee_millicents;
-  const costCents = millicents / 1000;
+  const costCents = costAt(rate, billsec);
   return {
     millicentsPerMin: rate.millicents_per_min,
     costCents,
     taxCents: (costCents * Number(taxPct || 0)) / 100,
     rateId: rate.id,
   };
+}
+
+/**
+ * What a call cost the platform, for the daily limits (services/toll-guard.js,
+ * services/spend-guard.js): a function of the number as it was dialled, the
+ * seconds, and the cost on the record.
+ *
+ * The record is right for a number written with its country code. One dialled
+ * the way people dial, ten digits or 011 first, was looked up as it stood: the
+ * deck has no 011, and 614 555 0123 in Ohio is not Australia's 61. Those are
+ * looked up here as the number that was rung. The record is left as it is,
+ * because an account on a plan that charges for calls is billed from it.
+ *
+ * Reads the deck once, however many calls are asked about.
+ */
+export function paidCosts(tenant) {
+  let rates = null;
+  let longest = 0;
+  const rateFor = (digits) => {
+    if (!rates) {
+      rates = new Map(db.prepare('SELECT * FROM rates WHERE deck_id = ? ORDER BY id DESC').all(defaultDeckFor(tenant).id).map((r) => [String(r.prefix), r]));
+      for (const prefix of rates.keys()) longest = Math.max(longest, prefix.length);
+    }
+    for (let n = Math.min(longest, digits.length); n > 0; n--) {
+      const rate = rates.get(digits.slice(0, n));
+      if (rate) return rate;
+    }
+    return null;
+  };
+  return (dialled, billsec, recorded) => {
+    const text = String(dialled ?? '').trim();
+    const digits = text.split(';')[0].replace(/\D/g, '');
+    if (text.startsWith('+') || !(digits.startsWith('011') || digits.length === 10)) return Number(recorded) || 0;
+    const rate = billsec > 0 && rateFor(outsideE164(text).slice(1));
+    return rate ? costAt(rate, billsec) : 0;
+  };
+}
+
+/** One call at a rate, in cents. */
+function costAt(rate, billsec) {
+  const inc = rate.increment_sec || 1;
+  const billable = Math.ceil(billsec / inc) * inc;
+  return ((billable / 60) * rate.millicents_per_min + rate.connect_fee_millicents) / 1000;
 }
 
 /** Re-rates every CDR for a tenant -- used after a rate or a tax rate changes. */
@@ -157,7 +198,7 @@ export function rerateTenant(tenantId, { from, to } = {}) {
   if (to) (where.push('calldate <= ?'), params.push(to));
 
   const calls = db.prepare(`SELECT * FROM cdrs WHERE ${where.join(' AND ')}`).all(...params);
-  const update = db.prepare('UPDATE cdrs SET rate_millicents = ?, cost_cents = ?, tax_cents = ? WHERE id = ?');
+  const update = db.prepare('UPDATE cdrs SET rate_millicents = ?, cost_cents = ?, tax_cents = ?, sent_out_cents = ? WHERE id = ?');
 
   const run = db.transaction(() => {
     for (const c of calls) {
@@ -168,7 +209,9 @@ export function rerateTenant(tenantId, { from, to } = {}) {
         direction: c.direction,
         taxPct,
       });
-      update.run(r.millicentsPerMin, r.costCents, r.taxCents, c.id);
+      // The outside leg of a call that came in and was sent on.
+      const leg = c.sent_out ? rateCall({ deckId: deck.id, dialed: c.sent_out, billsec: c.billsec, direction: 'outbound' }).costCents : 0;
+      update.run(r.millicentsPerMin, r.costCents, r.taxCents, leg, c.id);
     }
   });
   run();

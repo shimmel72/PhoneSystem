@@ -133,6 +133,25 @@ export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
   'provisioning_password', 'telnyx_connection_id',
 ]);
 
+/**
+ * An account record without the provider's side of its daily limit on outside
+ * calls (services/spend-guard.js), which is in what the calls cost the
+ * platform. That the account has been stopped, and since when, stays.
+ */
+export function withoutSpendLimit(row) {
+  if (!row) return row;
+  const {
+    spend_blocked_reason: _spent, spend_limit_cents: _cents, spend_limit_minutes: _minutes, spend_auto_block: _block, spend_unblocked_on: _on,
+    ...rest
+  } = row;
+  return rest;
+}
+
+/** A call record without what an outside leg of it cost the platform, which no list shows. */
+export function withoutLegCost({ sent_out_cents: _cost, ...rest }) {
+  return rest;
+}
+
 /** An account record as a plain user may see it; anybody else gets it unchanged. */
 export function tenantForPlainUser(req, row) {
   if (!row || !isPlainUser(req)) return row;

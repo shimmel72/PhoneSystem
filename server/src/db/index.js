@@ -581,6 +581,21 @@ export const ADDED_COLUMNS = [
   ['tenants', 'toll_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
   // The account's day somebody unblocked it: not blocked again that day.
   ['tenants', 'toll_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
+  // The daily limit on every outside call (services/spend-guard.js), the same
+  // way: NULL follows the platform's, and a block is calls to outside numbers
+  // stopped until somebody lets them go on.
+  ['tenants', 'spend_limit_cents', 'INTEGER'],
+  ['tenants', 'spend_limit_minutes', 'INTEGER'],
+  ['tenants', 'spend_auto_block', 'INTEGER'],
+  ['tenants', 'spend_blocked_at', 'TEXT'],
+  ['tenants', 'spend_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'spend_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
+  // A caller who rang in and was sent on to an outside number by a menu, a
+  // group or a receptionist: the number they were sent to and what that leg
+  // costs at the platform's rates. The record itself is an inbound call and
+  // stays one, on the customer's history and on their bill.
+  ['cdrs', 'sent_out', "TEXT NOT NULL DEFAULT ''"],
+  ['cdrs', 'sent_out_cents', 'REAL NOT NULL DEFAULT 0'],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

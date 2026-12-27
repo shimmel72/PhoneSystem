@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
-import { ownCallsFilter, isPlainUser, tenantForPlainUser } from '../lib/own-lines.js';
+import { ownCallsFilter, isPlainUser, tenantForPlainUser, withoutLegCost, withoutSpendLimit } from '../lib/own-lines.js';
 import { realDevices } from '../lib/ring-set.js';
 import { asterisk } from '../services/asterisk.js';
 import {
@@ -307,7 +307,7 @@ async function customerDashboard(tenantId, req) {
 
   return {
     scope: 'customer',
-    tenant: tenantForPlainUser(req, tenant),
+    tenant: withoutSpendLimit(tenantForPlainUser(req, tenant)),
     usage,
     today,
     calls,
@@ -343,6 +343,7 @@ async function customerDashboard(tenantId, req) {
     open_invoices: openInvoices,
     recent_calls: db
       .prepare(`SELECT * FROM cdrs WHERE tenant_id = ? AND ${own.sql} ORDER BY calldate DESC LIMIT 8`)
-      .all(tenantId, ...own.params),
+      .all(tenantId, ...own.params)
+      .map(withoutLegCost),
   };
 }

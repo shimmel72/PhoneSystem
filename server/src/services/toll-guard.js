@@ -6,6 +6,8 @@ import { tollAlertEmail } from './email-templates.js';
 import { configurationTouched } from './auto-apply.js';
 import { NANP_ALLOWED, PREMIUM_AREA_CODES, TOLL_FREE_AREA_CODES } from '../lib/dial-permissions.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
+import { paidCosts } from './rating.js';
+import { platformSetting } from '../lib/platform-settings.js';
 
 /**
  * A daily limit on an account's international and premium calling.
@@ -36,21 +38,33 @@ import { switchTimeToUtc } from '../lib/switch-time.js';
 
 // ------------------------------------------------------------- settings ---
 
-const num = (v) => {
+/** A number of nought or more, or null for a blank or a typo. */
+export const num = (v) => {
   const n = Number(String(v ?? '').trim());
   return String(v ?? '').trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null;
 };
 
-/** The platform's defaults, from the environment, each with a safe fallback. */
+/** On, off, or null for a blank or a typo. */
+export const onOff = (v) => {
+  const said = String(v ?? '').trim();
+  if (/^(on|true|yes|1)$/i.test(said)) return true;
+  return /^(off|false|no|0)$/i.test(said) ? false : null;
+};
+
+/**
+ * The platform's defaults: what server/.env says, then what the platform
+ * operator saved in the portal, then a safe figure. The file wins, so an
+ * installation that set these there goes on as it was.
+ */
 export function platformLimits(env = process.env) {
-  const dollars = num(env.TOLL_DAILY_LIMIT_DOLLARS);
-  const minutes = num(env.TOLL_DAILY_LIMIT_MINUTES);
+  const dollars = num(env.TOLL_DAILY_LIMIT_DOLLARS) ?? num(platformSetting('toll_limit_dollars'));
+  const minutes = num(env.TOLL_DAILY_LIMIT_MINUTES) ?? num(platformSetting('toll_limit_minutes'));
   const pct = num(env.TOLL_ALERT_PERCENT);
   return {
     limit_cents: Math.round((dollars ?? 50) * 100),
     limit_minutes: Math.round(minutes ?? 120),
     alert_percent: pct !== null && pct >= 1 && pct <= 100 ? Math.round(pct) : 80,
-    auto_block: /^(on|true|yes|1)$/i.test(String(env.TOLL_AUTO_BLOCK ?? '').trim()),
+    auto_block: onOff(env.TOLL_AUTO_BLOCK) ?? onOff(platformSetting('toll_auto_block')) ?? false,
   };
 }
 
@@ -103,7 +117,7 @@ export function tollKind(dialled) {
 }
 
 /** The UTC stamps an account's local day starts and ends at. */
-function dayWindow(day, timezone) {
+export function dayWindow(day, timezone) {
   const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   try {
     return [switchTimeToUtc(`${day} 00:00:00`, { zone: timezone || 'UTC' }), switchTimeToUtc(`${next} 00:00:00`, { zone: timezone || 'UTC' })];
@@ -117,23 +131,33 @@ function dayWindow(day, timezone) {
  * Only the rows that could be such a call are read: outbound, in the day's
  * window, to a number long enough or with a prefix that could leave the
  * country.
+ *
+ * A call the switch refused, or that the carrier could not place, is filed as
+ * FAILED with no seconds. It is not a call anybody made: an account whose
+ * international calling is off was shown "3 international calls today" and its
+ * provider was emailed the same. Those are counted apart, as `failed`.
  */
 export function usageToday(tenant, now = new Date()) {
   const day = localDate(tenant?.timezone, now);
   const [from, to] = dayWindow(day, tenant?.timezone);
   const rows = db
     .prepare(
-      `SELECT dst, billsec, cost_cents FROM cdrs
+      `SELECT dst, billsec, cost_cents, disposition FROM cdrs
         WHERE tenant_id = ? AND calldate >= ? AND calldate < ? AND direction = 'outbound'
           AND (dst LIKE '+%' OR dst LIKE '011%' OR length(dst) >= 10)`,
     )
     .all(Number(tenant.id), from, to);
-  const out = { day, calls: 0, seconds: 0, cost_cents: 0 };
+  const out = { day, calls: 0, failed: 0, seconds: 0, cost_cents: 0 };
+  const cost = paidCosts(tenant);
   for (const r of rows) {
     if (!tollKind(r.dst)) continue;
+    if (r.disposition === 'FAILED' && !(Number(r.billsec) > 0)) {
+      out.failed += 1;
+      continue;
+    }
     out.calls += 1;
     out.seconds += Number(r.billsec) || 0;
-    out.cost_cents += Number(r.cost_cents) || 0;
+    out.cost_cents += cost(r.dst, r.billsec, r.cost_cents);
   }
   out.cost_cents = Math.round(out.cost_cents * 100) / 100;
   out.minutes = Math.round((out.seconds / 60) * 10) / 10;
@@ -216,31 +240,39 @@ export async function checkTollUsage(tenantId, { now = new Date(), env = process
       .prepare('INSERT OR IGNORE INTO toll_alerts (tenant_id, day, level) VALUES (?,?,?)')
       .run(tenant.id, usage.day, level).changes;
     if (!claimed && !done.blocked) return done;
-    const { to } = alertRecipients(tenant.id);
-    const driver = mailer();
-    let error = '';
-    if (!to.length) error = 'No reseller support address and no ALERT_EMAIL, so nobody was emailed.';
-    else if (!driver.configured) error = 'No mail transport is configured, so nobody was emailed.';
-    else {
-      try {
-        await driver.send({
-          to: to.join(', '),
-          ...tollAlertEmail({
-            name: tenant.name, tenantId: tenant.id, usage, limits, level, blocked: done.blocked || Boolean(tenant.toll_blocked_at),
-          }),
-        });
-        done.alerted = true;
-      } catch (err) {
-        error = String(err?.message ?? err).slice(0, 300);
-      }
-    }
-    db.prepare(`UPDATE toll_alerts SET sent_at = CASE WHEN ? THEN datetime('now') ELSE sent_at END, error = ?
-                 WHERE tenant_id = ? AND day = ? AND level = ?`)
-      .run(done.alerted ? 1 : 0, error, tenant.id, usage.day, level);
-    return { ...done, error };
+    const sent = await tellProvider(tenant, usage.day, level, tollAlertEmail({
+      name: tenant.name, tenantId: tenant.id, usage, limits, level, blocked: done.blocked || Boolean(tenant.toll_blocked_at),
+    }));
+    return { ...done, ...sent };
   } catch (err) {
     return { checked: false, error: String(err?.message ?? err) };
   }
+}
+
+/**
+ * Emails the reseller's support address and the platform's alert address, and
+ * writes on the claim in toll_alerts whether it went. Also what the limit on
+ * every outside call uses (services/spend-guard.js).
+ */
+export async function tellProvider(tenant, day, level, message) {
+  const { to } = alertRecipients(tenant.id);
+  const driver = mailer();
+  let alerted = false;
+  let error = '';
+  if (!to.length) error = 'No reseller support address and no ALERT_EMAIL, so nobody was emailed.';
+  else if (!driver.configured) error = 'No mail transport is configured, so nobody was emailed.';
+  else {
+    try {
+      await driver.send({ to: to.join(', '), ...message });
+      alerted = true;
+    } catch (err) {
+      error = String(err?.message ?? err).slice(0, 300);
+    }
+  }
+  db.prepare(`UPDATE toll_alerts SET sent_at = CASE WHEN ? THEN datetime('now') ELSE sent_at END, error = ?
+               WHERE tenant_id = ? AND day = ? AND level = ?`)
+    .run(alerted ? 1 : 0, error, tenant.id, day, level);
+  return { alerted, error };
 }
 
 /** The account's guard as the API answers it. */

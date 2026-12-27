@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
-import { ownCallsFilter } from '../lib/own-lines.js';
+import { ownCallsFilter, withoutLegCost } from '../lib/own-lines.js';
 import { csvRow } from '../lib/csv.js';
 import { audit } from '../lib/audit.js';
 import { requireRole } from '../middleware/auth.js';
@@ -31,7 +31,7 @@ router.get(
       )
       .all(...params, limit, offset);
     const total = db.prepare(`SELECT count(*) AS n FROM cdrs c WHERE ${where}`).get(...params).n;
-    res.json({ data: rows, total, limit, offset });
+    res.json({ data: rows.map(withoutLegCost), total, limit, offset });
   }),
 );
 

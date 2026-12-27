@@ -2198,8 +2198,9 @@ CREATE TABLE IF NOT EXISTS call_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_call_reports_tenant ON call_reports(tenant_id);
 
--- One email per account, per day, per level (threshold | limit) about its
--- international and premium calling (services/toll-guard.js). The row is the
+-- One email per account, per day, per level: threshold | limit about its
+-- international and premium calling (services/toll-guard.js), total-threshold |
+-- total-limit about every outside call (services/spend-guard.js). The row is the
 -- claim, written before the mail goes, so two calls ending together send one.
 CREATE TABLE IF NOT EXISTS toll_alerts (
   tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

@@ -41,6 +41,7 @@ type Tenant = AccountRecord & {
   balance_due_cents: number;
   /** Outgoing calls refused for non-payment; emergency numbers still connect. */
   calling_restricted?: number;
+  spend_blocked_at?: string | null;
   /** What the mail server said refusing the billing address, while it still does. */
   billing_bounce?: string | null;
   billing_email: string;
@@ -168,9 +169,10 @@ export function Customers() {
             {t.slug}
             {isSuper && ` · ${t.reseller_name}`}
           </p>
-          {(t.calling_restricted || t.billing_bounce) && (
+          {(t.calling_restricted || t.spend_blocked_at || t.billing_bounce) && (
             <p className="mt-1 flex flex-wrap gap-1">
               {Boolean(t.calling_restricted) && <Badge tone="critical">calls out restricted</Badge>}
+              {t.spend_blocked_at && <Badge tone="critical" title="Past its daily limit on outside calls: see Edit">calls out stopped</Badge>}
               {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>billing email is bouncing</Badge>}
             </p>
           )}

@@ -2065,7 +2065,7 @@ Call records are kept for as long as the account's records unless
 `ACCOUNT_RECORD_RETENTION_YEARS`. Details and the monthly comparison with
 Telnyx's records: `docs/deploy-centos10.md`, *Call records through an outage*.
 
-### Toll fraud: a daily international limit
+### Toll fraud: two daily limits
 
 Each account has a daily limit on international and premium calling ($50 or
 120 minutes by default). At 80% and past it, the reseller and the platform
@@ -2073,7 +2073,12 @@ alert address are emailed. Automatic blocking of international calling past
 the limit is **off** unless you turn it on (`TOLL_AUTO_BLOCK=on`, or per
 account on its edit screen); domestic calling and 911/933/988/711 are never
 blocked. A reseller administrator or the platform unblocks it from the
-account's edit screen. Ten wrong voicemail PINs in an hour lock a mailbox to
+account's edit screen. A second limit covers every call to an outside number, in
+minutes and in cost. It warns by email from the start, at a figure worked out
+from the last 60 days; stopping an account's outside calls is a choice, made for
+the platform under **Traceback & trust** or for one account on its edit screen,
+and never stops 911/933/988/711, toll-free numbers, extensions or calls coming
+in. Ten wrong voicemail PINs in an hour lock a mailbox to
 callers for a while; the portal, the app and `*97` on the person's own phone
 go on working. Details: `docs/outbound-ceiling.md`.
 

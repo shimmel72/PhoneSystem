@@ -21,6 +21,16 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // account it was holding. Accounts older than that are never held.
   kyc_hold_international: '',
   kyc_hold_international_since: '',
+  // The platform's daily calling limits (services/toll-guard.js for
+  // international and premium, services/spend-guard.js for every outside
+  // call). Blank follows the built-in figure, and blocking is off. The same
+  // thing set in server/.env comes before any of these.
+  toll_limit_dollars: '',
+  toll_limit_minutes: '',
+  toll_auto_block: '',
+  spend_limit_dollars: '',
+  spend_limit_minutes: '',
+  spend_auto_block: '',
 });
 
 export function platformSetting(key) {

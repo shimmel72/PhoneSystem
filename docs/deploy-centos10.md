@@ -2405,7 +2405,9 @@ which is in the core package every install has.
 To use your own, put `custom/calling-restricted.wav` (or `.gsm`, `.ulaw`,
 `.sln`) in Asterisk's sounds directory, readable by the asterisk user, and
 push the configuration again (`sudo node scripts/sync-asterisk.mjs`): the
-portal looks for it when it writes the dialplan. Restricting an account
+portal looks for it when it writes the dialplan. (An account stopped for passing
+its daily calling limit has a recording of its own, `custom/calling-stopped`; see
+`docs/outbound-ceiling.md`.) Restricting an account
 changes only its own `extensions.d/tenant-<id>.conf` and its own
 `[outbound-tenant-<id>]` section of `extensions.d/outbound.conf` (so a call
 forward, or an extension or menu pointed at an outside number, is refused

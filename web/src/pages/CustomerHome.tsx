@@ -236,6 +236,7 @@ export function CustomerHome() {
         <LoadingBlock />
       ) : (
         <>
+          {own?.tenant?.spend_blocked_at && <CallsOutStopped support={own.tenant.support_email || own.tenant.support_phone || ''} />}
           {/* For whoever sets the account up; a plain user has nothing to do with it. */}
           {!plain && (
             <div className="mx-auto max-w-4xl">
@@ -249,5 +250,21 @@ export function CustomerHome() {
         </>
       )}
     </>
+  );
+}
+
+/** The account passed its daily limit on outside calls, and its provider has blocking on. Everybody on it sees this. */
+function CallsOutStopped({ support }: { support: string }) {
+  return (
+    <div className="mx-auto max-w-4xl">
+      <div
+        role="status"
+        className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
+      >
+        <span className="font-medium">Calls to outside numbers are stopped.</span> This account passed its daily limit.
+        911, 933, 988, 711, toll-free numbers, your own extensions and people calling you all still work. Your provider can
+        let the other calls go on{support ? `: ${support}` : '.'}
+      </div>
+    </div>
   );
 }

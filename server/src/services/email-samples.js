@@ -14,6 +14,8 @@ import {
   ceilingAlertEmail,
   callReportEmail,
   tollAlertEmail,
+  spendAlertEmail,
+  callsStoppedEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -159,6 +161,18 @@ export const SAMPLE_TEMPLATES = [
     title: 'International calling limit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account reaches its alert threshold or passes its daily limit on international and premium calls, and if automatic blocking is on, when its international calling is switched off.',
+  },
+  {
+    slug: 'outside-calls-alert',
+    title: 'Limit on all outside calls',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account reaches its alert threshold or passes its daily limit on every outside call, in minutes or in cost, and if blocking is on, when its outside calls are stopped.',
+  },
+  {
+    slug: 'outside-calls-stopped',
+    title: 'Outside calls stopped',
+    audience: 'The account’s administrators',
+    when: 'The daily limit on outside calls has stopped them. Only where somebody turned that blocking on.',
   },
   {
     slug: 'call-report',
@@ -467,6 +481,19 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           blocked: true,
         }),
       };
+    case 'outside-calls-alert':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...spendAlertEmail({
+          name: 'Acme Manufacturing',
+          tenantId: 12,
+          usage: { day: '2026-10-05', calls: 412, sent_on: 3, minutes: 1640.5, seconds: 98430, cost_cents: 2210.4 },
+          limits: { limit_cents: 5000, limit_minutes: 1500, alert_percent: 80, auto_block: false, chosen: { cents: false, minutes: true } },
+          over: true,
+        }),
+      };
+    case 'outside-calls-stopped':
+      return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
     case 'call-report':
       return {
         to: 'owner@acme.example',

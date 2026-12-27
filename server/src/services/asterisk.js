@@ -9,7 +9,7 @@ import { holderOf, parkedNumbers } from '../lib/numbering.js';
 import { SERVICE_NUMBERS } from '../lib/service-numbers.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import {
-  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked,
+  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked, spendBlocked, tollFreeRegex, outsideE164,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
 import {
@@ -23,6 +23,7 @@ import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { scheduleTollCheck, tollKind } from './toll-guard.js';
+import { countsAsOutside, scheduleTotalCheck } from './spend-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { hasTestPhones, testCallable, testPhoneAddresses } from '../lib/test-phone-calls.js';
@@ -1532,12 +1533,20 @@ export class AmiDriver {
       dst,
     });
 
+    // Somebody who rang in and was sent on to an outside number: the far end
+    // of the record is this account's own trunk. The account pays for that
+    // leg, and until it was written down nothing counted it.
+    const trunk = direction !== 'outbound' && billsec > 0 && String(e.DestinationChannel || '').startsWith('PJSIP/trunk-') ? outboundTrunkFor(tenantId) : null;
+    const sentOut = trunk && String(e.DestinationChannel).startsWith(`PJSIP/${trunkId(trunk)}-`) && countsAsOutside(e.Destination)
+      ? outsideE164(e.Destination).slice(0, 40)
+      : '';
+
     const info = db
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                            disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                           line_extension, cdr_key)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                           line_extension, cdr_key, sent_out, sent_out_cents)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT DO NOTHING`,
       )
       .run(
@@ -1561,6 +1570,8 @@ export class AmiDriver {
         r.taxCents,
         line?.number ? String(line.number) : '',
         key,
+        sentOut,
+        sentOut && deck ? rateCall({ deckId: deck.id, dialed: sentOut, billsec, direction: 'outbound' }).costCents : 0,
       );
     // Filed by somebody else in the instant between the check and the write
     // (another node on the same database): theirs stands, and nothing below
@@ -1592,6 +1603,8 @@ export class AmiDriver {
     // the threshold, and block where blocking is on (services/toll-guard.js).
     // Fired and forgotten; it never throws.
     if (direction === 'outbound' && billsec > 0 && tollKind(e.Destination)) scheduleTollCheck(tenantId);
+    // And any outside call to the account's whole day (services/spend-guard.js).
+    if (billsec > 0 && (sentOut || (direction === 'outbound' && countsAsOutside(e.Destination)))) scheduleTotalCheck(tenantId);
     return 'filed';
   }
 
@@ -8778,9 +8791,18 @@ export const EXTRA_RESTRICTED_PROMPT = 'cannot-complete-temp-error';
 export const STOCK_RESTRICTED_PROMPT = 'cannot-complete-as-dialed';
 export const CUSTOM_RESTRICTED_PROMPT = 'custom/calling-restricted';
 
-export function restrictedPrompt() {
+export const restrictedPrompt = () => refusalPrompt(CUSTOM_RESTRICTED_PROMPT);
+
+/**
+ * The same on an account stopped for its day's calling, with a recording of
+ * its own (custom/calling-stopped): the one for an unpaid bill says to ring
+ * the billing office.
+ */
+export const stoppedPrompt = () => refusalPrompt('custom/calling-stopped');
+
+function refusalPrompt(custom) {
   const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
-  if (soundRecorded('calling-restricted', [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return CUSTOM_RESTRICTED_PROMPT;
+  if (soundRecorded(path.basename(custom), [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return custom;
   if (soundRecorded(EXTRA_RESTRICTED_PROMPT, [path.join(root, 'en'), root])) return EXTRA_RESTRICTED_PROMPT;
   return STOCK_RESTRICTED_PROMPT;
 }
@@ -9259,6 +9281,11 @@ function normaliseLines(label, name = 'DIALNUM') {
 function permissionLines(tenant, name = 'DIALNUM') {
   const out = [];
   const number = `\${${name}}`;
+  // Stopped for the day's total: every number but a toll-free one. First,
+  // because raw mode sends a short number straight past the rest.
+  if (spendBlocked(tenant)) {
+    out.push(` same => n,GotoIf($[\${REGEX("${tollFreeRegex()}" ${number})} = 0]?spend,1)`);
+  }
   if (!premiumAllowed(tenant)) {
     out.push(` same => n,GotoIf($[\${REGEX("${premiumRegex()}" ${number})} = 1]?premium,1)`);
   }
@@ -9339,11 +9366,11 @@ const dialledLines = (pattern) =>
  * somebody who cannot ring a number asks why, and the answer has to be
  * somewhere other than the switch's own log.
  */
-const refusalLines = (tenant, reason, said) => [
+const refusalLines = (tenant, reason, said, prompt = REFUSED_PROMPT) => [
   `exten => ${reason},1,NoOp(${said})`,
   keepDialled('${DIALNUM}'),
   ...refusedRecord(tenant, reason, said),
-  ...refusedSaid(),
+  ...refusedSaid(prompt),
   '',
 ];
 
@@ -9363,7 +9390,7 @@ const refusedArg = (variable) => keep('dialled', `\${${variable}}`);
 const keepDialled = (value) => ` same => n,ExecIf($["\${CDR(did)}" = ""]?Set(CDR(did)=${keep('dialled', value)}))`;
 
 /** Where a refused call ends in the dialplan: names, never something anybody dialled. */
-const REFUSED_AT = new Set(['intl', 'premium', 'malformed', 'ceiling', 'dno', 'refused']);
+const REFUSED_AT = new Set(['intl', 'premium', 'spend', 'malformed', 'ceiling', 'dno', 'refused']);
 
 function refusedRecord(tenant, reason, said) {
   return [
@@ -9373,10 +9400,10 @@ function refusedRecord(tenant, reason, said) {
   ];
 }
 
-function refusedSaid() {
+function refusedSaid(prompt = REFUSED_PROMPT) {
   return [
     ' same => n,Progress()',
-    ` same => n,Playback(${REFUSED_PROMPT},noanswer)`,
+    ` same => n,Playback(${prompt},noanswer)`,
     // 21, "call rejected": a deliberate refusal by policy, which is exactly
     // what this is. Not 34 (congestion), which says try again later and
     // invites a retry loop against a number that will never be allowed.
@@ -9651,6 +9678,9 @@ function renderOutboundForTenant(tenant) {
   );
 
   if (dno) L.push(...dnoRefusal(tenant));
+  if (spendBlocked(tenant)) {
+    L.push(...refusalLines(tenant, 'spend', 'calls to outside numbers are stopped until somebody lifts the daily-limit block', stoppedPrompt()));
+  }
   if (!internationalAllowed(tenant)) {
     L.push(...refusalLines(tenant, 'intl', tollBlocked(tenant)
       ? 'international dialling is blocked until somebody lifts the daily-limit block'
