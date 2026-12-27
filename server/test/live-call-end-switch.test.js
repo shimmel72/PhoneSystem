@@ -519,7 +519,9 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
         }
       });
 
-      test('and where the portal lost the switch for a moment, and cannot say which phones it rang', async () => {
+      test('and where the portal lost the switch for a moment, and cannot say which phones it rang', async (t) => {
+        // How the connection is cut. Asterisk 20 has no such command.
+        if (/No such command/.test(pbx.cli('core show help manager kick session'))) return t.skip('this Asterisk cannot drop a manager connection');
         await call911();
         forDesk('1003');
         sync();
