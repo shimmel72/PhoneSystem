@@ -2076,6 +2076,9 @@ run.
 | Configuration sync | `phonesystem-sync.timer` is stopped, its last run failed, or it has not run for 10 minutes | Changes made in the portal never reach the phones |
 | Backups | the last good backup is more than two days old, or the last run failed or was refused (not while you have switched the backup timer off: that is your decision, and the doctor reports it) | Nothing yet — until the day the server is lost |
 | fail2ban | it is not running, or the SIP jail is not | Nothing yet — the switch is open to password guessing |
+| Phones after an update | a desk phone that was registered before the last update is not, ten minutes after it — by account and name | That phone cannot make or receive calls |
+| A test call on the switch | a call to an echo on this server is not answered, or its sound does not come back | Calls fail, or connect with no sound |
+| A test call out and back (off until you turn it on) | two calls in a row, out by the carrier and back in, do not work | Calls to or from outside fail or have no sound |
 
 **Disk space** is a warning below 15% free and broken below 7%, with two
 adjustments so that it means the same thing on a small disk and a large one:
@@ -2086,6 +2089,33 @@ whatever the percentage.
 **Phones** registering fewer than before is only an alert when the drop is
 sudden. A drop that is still there a day later is taken as the new normal
 (an office closed, phones were removed); zero never is.
+
+**Phones after an update.** `update.sh` writes down which desk phones are
+registered before it changes anything. Ten minutes after it has finished the
+watchdog looks for each of them. It is a warning, not a failure, and it undoes
+nothing: a phone somebody has unplugged looks the same. The list, at any time
+in the day after an update: `sudo node scripts/phones-back.mjs`. Apps on
+mobiles and in browsers are left out; they come and go all day.
+
+**Test calls.** Everything can look right and calls still have no sound, so the
+watchdog makes one. Every 15 minutes a phone that exists only for this calls an
+echo on the switch, plays a tone, and has to hear that tone come back. The call
+never leaves the server and costs nothing. A test that has never worked on your
+server tells nobody: it shows as *not checked*, with the reason, on the
+Security page. Turn it off there.
+
+The one **out by the carrier and back in** costs money, so it is off until you
+pick a number for it on the Security page and agree to the price shown there. It
+rings one of the numbers on your own platform, one to three times a day; one
+that fails is tried once more before you are told, and the switch itself refuses
+a fifth in a day. The call comes back in on that number and goes to the echo:
+nobody's phone rings, and it is on no account's history or bill. Anybody else
+who rings the number gets through as always, even at that moment. There is
+nowhere to type a number, so 911, 933, 988 and 711 can never be one. It is put
+off while an emergency call is in progress.
+
+Neither can tell you that the server is gone or cannot be reached. A test call
+**from another machine** can: [outside-probe.md](outside-probe.md).
 
 A check that cannot be made on this server — no `asterisk` command, not run
 as root, no HTTPS on the portal — is reported as *not checked* and never
@@ -2144,7 +2174,8 @@ sudoedit /opt/phonesystem/app/server/.env        # add, for example:  WATCHDOG_I
 ```
 
 It takes the name of one check — `portal`, `manager-link`, `asterisk`,
-`trunks`, `phones`, `disk`, `certificates`, `sync`, `backups`, `fail2ban` —
+`trunks`, `phones`, `disk`, `certificates`, `sync`, `backups`, `fail2ban`,
+`update-phones`, `test-call`, `outside-call` —
 or one carrier trunk by the name the switch gives it, `trunk-` and its
 number (the name is in the alert: `trunk-7-reg is Rejected`). Naming one
 trunk leaves the platform's own trunk watched. What is named is still
@@ -2161,7 +2192,7 @@ watchdog does not report backups while the timer is off.
 
 The watchdog runs **on** this server. If the server loses power or its
 network, the watchdog goes with it and sends nothing. **You still need a
-check from outside.** Either or both of:
+check from outside.** Any of:
 
 - **A dead man's switch.** Make a check at [healthchecks.io](https://healthchecks.io)
   (or any service like it), tell it to expect a visit every 5 minutes with a
@@ -2173,6 +2204,8 @@ check from outside.** Either or both of:
 - **An uptime monitor** (UptimeRobot, Pingdom, your hosting company's)
   pointed at `https://your-portal/api/health`. From the internet that address
   answers only that the portal is up, which is all a monitor needs.
+- **A test call from another machine**, which is the only one of the three that
+  proves a call can be made: [outside-probe.md](outside-probe.md).
 
 Until one of these is set the doctor warns: *if this server dies, nothing
 will tell you.*
@@ -2193,8 +2226,9 @@ the timer is running, when it last ran, where alerts go, and whether an
 outside check is set.
 
 What it found is kept in one small file,
-`/var/lib/phonesystem/watchdog-state.json`, replaced on each run. It writes
-nothing else, so it cannot fill the disk it is watching.
+`/var/lib/phonesystem/watchdog-state.json`, replaced on each run. Beside it, for
+a day after an update, is the list of phones to look for. It writes nothing
+else, so it cannot fill the disk it is watching.
 
 To switch it off: `sudo systemctl disable --now phonesystem-watchdog.timer`.
 An update does not switch it back on.
@@ -2914,6 +2948,10 @@ updating, prints 0 — run it twice: §7.5 says why.)
    `running <commit>, and answering its health check at http://127.0.0.1:4000/api/health`.
 5. Installs or refreshes what it looks after on the host, and pushes the
    configuration to the switch.
+
+Before it builds it also writes down which desk phones are registered. Ten
+minutes after it has finished the watchdog looks for each of them, and tells you
+which are not there, by account and name ([§9.5](#95-being-told-when-it-breaks)).
 
 If the portal does not come up, it prints the end of the portal's log and
 then the one command that undoes the update:

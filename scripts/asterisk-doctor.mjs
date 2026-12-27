@@ -158,6 +158,7 @@ const {
   renderParkingConf, outboundTrunkFor, driverKind, emergencyRouteAccounts,
 } = await import('../server/src/services/asterisk.js');
 const { AI_ENDPOINT } = await import('../server/src/services/ai-receptionist.js');
+const { PROBE, REMOTE } = await import('../server/src/services/test-calls.js');
 const { serviceNumberHolders } = await import('../server/src/lib/numbering.js');
 const { accountsWithoutNotice, ALERT_FUNCTIONS, alertFunctionsMissing } = await import(
   '../server/src/lib/emergency-notify.js'
@@ -3047,7 +3048,8 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         .concat(db.prepare('SELECT id FROM trunks').all().map((r) => companionOf(`trunk-${r.id}`)))
         // Generated as well, and easy to miss because it is not in any table:
         // one endpoint for the whole platform, named in the source.
-        .concat([AI_ENDPOINT]),
+        // And the accounts of the platform's own test calls.
+        .concat([AI_ENDPOINT, PROBE, REMOTE]),
     );
     // `pjsip show endpoints` prints a legend before the rule, and its first
     // line is "Endpoint:  <Endpoint/CID....>" -- which matches the same shape

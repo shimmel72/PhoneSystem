@@ -106,7 +106,7 @@ a change takes effect that night with nothing to restart.
 | What | Why | What to do |
 |---|---|---|
 | **Call recordings, voicemail and faxes** | They can be many times the size of everything else, and where that much data goes is your decision. | Set `BACKUP_MEDIA_DIR` — [below](#2-name-somewhere-for-recordings-voicemail-and-faxes). Until you do, **they are not backed up**, and the backup and the doctor say so every time. |
-| **The files the sync writes** (`pjsip.d/tenant-*.conf`, `pjsip.d/trunks.conf`, `voicemail.conf`, and any `….tmp-<number>` it left half-written) | They hold every phone's password in clear. They are made from the database, and the sync writes them again within a minute of a restore. | Nothing. |
+| **The files the sync writes** (`pjsip.d/tenant-*.conf`, `pjsip.d/trunks.conf`, `pjsip.d/portal-probe.conf`, `voicemail.conf`, and any `….tmp-<number>` it left half-written) | They hold every phone's password in clear. They are made from the database, and the sync writes them again within a minute of a restore. | Nothing. |
 | **TLS certificates and their private keys** (`/etc/letsencrypt/live`, `/etc/asterisk/keys`) | A private key does not belong in a file that is copied to other machines. | certbot issues new ones on the new server; the rebuild steps say when. |
 | **The application** | It is in git. | `git clone`, as in the deploy guide. |
 | **Asterisk itself** | It is built from source. | The deploy guide, §6. |

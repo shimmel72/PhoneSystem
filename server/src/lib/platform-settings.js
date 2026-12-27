@@ -35,6 +35,14 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // (services/rating.js). Nobody sets it: the server writes it at the first
   // start that has the rule, and nothing moves it after that.
   calls_priced_as_rung_from: '',
+  // The platform's own test calls (services/test-calls.js). The one that stays
+  // on the switch is on until this says 'off'; the other two are off until a
+  // number, or the address of another machine, is given.
+  probe_inside: '',
+  probe_outside_did: '',
+  probe_outside_per_day: '',
+  probe_remote_from: '',
+  probe_remote_word: '',
 });
 
 export function platformSetting(key) {

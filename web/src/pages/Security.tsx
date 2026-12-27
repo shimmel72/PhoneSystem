@@ -7,6 +7,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, Input, LoadingBlock, PageHeader, StatusDot,
 } from '../components/ui';
 import { StatTile } from '../components/charts';
+import { TestCallsCard } from '../components/test-calls';
 
 type Jail = {
   name: string;
@@ -358,6 +359,8 @@ export function Security() {
       />
 
       <WatchdogCard />
+
+      <TestCallsCard />
 
       {isLoading ? (
         <LoadingBlock />

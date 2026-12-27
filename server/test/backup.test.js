@@ -146,6 +146,7 @@ function deployment(name, { keyIn = 'file' } = {}) {
   fs.writeFileSync(p('etc/asterisk/pjsip.d/00-transports.conf'), '[transport-tls]\ntype=transport\n');
   fs.writeFileSync(p('etc/asterisk/pjsip.d/tenant-1.conf'), `[acme-1001]\ntype=auth\npassword=${CLEAR_SIP}\n`);
   fs.writeFileSync(p('etc/asterisk/pjsip.d/trunks.conf'), `[trunk-1-auth]\npassword=${CLEAR_SIP}\n`);
+  fs.writeFileSync(p('etc/asterisk/pjsip.d/portal-probe.conf'), `[portal-probe]\npassword=${CLEAR_SIP}\n`);
   fs.writeFileSync(p('etc/asterisk/voicemail.conf'), `[default]\n1001 => ${CLEAR_PIN},Front Desk\n`);
   fs.writeFileSync(p('etc/asterisk/manager.conf'), `[general]\nenabled = yes\n[portal]\nsecret = ${ENV_SECRETS.AMI_PASSWORD}\n`);
   // Split so that this file does not itself look like a committed key to
@@ -369,7 +370,7 @@ describe('the data bundle', () => {
     // that the sync writes again, the certificate's key, and the AMI
     // password, which goes with the key.
     for (const rel of [
-      'asterisk/pjsip.d/tenant-1.conf', 'asterisk/pjsip.d/trunks.conf', 'asterisk/voicemail.conf',
+      'asterisk/pjsip.d/tenant-1.conf', 'asterisk/pjsip.d/trunks.conf', 'asterisk/pjsip.d/portal-probe.conf', 'asterisk/voicemail.conf',
       'asterisk/keys', 'asterisk/manager.conf', 'asterisk/pjsip-emergency.conf', 'asterisk/pjsip.d/tenant-9.conf.tmp-4242',
       'secret.key', 'server.env',
     ]) assert.ok(!has(rel), `${rel} is not in the data bundle`);

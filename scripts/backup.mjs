@@ -393,7 +393,7 @@ function dataBundle(forKeys) {
       skip: (relative, st) => {
         if (relative === 'keys') return 'TLS private keys -- certbot issues them again and the update copies them back';
         if (/\.tmp-\d+$/.test(relative)) return 'a temporary file the sync left half-written -- the sync writes the real one again';
-        if (/^pjsip\.d\/tenant-[^/]*\.conf$/.test(relative) || relative === 'pjsip.d/trunks.conf' || relative === 'voicemail.conf') {
+        if (/^pjsip\.d\/tenant-[^/]*\.conf$/.test(relative) || ['pjsip.d/trunks.conf', 'pjsip.d/portal-probe.conf', 'voicemail.conf'].includes(relative)) {
           return 'written by the sync from the database, with passwords in clear -- the sync writes it again';
         }
         const toKeys = () => forKeys.push({ from: path.join(settings.asteriskEtc, relative), to: path.join('asterisk', relative) });

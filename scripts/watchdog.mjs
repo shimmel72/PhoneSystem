@@ -17,8 +17,12 @@
  *
  *   checks      the portal, Asterisk, the carrier trunks, the registered
  *               phones, disk space, certificates, the sync, the backups,
- *               fail2ban, and the portal's link to Asterisk. What cannot be
- *               asked on this machine is "not checked" and never alerts.
+ *               fail2ban, and the portal's link to Asterisk. The desk
+ *               phones an update lost. And test calls: one to an echo on the
+ *               switch every quarter of an hour, and, only when the owner
+ *               has turned it on, one out by the carrier and back in. What
+ *               cannot be asked on this machine is "not checked" and never
+ *               alerts.
  *   alerts      only for what has been wrong on two runs in a row, once;
  *               again every six hours while it stays wrong; and once when
  *               it is right again. Each says what is wrong, since when, what
@@ -56,10 +60,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadEnv } from './lib/load-env.mjs';
 import { readWatchdogState } from '../server/src/lib/watchdog-state.js';
+import { checkPhonesBack } from './lib/phones-back.mjs';
+import { checkTestCalls } from './lib/test-calls.mjs';
 import {
   MAX_MESSAGES_PER_DAY, advance, askHealth, certificateEndpoints, checkAsterisk, checkBackups, checkCertificates,
   checkDisk, checkFail2ban, checkManagerLink, checkPhones, checkPortal, checkSync, checkTrunks, commandRunner,
-  composeMessage, dispatch, fetchPing, loadState, maskNumber, postWebhook, saveState, scrub, secretsOf, sentInLastDay,
+  composeMessage, dispatch, fetchPing, loadState, maskNumber, parseContacts, postWebhook, saveState, scrub, secretsOf, sentInLastDay,
   testMessage, watchdogSettings, whenText,
 } from './lib/watchdog.mjs';
 
@@ -182,6 +188,7 @@ async function buildRoutes(settings) {
 async function gather({ settings, run, isRoot, memory, now }) {
   const results = [];
   let phones = memory.phones ?? {};
+  let testCalls = memory.testCalls ?? {};
   const guard = async (id, name, check) => {
     try {
       return await check();
@@ -221,13 +228,31 @@ async function gather({ settings, run, isRoot, memory, now }) {
   results.push(await guard('backups', 'Backups', () => checkBackups({ statusFile: settings.backupStatusFile, timerFile: settings.backupTimerFile, now, run })));
   results.push(await guard('fail2ban', 'fail2ban', () => checkFail2ban({ run, isRoot, ourJail: fs.existsSync(settings.sipJailFile) })));
 
+  const when = (time) => whenText(new Date(time), settings.timeZone);
+  const back = await guard('update-phones', 'Phones after the update', () => checkPhonesBack({
+    asterisk: asterisk.level, file: settings.phonesFile, run, contacts: parseContacts, now, looking, when,
+  }));
+  if (back) results.push(back);
+  // Last, because they take longest: a run has a hundred seconds, and what it
+  // found has to be sent in them.
+  const took = Date.now() - now.getTime();
+  const calls = took > 50_000 ? [] : await guard('test-call', 'A test call on the switch', async () => {
+    const found = await checkTestCalls({
+      run, asterisk: asterisk.level, etc: settings.asteriskEtc, registrar: settings.registrarHost, memory: testCalls, now, looking, when,
+      busy: took > 10_000 ? 'this run is taking long as it is' : results.some((r) => r.level === 'fail' && !settings.ignore.checks.includes(r.id)) ? 'something else is broken, which is reported above' : '',
+    });
+    testCalls = found.memory;
+    return found.results;
+  });
+  results.push(...[calls].flat());
+
   // Nothing a command printed or a server answered leaves with a credential
   // in it, whatever it was.
   const clean = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' ? scrub(v, secrets).slice(0, 600) : v]));
   // What WATCHDOG_IGNORE names keeps what was found, so the Security page
   // and a look by hand still show it; it is marked, and nothing is sent.
   const mark = (r) => (settings.ignore.checks.includes(r.id) ? { ...r, ignored: true } : r);
-  return { results: results.map(clean).map(mark), memory: { ...memory, phones } };
+  return { results: results.map(clean).map(mark), memory: { ...memory, phones, testCalls } };
 }
 
 // What is wrong and ignored (WATCHDOG_IGNORE) is counted apart: it is not

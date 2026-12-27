@@ -1105,7 +1105,7 @@ describe('the settings', () => {
     assert.match(bad.problems[0], /WATCHDOG_IGNORE names "backup", "trunk-x", which are not something the watchdog checks/);
     assert.match(bad.problems[0], new RegExp(`It takes these names: ${CHECK_IDS.join(', ')}`));
     // Every check the script makes has a name it can be ignored by.
-    assert.deepEqual(CHECK_IDS, ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban']);
+    assert.deepEqual(CHECK_IDS, ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban', 'update-phones', 'test-call', 'outside-call']);
   });
 
   test('what is watched is found where the portal keeps it', () => {

@@ -58,6 +58,7 @@ const { reconcilePins } = await import('../server/src/services/voicemail.js');
 const { shellEscapes, execIncludesOn } = await import('../server/src/lib/config-tripwire.js');
 const { renderQueuesConf, mayReplaceQueuesConf } = await import('../server/src/services/queue-config.js');
 const { renderMusicOnHold, musicOnHoldWithInclude, MOH_FILE } = await import('../server/src/services/media.js');
+const { renderProbeDialplan, renderProbePjsip } = await import('../server/src/services/test-calls.js');
 const { readConversions } = await import('../server/src/lib/opus.js');
 const { rememberConversions } = await import('../server/src/lib/switch-codecs.js');
 const { pushStatus } = await import('../server/src/services/push-provider.js');
@@ -378,6 +379,13 @@ writeIfChanged(path.join(EXTEN_D, 'outbound.conf'), renderOutbound(), 'dialplan'
 // that is what they are -- and because until this existed a trunk was a row in
 // the portal that Asterisk had never been told about.
 writeIfChanged(path.join(PJSIP_D, 'trunks.conf'), renderTrunks(), 'pjsip');
+// The platform's own test calls (services/test-calls.js). Nothing is written
+// while every kind is off, unless there is a file to empty.
+for (const [dir, kind, render] of [[EXTEN_D, 'dialplan', renderProbeDialplan], [PJSIP_D, 'pjsip', renderProbePjsip]]) {
+  const file = path.join(dir, 'portal-probe.conf');
+  const text = render();
+  if (text || fs.existsSync(file)) writeIfChanged(file, text || '; no test calls are switched on\n', kind);
+}
 writeIfChanged(path.join(ETC, 'features.conf'), renderFeatures(), 'features');
 // The mailboxes. One file for the whole switch rather than one per account,
 // because voicemail.conf has no #include of its own -- the account separation

@@ -78,7 +78,7 @@ export const FLAP_RECOVERIES = 2;
 export const FLAP_SETTLE_MS = HOUR;
 
 /** The checks there are, by the name WATCHDOG_IGNORE uses for each. */
-export const CHECK_IDS = ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban'];
+export const CHECK_IDS = ['portal', 'manager-link', 'asterisk', 'trunks', 'phones', 'disk', 'certificates', 'sync', 'backups', 'fail2ban', 'update-phones', 'test-call', 'outside-call'];
 
 /**
  * Disk: a warning below 15% free, a failure below 7% free or below 1 GB.
@@ -217,6 +217,7 @@ export function ignoreSettings(raw) {
  * emails already use: ALERT_EMAIL, and failing that MAIL_FROM.
  */
 export function watchdogSettings({ env = process.env, serverDir }) {
+  const paths = watchdogPaths(env, serverDir);
   const problems = [];
   const value = (name) => String(env[name] ?? '').trim();
   const root = value('PHONESYSTEM_HOST_ROOT') || '/';
@@ -280,7 +281,9 @@ export function watchdogSettings({ env = process.env, serverDir }) {
 
   return {
     problems,
-    paths: watchdogPaths(env, serverDir),
+    paths,
+    // The phones that were registered before the last update (lib/phones-back.mjs).
+    phonesFile: path.join(path.dirname(paths.stateFile), 'phones-before-update.json'),
     root,
     brand: value('PLATFORM_NAME').slice(0, 60) || 'Phone system',
     timeZone: value('PLATFORM_TIMEZONE'),

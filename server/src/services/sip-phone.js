@@ -8,7 +8,7 @@ import {
   parseSdp, token,
 } from '../lib/sip-message.js';
 import { SUITES, SrtpStream, newKey, payloadStart } from '../lib/srtp.js';
-import { FRAME, SILENCE, SPEAKS, decode, encode, loudness, toneFrame } from '../lib/phone-audio.js';
+import { FRAME, SILENCE, SPEAKS, decode, encode, isOwnTone, loudness, toneFrame } from '../lib/phone-audio.js';
 
 /**
  * A SIP phone with no handset: the live half of the virtual phone.
@@ -20,7 +20,8 @@ import { FRAME, SILENCE, SPEAKS, decode, encode, loudness, toneFrame } from '../
  *
  * It decides nothing about whether it *should*. Which address it may talk to,
  * whether a real phone is already there and which numbers may be dialled are
- * decided by services/test-phones.js, which is the only thing that makes one.
+ * decided by services/test-phones.js, which is the only thing that makes one
+ * besides the platform's own test calls (services/probe-call.js).
  * Two rules are here all the same, because they are about what is on the wire:
  *
  *   it sends to `target` and nowhere else. A host in a file, in a redirect or
@@ -273,6 +274,7 @@ class Audio {
     this.packets = 0;
     this.unreadable = 0;
     this.peak = 0;
+    this.own = 0; // packets that were this phone's own tone, come back
     this.lastHeard = 0;
     this.ssrc = randomInt(1, 0x7fffffff);
     this.seq = randomInt(0, 0x7fff);
@@ -318,8 +320,10 @@ class Audio {
     if ((plain[1] & 0x7f) !== this.pt) return;
     this.packets++;
     if (!SPEAKS.includes(this.codec)) return;
-    const level = loudness(decode(this.codec, plain.subarray(payloadStart(plain))));
+    const samples = decode(this.codec, plain.subarray(payloadStart(plain)));
+    const level = loudness(samples);
     this.peak = Math.max(this.peak, level);
+    if (isOwnTone(samples)) this.own++;
     if (level > SILENCE) this.lastHeard = Date.now();
   }
 
@@ -353,11 +357,12 @@ export class SipPhone extends EventEmitter {
    * @param account    { user, auth_user, password, display_name, server, port, transport, srtp, codecs, expires }, from the phone's file
    * @param target     { host, port, media }: the switch, as this process reaches it. `media` overrides the address in the call setup
    * @param lamps      [{ position, label, target }] to watch
+   * @param register   false for one that only ever calls out: it connects, and never tells the switch where to ring it
    * @param autoAnswer (header lookup) => { answer, why, known } or null, for a page or an intercom call
    */
-  constructor({ account, target, lamps = [], agent = 'Virtual phone', guard = false, autoAnswer = () => null, ca = null, timing = {} }) {
+  constructor({ account, target, lamps = [], agent = 'Virtual phone', guard = false, register = true, autoAnswer = () => null, ca = null, timing = {} }) {
     super();
-    Object.assign(this, { account, target, agent, guard, autoAnswer, ca });
+    Object.assign(this, { account, target, agent, guard, register, autoAnswer, ca });
     this.timing = { ...TIMING, ...timing };
     this.registered = false;
     this.expiresAt = null;
@@ -577,6 +582,7 @@ export class SipPhone extends EventEmitter {
     });
     if (transport === 'tls') this.log('pass', `The secure connection is up, and the switch’s certificate is good for ${server}.`);
 
+    if (!this.register) return true;
     this.registering = true;
     const ok = await this.#register();
     this.registering = false;
@@ -785,6 +791,7 @@ export class SipPhone extends EventEmitter {
     if (call.audio) {
       call.heard = call.audio.heard();
       call.packets = call.audio.packets;
+      call.ownTone = call.audio.own;
       call.spoke = call.audio.sent;
       call.audio.close();
       call.audio = null;
@@ -958,7 +965,7 @@ export class SipPhone extends EventEmitter {
    * can be slipped into the address.
    */
   async dial(number) {
-    if (!this.registered || this.over) throw new Error('The phone is not registered.');
+    if ((this.register && !this.registered) || this.over) throw new Error('The phone is not registered.');
     if (!/^[0-9*]{1,8}$/.test(number)) throw new Error('That is not a number this phone can dial.');
     if ([...this.calls.values()].some((c) => c.state !== 'ended')) throw new Error('The phone is on a call already.');
     const codecs = SPEAKS.filter((c) => this.account.codecs.includes(c));
@@ -1036,6 +1043,7 @@ export class SipPhone extends EventEmitter {
       return call.id;
     }
     heard(answer, true);
+    call.audio.own = 0; // from here on it is the other end, not the network on the way
     call.state = 'answered';
     call.answeredAt = Date.now();
     this.log('pass', `The call to ${number} was answered, in ${describe(call.codec)}, ${call.secure ? 'encrypted' : 'not encrypted'}.`);
@@ -1152,6 +1160,7 @@ export class SipPhone extends EventEmitter {
         heard: c.audio ? c.audio.heard() : c.heard ?? null,
         hearing_now: c.audio ? Date.now() - c.audio.lastHeard < 1500 : false,
         packets: c.audio ? c.audio.packets : c.packets ?? 0,
+        own_tone: c.audio ? c.audio.own : c.ownTone ?? 0,
         note: c.note,
         reason: c.reason,
       })),

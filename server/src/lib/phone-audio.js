@@ -78,3 +78,24 @@ export const loudness = (samples) => {
 
 /** Below this it is a line with nobody speaking on it. */
 export const SILENCE = 0.01;
+
+/**
+ * Whether this is the second of the two notes, come back: most of what is in
+ * the packet is at its pitch. The second, because the first is also half of
+ * what an American telephone plays while the other end rings. Nothing a
+ * network, a menu or a person says sits on one pitch like this. Nor a faint
+ * one, which is how an ordinary telephone line sends a caller's voice back.
+ */
+export function isOwnTone(samples) {
+  let energy = 0;
+  let before = 0;
+  let last = 0;
+  const step = 2 * Math.cos((2 * Math.PI * 554) / 8000);
+  for (const s of samples) {
+    energy += s * s;
+    [before, last] = [last, s + step * last - before];
+  }
+  if (loudness(samples) <= 4 * SILENCE) return false;
+  const atPitch = (last * last + before * before - step * last * before) / (samples.length / 2);
+  return atPitch > 0.6 * energy;
+}

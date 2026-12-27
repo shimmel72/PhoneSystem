@@ -401,6 +401,10 @@ reaches it, and what they change there is lost.
   on every node that can become leader, or the page records "unknown" while
   such a node leads. (Viewing the page also records a sample on the node
   that answered; duplicates are ignored.)
+- **Test calls** (docs/deploy-centos10.md, "Being told when it breaks") are made
+  by the watchdog, so by the active server of a pair and not by the standby. A
+  test call from another machine (docs/outside-probe.md) should be given the
+  shared address, like a phone: then it also says whether a failover worked.
 - **API keys, single sign-on, the directory and conference rooms** keep all
   their state in the database and work on any node. Conference rooms live on
   the switch: everybody in one room has to reach the same Asterisk.

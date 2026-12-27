@@ -40,6 +40,7 @@ import {
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
 import { presentableNumbers, presentedBy } from './caller-id.js';
 import { dnoNumbers, DNO_LIMIT } from './trust.js';
+import { PROBE, comesBack, testCallSettings } from './test-calls.js';
 import { faxRoot, recordInbound } from './fax-store.js';
 import { externalDigits, destinationLabel } from '../lib/destinations.js';
 // One decision, shared with the provisioning templates: what the switch
@@ -1028,6 +1029,8 @@ export class AmiDriver {
     this.#watched(e);
     switch (e.Event) {
       case 'Newchannel':
+        // The platform's own test calls (services/test-calls.js) are nobody's.
+        if (String(e.Context).startsWith(PROBE)) break;
         this.live.set(e.Uniqueid, {
           uniqueid: e.Uniqueid,
           channel: e.Channel,
@@ -1218,7 +1221,7 @@ export class AmiDriver {
     for (const id of before) if (!up.has(id)) this.legs.delete(id);
     pausesFound(up);
     for (const row of channels.rows || []) {
-      if (row.Event !== 'CoreShowChannel') continue;
+      if (row.Event !== 'CoreShowChannel' || String(row.Context).startsWith(PROBE)) continue;
       if (row.BridgeId && !holding.has(row.BridgeId)) {
         this.bridges.set(row.BridgeId, (this.bridges.get(row.BridgeId) ?? new Map()).set(row.Uniqueid, row.Channel));
       }
@@ -1634,6 +1637,8 @@ export class AmiDriver {
     // The same for a queue agent button and a supervisor listening in (see
     // services/queue-dialplan.js): neither is a call anybody made.
     if (/^(?:qctl|spy)-\d+$/.test(String(e.DestinationContext || e.Context || ''))) return 'not a call';
+    // And for the platform's own test calls (services/test-calls.js).
+    if (String(e.DestinationContext || e.Context || '').startsWith(PROBE)) return 'not a call';
     // A 911 call that nobody here was told about as it was placed. Looked at
     // before the check for a record already filed: the record of a call can
     // have reached the portal and its announcement not.
@@ -11467,9 +11472,11 @@ function renderDialplanUnguarded(tenantId) {
     L.push(`; ---- inbound DID routing (from [from-pstn])`);
     const ringsBack = emergencyBackNumbers(tenant);
     emergencyBack = renderEmergencyBack(tenant, ringsBack, exts);
+    const tests = testCallSettings();
     for (const d of dids) {
       L.push(
         `exten => ${d.e164},1,NoOp(Inbound ${sanitize(d.label || d.e164)})`,
+        ...comesBack(d, tests),
         ` same => n,Set(CHANNEL(language)=en)`,
         // Stamped here as well as in from-pstn. Belt and braces on purpose:
         // some deployments point a trunk straight at the tenant context and

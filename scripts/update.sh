@@ -649,6 +649,19 @@ if [ -z "$PULLED_FROM" ] && [ -z "$GOING_BACK" ]; then
   fi
 fi
 
+# ---- which phones are there
+#
+# Before anything is built or restarted, so that what is lost can be told by
+# account and by name afterwards (scripts/phones-back.mjs). An update never
+# waits on it, and never fails because of it.
+if [ -n "${NODE:-}" ] && [ -f "$APP/scripts/phones-back.mjs" ]; then
+  PHONES="$(timeout 30 "$NODE" "$APP/scripts/phones-back.mjs" --before 2>/dev/null || true)"
+  if [ -n "$PHONES" ]; then
+    say "$PHONES"
+    say ""
+  fi
+fi
+
 # ---- build
 #
 # The order matters and is easy to get wrong: vite is a devDependency, so
@@ -1770,6 +1783,15 @@ if systemctl list-unit-files phonesystem-sync.service >/dev/null 2>&1; then
 else
   say "No sync timer installed, so nothing has been pushed to Asterisk."
   say "  sudo $APP/scripts/install-sync.sh"
+fi
+
+# The ten minutes the phones have to come back in start here.
+if [ -n "${NODE:-}" ] && [ -f "$APP/scripts/phones-back.mjs" ]; then
+  PHONES="$(timeout 30 "$NODE" "$APP/scripts/phones-back.mjs" --finished 2>/dev/null || true)"
+  if [ -n "$PHONES" ]; then
+    say ""
+    say "$PHONES"
+  fi
 fi
 
 say ""

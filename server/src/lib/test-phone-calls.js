@@ -1,11 +1,13 @@
 import net from 'node:net';
-import os from 'node:os';
 import { db } from '../db/index.js';
 import { FORWARD_FIELDS } from './forwarding.js';
 import { HttpError } from './http.js';
 import { holderOf } from './numbering.js';
+import { LOOPBACK, ownAddresses } from './own-addresses.js';
 import { TEST_PHONE, isTestPhone } from './ring-set.js';
 import { registrarHost } from './sip.js';
+
+export { LOOPBACK, ownAddresses };
 
 /**
  * Who a test phone may call.
@@ -100,13 +102,6 @@ export function allowedCall(device, typed) {
 /** Whether an account has a test phone the switch knows. Without one its files are written as they always were. */
 export const hasTestPhones = (tenantId) =>
   Boolean(db.prepare(`SELECT 1 FROM devices WHERE tenant_id = ? AND kind = '${TEST_PHONE}' AND status = 'active'`).get(Number(tenantId)));
-
-/** An address that means "this machine". */
-export const LOOPBACK = /^(localhost|127\.|::1$|\[::1\]$)/i;
-
-/** This machine's own addresses. Link-local ones are left out: nothing is reached by one without saying which card. */
-export const ownAddresses = () =>
-  [...new Set(Object.values(os.networkInterfaces()).flat().map((i) => i.address).filter((a) => net.isIP(a) && !/^(fe80:|169\.254\.)/i.test(a)))].sort();
 
 /**
  * The addresses a test phone can sign in from, or null where that is not
