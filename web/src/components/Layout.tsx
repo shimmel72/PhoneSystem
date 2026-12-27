@@ -274,13 +274,21 @@ export function Layout() {
   return (
     <SoftphoneProvider>
     <div className="flex min-h-screen">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-white focus:px-3 focus:py-2 focus:text-sm focus:text-brand-700"
+      >
+        Skip to the page
+      </a>
       {/* ------------------------------------------------------- sidebar --- */}
       <aside
+        aria-label="Menu"
         className={cx(
           'fixed inset-y-0 left-0 z-40 w-60 shrink-0 overflow-y-auto border-r border-slate-200 bg-white',
           'transition-transform lg:static lg:translate-x-0',
           'dark:border-neutral-800 dark:bg-neutral-900',
-          mobileOpen ? 'translate-x-0' : '-translate-x-full',
+          // Out of sight has to be out of reach of the Tab key as well.
+          mobileOpen ? 'translate-x-0' : '-translate-x-full max-lg:invisible',
         )}
       >
         {/*
@@ -367,9 +375,9 @@ export function Layout() {
 
       {/* ---------------------------------------------------------- main --- */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/90">
+        <header className="sticky top-0 z-20 flex items-center gap-3 max-[359px]:flex-wrap border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/90">
           <Button variant="ghost" size="sm" className="lg:hidden" onClick={() => setMobileOpen(true)}
-            aria-label="Open navigation">
+            aria-label="Open navigation" aria-expanded={mobileOpen}>
             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2}>
               <path d="M3 6h18M3 12h18M3 18h18" />
             </svg>
@@ -512,7 +520,7 @@ export function Layout() {
             dialling must not move the keys under their finger. */}
         {location.pathname !== '/phone' && <MaintenanceBanner from="/maintenance/current" />}
 
-        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main" tabIndex={-1} className="flex-1 px-4 focus:outline-none py-6 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-7xl">
             <Outlet />
           </div>

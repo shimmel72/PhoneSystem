@@ -224,6 +224,7 @@ export function Settings() {
                   action={
                     <div className="flex gap-2">
                       <Select
+                        aria-label="Which file"
                         value={configKind}
                         onChange={(e) => setConfigKind(e.target.value as any)}
                         className="py-1.5 text-xs"
@@ -1916,6 +1917,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
                   <Input
                     type="time"
                     className="w-32"
+                    aria-label={`${d.label} opens`}
                     value={rows[d.id].open_time}
                     disabled={!canEdit}
                     onChange={(e) => setDay(d.id, { open_time: e.target.value })}
@@ -1924,6 +1926,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
                   <Input
                     type="time"
                     className="w-32"
+                    aria-label={`${d.label} closes`}
                     value={rows[d.id].close_time}
                     disabled={!canEdit}
                     onChange={(e) => setDay(d.id, { close_time: e.target.value })}

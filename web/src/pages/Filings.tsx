@@ -271,7 +271,7 @@ function Outages({ data }: { data: Data }) {
         </ul>
         <p className={`mt-2 ${small}`}>
           User-minutes are the minutes it lasted times the phone numbers affected. This is a summary of{' '}
-          <a className="text-blue-700 hover:underline dark:text-blue-400" href="https://www.law.cornell.edu/cfr/text/47/4.9" target="_blank" rel="noopener noreferrer">47 CFR 4.9(g)</a>.
+          <a className="text-blue-700 underline dark:text-blue-400" href="https://www.law.cornell.edu/cfr/text/47/4.9" target="_blank" rel="noopener noreferrer">47 CFR 4.9(g)</a>.
           Check with your counsel what counts. A state may ask as well.
         </p>
       </div>

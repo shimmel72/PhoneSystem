@@ -342,7 +342,7 @@ function DestinationFields({
   });
   return (
     <div className="grid gap-2 sm:grid-cols-2">
-      <Select value={type} onChange={(e) => onChange(e.target.value, null)}>
+      <Select value={type} onChange={(e) => onChange(e.target.value, null)} aria-label="Where calls go">
         <option value="">{emptyLabel}</option>
         <option value="voicemail">A mailbox</option>
         <option value="ivr">A menu</option>
@@ -353,7 +353,7 @@ function DestinationFields({
         {allowHangup && <option value="hangup">Say goodbye and hang up</option>}
       </Select>
       {source && (
-        <Select value={id ?? ''} onChange={(e) => onChange(type, e.target.value ? Number(e.target.value) : null)}>
+        <Select value={id ?? ''} onChange={(e) => onChange(type, e.target.value ? Number(e.target.value) : null)} aria-label="Which one">
           <option value="">Choose…</option>
           {options.map((o: any) => (
             <option key={o.id} value={o.id}>

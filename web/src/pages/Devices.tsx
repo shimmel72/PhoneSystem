@@ -1841,7 +1841,7 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
                   <span
                     className={cx(
                       'tnum self-center text-right text-xs',
-                      kind ? 'font-medium text-slate-500 dark:text-neutral-400' : 'text-slate-300 dark:text-neutral-600',
+                      kind ? 'font-medium text-slate-500 dark:text-neutral-400' : 'text-slate-400 dark:text-neutral-500',
                     )}
                   >
                     {b.position}
@@ -2049,6 +2049,7 @@ function NightProfile({ night, deviceId }: { night: any; deviceId: number }) {
         <>
           <div className="grid gap-2 sm:grid-cols-2">
             <Select
+              aria-label="Where calls go"
               value={form.after_hours_type}
               onChange={(e) => setForm({ after_hours_type: e.target.value, after_hours_id: null })}
             >
@@ -2063,6 +2064,7 @@ function NightProfile({ night, deviceId }: { night: any; deviceId: number }) {
             </Select>
             {!!source && (
               <Select
+                aria-label="Which one"
                 value={form.after_hours_id ?? ''}
                 onChange={(e) =>
                   setForm((f) => ({

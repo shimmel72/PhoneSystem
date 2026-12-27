@@ -26,6 +26,9 @@ before you rely on one: agencies move them.
 | Accessibility recordkeeping certificate | April 1 | [47 CFR 14.31(b)](https://www.law.cornell.edu/cfr/text/47/14.31) |
 | FCC regulatory fees | Announced each year (September 24 in 2026) | [FCC DA 26-926](https://docs.fcc.gov/public/attachments/DA-26-926A1.txt) |
 
+For the accessibility certificate, [the accessibility
+statement](accessibility-statement.md) says which records it is about.
+
 USAC and the FCC's subscription filing move a date that falls on a weekend or
 holiday to the next working day, and the date offered does too. The others are
 offered as written, so a weekend date is one to file early.

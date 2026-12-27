@@ -59,7 +59,7 @@ export function SetupChecklist({ params }: { params: Record<string, any> }) {
               className={
                 'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ' +
                 (i.done
-                  ? 'bg-emerald-500 text-white'
+                  ? 'bg-emerald-700 text-white'
                   : 'border border-slate-300 text-transparent dark:border-neutral-600')
               }
             >

@@ -31,6 +31,22 @@ the recommendation, and why those two matter more than the recommendation.
 
 ---
 
+## Say what it is
+
+**This is a telephone system. Team chat and video meetings are not included.**
+"UCaaS" and "cloud communications" are sold elsewhere with both in them, and
+somebody comparing your price per seat with one of those is not comparing the
+same thing. What there is: calls, voicemail, menus and queues, conference rooms
+for sound, recording, fax, texting with customers once it is registered, a
+browser phone and a mobile app.
+
+Every quote a prospect reads says so in a sentence under the prices, on the page,
+in the email and in the printed version. The wording is `SCOPE_NOTE` in
+`server/src/services/quotes.js`. If you sell chat or video from somebody else,
+put it on the quote as a line of its own: the sentence allows for that.
+
+---
+
 ## Three rules for an unlimited plan
 
 **1. Unlimited means unlimited *domestic*.** Never international.

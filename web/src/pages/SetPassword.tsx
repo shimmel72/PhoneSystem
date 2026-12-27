@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
 import { SignInBrand, type OwnBrand } from '../components/Brand';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 
 type Check = {
   valid: boolean;
@@ -40,6 +41,7 @@ type SetResult = { token: string | null; user?: User; portal: boolean; signin?: 
  * finding out at submit is how a person concludes they typed something wrong.
  */
 export function SetPassword() {
+  useEffect(() => setPageTitle('Set your password'), []);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { adopt } = useAuth();
@@ -190,7 +192,7 @@ export function SetPassword() {
 /** The same card the sign-in page uses, so this does not look like a different product. */
 function Shell({ children, brand }: { children: React.ReactNode; brand?: OwnBrand }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <Card className="w-full max-w-md p-7">
         <div className="mb-6">
           <h1><SignInBrand own={brand} /></h1>
@@ -198,7 +200,7 @@ function Shell({ children, brand }: { children: React.ReactNode; brand?: OwnBran
         </div>
         {children}
       </Card>
-    </div>
+    </main>
   );
 }
 

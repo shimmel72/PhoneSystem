@@ -329,7 +329,7 @@ export function AgentPanel(
                 {`{{${k}}}`}
                 {help[k] && <span className="block truncate font-sans text-[11px] text-slate-500 dark:text-neutral-400">{help[k]}</span>}
               </code>
-              <Input value={v} onChange={(e) => put('dynamic_variables', { ...vars, [k]: e.target.value })} />
+              <Input value={v} aria-label={help[k] || k} onChange={(e) => put('dynamic_variables', { ...vars, [k]: e.target.value })} />
               <Button
                 size="sm"
                 variant="ghost"

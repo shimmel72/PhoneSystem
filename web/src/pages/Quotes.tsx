@@ -287,7 +287,7 @@ export function Quotes() {
                 placeholder="Search prospect or reference"
                 className="w-56"
               />
-              <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40">
+              <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="w-40">
                 <option value="">Any status</option>
                 {['draft', 'sent', 'accepted', 'declined', 'expired'].map((s) => (
                   <option key={s} value={s}>
@@ -873,6 +873,7 @@ function Proposal({ id, onClose }: { id: number; onClose: () => void }) {
             {data.totals.tax?.known
               ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
               : 'Prices exclude taxes and regulatory fees.'}
+            {data.scope_note && ` ${data.scope_note}`}
           </p>
         </div>
       )}

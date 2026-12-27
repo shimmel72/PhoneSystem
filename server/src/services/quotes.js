@@ -217,6 +217,17 @@ export function detailFor(quoteId) {
 }
 
 /**
+ * What is being sold, in one sentence, on every quote a prospect reads.
+ *
+ * "Cloud communications" is sold elsewhere with chat and video in it, and a
+ * quote that does not say otherwise is where somebody finds out after signing.
+ * Texting is not mentioned because it is included. Change this when the portal
+ * has either of the others.
+ */
+export const SCOPE_NOTE =
+  'This quote is for a telephone service. Team chat and video meetings are not included, unless a line above says so.';
+
+/**
  * The customer's view: the offer, and nothing about what it cost to make.
  *
  * A separate shape rather than the same object with fields the UI is trusted
@@ -253,6 +264,9 @@ export function proposalFor(quoteId) {
     },
     valid_until: full.valid_until,
     term_months: full.term_months,
+    // Not on one that is answered already: what somebody signed does not grow
+    // a sentence afterwards.
+    scope_note: ['accepted', 'declined'].includes(full.status) ? '' : SCOPE_NOTE,
     notes: full.notes,
     created_at: full.created_at,
     // A credit is money off, so it is a minus here: on the prospect's page, in

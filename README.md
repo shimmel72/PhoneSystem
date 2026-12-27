@@ -5,6 +5,10 @@ service as a **wholesale platform**: you operate the switch, resellers sell it
 under their own brand, and their customers administer their own PBX and pay
 their own bills.
 
+**It is a telephone system.** Team chat, presence and video meetings are not in
+it. How far the portal can be used with a keyboard or a screen reader is in
+[docs/accessibility-statement.md](docs/accessibility-statement.md).
+
 Three consoles, one codebase, one API — each role sees a different slice of the
 same data:
 

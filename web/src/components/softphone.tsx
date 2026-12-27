@@ -518,6 +518,11 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     <SoftphoneContext.Provider value={ctx}>
       {children}
       <audio ref={audioRef} autoPlay className="hidden" />
+      {/* Read out as it changes, wherever in the portal the person is. */}
+      <p role="status" className="sr-only">
+        {call ? `${PHASE_WORDS[call.phase]}: ${call.remoteName || call.remote || 'unknown caller'}. ${call.endedReason ?? ''}` : ''}
+        {waiting ? ` ${PHASE_WORDS.ringing}: ${waiting.remoteName || waiting.remote || 'unknown caller'}` : ''}
+      </p>
     </SoftphoneContext.Provider>
   );
 }

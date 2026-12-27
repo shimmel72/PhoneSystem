@@ -357,6 +357,7 @@ function DnoCard() {
               <Input value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <textarea
+              aria-label="Numbers, one on each line"
               className="h-40 w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-900"
               value={text}
               onChange={(e) => setText(e.target.value)}

@@ -59,7 +59,8 @@ export function LegalDocumentView({ doc }: { doc: LegalDocument }) {
           {doc.dated ? ` · ${doc.dated}` : ''}
         </span>
       </div>
-      <div className="max-h-[45vh] overflow-y-auto px-4 py-3 print:max-h-none">
+      {/* Scrolled with the arrow keys as well, which takes the focus. */}
+      <div tabIndex={0} role="region" aria-label={doc.title} className="max-h-[45vh] overflow-y-auto px-4 py-3 print:max-h-none">
         <Markdown source={doc.markdown} />
       </div>
     </div>

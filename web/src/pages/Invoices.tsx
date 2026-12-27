@@ -168,7 +168,7 @@ export function Invoices() {
         subtitle="Billing across every account you manage"
         actions={
           <>
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40">
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="w-40">
               <option value="">All statuses</option>
               <option value="draft">Draft</option>
               <option value="open">Open</option>

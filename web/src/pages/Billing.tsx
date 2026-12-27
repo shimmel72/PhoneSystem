@@ -8,7 +8,7 @@ import { date, money, number } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
+  PageHeader, Select, StatusDot, statusTone, Toggle, useToast, cx,
 } from '../components/ui';
 
 /** What the portal can do about cards, and how the account being looked at pays. */
@@ -227,14 +227,15 @@ export function Billing() {
                   the account's state is billed line by line; one figure
                   otherwise. */}
               {usage.tax?.itemised && usage.tax.lines?.length ? (
-                <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-neutral-800">
-                  {usage.tax.lines.map((l: TaxLine) => (
-                    <div key={l.code} className="flex justify-between gap-2">
-                      <dt className="text-slate-500 dark:text-neutral-400">{taxLineLabel(l)}</dt>
-                      <dd className="tnum">{money(l.amount_cents)}</dd>
-                    </div>
-                  ))}
-                </div>
+                usage.tax.lines.map((l: TaxLine, i: number) => (
+                  <div
+                    key={l.code}
+                    className={cx('flex justify-between gap-2', i === 0 && 'border-t border-slate-200 pt-2 dark:border-neutral-800')}
+                  >
+                    <dt className="text-slate-500 dark:text-neutral-400">{taxLineLabel(l)}</dt>
+                    <dd className="tnum">{money(l.amount_cents)}</dd>
+                  </div>
+                ))
               ) : (
                 <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
                   <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>

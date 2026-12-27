@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
 import { money } from '../lib/format';
 import { Button, Input, LoadingBlock, cx } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 import { taxLineLabel, type TaxLine } from '../components/tax-surcharges';
 import {
   AcceptBox, LegalDocumentView, acknowledgementOf, checkboxText, type LegalDocument,
@@ -30,6 +31,8 @@ type PublicQuote = {
   from: { name: string; email: string; phone: string };
   valid_until: string | null;
   term_months: number;
+  /** What is being sold and what is not, in one sentence. */
+  scope_note?: string;
   notes: string;
   items: { description: string; quantity: number; unit_cents: number; amount_cents: number; recurring: number }[];
   totals: {
@@ -62,6 +65,7 @@ type PublicQuote = {
 };
 
 export function PublicQuote() {
+  useEffect(() => setPageTitle('Your quote'), []);
   const { token = '' } = useParams();
   const qc = useQueryClient();
   const [name, setName] = useState('');
@@ -219,6 +223,7 @@ export function PublicQuote() {
         {data.totals.tax?.known
           ? 'Tax and 911 fees are estimated from state rates and may vary by locality.'
           : 'Prices exclude taxes and regulatory fees.'}
+        {data.scope_note && ` ${data.scope_note}`}
       </p>
 
       <div className="mt-7 border-t border-slate-200 pt-6 dark:border-neutral-800">
@@ -297,10 +302,10 @@ function Line({ label, value, strong }: { label: string; value: string; strong?:
 /** No navigation and no branding of ours — this page belongs to the seller. */
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-10 dark:bg-neutral-950">
+    <main className="min-h-screen bg-slate-50 px-4 py-10 dark:bg-neutral-950">
       <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 dark:border-neutral-800 dark:bg-neutral-900">
         {children}
       </div>
-    </div>
+    </main>
   );
 }

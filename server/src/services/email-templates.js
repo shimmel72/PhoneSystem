@@ -696,6 +696,7 @@ export function quoteEmail(proposal) {
         : 'Prices exclude taxes and regulatory fees.'
     }`,
     proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
+    proposal.scope_note || '',
     proposal.notes ? `\n${proposal.notes}` : '',
     '',
     proposal.accept_url ? `To accept or decline, open:\n${proposal.accept_url}\n` : '',
@@ -755,6 +756,7 @@ export function quoteEmail(proposal) {
       }${proposal.valid_until ? ` This quote is valid until <strong>${escapeHtml(proposal.valid_until)}</strong>.` : ''}`,
       { muted: true, size: 13 },
     ),
+    proposal.scope_note ? p(escapeHtml(proposal.scope_note), { muted: true, size: 13 }) : '',
     proposal.notes ? p(escapeMultiline(proposal.notes), { size: 14 }) : '',
     proposal.accept_url ? button(proposal.accept_url, 'Review and accept', { color: brand.color }) + linkLine(proposal.accept_url) : '',
     p('Reply to this email with any questions.', { size: 14 }),

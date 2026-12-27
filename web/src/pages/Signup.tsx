@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { fieldErrors } from '../lib/hooks';
 import { Button, Card, ErrorNote, Field, Input } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 import { SignInBrand } from '../components/Brand';
 
 /**
@@ -13,6 +14,7 @@ import { SignInBrand } from '../components/Brand';
  * outside numbers open once platform staff have checked the business.
  */
 export function Signup() {
+  useEffect(() => setPageTitle('Open an account'), []);
   const open = useQuery({
     queryKey: ['signup-open'],
     queryFn: () => api<{ enabled: boolean }>('/signup'),
@@ -49,10 +51,10 @@ export function Signup() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <Card className="w-full max-w-md p-7">
         <div className="mb-6">
-          <SignInBrand />
+          <h1><SignInBrand /></h1>
           <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">Open an account</p>
         </div>
         {confirm && !done ? (
@@ -106,6 +108,6 @@ export function Signup() {
           </form>
         )}
       </Card>
-    </div>
+    </main>
   );
 }

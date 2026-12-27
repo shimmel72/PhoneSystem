@@ -58,6 +58,7 @@ export function MediaPicker({
   return (
     <div className="space-y-2">
       <Select
+        aria-label={kind === 'moh' ? 'Music' : 'Recording'}
         value={typing ? '__other' : v || none}
         onChange={(e) => {
           if (e.target.value === '__other') return setTyping(true);

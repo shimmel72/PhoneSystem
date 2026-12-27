@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { setSiteTitle } from '../lib/title';
 import { cx } from './ui';
 
 /**
@@ -67,6 +68,7 @@ export function SkywayWordmark({ className = 'text-xl' }: { className?: string }
       className={cx('font-semibold tracking-[0.18em] whitespace-nowrap select-none', className)}
       // The whole word for anything that reads the page, since it is split
       // into two spans purely to colour it.
+      role="img"
       aria-label="Skyway"
     >
       <span
@@ -145,7 +147,7 @@ export function useDocumentBrand(own?: OwnBrand | null) {
     if (!data) return;
     const theirs = own ? (own.platform ? null : own) : data.reseller;
     const name = theirs?.name || (data.custom ? data.name : '');
-    if (name) document.title = `${name} — Cloud PBX Portal`;
+    if (name) setSiteTitle(`${name} — Cloud PBX Portal`);
     const icon = theirs ? theirs.logo_url : data.favicon_url;
     if (icon) {
       for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="apple-touch-icon"]'))) {

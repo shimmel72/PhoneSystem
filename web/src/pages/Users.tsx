@@ -172,6 +172,7 @@ export function Users() {
             checked={u.extensions.length > 0}
             disabled={!canEdit || !mayManage}
             label=""
+            name={`Phone service for ${u.name}`}
             onChange={(on) =>
               on
                 ? setGranting(u)

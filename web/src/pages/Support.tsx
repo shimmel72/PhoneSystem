@@ -66,7 +66,7 @@ export function Support() {
         <CardHeader
           title={isCustomer ? 'Your requests' : 'Requests'}
           action={
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-36 shrink-0 py-1.5 text-xs">
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="w-36 shrink-0 py-1.5 text-xs">
               <option value="">All</option>
               <option value="open">Open</option>
               <option value="answered">Answered</option>
