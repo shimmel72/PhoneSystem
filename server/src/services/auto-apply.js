@@ -128,6 +128,8 @@ export const SKIP_PATHS = [
   '/webhooks',
   // Accepting the 911 notice or publishing the terms changes nothing on the switch.
   '/legal',
+  // Who the portal texts about a 911 call. The switch is told nothing of it.
+  '/e911/text-recipients',
   // Plugging a test phone in and trying a file. Adding or removing one does count.
   '/provisioning/test-phones/sessions',
   '/provisioning/test-phones/rehearse',

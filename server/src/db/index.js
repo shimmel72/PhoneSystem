@@ -917,6 +917,11 @@ export const ADDED_COLUMNS = [
   // not listening when it was placed. See services/late-emergency.js.
   ['emergency_calls', 'recorded_late_at', 'TEXT'],
   ['emergency_calls', 'late_notified_at', 'TEXT'],
+  // The operator's messages about a 911 call, by text as well as by email.
+  ['emergency_calls', 'operator_texted_at', 'TEXT'],
+  ['emergency_calls', 'operator_text_error', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_texted_at', 'TEXT'],
+  ['emergency_calls', 'call_text_error', "TEXT NOT NULL DEFAULT ''"],
   // Cancelling an account instead of deleting it: the day it took effect,
   // why, when it was recorded and by whom. Empty on every account that has
   // not been cancelled, which is every account until somebody presses

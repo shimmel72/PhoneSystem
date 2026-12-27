@@ -458,9 +458,44 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   -- sent. at is still when the call was placed. NULL on every other row. See
   -- services/late-emergency.js.
   recorded_late_at TEXT,
-  late_notified_at TEXT
+  late_notified_at TEXT,
+  -- The same two messages to the people who run the platform, by text to
+  -- ALERT_SMS: when it was taken by the carrier, or what stopped it. Beside the
+  -- email's columns because each way has its own result.
+  operator_texted_at  TEXT,
+  operator_text_error TEXT NOT NULL DEFAULT '',
+  call_texted_at      TEXT,
+  call_text_error     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
+
+-- Mobile numbers texted when 911 is dialled, beside the account's alert email
+-- or extension and never instead of it (services/notice-text.js).
+CREATE TABLE IF NOT EXISTS emergency_text_recipients (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number     TEXT    NOT NULL,               -- E.164
+  name       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, number)
+);
+
+-- What became of each of those texts, one row for each number and call. Kept
+-- with the call, which outlives the account. sms_id is the outbox row, where
+-- the carrier's later word on delivery arrives. status: sending | sent |
+-- simulated | failed | skipped, with the reason in error.
+CREATE TABLE IF NOT EXISTS emergency_notice_texts (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id   INTEGER NOT NULL REFERENCES emergency_calls(id) ON DELETE CASCADE,
+  tenant_id INTEGER NOT NULL,
+  number    TEXT    NOT NULL,
+  name      TEXT    NOT NULL DEFAULT '',
+  status    TEXT    NOT NULL DEFAULT 'sending',
+  error     TEXT    NOT NULL DEFAULT '',
+  sms_id    INTEGER,
+  at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_emergency_notice_texts ON emergency_notice_texts(call_id);
 
 -- ------------------------------------------------------------ the cluster
 --

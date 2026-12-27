@@ -152,6 +152,9 @@ export async function sendSms({
   // Called with the new row before the carrier is asked, for pictures: the
   // carrier fetches each one from a link that has to name the message.
   mediaFor = null,
+  // The notice of a real 911 call. The daily ceiling below is there to stop a
+  // loop, and a busy day of ordinary texts must not be what silences it.
+  urgent = false,
 }) {
   const parsed = toE164(to);
   if (!parsed.ok) throw new HttpError(422, parsed.reason);
@@ -164,7 +167,7 @@ export async function sendSms({
   }
 
   const cap = dailyCap();
-  if (cap && sentToday() >= cap) {
+  if (cap && !urgent && sentToday() >= cap) {
     // Loud, and not a silent drop: a platform that has stopped texting is a
     // platform where nobody can receive a second factor, and that needs to
     // reach a person rather than a log line.
@@ -177,7 +180,9 @@ export async function sendSms({
   }
 
   const driver = smsProvider();
-  const from = fromNumber || (tenantId ? senderFor(tenantId) : platformSender());
+  // '' is an answer too: the messaging profile picks the number, and not one
+  // of the account's that nobody has approved.
+  const from = fromNumber === '' ? null : fromNumber || (tenantId ? senderFor(tenantId) : platformSender());
   const body = redactAs || text;
 
   const row = db

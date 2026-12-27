@@ -1035,6 +1035,16 @@ the portal, which is already listening there, does the rest
   rings the line's phones directly, so Do Not Disturb, a forward or a
   voicemail greeting cannot turn it away. An app that is asleep rings only
   if push is configured — put a desk phone on the alert extension.
+- **Mobile numbers, by text, as well.** Up to five, under *Text these mobiles
+  as well* on the same page (`server/src/services/notice-text.js`). The texts
+  leave at the same moment as the notice above and do not wait for it, so a mail
+  server that hangs does not hold them up. Each records its own result, and what
+  the carrier later says about delivery replaces it. They are an addition: the
+  account's alert target above is still what every check asks about. A text is
+  sent only from a number approved for texting — one of the account's, or the
+  platform's `SMS_FROM_NUMBER` or messaging profile — and otherwise the page says
+  that it will not arrive. It carries the phone, the address and the time, and
+  not the caller's name. The dialplan has no part in it.
 
 **Nothing about it can hold the emergency call.** Raising the event costs the
 channel nothing, the alert to an extension is a separate call the switch
@@ -1106,6 +1116,13 @@ per account per hour (`E911_ALERT_COOLDOWN_MIN`, default 60), counted
 separately for real calls and for tests, so an afternoon of 933 calls is one
 message and does not use up the one a real call is owed. Every call is also a
 line in the portal's log beginning `[e911]`.
+
+**The operator is texted as well**, when `ALERT_SMS` is set: the mobile the
+watchdog texts, under the same rule for whether texting is live. About a real
+911 call the text leaves beside the email; about a 933 test, only when the email
+could not be sent. The text has a cooldown of its own. When neither way works
+the call's row on the Emergency page says so in red, with the reason for each
+for staff, and the platform operator is told on that page beforehand.
 
 **A 911 call that did not connect is emailed every time**, to the same
 people, under the subject `<account>: A 911 CALL DID NOT CONNECT`, with what
