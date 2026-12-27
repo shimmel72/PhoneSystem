@@ -1906,6 +1906,76 @@ export function contractCustomerEmail({ tenant, endsOn, renews = null, words = '
   };
 }
 
+/** `December 2026` for `2026-12`. */
+const monthName = (period) => new Date(`${period}-01T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+
+/** A payout statement was issued, to the reseller it pays. Only sent where the operator turned it on. */
+export function payoutStatementEmail({ reseller, number, period, totalCents, dueDate, paid = false, invoices = 0, link = '', brand = PLATFORM_BRAND }) {
+  const total = `$${(totalCents / 100).toFixed(2)}`;
+  const headline = `Your payout statement for ${monthName(period)} is ready: ${total}${invoices ? `, for ${invoices} invoice${invoices === 1 ? '' : 's'}` : ''}.`;
+  const when = paid ? 'It has been marked as paid.' : `It is due ${day(dueDate)}, and is sent to the payout details on file for you.`;
+  const where = 'The invoices behind the amount are on the Payouts page of the portal, where the statement can be downloaded.';
+  const subject = `Payout statement ${number}: ${total}`;
+  return {
+    subject,
+    text: nl([`Hello ${reseller},`, '', headline, when, '', where, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Payouts',
+      title: `Your statement for ${monthName(period)}`,
+      context: reseller,
+      body: [
+        greeting(reseller),
+        p(escapeHtml(headline)),
+        facts([['Statement', number], ['Amount', total], [paid ? 'Status' : 'Due', paid ? 'Paid' : day(dueDate)]]),
+        p(escapeHtml(paid ? where : `${when} ${where}`), { size: 14 }),
+        link ? button(link, 'Open payouts') : '',
+      ].join(''),
+      footer: 'Sent each time a payout statement is issued to you.',
+    }),
+  };
+}
+
+/**
+ * Where a reseller's payouts are sent was changed. To the address that heard
+ * about payouts before the change, so somebody whose sign-in was used by
+ * somebody else finds out while nothing has been sent.
+ */
+export function payoutDetailsChangedEmail({ reseller, from = '', to, by = '', changedOn, holdUntil = null, cancelled = false, link = '', brand = PLATFORM_BRAND }) {
+  const headline = `Where payouts to ${reseller} are sent was changed on ${day(changedOn)}${by ? `, by ${by}` : ''}.`;
+  const hold = cancelled
+    ? 'That change has since been cancelled, and payouts go where they did before.'
+    : holdUntil
+      ? `Nothing is to be sent to the new details before ${day(holdUntil)}.${from ? ' Until then payouts go where they did before.' : ''}`
+      : 'The new details are in use now.';
+  const wrong = `If nobody at ${reseller} asked for this, call us today, on a number you already have for us and not one from an email. Somebody else may be using your sign-in: change its password.`;
+  const rows = [['Before', from || 'Nothing on file'], ['New', to], ...(holdUntil && !cancelled ? [['On hold until', day(holdUntil)]] : [])];
+  const subject = `Payout details changed for ${reseller}`;
+  return {
+    subject,
+    text: nl([headline, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', hold, '', wrong, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Payouts',
+      title: 'Payout details were changed',
+      context: reseller,
+      body: [
+        p(escapeHtml(headline)),
+        facts(rows),
+        p(escapeHtml(hold)),
+        callout('warning', escapeHtml(wrong)),
+        link ? button(link, 'Open payouts') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Always sent when payout details change: it cannot be turned off.',
+    }),
+  };
+}
+
 /** The message behind the "send a test" button. */
 export function testEmail({ describe, sentAt, driver = '' }) {
   const text =

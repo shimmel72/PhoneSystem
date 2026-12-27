@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { earningsOn, receivedSql, resellerAgreement } from './billing.js';
+import { paidToResellers } from './reseller-programme.js';
 import { rateFor } from './tax.js';
 import { csvRow } from '../lib/csv.js';
 
@@ -480,6 +481,9 @@ export function taxReport(year) {
     // schedule for the states billed line by line.
     by_surcharge: surchargesIn(y),
     by_reseller: [...resellers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
+    // What left the bank, where by_reseller is what was earned: the figure a
+    // reseller's own tax form reports.
+    paid_to_resellers: paidToResellers(y),
     by_customer: [...customers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
     invoices,
     payments,
@@ -522,7 +526,7 @@ const bucketColumns = (first) => [
   { header: 'Estimated invoices', value: (r) => r.estimated },
 ];
 
-export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'surcharges', 'resellers', 'customers', 'invoices', 'payments', 'calls'];
+export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'surcharges', 'resellers', 'paid-resellers', 'customers', 'invoices', 'payments', 'calls'];
 
 /** One section of the report as CSV. */
 export function taxReportCsv(report, section) {
@@ -565,6 +569,15 @@ export function taxReportCsv(report, section) {
         { header: 'Rate', value: (r) => r.rate ?? '' },
         { header: 'Wholesale value (USD)', value: (r) => dollars(r.wholesale_cents) },
         ...bucketColumns({ header: 'Period', value: () => `Tax year ${report.year}` }).slice(1),
+      ]);
+    case 'paid-resellers':
+      return csv(report.paid_to_resellers, [
+        { header: 'Reseller', value: (r) => r.name },
+        { header: 'Name on the tax form', value: (r) => r.tax_form?.legal_name ?? '' },
+        { header: 'Tax form', value: (r) => ({ w9: 'W-9', w8: 'W-8' })[r.tax_form?.kind] ?? 'none on file' },
+        { header: 'Tax number, last four', value: (r) => r.tax_form?.last4 ?? '' },
+        { header: 'Statements paid', value: (r) => r.statements },
+        { header: `Paid in ${report.year} (USD)`, value: (r) => dollars(r.paid_cents) },
       ]);
     case 'customers':
       return csv(report.by_customer, [

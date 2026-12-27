@@ -3,6 +3,8 @@ import { isWholesale } from './branding.js';
 import { HttpError } from '../lib/http.js';
 import { localDate, resellerAgreement } from './billing.js';
 import { RESELLER_CREDIT_SQL } from './account-billing.js';
+import { heldDetails, detailsSummary, utc } from './reseller-payout-details.js';
+import { taxFormSummary } from './reseller-tax-forms.js';
 
 /**
  * What a Co-Op reseller is owed, and paying it.
@@ -51,7 +53,7 @@ export function payoutMinimum() {
 }
 
 /** The platform's own calendar, which is whose month a payout belongs to. */
-const platformZone = () => env('PLATFORM_TIMEZONE') || 'America/New_York';
+export const platformZone = () => env('PLATFORM_TIMEZONE') || 'America/New_York';
 
 /** The last day of the month a date is in. */
 function monthEndOf(date) {
@@ -69,13 +71,22 @@ export function isCoop(reseller) {
   return Boolean(reseller) && resellerAgreement(reseller).model === 'coop';
 }
 
+/**
+ * Whether the platform bills this reseller's customers and keeps the books:
+ * under Co-Op, and for its own direct sales. Not the same question as who
+ * earns -- a house account's staff may no more record a payment than a Co-Op
+ * reseller's may, and nobody is paid for it.
+ */
+export const platformBills = (reseller) => isCoop(reseller) || Boolean(reseller?.house);
+
 const resellerOf = (id) => db.prepare('SELECT * FROM resellers WHERE id = ?').get(Number(id));
+
+const sellerOf = (tenantId) =>
+  db.prepare('SELECT r.* FROM tenants t JOIN resellers r ON r.id = t.reseller_id WHERE t.id = ?').get(Number(tenantId));
 
 /** The Co-Op reseller an account belongs to, or null when the account's provider is somebody else. */
 export function coopResellerFor(tenantId) {
-  const row = db
-    .prepare('SELECT r.* FROM tenants t JOIN resellers r ON r.id = t.reseller_id WHERE t.id = ?')
-    .get(Number(tenantId));
+  const row = sellerOf(tenantId);
   return isCoop(row) ? row : null;
 }
 
@@ -90,8 +101,11 @@ export function coopResellerFor(tenantId) {
  */
 export function assertMayBill(req, tenantId) {
   if (req.scope.isSuper) return;
-  const reseller = coopResellerFor(tenantId);
-  if (!reseller) return;
+  const reseller = sellerOf(tenantId);
+  if (!platformBills(reseller)) return;
+  if (reseller.house) {
+    throw new HttpError(403, 'Billing for this account is done by the platform. You can see its invoices; running billing, changing an invoice and recording a payment are the platform’s.');
+  }
   throw new HttpError(
     403,
     'Billing for this account is done by the platform under the Co-Op agreement. You can see its invoices and ' +
@@ -111,12 +125,14 @@ export function assertMayBill(req, tenantId) {
  */
 export function assertAtOrAboveBuyPrice(resellerId, priceCents, buyCents, what, field = 'monthly_price_cents') {
   if (priceCents === undefined || priceCents === null || priceCents >= buyCents) return;
-  if (!isCoop(resellerOf(resellerId))) return;
+  const reseller = resellerOf(resellerId);
+  if (!platformBills(reseller)) return;
   const money = (c) => `$${(c / 100).toFixed(2)}`;
   throw new HttpError(
     422,
-    `${what} cannot be priced at ${money(priceCents)}: it costs you ${money(buyCents)}. Under the Co-Op agreement a ` +
-      'price can be anything at or above your buy price.',
+    `${what} cannot be priced at ${money(priceCents)}: it costs you ${money(buyCents)}. ${
+      reseller.house ? 'A price' : 'Under the Co-Op agreement a price'
+    } can be anything at or above your buy price.`,
     { [field]: `At least ${money(buyCents)}` },
   );
 }
@@ -248,6 +264,9 @@ export function cutStatements({ now = new Date(), force = false, resellerId } = 
     .prepare(
       `SELECT reseller_id, sum(amount_cents) AS total_cents
          FROM reseller_earnings WHERE statement_id IS NULL ${resellerId ? 'AND reseller_id = ?' : ''}
+          -- Never the platform's own direct sales: earned before it was marked
+          -- as those, kept in the ledger, and owed to nobody.
+          AND reseller_id NOT IN (SELECT id FROM resellers WHERE house = 1)
         GROUP BY reseller_id`,
     )
     .all(...(resellerId ? [Number(resellerId)] : []));
@@ -317,10 +336,24 @@ export function statementWithLines(id) {
 }
 
 /** Records that a statement was paid, and how. The money moved somewhere else. */
-export function markStatementPaid(id, { reference = '', by = '' } = {}) {
+export function markStatementPaid(id, { reference = '', by = '', another_way = false } = {}) {
   const s = db.prepare('SELECT * FROM reseller_statements WHERE id = ?').get(Number(id));
   if (!s) throw new HttpError(404, 'Statement not found');
   if (s.status === 'paid') throw new HttpError(409, `${s.number} is already marked paid`);
+  if (resellerOf(s.reseller_id)?.house) {
+    throw new HttpError(409, `${s.number} is for your own direct sales, so there is nobody to pay`);
+  }
+  // Changed bank details are the usual way this money is stolen, so for three
+  // days nothing is recorded as sent to them. It may have gone another way.
+  const held = heldDetails(s.reseller_id);
+  if (held && !another_way) {
+    throw new HttpError(
+      409,
+      `The payout details for this reseller were changed and are on hold until ${localDate(platformZone(), utc(held.hold_until))}. ` +
+        'Do not send money to the new ones before then. If you paid it another way, say so.',
+      { another_way: 'Needed while the new details are on hold' },
+    );
+  }
   db.prepare(
     `UPDATE reseller_statements SET status = 'paid', paid_at = datetime('now'), paid_reference = ?, paid_by = ? WHERE id = ?`,
   ).run(String(reference).slice(0, 200), String(by).slice(0, 200), s.id);
@@ -342,6 +375,8 @@ export function payoutsFor(resellerId, { now = new Date() } = {}) {
   return {
     reseller: { id: reseller.id, name: reseller.name },
     coop,
+    // The platform's own direct sales: nothing earned, nobody paid.
+    house: Boolean(reseller.house),
     // Buys from the platform and bills its own customers, so it has a
     // monthly wholesale statement (services/reseller-programme.js).
     wholesale: isWholesale(reseller),
@@ -358,7 +393,7 @@ export function payoutsFor(resellerId, { now = new Date() } = {}) {
 /** Every reseller's position, for the platform: who is owed what, and which statements are waiting to be paid. */
 export function payoutsOverview({ now = new Date() } = {}) {
   reconcileEarnings();
-  const resellers = db.prepare('SELECT * FROM resellers ORDER BY name').all();
+  const resellers = db.prepare('SELECT * FROM resellers WHERE house = 0 ORDER BY name').all();
   const rows = resellers.map((r) => {
     const p = payoutsFor(r.id, { now });
     return {
@@ -368,8 +403,58 @@ export function payoutsOverview({ now = new Date() } = {}) {
       pending_cents: p.pending.total_cents,
       due_cents: p.due_cents,
       paid_cents: p.paid_cents,
+      // Where it goes and whether there is a tax form: what is missing is
+      // best found before the day the money is due.
+      details: detailsSummary(r.id),
+      tax_form: taxFormSummary(r.id),
     };
   });
-  const due = db.prepare(`${STATEMENTS} WHERE s.status = 'due' ORDER BY s.id`).all().map(statementShape);
-  return { minimum_cents: payoutMinimum(), next_payout_date: nextPayoutDate(now), resellers: rows, due };
+  const due = db.prepare(`${STATEMENTS} WHERE s.status = 'due' AND r.house = 0 ORDER BY s.id`).all().map(statementShape);
+  const house = db.prepare('SELECT id, name FROM resellers WHERE house = 1').get() ?? null;
+  return { house, minimum_cents: payoutMinimum(), next_payout_date: nextPayoutDate(now), resellers: rows, due };
+}
+
+/** What a reseller has earned that was never paid: waiting, and on statements still due. */
+export function unpaidTo(resellerId) {
+  const id = Number(resellerId);
+  const due = db.prepare("SELECT coalesce(sum(total_cents), 0) AS n FROM reseller_statements WHERE reseller_id = ? AND status = 'due'").get(id).n;
+  return pendingFor(id).total_cents + due;
+}
+
+/**
+ * Marks one reseller as the platform's own direct sales, or takes that back.
+ *
+ * Nothing is deleted. What it had earned stays in the ledger, out of every
+ * total and off every statement while it is the house account, and is owed
+ * again if that is taken back -- which is why somebody has to say they know
+ * there is some before it is set aside.
+ *
+ * Taken back on the day it was set, it was a mistake, and earnings carry on
+ * as if it had not happened. Later than that, the invoices issued meanwhile
+ * were the platform's own sales, so a Co-Op reseller's earnings start again
+ * from today, as they do for one moved onto Co-Op.
+ */
+export function setHouse(resellerId, on, { leaveUnpaid = false, now = new Date() } = {}) {
+  const reseller = resellerOf(resellerId);
+  if (!reseller) throw new HttpError(404, 'Reseller not found');
+  if (Boolean(reseller.house) === on) return { reseller, changed: false, left_cents: 0 };
+  const today = localDate(platformZone(), now);
+  if (!on) {
+    const restart = isCoop({ ...reseller, house: 0 }) && reseller.house_since && localDate(platformZone(), utc(reseller.house_since)) !== today;
+    db.prepare(`UPDATE resellers SET house = 0, house_since = NULL${restart ? ", coop_since = date('now')" : ''} WHERE id = ?`).run(reseller.id);
+    return { reseller: resellerOf(reseller.id), changed: true, left_cents: 0 };
+  }
+  const other = db.prepare('SELECT name FROM resellers WHERE house = 1 AND id != ?').get(reseller.id);
+  if (other) throw new HttpError(409, `${other.name} is already marked as your own direct sales. Only one can be: take it off there first.`);
+  reconcileEarnings({ resellerId: reseller.id });
+  const left = unpaidTo(reseller.id);
+  if (left > 0 && !leaveUnpaid) {
+    throw new HttpError(
+      409,
+      `${reseller.name} has $${(left / 100).toFixed(2)} earned and not paid. As your own direct sales it is paid nothing, so that would be left unpaid. Say so to go on, or pay it first.`,
+      { leave_unpaid: `$${(left / 100).toFixed(2)} would be left unpaid` },
+    );
+  }
+  db.prepare("UPDATE resellers SET house = 1, house_since = datetime('now') WHERE id = ?").run(reseller.id);
+  return { reseller: resellerOf(reseller.id), changed: true, left_cents: left };
 }

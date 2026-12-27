@@ -80,7 +80,7 @@ if (FORCE) {
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'staff', 'tenants',
-    'plans', 'resellers',
+    'plans', 'reseller_notices', 'reseller_payout_details', 'reseller_tax_forms', 'resellers',
     // Last: emptying `users` writes a row here for every seat it removes.
     'seat_events',
   ];

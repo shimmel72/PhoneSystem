@@ -35,6 +35,7 @@ import {
   assertAtOrAboveBuyPrice, assertMayBill, cutStatements, markStatementPaid, payoutsFor, payoutsOverview,
   statementWithLines,
 } from '../services/reseller-payouts.js';
+import { runResellerNotices } from '../services/reseller-notices.js';
 import { brandForTenant } from '../services/branding.js';
 import {
   addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, keepStranded, removeCharge,
@@ -876,6 +877,9 @@ router.post(
     for (const s of cut) {
       audit(req, { action: 'payout.statement_cut', entity: 'reseller_statement', entityId: s.id, detail: { number: s.number, reseller_id: s.reseller_id, total_cents: s.total_cents, by: 'hand' } });
     }
+    // Emailed to the resellers who get them. Not waited for: the statements
+    // are cut, and an email that could not go is tried again within the hour.
+    if (cut.length) runResellerNotices().catch((err) => console.error(`[payouts] reseller notices failed: ${err.message}`));
     res.json({ data: { cut } });
   }),
 );
@@ -885,13 +889,13 @@ router.post(
   '/payouts/statements/:id/paid',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const { reference } = parse(z.object({ reference: z.string().max(200).optional() }), req.body ?? {});
-    const statement = markStatementPaid(req.params.id, { reference: reference ?? '', by: req.user.name || req.user.email });
+    const { reference, another_way } = parse(z.object({ reference: z.string().max(200).optional(), another_way: z.boolean().optional() }), req.body ?? {});
+    const statement = markStatementPaid(req.params.id, { reference: reference ?? '', by: req.user.name || req.user.email, another_way });
     audit(req, {
       action: 'payout.statement_paid',
       entity: 'reseller_statement',
       entityId: statement.id,
-      detail: { number: statement.number, reseller_id: statement.reseller_id, total_cents: statement.total_cents, reference: statement.paid_reference },
+      detail: { number: statement.number, reseller_id: statement.reseller_id, total_cents: statement.total_cents, reference: statement.paid_reference, ...(another_way ? { while_details_on_hold: 'paid another way' } : {}) },
     });
     res.json({ data: statement });
   }),

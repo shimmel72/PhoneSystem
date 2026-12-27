@@ -26,6 +26,8 @@ import { runCollections } from './services/payments.js';
 import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
 import { runContractReminders } from './services/contracts.js';
+import { runResellerNotices } from './services/reseller-notices.js';
+import { forgetReplacedNumbers } from './services/reseller-payout-details.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
@@ -200,6 +202,8 @@ app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12m
 // A port's signed LOA or bill copy: 10 MB at most, said by the route, with the
 // same headroom.
 app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
+// A reseller's W-9, the same.
+app.use('/api/reseller-programme/:id/tax-form', express.json({ limit: '20mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -1124,6 +1128,16 @@ function runBillingSweep() {
       for (const e of errors) console.log(`[billing] contract reminders: ${e.tenant_id ? `account ${e.tenant_id}: ` : ''}${e.error}`);
     })
     .catch((err) => console.error(`[billing] contract reminders failed: ${err.message}`));
+  // Statement emails for the resellers who get them, and any notice of
+  // changed payout details the mail server could not take when it happened.
+  // Then the bank account numbers nobody needs any more are emptied.
+  runResellerNotices()
+    .then(({ sent, errors }) => {
+      for (const s of sent) console.log(`[payouts] emailed ${s.to} (${s.kind === 'statement' ? 'a statement was issued' : 'payout details changed'})`);
+      for (const e of errors) console.log(`[payouts] could not email ${e.to}: ${e.error}`);
+    })
+    .then(() => forgetReplacedNumbers())
+    .catch((err) => console.error(`[payouts] reseller notices failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"

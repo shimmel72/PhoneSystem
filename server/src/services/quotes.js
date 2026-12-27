@@ -6,7 +6,7 @@ import { createDefaultOrbit } from '../lib/parking.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { carryQuoteOneTime } from './account-billing.js';
-import { isCoop } from './reseller-payouts.js';
+import { platformBills } from './reseller-payouts.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
 import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
@@ -181,7 +181,7 @@ export function detailFor(quoteId) {
   const quote = db
     .prepare(
       `SELECT q.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email, r.support_phone,
-              r.reseller_plan_id, r.wholesale_discount_pct, r.margin_cents,
+              r.reseller_plan_id, r.wholesale_discount_pct, r.margin_cents, r.house,
               t.name AS tenant_name, c.name AS converted_tenant_name
          FROM quotes q
          JOIN resellers r      ON r.id = q.reseller_id
@@ -246,6 +246,7 @@ export function proposalFor(quoteId) {
         reseller_plan_id: full.reseller_plan_id,
         wholesale_discount_pct: full.wholesale_discount_pct,
         margin_cents: full.margin_cents,
+        house: full.house,
       })
         ? 'reseller'
         : 'platform',
@@ -375,7 +376,7 @@ function nextReference() {
 function refuseBelowBuyPrice(quoteId, { byPlatform = false } = {}) {
   if (byPlatform) return;
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(quoteId));
-  if (!quote || !isCoop(db.prepare('SELECT * FROM resellers WHERE id = ?').get(quote.reseller_id))) return;
+  if (!quote || !platformBills(db.prepare('SELECT * FROM resellers WHERE id = ?').get(quote.reseller_id))) return;
   const totals = totalsFor(itemsOf(quote.id), {
     discountPct: quote.discount_pct,
     billingState: quote.billing_state,
@@ -387,7 +388,7 @@ function refuseBelowBuyPrice(quoteId, { byPlatform = false } = {}) {
   throw new HttpError(
     422,
     `This quote comes to ${money(totals.monthly_cents)} a month and costs you ${money(totals.wholesale_monthly_cents)}. ` +
-      'Under the Co-Op agreement a deal can be priced anywhere at or above your buy price: raise a price or lower the discount.',
+      'A deal can be priced anywhere at or above your buy price: raise a price or lower the discount.',
     { discount_pct: 'Takes the deal below your buy price' },
   );
 }

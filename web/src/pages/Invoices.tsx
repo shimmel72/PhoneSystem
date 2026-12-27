@@ -220,8 +220,8 @@ export function Invoices() {
         <Card className="mb-6 px-5 py-4">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Billed for you</h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            Under your Co-Op agreement your customers are invoiced and collected from for you. These are their
-            invoices, to read. What you earn on each one, once it is paid, is under{' '}
+            The platform invoices your customers and collects from them. These are their invoices, to read. What
+            you earn on each one, once it is paid, is under{' '}
             <a href="/payouts" className="font-medium text-indigo-600 underline dark:text-indigo-400">Payouts</a>.
           </p>
         </Card>

@@ -256,6 +256,14 @@ export const ADDED_COLUMNS = [
   // billed under whatever came before, when the reseller may have collected
   // the money themselves, and earn nothing here.
   ['resellers', 'coop_since', 'TEXT'],
+  // The platform's own direct sales, kept as a reseller so its customers have
+  // somewhere to live. It earns nothing and is never paid; see
+  // setHouse in services/reseller-payouts.js. At most one, and none until the operator says.
+  ['resellers', 'house', 'INTEGER NOT NULL DEFAULT 0'],
+  ['resellers', 'house_since', 'TEXT'],
+  // Since when this reseller is emailed each payout statement; empty is not
+  // at all, which is every reseller there was before this existed.
+  ['resellers', 'statement_emails_since', 'TEXT'],
   // The platform plan a reseller's own plan is built on, and therefore what
   // they pay the platform for it. Without this a reseller-created plan had a
   // wholesale of zero, so on a markup agreement -- retail minus wholesale --
@@ -1800,6 +1808,10 @@ function encryptStoredSecrets() {
     ['extensions', 'voicemail_pin'],
     ['trunks', 'password'],
     ['port_orders', 'account_pin'],
+    // Encrypted by their only writers already; here for the same reason as
+    // the account-wide provisioning password above.
+    ['reseller_payout_details', 'account_number'],
+    ['reseller_tax_forms', 'tax_id'],
   ];
   let done = 0;
   const run = db.transaction(() => {

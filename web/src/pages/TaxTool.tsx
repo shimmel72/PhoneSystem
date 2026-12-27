@@ -57,6 +57,7 @@ type StateRow = Bucket & {
   e911_cents_now: number | null;
   verified: boolean;
 };
+type PaidRow = { id: number; name: string; statements: number; paid_cents: number; tax_form: { kind: 'w9' | 'w8'; legal_name: string; last4: string } | null };
 type ResellerRow = Bucket & { id: number; name: string; agreement: string; model: string; rate: number | null };
 type CustomerRow = Bucket & { id: number; name: string; reseller: string; state: string };
 type InvoiceRow = {
@@ -119,6 +120,7 @@ type Report = {
   by_state: StateRow[];
   by_surcharge: SurchargeRow[];
   by_reseller: ResellerRow[];
+  paid_to_resellers: PaidRow[];
   by_customer: CustomerRow[];
   invoices: InvoiceRow[];
   payments: PaymentRow[];
@@ -132,6 +134,7 @@ const SECTIONS: { id: string; label: string }[] = [
   { id: 'states', label: 'By state' },
   { id: 'surcharges', label: 'By surcharge' },
   { id: 'resellers', label: 'Resellers' },
+  { id: 'paid-resellers', label: 'Paid to resellers' },
   { id: 'customers', label: 'Customers' },
   { id: 'invoices', label: 'Invoices' },
   { id: 'payments', label: 'Payments' },
@@ -223,6 +226,7 @@ export function TaxTool() {
           <Surcharges report={data} onSave={save} />
           <Periods report={data} onSave={save} />
           <Resellers report={data} onSave={save} />
+          <PaidToResellers report={data} onSave={save} />
           <Customers report={data} onSave={save} />
           <Invoices report={data} onSave={save} />
           <Payments report={data} onSave={save} />
@@ -464,6 +468,7 @@ const MODEL_LABEL: Record<string, string> = {
   discount: 'keeps a percentage of retail',
   fixed_margin: 'a flat amount per seat',
   revshare: 'a percentage of what was collected',
+  house: 'earns nothing',
 };
 
 function Resellers({ report, onSave }: { report: Report; onSave: (s: string) => void }) {
@@ -476,7 +481,7 @@ function Resellers({ report, onSave }: { report: Report; onSave: (s: string) => 
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {r.agreement}
             {r.model ? ` — ${MODEL_LABEL[r.model] ?? r.model}` : ''}
-            {r.rate != null && r.model !== 'markup' && r.model !== 'coop' ? ` (${r.model === 'fixed_margin' ? money(r.rate) : `${r.rate}%`})` : ''}
+            {r.rate != null && r.model !== 'markup' && r.model !== 'coop' && r.model !== 'house' ? ` (${r.model === 'fixed_margin' ? money(r.rate) : `${r.rate}%`})` : ''}
           </p>
         </div>
       ),
@@ -500,6 +505,37 @@ function Resellers({ report, onSave }: { report: Report; onSave: (s: string) => 
         action={<SaveButton section="resellers" onSave={onSave} />}
       />
       <DataTable columns={columns} rows={report.by_reseller} rowKey={(r) => r.id} dense empty="Nothing was invoiced this year" />
+    </Card>
+  );
+}
+
+/** What was sent, by the day it was marked paid: what a reseller's own tax form reports. */
+function PaidToResellers({ report, onSave }: { report: Report; onSave: (s: string) => void }) {
+  const columns: Column<PaidRow>[] = [
+    { key: 'name', header: 'Reseller', render: (r) => <span className="font-medium text-slate-900 dark:text-neutral-100">{r.name}</span> },
+    {
+      key: 'form', header: 'Tax form',
+      render: (r) =>
+        r.tax_form ? (
+          <span className="text-xs">
+            {r.tax_form.kind === 'w9' ? 'W-9' : 'W-8'}, {r.tax_form.legal_name}
+            {r.tax_form.last4 ? `, ending ${r.tax_form.last4}` : ''}
+          </span>
+        ) : (
+          <Badge tone="warning">none on file</Badge>
+        ),
+    },
+    { key: 'n', header: 'Statements', align: 'right', render: (r) => number(r.statements) },
+    { key: 'paid', header: 'Paid', align: 'right', render: (r) => strong(r.paid_cents) },
+  ];
+  return (
+    <Card>
+      <CardHeader
+        title={`Paid to resellers in ${report.year}`}
+        subtitle="Payout statements marked paid during the year, for the 1099s. Your accountant says which of these need one. Your own direct sales are not in it"
+        action={<SaveButton section="paid-resellers" onSave={onSave} />}
+      />
+      <DataTable columns={columns} rows={report.paid_to_resellers} rowKey={(r) => r.id} dense empty="Nothing was paid to a reseller this year" />
     </Card>
   );
 }

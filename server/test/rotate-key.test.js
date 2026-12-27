@@ -148,6 +148,17 @@ describe('rotating the encryption key', () => {
       const plain = d.secrets().map((r) => [r.id, openValue(r.sip_password, oldKey)]);
       assert.ok(plain.length > 5);
       const audio = openFile(d.p('data/recordings/2026/12/call.wav.enc'), oldKey);
+      // A reseller's bank account, tax number and tax form, by the code that stores them.
+      const inServer = (source) =>
+        JSON.parse(
+          execFileSync(
+            process.execPath,
+            ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); const f = await import('./src/services/reseller-tax-forms.js'); const p = await import('./src/services/reseller-payout-details.js'); process.stdout.write(JSON.stringify(${source} ?? null));`],
+            { cwd: ROOT, env: { ...d.env, DB_PATH: d.p('data/db.sqlite') }, encoding: 'utf8' },
+          ),
+        );
+      inServer(`[f.storeTaxForm(1, { kind: 'w9', legal_name: 'N', id_type: 'ein', tax_id: '123456789', signed_on: '2026-11-02', buffer: Buffer.from('%PDF-1.4 form') }),
+        p.savePayoutDetails(1, { method: 'ach', account_name: 'N', bank_name: 'B', routing_number: '021000021', account_number: '000123454417', contact_email: 'a@b.example' }, { byPlatform: true })]`);
 
       const r = d.run('--yes');
       assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -171,6 +182,8 @@ describe('rotating the encryption key', () => {
         { cwd: ROOT, env: { ...d.env, DB_PATH: d.p('data/db.sqlite') }, encoding: 'utf8' },
       );
       assert.equal(opened, plain[0][1]);
+      const reseller = inServer(`[p.accountNumber(1, p.detailsInForce(1).id).account_number, f.openTaxForm(1, 1).tax_id, f.openTaxForm(1, 1).buffer.toString()]`);
+      assert.deepEqual(reseller, ['000123454417', '12-3456789', '%PDF-1.4 form']);
     } finally {
       d.done();
     }

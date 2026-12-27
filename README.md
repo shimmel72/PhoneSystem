@@ -2234,6 +2234,11 @@ left off, is billed exactly as before.
   and its credit lines into account credit. API: `POST /api/billing/charges`
   `{tenant_id, description, unit_cents, quantity?, taxable?}`, `DELETE
   /api/billing/charges/:id`.
+- **Paying resellers** — on **Payouts**, inside a reseller: where their money
+  is sent, their W-9, and emailing them each statement. A change of bank
+  details waits three days. The reseller that is really your own direct sales
+  can be marked as that, and earns nothing.
+  [docs/reseller-programme.md](docs/reseller-programme.md).
 - **Account credit** — a goodwill credit, an outage refund that is not a card
   refund. **Give credit** in the same place: an amount and a reason. It comes
   off the account's next invoice, never taking it below zero; what is left

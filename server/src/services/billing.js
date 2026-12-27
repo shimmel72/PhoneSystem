@@ -673,6 +673,18 @@ export function generateInvoice(
  * upgrade.
  */
 export function resellerAgreement(reseller) {
+  // The platform's own direct sales, whatever agreement the row also names:
+  // there is nobody to pay, so nothing is earned. Here, in the one place that
+  // decides what terms apply, so no figure can count it as a reseller's.
+  if (reseller.house) {
+    return {
+      id: null,
+      name: 'Our own direct sales',
+      model: 'house',
+      description: 'Customers the platform sold itself. Earns nothing and is not paid out.',
+      rate: 0,
+    };
+  }
   if (reseller.reseller_plan_id) {
     const plan = db
       .prepare('SELECT * FROM reseller_plans WHERE id = ?')
@@ -707,6 +719,7 @@ export function resellerAgreement(reseller) {
  *   discount     they pay list minus rate%, so they keep rate% of retail
  *   fixed_margin a flat rate cents per subscribed user
  *   revshare     rate% of what was actually collected, not merely billed
+ *   house        nothing: the platform's own direct sales
  *
  * Pure, and separate from the query that gathers the book, because two
  * callers need the same arithmetic over different books: this month's live
@@ -718,6 +731,9 @@ export function resellerAgreement(reseller) {
 export function earningsOn(agreement, { retailCents = 0, wholesaleCents = 0, seats = 0, collectedCents = 0 }) {
   let earnings;
   switch (agreement.model) {
+    case 'house':
+      earnings = 0;
+      break;
     case 'coop':
     case 'markup':
       earnings = retailCents - wholesaleCents;

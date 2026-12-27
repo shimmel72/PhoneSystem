@@ -54,7 +54,9 @@ total reaches $100.
 **The portal does not move the money.** A statement says what to pay. Send it
 from your bank, then open **Payouts**, choose **Mark paid** and type the
 transfer's reference. The reseller sees the statement as due until you do,
-and as paid, with the date and reference, afterwards.
+and as paid, with the date and reference, afterwards. Where to send it, their
+tax form, and emailing them each statement:
+[reseller-programme.md](reseller-programme.md#where-a-reseller-is-paid-and-their-tax-form).
 
 **Pay out now** on the same page cuts statements on any other day, for
 paying somebody early. It still pays nothing under the minimum.

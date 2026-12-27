@@ -3274,6 +3274,73 @@ CREATE TABLE IF NOT EXISTS reseller_agreements (
 );
 CREATE INDEX IF NOT EXISTS idx_reseller_agreements ON reseller_agreements(reseller_id, signed_on);
 
+-- Where a reseller's payouts are sent. A change is a new row and never an
+-- edit, so what they were before it is known: the ones in force are the
+-- newest whose hold is over, and a changed set waits out `hold_until` first
+-- (services/reseller-payout-details.js). The account number is stored
+-- encrypted, and emptied once the row has been replaced.
+CREATE TABLE IF NOT EXISTS reseller_payout_details (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id    INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  method         TEXT NOT NULL,                -- ach | wire | check
+  account_name   TEXT NOT NULL,
+  bank_name      TEXT NOT NULL DEFAULT '',
+  account_type   TEXT NOT NULL DEFAULT '',     -- checking | savings, for ach
+  routing_number TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',     -- encrypted
+  account_last4  TEXT NOT NULL DEFAULT '',
+  mail_to        TEXT NOT NULL DEFAULT '',     -- where a cheque is posted
+  contact_email  TEXT NOT NULL,                -- who hears about payouts
+  set_by         TEXT NOT NULL DEFAULT '',
+  set_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  hold_until     TEXT,                         -- NULL: never held
+  withdrawn_at   TEXT,                         -- cancelled or replaced before use
+  withdrawn_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_payout_details ON reseller_payout_details(reseller_id, id);
+
+-- The tax form a reseller gave: a W-9, or a W-8 from outside the United
+-- States. The file is sealed on disk (services/reseller-tax-forms.js) and the
+-- tax number stored encrypted. The newest is the one relied on; earlier ones
+-- are kept, because the payments made while they were on file relied on them.
+CREATE TABLE IF NOT EXISTS reseller_tax_forms (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id  INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL,                  -- w9 | w8
+  legal_name   TEXT NOT NULL,
+  id_type      TEXT NOT NULL DEFAULT '',       -- ein | ssn | foreign
+  tax_id       TEXT NOT NULL DEFAULT '',       -- encrypted
+  tax_id_last4 TEXT NOT NULL DEFAULT '',
+  signed_on    TEXT NOT NULL,
+  filename     TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  path         TEXT NOT NULL,
+  bytes        INTEGER NOT NULL,
+  sha256       TEXT NOT NULL,
+  uploaded_by  TEXT NOT NULL DEFAULT '',
+  uploaded_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_tax_forms ON reseller_tax_forms(reseller_id, id);
+
+-- Emails to resellers about their money, one row for each address, so each
+-- goes once and one that could not be sent is tried again
+-- (services/reseller-notices.js). `ref_id` is the statement, or the row of
+-- payout details that was put in place.
+CREATE TABLE IF NOT EXISTS reseller_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,                   -- statement | payout_details
+  ref_id      INTEGER NOT NULL,
+  address     TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'waiting', -- waiting | sent | refused | dropped
+  detail      TEXT NOT NULL DEFAULT '',
+  tried_at    TEXT,
+  sent_at     TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, ref_id, address)
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_notices ON reseller_notices(state, created_at);
+
 -- ------------------------------------------------- know your customer
 -- Who an account really is: the business, its identifier, the person
 -- answerable for it, and which member of staff checked it and when. One row

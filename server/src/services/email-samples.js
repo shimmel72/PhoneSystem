@@ -24,6 +24,8 @@ import {
   taxCertificateExpiringEmail,
   contractsEndingEmail,
   contractCustomerEmail,
+  payoutStatementEmail,
+  payoutDetailsChangedEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -249,6 +251,18 @@ export const SAMPLE_TEMPLATES = [
     title: 'Contract term nearly up, to the customer',
     audience: 'The account’s billing contact',
     when: 'The same days, only when telling customers is turned on in the collection settings, in the words written there. Never to a wholesale reseller’s customers.',
+  },
+  {
+    slug: 'payout-statement',
+    title: 'Payout statement issued',
+    audience: 'The reseller’s payout contact, or its administrators where it has none',
+    when: 'A payout statement is issued, for a reseller with statement emails turned on (Payouts, inside the reseller). A link and no attachment.',
+  },
+  {
+    slug: 'payout-details-changed',
+    title: 'Payout details changed',
+    audience: 'The payout contact from before the change, the reseller’s administrators and the platform alert address',
+    when: 'Somebody changes where a reseller’s payouts are sent. Always sent. Nothing is to be paid to the new details for three days.',
   },
   {
     slug: 'mail-test',
@@ -646,6 +660,22 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           renews: 12,
           words: 'The words you write in the collection settings appear here.',
           brand: customerBrand,
+        }),
+      };
+    case 'payout-statement':
+      return {
+        to: seller.email,
+        ...payoutStatementEmail({
+          reseller: seller.name, number: 'PAY-202612-0004', period: '2026-12', totalCents: 41280, dueDate: '2026-12-31', invoices: 6,
+          link: `${base()}/payouts`,
+        }),
+      };
+    case 'payout-details-changed':
+      return {
+        to: seller.email,
+        ...payoutDetailsChangedEmail({
+          reseller: seller.name, from: 'Bank transfer (ACH), account ending 4417', to: 'Bank transfer (ACH), account ending 9082',
+          by: seller.email, changedOn: '2026-12-10', holdUntil: '2026-12-13', link: `${base()}/payouts`,
         }),
       };
     case 'mail-test':
