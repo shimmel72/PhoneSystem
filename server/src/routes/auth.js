@@ -201,7 +201,7 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
     // it, and the phone was never asked.
     const needs = mfaRequirement(user);
     const appMissing = needs.required && !user.mfa_enabled;
-    if (appMissing && !hasSmsFactor(user)) {
+    if (appMissing && !numberComesFirst(user)) {
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false }),
         user: publicUser(user),
@@ -262,6 +262,26 @@ const hasTotp = (u) => Boolean(u?.mfa_enabled);
 const hasSmsFactor = (u) => Boolean(u?.mfa_sms_enabled && u?.mfa_sms_number);
 const hasFactor = (u) => hasTotp(u) || hasSmsFactor(u);
 
+/**
+ * Whether a login's number has to be answered for before anything else is
+ * added to it.
+ *
+ * Always, except where it has to have an app and there is no way left to
+ * answer: this server has stopped texting codes, and no backup code is
+ * unused. Asking would then shut the person out for good, so they set up the
+ * app instead, as somebody with no second step does. Neither of the two is
+ * anything that somebody holding only the password can bring about.
+ */
+function numberComesFirst(u) {
+  if (!hasSmsFactor(u)) return false;
+  if (smsFactorAvailable() || !mfaRequirement(u).required) return true;
+  try {
+    return JSON.parse(u.mfa_backup_codes || '[]').length > 0;
+  } catch {
+    return false;
+  }
+}
+
 const factorsFor = (u) => {
   const methods = [];
   if (hasTotp(u)) methods.push('totp');
@@ -296,7 +316,7 @@ const factorsFor = (u) => {
 function assertMayAddFactor(req) {
   const session = sessionById(req.sessionId);
   if (session?.mfa_ok) return;
-  if (hasTotp(req.user) || (hasSmsFactor(req.user) && !session?.factor_shown)) {
+  if (hasTotp(req.user) || (numberComesFirst(req.user) && !session?.factor_shown)) {
     throw new HttpError(401, hasTotp(req.user) ? 'Finish signing in with your authenticator app' : 'Finish signing in with the code we text you');
   }
 }
