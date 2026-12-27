@@ -243,6 +243,44 @@ describe('a payment recorded by mistake', () => {
     balanced(t);
   });
 
+  test('one that ends up covered says paid, however many were undone before it', () => {
+    const t = account();
+    const [first, second, third, fourth] = ['2026-01-15', '2026-02-15', '2026-03-15', '2026-04-15'].map((d) => bill(t, d));
+    pays(second, 500);
+    const small = latest(t);
+    pays(first, 4000); // 10.00 over, to the second
+    const large = latest(t);
+    pays(second, 5000); // the rest to the third and the fourth
+    pc.undoPayment(large.id, {});
+    balanced(t);
+    const done = pc.undoPayment(small.id, {});
+    assert.equal(paidOn(second.id), 3000);
+    assert.equal(inv(second.id).status, 'paid');
+    assert.ok(!done.owed.some((i) => i.id === second.id || i.owed_cents <= 0), JSON.stringify(done.owed));
+    assert.ok([first, third, fourth].some((i) => inv(i.id).status === 'overdue'));
+    balanced(t);
+  });
+
+  test('undone in a later year, both years of the tax report say so', () => {
+    const t = account();
+    const year = new Date().getUTCFullYear();
+    const jan = bill(t, '2026-01-15');
+    pays(jan, undefined);
+    const p = latest(t);
+    const about = (y) => tax.taxReport(y).notes.filter((n) => /recorded by mistake/.test(n));
+    pc.undoPayment(p.id, {});
+    assert.deepEqual([...about(year), ...about(year - 1)], [], 'within one year there is nothing to say');
+    db.prepare("UPDATE payments SET created_at = ? WHERE id = ?").run(`${year - 1}-12-30 10:00:00`, p.id);
+    seen.delete(t);
+    assert.equal(about(year - 1).length, 1);
+    assert.match(about(year - 1)[0], /\$30\.00/);
+    assert.match(about(year - 1)[0], new RegExp(`${year - 1}`));
+    assert.equal(about(year).length, 1);
+    assert.match(about(year)[0], new RegExp(`\\$30\\.00.*${year - 1}`));
+    db.prepare('UPDATE payments SET created_at = ? WHERE id = ?').run(`${year}-01-01 10:00:00`, p.id);
+    seen.delete(t);
+  });
+
   test('is refused while what it made is recorded as returned, and nothing is half done', () => {
     const t = account();
     const jan = bill(t, '2026-01-15');

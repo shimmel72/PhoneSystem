@@ -5,6 +5,7 @@ import { HttpError } from '../lib/http.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { mediaExists, readMedia, removeMedia } from '../lib/media-vault.js';
 import { scanName, scanType, writeSealed } from './port-documents.js';
+import { lastFour } from './reseller-payout-details.js';
 
 /**
  * The tax form a reseller gave: a W-9, or a W-8 for one outside the United
@@ -71,7 +72,7 @@ export function storeTaxForm(resellerId, { kind, legal_name, id_type, tax_id, si
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
       )
       .get(
-        id, kind, legal_name, number.type, number.value ? encrypt(number.value) : '', number.value.slice(-4), signed_on,
+        id, kind, legal_name, number.type, number.value ? encrypt(number.value) : '', lastFour(number.value), signed_on,
         scanName(filename, kind, ext), contentType, relative, stored.bytes, stored.sha256, by,
       );
   } catch (err) {

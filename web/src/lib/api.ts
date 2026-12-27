@@ -109,7 +109,26 @@ export function isTransient(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string })?.name === 'TypeError';
 }
 
-type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
+type Options = {
+  method?: string;
+  body?: unknown;
+  raw?: boolean;
+  envelope?: boolean;
+  /**
+   * Asked by the page itself, on a timer, wherever the portal is open.
+   *
+   * The server does not take it as somebody using the portal, so it does not
+   * put off the automatic sign-out. And an answer of "signed out" does not
+   * send the browser to the sign-in page: nobody clicked anything, and there
+   * may be a browser phone call in progress. The next thing the person does
+   * takes them there. Ask with `untilSignedOut` as the interval.
+   */
+  background?: boolean;
+};
+
+/** For `refetchInterval`: every so often, until the answer is that the session is over. */
+export const untilSignedOut = (ms: number) => (query: { state: { error: unknown } }) =>
+  query.state.error instanceof ApiError && query.state.error.status === 401 ? false : ms;
 
 /**
  * Words for a refusal that arrived without any.
@@ -155,7 +174,7 @@ export function refused(status: number): string {
  * returns only `data`, do not.
  */
 export async function api<T = any>(path: string, options: Options = {}): Promise<T> {
-  const { method = 'GET', body, raw, envelope } = options;
+  const { method = 'GET', body, raw, envelope, background } = options;
   const token = getToken();
 
   const res = await fetch(`/api${path}`, {
@@ -163,12 +182,13 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
     headers: {
       ...(body ? { 'content-type': 'application/json' } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(background ? { 'x-background': '1' } : {}),
       ...viewingResellerHeader(),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  if (res.status === 401 && !path.startsWith('/auth/login')) {
+  if (res.status === 401 && !background && !path.startsWith('/auth/login')) {
     setToken(null);
     if (!location.pathname.startsWith('/login')) location.href = '/login';
     throw new ApiError(401, 'Your session has expired. Sign in again to continue.');

@@ -729,7 +729,7 @@ export function InvoiceDetail({
             </p>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-neutral-800">
+          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-neutral-800">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 dark:bg-neutral-800/60">
                 <tr>

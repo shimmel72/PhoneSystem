@@ -439,7 +439,7 @@ function Surcharges({ report, onSave }: { report: Report; onSave: (s: string) =>
 
 function Periods({ report, onSave }: { report: Report; onSave: (s: string) => void }) {
   return (
-    <div className="grid gap-6 xl:grid-cols-[3fr_2fr]">
+    <div className="grid gap-6 xl:grid-cols-[3fr_2fr] [&>*]:min-w-0">
       <Card>
         <CardHeader title="By month" subtitle="An invoice in the month it was issued, a payment in the month it arrived" action={<SaveButton section="months" onSave={onSave} />} />
         <DataTable

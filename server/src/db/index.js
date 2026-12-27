@@ -72,6 +72,8 @@ export const ADDED_COLUMNS = [
   // new one, whether or not this server asks that of everybody.
   ['users', 'mfa_must_enrol', 'INTEGER NOT NULL DEFAULT 0'],
   ['staff', 'mfa_must_enrol', 'INTEGER NOT NULL DEFAULT 0'],
+  // This sign-in gave its text or backup code, and still has to set up an app.
+  ['sessions', 'factor_shown', 'INTEGER NOT NULL DEFAULT 0'],
   // A second factor by text, as a channel beside the authenticator rather than
   // a replacement for it. Two columns and not one: the number is stored only
   // once a code sent to it has come back, so `mfa_sms_enabled` means "this

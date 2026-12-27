@@ -46,7 +46,10 @@ dialplan did, every SIP message of the call with its answer, and what is
 wrong with each leg.
 
 - **Also record sound and key packets** is for no sound, or a key that does
-  nothing. It is left out by itself while more than 40 channels are up.
+  nothing. It is left out by itself while more than 40 channels are up, and
+  on a switch with another log that takes verbose lines (`verbose` in
+  `/etc/asterisk/logger.conf`): the packets of every call would go there too,
+  PINs among them. The report says so.
 - One at a time. It always turns itself off: at the time limit, when the
   portal is restarted, when its log passes 100 MB, and if its program is
   killed.

@@ -73,7 +73,7 @@ type AuthValue = {
     ssoCode?: string,
   ) => Promise<{ next: 'done' | 'required' | 'enrol'; methods: MfaMethod[]; reason: string }>;
   /** The second step: the code, or a backup code. */
-  verifyMfa: (code: string, remember?: boolean) => Promise<void>;
+  verifyMfa: (code: string, remember?: boolean) => Promise<{ next: 'done' | 'enrol'; methods: MfaMethod[]; reason: string }>;
   /** Turning it on, from the sign-in page or from a profile. */
   completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
@@ -230,7 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { next: 'done', methods: [], reason: '' };
       },
       async verifyMfa(code, remember = false) {
-        const res = await api<{ user: User; device_token?: string }>('/auth/mfa/verify', {
+        const res = await api<{ user: User; device_token?: string; mfa?: 'enrol'; mfa_reason?: string }>('/auth/mfa/verify', {
           method: 'POST',
           body: { code, remember },
         });
@@ -238,7 +238,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // who verified a code without ticking the box on a machine they had
         // already remembered has not asked to be forgotten on it.
         if (res.device_token) setDeviceToken(res.device_token);
+        // A texted code, on a login that has to have an app and has none:
+        // the app is set up next, and nobody is signed in until it is.
+        if (res.mfa) return { next: res.mfa, methods: [], reason: res.mfa_reason ?? '' };
         arrive(res.user);
+        return { next: 'done', methods: [], reason: '' };
       },
       completeMfaEnrolment(next: User) {
         arrive(next);

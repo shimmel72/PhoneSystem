@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, untilSignedOut } from '../lib/api';
 import { dateTime, number } from '../lib/format';
 import { fieldErrors, post, put, useAction } from '../lib/hooks';
 import { Badge, Button, Card, ErrorNote, Field, Input, Modal, Select } from './ui';
@@ -13,7 +13,7 @@ type Shipping = {
 /** The activity log, also sent to the operator's own log system. For the platform's administrators. */
 export function LogShipping() {
   const [open, setOpen] = useState(false);
-  const { data, error } = useQuery({ queryKey: ['log-shipping'], queryFn: () => api<Shipping>('/platform/log-shipping'), refetchInterval: 30_000 });
+  const { data, error } = useQuery({ queryKey: ['log-shipping'], queryFn: () => api<Shipping>('/platform/log-shipping', { background: true }), refetchInterval: untilSignedOut(30_000) });
   if (!data) return error ? <ErrorNote error={error} /> : null;
   const where = data.kind === 'syslog' ? `${data.host}:${data.port}` : data.url;
   return (
@@ -76,7 +76,7 @@ function Form({ now, onClose }: { now: Shipping; onClose: () => void }) {
         </Field>
         {form.kind === 'https' ? (
           <>
-            <Field label="Address" error={wrong.url} hint="The address your log system gives you for JSON logs">
+            <Field label="Address" error={wrong.url} hint="The address your log system gives you for JSON logs. It is shown here and in the activity log, so a key does not belong in it: put that in Key">
               <Input value={form.url} onChange={(e) => set({ url: e.target.value })} placeholder="https://logs.example.com/ingest" />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">

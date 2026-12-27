@@ -24,6 +24,16 @@ let spool;
 let env;
 const commands = () => (fs.existsSync(path.join(dir, 'commands')) ? fs.readFileSync(path.join(dir, 'commands'), 'utf8').trim().split('\n') : []);
 
+/** What "logger show channels" answers on 22.8.2, names cut short and all, with these logs besides messages.log. */
+const otherLogs = (...more) => fs.writeFileSync(path.join(dir, 'channels'), [
+  'Logger queue limit: 1000', '',
+  'Channel                             Type     Formatter  Status    Configuration',
+  '-------                             ----     ---------  ------    -------------',
+  ...more,
+  '/var/log/asterisk/messages.log      File     default    Enabled    - NOTICE WARNING ERROR ',
+  '                                    Console  default    Enabled    - NOTICE WARNING ERROR VERBOSE ', '', '',
+].join('\n'));
+
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phonesys-trace-'));
   spool = path.join(dir, 'spool');
@@ -38,6 +48,7 @@ fs.appendFileSync(${JSON.stringify(path.join(dir, 'commands'))}, c + '\\n');
 if (c === 'core show version') console.log('Asterisk 22.8.2');
 if (c === 'core show settings') console.log('  Log directory: ${logs}');
 if (c === 'core show channels count') console.log('2 active channels');
+if (c === 'logger show channels') console.log(fs.readFileSync(${JSON.stringify(path.join(dir, 'channels'))}, 'utf8'));
 const pcap = /^pjsip set logger pcap (.*)/.exec(c);
 if (pcap) { console.log('PJSIP Logging Enabled to pcap file ' + pcap[1]); }
 const log = /^logger add channel (\\S+)/.exec(c);
@@ -51,7 +62,8 @@ if (log) {
   ].join('\\n'));
 }
 `, { mode: 0o755 });
-  env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TRACE_SPOOL: spool, TRACE_LOCK: path.join(dir, 'lock'), DB_PATH: path.join(dir, 'none.db') };
+  otherLogs();
+  env = { ...process.env, ASTERISK_PID_FILE: path.join(dir, 'pid'), PATH: `${bin}:${process.env.PATH}`, TRACE_SPOOL: spool, TRACE_LOCK: path.join(dir, 'lock'), DB_PATH: path.join(dir, 'none.db') };
   delete env.NODE_PATH;
   portal = await demoPortal({ prefix: 'phonesys-trace-db-', env: { TRACE_SPOOL: spool, TRACE_HELPER_MS: '1500' } });
 });
@@ -137,6 +149,51 @@ test('one at a time; stopped early; the report comes back encrypted, without cre
   assert.equal(fs.existsSync(env.TRACE_LOCK), false);
   assert.equal((await portal.call(`/platform/call-traces/${id}`, { token, method: 'DELETE' })).status, 200);
   assert.equal((await portal.call(`/platform/call-traces/${id}`, { token })).status, 404);
+});
+
+test('packets are left out while another log would keep them, and the report says which', async () => {
+  const traced = async () => {
+    const before = commands().length;
+    const child = spawn(process.execPath, [SCRIPT, '--seconds', '10'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d) => (out += d));
+    for (let i = 0; i < 100 && !commands().slice(before).includes('pjsip set logger on'); i++) await sleep(50);
+    await sleep(300);
+    child.kill('SIGTERM');
+    await new Promise((r) => child.on('exit', r));
+    return commands().slice(before).includes('rtp set debug on');
+  };
+  assert.equal(await traced(), true, 'on a switch as it comes');
+  for (const line of [
+    '/var/log/asterisk/full              File     default    Enabled    - NOTICE WARNING ERROR VERBOSE DTMF ',
+    '/var/log/asterisk/a-very-long-name- File     default    Enabled    - * ',
+    'syslog:local0                       Syslog   default    Enabled    - VERBOSE ',
+  ]) {
+    otherLogs(line);
+    assert.equal(await traced(), false, line);
+  }
+  // One that cannot be read is not taken for none.
+  fs.writeFileSync(path.join(dir, 'channels'), 'No such command');
+  assert.equal(await traced(), false);
+  // And what the switch prints, when that is kept.
+  otherLogs();
+  const kept = spawn('sleep', ['60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  fs.writeFileSync(path.join(dir, 'pid'), `${kept.pid}\n`);
+  assert.equal(await traced(), false, 'the journal');
+  kept.kill();
+  fs.rmSync(path.join(dir, 'pid'));
+
+  otherLogs('/var/log/asterisk/full              File     default    Enabled    - VERBOSE ');
+  const asked = await start({ packets: true });
+  const ran = unit();
+  await until((t) => t.status === 'recording');
+  const token = await portal.login(SUPER);
+  await portal.call(`/platform/call-traces/${asked.body.data.id}/stop`, { token, method: 'POST' });
+  await until((t) => t.status === 'done');
+  await ran;
+  const read = await portal.call(`/platform/call-traces/${asked.body.data.id}`, { token });
+  assert.match(read.body.data.report, /packets were left out: this switch also writes them to \/var\/log\/asterisk\/full/);
+  otherLogs();
 });
 
 test('a trace that was killed is turned off by the unit afterwards, and the page does not wait for ever', async () => {

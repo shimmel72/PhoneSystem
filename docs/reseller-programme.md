@@ -44,6 +44,7 @@ this is where you look up where to send it.
   *Show the account number* is for platform administrators and asks for your
   password again. The activity log records each time, and each wrong password.
   Once details are replaced, the old number is erased and its last four kept.
+  Left empty in *Change*, it stays the one **in use**: never one that is on hold.
 
 **Tax form**: the signed W-9 (or a W-8 from outside the United States), the
 name on it and the tax number. The file is encrypted on the server's disk and

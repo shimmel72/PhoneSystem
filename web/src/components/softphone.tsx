@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, qs, untilSignedOut } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
@@ -99,13 +99,13 @@ export function useSoftphoneStatus(enabled = true) {
     // Keyed by who is signed in, so a credential cached for one person can
     // never be read back for the next one in the same tab.
     queryKey: ['softphone', user ? `${user.is_staff ? 's' : 'u'}${user.id}` : ''],
-    queryFn: () => api<SoftphoneStatus>('/softphone'),
+    queryFn: () => api<SoftphoneStatus>('/softphone', { background: true }),
     enabled,
     // The credential is in it; it is never written anywhere but memory.
     staleTime: 60_000,
     // The media relay's password in it lasts a day, and this page can stay
     // open for a week without anybody coming back to it.
-    refetchInterval: 60 * 60_000,
+    refetchInterval: untilSignedOut(60 * 60_000),
     refetchIntervalInBackground: true,
   });
 }

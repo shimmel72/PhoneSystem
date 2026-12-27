@@ -177,6 +177,10 @@ invoice is owed again. If the payment was more than the invoice needed, the
 credit it made is taken back too, and so is whatever that credit paid on other
 invoices: the message says which are owed again. Then record it correctly.
 
+The second line has the day it was undone, so in the Tax tool a payment from
+December that is undone in January still counts in the old year and is taken
+off the new one. Both years' reports then have a note with the amount.
+
 Calling that was let back on when the mistaken payment was recorded stays on;
 restrict it again by hand if it should not be. What a revenue-share or Co-Op
 reseller earned on the payment is taken back, from their next payout if they

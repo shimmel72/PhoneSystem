@@ -153,6 +153,25 @@ describe('payout details', () => {
     assert.deepEqual(portal.inDb('return db.prepare("SELECT account_number a FROM reseller_payout_details WHERE withdrawn_at IS NOT NULL").all()'), [{ a: '' }, { a: '' }]);
   });
 
+  test('a number left empty is the one in use, never one that is on hold', async () => {
+    await put(NORTHWIND, 1, { ...THIEF, contact_email: ACH.contact_email });
+    assert.equal((await money()).held.account_last4, '3322', 'the same bank, another number');
+    const fixed = await put(SUPER, 1, { ...ACH, account_number: '', contact_email: 'pay@northwind.example' });
+    assert.equal(fixed.status, 200, fixed.text);
+    assert.equal(fixed.body.data.held.account_last4, '4417');
+    // Another bank on hold: its number is not carried to it either.
+    await put(NORTHWIND, 1, { ...THIEF, routing_number: '011401533' });
+    const refused = await put(SUPER, 1, { ...ACH, routing_number: '011401533', account_number: '' });
+    assert.equal(refused.status, 422);
+    assert.ok(refused.body.details.account_number);
+    assert.equal((await as(SUPER, '/reseller-programme/1/payout-details/held', { method: 'DELETE' })).status, 200);
+    // A short number is not shown whole as its own last four.
+    const short = await put(SUPER, 1, { ...ACH, account_number: '4321' });
+    assert.equal(short.body.data.held.account_last4, '21');
+    await as(SUPER, '/reseller-programme/1/payout-details/held', { method: 'DELETE' });
+    mail();
+  });
+
   test('after three days the new details are the ones in use, and the old number is erased', async () => {
     // Saved without typing the number again: it stays, for the same bank.
     const res = await put(NORTHWIND, 1, { ...ACH, account_number: '', contact_email: 'money@northwind.example' });

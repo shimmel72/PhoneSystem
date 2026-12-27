@@ -36,8 +36,11 @@ export const ttlFor = (audience) => (HANDSET_AUDIENCES.has(audience) ? APP_TOKEN
  * desktop app. It is on the token rather than inferred from the role because
  * the two populations are told apart at the door, and a token should say what
  * it was issued for rather than leave that to be reconstructed.
+ *
+ * `mfaOk` is said by every caller. Left out, the token has only the password
+ * behind it, so one that forgets cannot hand out a way past the second factor.
  */
-export function signToken(user, audience = 'portal', { req = null, mfaOk = true } = {}) {
+export function signToken(user, audience = 'portal', { req = null, mfaOk = false } = {}) {
   // Every token names a session row, so that signing out, revoking access and
   // the idle timeout are all possible -- none of which a bare signature can
   // do. See lib/sessions.js.
@@ -204,7 +207,9 @@ export function authenticate(req, _res, next) {
   // The audience is not passed in: touchSession reads it off the session row,
   // which is the session's own record of the door it came in by rather than a
   // claim the caller repeats.
-  const over = touchSession(claims.jti, user);
+  // A page asking on a timer says so (web/src/lib/api.ts), and is not somebody
+  // using the portal.
+  const over = touchSession(claims.jti, user, { renew: req.headers['x-background'] !== '1' });
   if (over) {
     return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
   }

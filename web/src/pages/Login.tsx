@@ -191,8 +191,11 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      await verifyMfa(code.trim(), remember);
-      navigate('/');
+      const res = await verifyMfa(code.trim(), remember);
+      if (res.next === 'done') return navigate('/');
+      setReason(res.reason);
+      setCode('');
+      setStep(res.next);
     } catch (err) {
       setError(err);
       setCode('');
@@ -232,7 +235,7 @@ export function Login() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <div className="grid w-full max-w-5xl gap-6 lg:grid-cols-[minmax(0,380px)_1fr]">
-        <Card className="p-7">
+        <Card className="min-w-0 p-7">
           <MaintenanceBanner from="/notices" className="mb-5 rounded-lg border px-3 py-2" />
           {/* The logo, rather than the letter P a rename left behind. This is
               the one screen where the platform's own name is the right one to
@@ -252,8 +255,10 @@ export function Login() {
               <p className="text-sm text-slate-600 dark:text-neutral-300">
                 {methods.includes('totp')
                   ? 'Enter the six-digit code from your authenticator app.'
-                  : 'Enter the six-digit code we text you.'}{' '}
-                If you have lost the phone, one of your backup codes works here instead.
+                  : methods.includes('sms')
+                    ? 'Press “Text me a code”, then enter the six digits.'
+                    : 'Codes cannot be texted from here at the moment. Enter one of your backup codes, or ask an administrator to reset your two-step sign-in.'}{' '}
+                {methods.length > 0 && 'If you have lost the phone, one of your backup codes works here instead.'}
               </p>
               <Field label="Code">
                 <Input

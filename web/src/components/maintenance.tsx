@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, untilSignedOut } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { currentZone, dateTime, fromLocalInput, localInput } from '../lib/format';
 import { del, fieldErrors, post, useAction } from '../lib/hooks';
@@ -18,8 +18,8 @@ type Notice = { id: number; message: string; starts_at: string; ends_at: string 
 export function MaintenanceBanner({ from, className = 'border-b px-4 py-2.5 sm:px-6 lg:px-8' }: { from: '/maintenance/current' | '/notices'; className?: string }) {
   const { data } = useQuery({
     queryKey: ['maintenance-shown', from],
-    queryFn: () => api<Notice[]>(from),
-    refetchInterval: 2 * 60_000,
+    queryFn: () => api<Notice[]>(from, { background: true }),
+    refetchInterval: untilSignedOut(2 * 60_000),
     retry: false,
   });
   if (!Array.isArray(data) || !data.length) return null;
@@ -31,7 +31,7 @@ export function MaintenanceBanner({ from, className = 'border-b px-4 py-2.5 sm:p
           role="status"
           className={`border-sky-200 bg-sky-50 text-sm text-sky-950 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-100 ${className}`}
         >
-          <p className="mx-auto max-w-7xl break-words">
+          <p className="mx-auto max-w-7xl [overflow-wrap:anywhere]">
             <span className="font-medium">{n.message}</span>{' '}
             <span className="opacity-80">Until {dateTime(n.ends_at)}.</span>
           </p>

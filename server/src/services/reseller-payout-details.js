@@ -70,8 +70,17 @@ function isRoutingNumber(value) {
   return (3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8])) % 10 === 0 && value !== '000000000';
 }
 
+/**
+ * The end of an account or tax number, to know it by: four digits of one
+ * that is long enough for that, and never more than half of a short one.
+ */
+export const lastFour = (value) => {
+  const shown = Math.min(4, Math.floor(String(value).length / 2));
+  return shown ? String(value).slice(-shown) : '';
+};
+
 /** What was typed, checked and tidied for its method, or a 422 naming the field. */
-function checked(body, current) {
+function checked(body, inForce) {
   const bad = {};
   const text = (name) => String(body[name] ?? '').trim();
   const out = {
@@ -104,9 +113,12 @@ function checked(body, current) {
     }
     // Saved again without retyping it, the number stays -- but only for the
     // same bank. The number belongs with the routing number it was given with.
+    // And only the number in use, never one on hold: whoever corrects an
+    // email address must not put a thief's account number in under their own
+    // name without having seen it.
     if (!out.account_number) {
-      const same = current?.account_number && current.method === out.method && current.routing_number === out.routing_number;
-      if (same) out.account_number = decrypt(current.account_number);
+      const same = inForce?.account_number && inForce.method === out.method && inForce.routing_number === out.routing_number;
+      if (same) out.account_number = decrypt(inForce.account_number);
       else bad.account_number = 'The account number';
     }
   }
@@ -126,7 +138,7 @@ export function savePayoutDetails(resellerId, body, { by = '', byPlatform = fals
     const inForce = detailsInForce(id);
     const held = heldDetails(id);
     const current = held ?? inForce;
-    const next = checked(body, current);
+    const next = checked(body, inForce);
     if (
       current &&
       COMPARED.every((k) => String(current[k]) === String(next[k])) &&
@@ -145,7 +157,7 @@ export function savePayoutDetails(resellerId, body, { by = '', byPlatform = fals
       )
       .get(
         id, next.method, next.account_name, next.bank_name, next.account_type, next.routing_number,
-        next.account_number ? encrypt(next.account_number) : '', next.account_number.slice(-4), next.mail_to, next.contact_email, by,
+        next.account_number ? encrypt(next.account_number) : '', lastFour(next.account_number), next.mail_to, next.contact_email, by,
       );
     return { row, replaces: inForce, withdrew: held };
   })();

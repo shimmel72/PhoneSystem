@@ -187,7 +187,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
         </div>
       </Card>
 
-      {changing && <ChangeDetails resellerId={resellerId} isSuper={isSuper} current={data.held ?? data.details} onClose={() => setChanging(false)} />}
+      {changing && <ChangeDetails resellerId={resellerId} isSuper={isSuper} current={data.details} first={!data.details && !data.held} onClose={() => setChanging(false)} />}
       {uploading && <SendForm resellerId={resellerId} onClose={() => setUploading(false)} />}
       {asking && <WithPassword {...asking} onClose={() => setAsking(null)} />}
     </div>
@@ -237,7 +237,12 @@ function FormButtons({ f, open, remove }: { f: TaxForm; open: () => void; remove
   );
 }
 
-function ChangeDetails({ resellerId, isSuper, current, onClose }: { resellerId: number; isSuper: boolean; current: Details | null; onClose: () => void }) {
+/**
+ * Starts from the details in use, never from a change on hold: the server
+ * keeps an account number that is left empty from those, and a change nobody
+ * has confirmed is not what the next person should be saving again.
+ */
+function ChangeDetails({ resellerId, isSuper, current, first, onClose }: { resellerId: number; isSuper: boolean; current: Details | null; first: boolean; onClose: () => void }) {
   const [form, setForm] = useState({
     method: current?.method ?? 'ach',
     account_name: current?.account_name ?? '',
@@ -262,9 +267,9 @@ function ChangeDetails({ resellerId, isSuper, current, onClose }: { resellerId: 
     <Modal
       open
       onClose={onClose}
-      title={current ? 'Change where payouts are sent' : 'Where payouts are sent'}
+      title={first ? 'Where payouts are sent' : 'Change where payouts are sent'}
       description={
-        !current && isSuper
+        first && isSuper
           ? 'The first details are used straight away. Any change after that waits three days.'
           : 'These are used in three days. Whoever hears about payouts now is told by email.'
       }

@@ -84,13 +84,20 @@ export function undoReturn(returnId, { by = '' } = {}) {
   })();
 }
 
-/** A paid invoice that is no longer covered is owed again, late if its day has passed. */
-function reopenIfOwed(invoiceId, now) {
+/**
+ * A paid invoice that is no longer covered is owed again, late if its day has
+ * passed. And one that says it is owed and is covered is paid: the credit
+ * taken back for one mistake can make up what an earlier one left short.
+ */
+function matchStatus(invoiceId, now) {
   const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
-  if (invoice.status !== 'paid' || outstandingOnInvoice(invoiceId) <= 0) return false;
-  const late = invoice.due_date && invoice.due_date < now.toISOString().slice(0, 10);
-  db.prepare('UPDATE invoices SET status = ?, paid_at = NULL WHERE id = ?').run(late ? 'overdue' : 'open', invoiceId);
-  return true;
+  const owes = outstandingOnInvoice(invoiceId) > 0;
+  if (invoice.status === 'paid' && owes) {
+    const late = invoice.due_date && invoice.due_date < now.toISOString().slice(0, 10);
+    db.prepare('UPDATE invoices SET status = ?, paid_at = NULL WHERE id = ?').run(late ? 'overdue' : 'open', invoiceId);
+  } else if (['open', 'overdue'].includes(invoice.status) && !owes) {
+    db.prepare("UPDATE invoices SET status = 'paid', paid_at = datetime('now') WHERE id = ?").run(invoiceId);
+  }
 }
 
 /** Why a payment cannot be undone, or null when it can. Shown by the page, and enforced here. */
@@ -172,7 +179,7 @@ export function undoPayment(paymentId, { reason = '', by = '', now = new Date() 
 
     // Reopened before the money that is left is used, so it goes to the
     // longest owed; then looked at again, since that may have paid some.
-    for (const id of reopened) reopenIfOwed(id, now);
+    for (const id of reopened) matchStatus(id, now);
     useCustomerMoney(payment.tenant_id);
     const owed = [...reopened]
       .map((id) => db.prepare('SELECT id, number, status FROM invoices WHERE id = ?').get(id))

@@ -181,6 +181,8 @@ also satisfies the challenge, so the app goes straight on to
 `/auth/mobile/verify`. It is only for a login that has no second step: with
 `mfa: "required"` these answer 401 (409 from `setup`) until the code has been
 given, because otherwise the password alone would be enough to replace the app.
+`POST /auth/change-password` answers 401 to the half-signed-in token too, and a
+welcome link sets the password without signing in wherever a code is wanted.
 An administrator can take a lost authenticator off; the app is then signed out,
 and the next sign-in answers `mfa: "enrol"`.
 

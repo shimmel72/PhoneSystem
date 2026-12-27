@@ -54,6 +54,8 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const MIN_FREE = 1024 * 1024 * 1024;
 /** With more calls than this up, the packets are left out: a line each is thousands a second. */
 const MAX_CHANNELS_FOR_PACKETS = 40;
+/** Which process the switch is, to see where what it prints goes. */
+const PID_FILE = process.env.ASTERISK_PID_FILE || '/run/asterisk/asterisk.pid';
 /** What is given back to the portal, at most. */
 const MAX_REPORT = 900 * 1024;
 
@@ -87,6 +89,35 @@ const running = (pid) => {
     return err.code === 'EPERM';
   }
 };
+
+/**
+ * Where else a line for every packet would be written down, or '' for nowhere.
+ *
+ * `rtp set debug on` is for the whole switch: each packet of each call goes to
+ * every log that takes verbose lines, and one key a caller presses is one of
+ * them. A mailbox PIN is then in a log that is kept for weeks. So it is not
+ * turned on while there is such a log. Asked before this adds its own, which
+ * the switch lists with its name cut short.
+ */
+function otherLogOfPackets() {
+  const lines = rx('logger show channels').split('\n');
+  const head = lines.findIndex((l) => /^Channel\s+Type\s.*Configuration/.test(l));
+  if (head < 0) return 'a log this could not check';
+  for (const line of lines.slice(head + 1)) {
+    // The console takes verbose lines on every switch. What becomes of those is below.
+    if (/\sConsole\s/.test(line) || !/\s(VERBOSE\b|\*)/.test(line)) continue;
+    return line.split(/\s/)[0] || 'another log';
+  }
+  // What it prints: thrown away by the unit Asterisk ships with, and in the
+  // journal with one that does not say so.
+  try {
+    const printed = fs.readlinkSync(`/proc/${Number(fs.readFileSync(PID_FILE, 'utf8'))}/fd/1`);
+    if (!printed.startsWith('/dev/')) return 'the system journal';
+  } catch {
+    // Not running from there, or not ours to look at.
+  }
+  return '';
+}
 
 // ---------------------------------------------------------------- turning off ---
 
@@ -202,7 +233,8 @@ async function trace({ seconds, packets = true, match = '', started = () => {}, 
   const sip = path.join(dir, 'sip');
 
   const busy = Number(/(\d+) active channel/.exec(rx('core show channels count'))?.[1] ?? 0);
-  const withPackets = packets && busy <= MAX_CHANNELS_FOR_PACKETS;
+  const alsoIn = packets ? otherLogOfPackets() : '';
+  const withPackets = packets && busy <= MAX_CHANNELS_FOR_PACKETS && !alsoIn;
   current = { pid: process.pid, dir, log, packets: withPackets };
   fs.writeFileSync(LOCK, JSON.stringify(current), { mode: 0o600 });
 
@@ -252,6 +284,7 @@ async function trace({ seconds, packets = true, match = '', started = () => {}, 
     packets: withPackets,
     stoppedEarly: tooBig
       ? 'The trace stopped early: the switch was writing more than is safe to keep.'
+      : alsoIn ? `Sound and key packets were left out: this switch also writes them to ${alsoIn}, and the keys callers press, PINs among them, would stay there. Take "verbose" out of that log (logger.conf, or StandardOutput=null for the journal) to have them in a trace.`
       : packets && !withPackets ? `Sound and key packets were left out: ${busy} channels were up, and logging every packet would slow their calls.` : '',
   }));
   const detail = scrub([

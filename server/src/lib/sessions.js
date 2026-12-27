@@ -154,7 +154,7 @@ export const maxLifetimeFor = (audience = 'portal') =>
   HANDSET_AUDIENCES.has(audience) ? APP_MAX_HOURS() : MAX_HOURS();
 
 /** Opens a session and returns its id, which goes on the token as `jti`. */
-export function startSession({ user, audience = 'portal', req, mfaOk = true }) {
+export function startSession({ user, audience = 'portal', req, mfaOk = false }) {
   const id = crypto.randomBytes(32).toString('hex');
   db.prepare(
     `INSERT INTO sessions (id, actor, actor_id, audience, ip, user_agent, mfa_ok)
@@ -193,10 +193,22 @@ export function endAllSessions({ actor, actorId, reason = 'revoked', except = nu
 export const markMfaOk = (id) =>
   db.prepare('UPDATE sessions SET mfa_ok = 1 WHERE id = ?').run(String(id));
 
+/**
+ * The text or backup code of a login that still has to set up an app was
+ * given. Not signed in by it: it may now add the app, and nothing else.
+ */
+export const markFactorShown = (id) =>
+  db.prepare('UPDATE sessions SET factor_shown = 1 WHERE id = ?').run(String(id));
+
 const MINUTE = 60 * 1000;
 
 /**
  * Checks a session and stamps it as used.
+ *
+ * `renew: false` is for what an open page asks by itself, on a timer. It is
+ * checked like any other request and is not evidence that anybody is there,
+ * so it does not put the idle clock back: a page left open all night would
+ * otherwise stay signed in all night.
  *
  * Returns why it is no longer usable, or null when it is fine. The write is
  * throttled to once a minute: the value only has to be accurate to within the
@@ -208,7 +220,7 @@ const MINUTE = 60 * 1000;
  * server west of Greenwich reads every stamp as hours in the future and never
  * expires anything; east of it, everything is expired at once.
  */
-export function touchSession(id, user) {
+export function touchSession(id, user, { renew = true } = {}) {
   const row = sessionById(id);
   if (!row) return 'unknown';
   if (row.ended_at) return row.ended_reason || 'ended';
@@ -238,7 +250,7 @@ export function touchSession(id, user) {
     endSession(id, 'expired');
     return 'expired';
   }
-  if (idleFor > MINUTE) {
+  if (renew && idleFor > MINUTE) {
     db.prepare(`UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?`).run(String(id));
   }
   return null;
