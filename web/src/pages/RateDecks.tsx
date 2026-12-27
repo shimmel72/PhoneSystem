@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
-import { number } from '../lib/format';
+import { date, dateTime, number } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader,
@@ -62,10 +62,12 @@ export function RateDecks() {
 
   const { data, isLoading } = useQuery({
     queryKey: ['rate-decks'],
-    queryFn: () => api<{ data: Deck; retired: Deck[] }>('/platform/rate-decks', { envelope: true }),
+    queryFn: () => api<{ data: Deck; retired: Deck[]; priced_as_rung_from?: string }>('/platform/rate-decks', { envelope: true }),
   });
   const deck = data?.data ?? null;
   const retired = data?.retired ?? [];
+  /** When calls began to be priced by the number that was rung. UTC, as call records are. */
+  const rungFrom = data?.priced_as_rung_from ?? '';
 
   const { data: rates = [], isLoading: ratesLoading } = useQuery({
     queryKey: ['rates', deck?.id],
@@ -190,6 +192,28 @@ export function RateDecks() {
               />
             )}
           </Card>
+
+          {rungFrom && (
+            <Card>
+              <CardHeader
+                title="How a dialled number is looked up"
+                subtitle={`Changed on ${date(rungFrom)}, for calls that started at ${dateTime(rungFrom)} or later`}
+              />
+              <div className="space-y-2 px-4 py-3 text-sm text-slate-600 dark:text-neutral-300">
+                <p>
+                  <strong>From then on</strong>, a call is priced by the number it rang, however it was
+                  dialled. 614 555 0123 is Ohio and is priced under <span className="tnum">1</span>, and
+                  011 44 20 7123 4567 is London and is priced under <span className="tnum">44</span>.
+                </p>
+                <p>
+                  <strong>Before then</strong>, the digits were looked up as they were typed, so ten
+                  digits could be priced as another country and 011 cost $0. Those calls keep the price
+                  they have. “Re-rate existing calls” uses today’s rates and tax on them, and still looks
+                  them up as they were typed.
+                </p>
+              </div>
+            </Card>
+          )}
 
           <Card>
             <CardHeader

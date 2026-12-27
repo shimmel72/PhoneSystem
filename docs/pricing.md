@@ -432,6 +432,12 @@ put on) does; a reseller's version of a plan bills usage as the platform plan
 does. The first
 invoice after turning it on bills what was used since the previous invoice.
 
+A call is charged as the number it rang, whether it was dialled as ten digits,
+with a 1, with 011 or with a +. That counts for calls that started after the
+update that brought it in, from the date and time on the rates page. Earlier
+calls keep the price they had, on bills already made and on the next one (*Which
+number a call is priced by* in the [README](../README.md)).
+
 **Settings**, in `server/.env`:
 
 | Setting | Default | What it does |

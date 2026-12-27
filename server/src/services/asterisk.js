@@ -30,7 +30,7 @@ import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { hasTestPhones, testCallable, testPhoneAddresses } from '../lib/test-phone-calls.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
-import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
+import { rateCall, defaultDeckFor, taxPctFor, pricedAsRung } from './rating.js';
 import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164, locationFor } from './e911.js';
 import { EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import {
@@ -559,6 +559,7 @@ class MockDriver {
       if (!tenant) return;
       const deck = defaultDeckFor(tenant);
       const billsec = Math.max(0, ch.duration - 4);
+      const calldate = new Date().toISOString().replace('T', ' ').slice(0, 19);
       const r = deck
         ? rateCall({
             deckId: deck.id,
@@ -566,6 +567,7 @@ class MockDriver {
             billsec,
             direction: ch.direction,
             taxPct: taxPctFor(tenant),
+            calldate,
           })
         : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
       const info = db
@@ -578,7 +580,7 @@ class MockDriver {
         .run(
           ch.tenant_id,
           ch.uniqueid,
-          new Date().toISOString().replace('T', ' ').slice(0, 19),
+          calldate,
           `"${ch.caller}" <${ch.caller}>`,
           ch.caller,
           ch.connected,
@@ -1556,10 +1558,19 @@ export class AmiDriver {
     // -- how many digits were dialled -- which cannot tell an inbound call
     // from an internal one, because both are answered on a short number. A
     // switch still running config generated before this keeps the guess
-    // rather than losing the field.
+    // rather than losing the field. A room or an extension of the account's own
+    // with a number that long is not an outside number, and is not guessed to
+    // be one -- on calls from when they are priced by the number that was rung;
+    // one from before keeps the price it would have had (pricedAsRungFrom).
+    //
+    // The switch's wall clock, moved to UTC: an AMI StartTime is written in the
+    // Asterisk process's local zone, and stored as it arrived it put every call
+    // hours out on a switch not set to UTC. See lib/switch-time.js. Read once,
+    // so that the time that decides the price is the time on the record.
+    const calldate = switchTimeToUtc(e.StartTime);
     const direction = ['inbound', 'outbound', 'internal'].includes(e.CallDirection)
       ? e.CallDirection
-      : /^\d{7,}$/.test(e.Destination || '')
+      : /^\d{7,}$/.test(e.Destination || '') && !(pricedAsRung(calldate) && holderOf(tenantId, e.Destination))
         ? 'outbound'
         : 'internal';
     // What the call history shows as the number called. On an inbound call
@@ -1592,6 +1603,7 @@ export class AmiDriver {
           billsec,
           direction,
           taxPct: taxPctFor(tenant),
+          calldate,
         })
       : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
     /*
@@ -1628,8 +1640,9 @@ export class AmiDriver {
     // of the record is this account's own trunk. The account pays for that
     // leg, and until it was written down nothing counted it.
     const trunk = direction !== 'outbound' && billsec > 0 && String(e.DestinationChannel || '').startsWith('PJSIP/trunk-') ? outboundTrunkFor(tenantId) : null;
+    // Seven digits stay as they are: a + would make 555 1234 a number in Brazil.
     const sentOut = trunk && String(e.DestinationChannel).startsWith(`PJSIP/${trunkId(trunk)}-`) && countsAsOutside(e.Destination)
-      ? outsideE164(e.Destination).slice(0, 40)
+      ? /^\d{7}$/.test(e.Destination) ? e.Destination : outsideE164(e.Destination).slice(0, 40)
       : '';
 
     const info = db
@@ -1643,11 +1656,7 @@ export class AmiDriver {
       .run(
         tenantId,
         e.UniqueID || e.Uniqueid || '',
-        // The switch's wall clock, moved to UTC: an AMI StartTime is written
-        // in the Asterisk process's local zone, and stored as it arrived it
-        // put every call hours out on a switch not set to UTC. See
-        // lib/switch-time.js.
-        switchTimeToUtc(e.StartTime),
+        calldate,
         e.CallerID || '',
         e.Source || '',
         dst,
@@ -1662,7 +1671,7 @@ export class AmiDriver {
         line?.number ? String(line.number) : '',
         key,
         sentOut,
-        sentOut && deck ? rateCall({ deckId: deck.id, dialed: sentOut, billsec, direction: 'outbound' }).costCents : 0,
+        sentOut && deck ? rateCall({ deckId: deck.id, dialed: sentOut, billsec, direction: 'outbound', calldate }).costCents : 0,
         // Empty on a record read back from the file, of a call nobody here heard.
         this.watch.linkedidOf(e.UniqueID || e.Uniqueid || ''),
       );
@@ -1684,7 +1693,7 @@ export class AmiDriver {
           channel: e.DestinationChannel,
           answered: (e.Disposition || 'ANSWERED') === 'ANSWERED',
           seconds: billsec,
-          at: switchTimeToUtc(e.StartTime),
+          at: calldate,
         });
       } catch (err) {
         console.error(`[ai] a receptionist conversation could not be recorded: ${err.message}`);

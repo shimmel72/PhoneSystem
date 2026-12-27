@@ -142,7 +142,7 @@ export function usageToday(tenant, now = new Date()) {
   const [from, to] = dayWindow(day, tenant?.timezone);
   const rows = db
     .prepare(
-      `SELECT dst, billsec, cost_cents, disposition FROM cdrs
+      `SELECT calldate, dst, billsec, cost_cents, disposition FROM cdrs
         WHERE tenant_id = ? AND calldate >= ? AND calldate < ? AND direction = 'outbound'
           AND (dst LIKE '+%' OR dst LIKE '011%' OR length(dst) >= 10)`,
     )
@@ -157,7 +157,7 @@ export function usageToday(tenant, now = new Date()) {
     }
     out.calls += 1;
     out.seconds += Number(r.billsec) || 0;
-    out.cost_cents += cost(r.dst, r.billsec, r.cost_cents);
+    out.cost_cents += cost(r.dst, r.billsec, r.cost_cents, r.calldate);
   }
   out.cost_cents = Math.round(out.cost_cents * 100) / 100;
   out.minutes = Math.round((out.seconds / 60) * 10) / 10;

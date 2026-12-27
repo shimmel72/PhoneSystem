@@ -416,7 +416,10 @@ counted; a blocked account cannot place those either. The dollar figure is
 only as good as the rate deck — a destination with no rate costs $0, and only
 the minutes limit applies to it. A number is priced as the number that was rung,
 however it was dialled: the deck has no `011`, so until December 2026 a call
-dialled that way counted as $0 here. The block holds whatever
+dialled that way counted as $0 here. The call record says the same for a call that
+started after the portal was updated; an earlier record is left as it is, and only
+counted here at the right price (see *Which number a call is priced by* in the
+README). The block holds whatever
 `OUTBOUND_DIAL_FORMAT` is, and stops faxes to the same places.
 
 Every account, blocked and restricted ones included, has entries of its own

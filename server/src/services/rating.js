@@ -1,6 +1,9 @@
-import { db } from '../db/index.js';
+import fs from 'node:fs';
+import { db, DB_PATH } from '../db/index.js';
 import { serviceNumber } from '../lib/service-numbers.js';
-import { outsideE164 } from '../lib/dial-permissions.js';
+import { outsideE164, TOLL_FREE_AREA_CODES } from '../lib/dial-permissions.js';
+import { stamp } from '../lib/switch-time.js';
+import { platformSetting } from '../lib/platform-settings.js';
 
 /**
  * Call rating. Rates are stored in millicents/minute so that fractions of a
@@ -107,6 +110,117 @@ export function tenantsPricedBy(deckId) {
 export const taxPctFor = (tenant) => Number(tenant?.tax_pct || 0);
 
 /**
+ * From when a call is priced by the number that was rung.
+ *
+ * The deck used to be asked for the digits as they were typed. It is written
+ * with country codes, so 614 555 0123 in Ohio was priced as Australia (61), and
+ * anything dialled with 011 matched nothing and cost $0. Accounts on a plan that
+ * charges for calls are billed from those records, so the operator chose to
+ * correct new calls only: one that started before this moment keeps the old
+ * price for good, when it is filed late and when it is re-rated as well.
+ *
+ * A UTC time written the way cdrs.calldate is, and compared with that: when the
+ * call started, whichever way its record arrived. Decided once, at the first
+ * start of the version that has the rule (startPricingAsRung), and never moved.
+ * Empty until then, and then every call is priced the old way.
+ */
+const FROM_KEY = 'calls_priced_as_rung_from';
+const A_STAMP = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]';
+const isStamp = (value) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value);
+
+export function pricedAsRungFrom() {
+  const from = platformSetting(FROM_KEY);
+  return isStamp(from) ? from : '';
+}
+
+/** Whether a call that started at `calldate` is priced by the number that was rung. */
+export const pricedAsRung = (calldate, from = pricedAsRungFrom()) => from !== '' && String(calldate ?? '') >= from;
+
+/**
+ * Decides that moment, or finds that it has been decided.
+ *
+ * The database holds it, so it goes where the database goes: into a backup, to
+ * a second server. Of two servers starting on one database the first decides.
+ * A copy is kept in a file beside the database for the one case that loses it:
+ * a database from before the update, put back afterwards. Without the copy the
+ * moment would be decided a second time, later than the first.
+ *
+ * Never before a record that is already filed. On a switch whose clock is set
+ * ahead of what the portal takes it for, the latest calls carry a time still to
+ * come, and they have their price.
+ *
+ * Nothing here stops the server: undecided, calls are priced as they were.
+ */
+export function startPricingAsRung({ now = new Date(), file = DB_PATH === ':memory:' ? null : `${DB_PATH}.calls-priced-as-rung-from` } = {}) {
+  try {
+    let kept = '';
+    try {
+      kept = file ? fs.readFileSync(file, 'utf8').trim() : '';
+    } catch {
+      // No copy yet, or not one that can be read.
+    }
+    if (!pricedAsRungFrom()) {
+      db.prepare(
+        `INSERT INTO platform_settings (key, value, updated_by) VALUES (?, ?, 'the phone system')
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+            WHERE platform_settings.value NOT GLOB '${A_STAMP}'`,
+      ).run(FROM_KEY, isStamp(kept) ? kept : firstMoment(now));
+      console.log(`[rates] calls that start from ${pricedAsRungFrom()} UTC are priced by the number that was rung; earlier ones keep their price`);
+    }
+    const from = pricedAsRungFrom();
+    if (file && from && kept !== from) {
+      try {
+        fs.writeFileSync(file, `${from}\n`, { mode: 0o600 });
+      } catch (err) {
+        console.warn(`[rates] could not keep a copy of when the call pricing changed beside the database: ${err.message}`);
+      }
+    }
+  } catch (err) {
+    console.error(`[rates] could not note when the call pricing changes, so calls are priced as before until the next start: ${err.message}`);
+  }
+  return pricedAsRungFrom();
+}
+
+/** Now, or the second after the latest call on file when that is later. */
+function firstMoment(now) {
+  const at = stamp(now);
+  const last = db
+    .prepare('SELECT max(calldate) AS at FROM cdrs WHERE calldate >= ? AND calldate < ?')
+    .get(at, stamp(new Date(now.getTime() + 86_400_000))).at;
+  return isStamp(last ?? '') ? stamp(new Date(Date.parse(`${last.replace(' ', 'T')}Z`) + 1000)) : at;
+}
+
+/**
+ * The digits to look a number up by, country code first: the number the switch
+ * rang for what was dialled. Empty for what is not a number to be priced:
+ *
+ *   - 911, 933, 988, 711 and the other public services, with a + or a +1 in
+ *     front as without;
+ *   - seven digits or fewer. There is no area code in them, so there is no
+ *     saying what was rung, and 555 1234 is not Brazil's 55;
+ *   - a star code. The switch acts on those itself and sends none outside;
+ *   - a US toll-free number dialled without its 1. It costs the caller nothing,
+ *     and no country's code is what 866 begins with. Dialled with the 1 it is
+ *     what the deck says for 1866, as it always was.
+ *
+ * A 9 in front is left where it is, because the switch leaves it there too: no
+ * phone here needs one for an outside line, and 9 and then ten digits is, to
+ * the carrier, a number in another country.
+ */
+function rungDigits(dialed) {
+  const text = String(dialed ?? '').split(';')[0].trim();
+  if (/^[*#]/.test(text)) return '';
+  const rung = outsideE164(text);
+  if (serviceNumber(rung.replace(/^\+1?/, ''))) return '';
+  if (!text.startsWith('+')) {
+    const typed = text.replace(/\D/g, '');
+    if (typed.length <= 7) return '';
+    if (typed.length === 10 && TOLL_FREE_AREA_CODES.includes(typed.slice(0, 3))) return '';
+  }
+  return rung.slice(1);
+}
+
+/**
  * Cost of one call, in cents (fractional). Billing increments round the
  * billable seconds up to the next increment, the way carriers do.
  *
@@ -115,8 +229,11 @@ export const taxPctFor = (tenant) => Number(tenant?.tax_pct || 0);
  * make the wholesale rate unreadable afterwards: two accounts in two states
  * paying the same per-minute rate would show different costs for the same
  * call, with nothing on the row to say why.
+ *
+ * `calldate` is when the call started, as it is on the record, and decides
+ * which number the deck is asked for: see pricedAsRungFrom. Now, when left out.
  */
-export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxPct = 0 }) {
+export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxPct = 0, calldate = stamp(new Date()) }) {
   const none = { millicentsPerMin: 0, costCents: 0, taxCents: 0, rateId: null };
   if (direction === 'internal' || billsec <= 0) return none;
 
@@ -128,7 +245,7 @@ export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxP
   // rather than invented.
   if (serviceNumber(dialed)) return none;
 
-  const rate = findRate(deckId, dialed);
+  const rate = findRate(deckId, pricedAsRung(calldate) ? rungDigits(dialed) : dialed);
   // Inbound to a DID is bundled with the number's monthly fee.
   if (!rate || direction === 'inbound') return { ...none, rateId: rate?.id ?? null };
 
@@ -144,19 +261,21 @@ export function rateCall({ deckId, dialed, billsec, direction = 'outbound', taxP
 /**
  * What a call cost the platform, for the daily limits (services/toll-guard.js,
  * services/spend-guard.js): a function of the number as it was dialled, the
- * seconds, and the cost on the record.
+ * seconds, the cost on the record, and when the call started.
  *
- * The record is right for a number written with its country code. One dialled
- * the way people dial, ten digits or 011 first, was looked up as it stood: the
- * deck has no 011, and 614 555 0123 in Ohio is not Australia's 61. Those are
- * looked up here as the number that was rung. The record is left as it is,
- * because an account on a plan that charges for calls is billed from it.
+ * The record is right for a call priced by the number that was rung, and what
+ * is on it is the answer. One from before that (pricedAsRungFrom) is right only
+ * if it was dialled with its country code: ten digits, or 011 first, were
+ * looked up as they stood. Those are looked up again here. The record itself is
+ * left as it is, because an account on a plan that charges for calls is billed
+ * from it.
  *
  * Reads the deck once, however many calls are asked about.
  */
 export function paidCosts(tenant) {
   let rates = null;
   let longest = 0;
+  const from = pricedAsRungFrom();
   const rateFor = (digits) => {
     if (!rates) {
       rates = new Map(db.prepare('SELECT * FROM rates WHERE deck_id = ? ORDER BY id DESC').all(defaultDeckFor(tenant).id).map((r) => [String(r.prefix), r]));
@@ -168,7 +287,8 @@ export function paidCosts(tenant) {
     }
     return null;
   };
-  return (dialled, billsec, recorded) => {
+  return (dialled, billsec, recorded, calldate) => {
+    if (pricedAsRung(calldate, from)) return Number(recorded) || 0;
     const text = String(dialled ?? '').trim();
     const digits = text.split(';')[0].replace(/\D/g, '');
     if (text.startsWith('+') || !(digits.startsWith('011') || digits.length === 10)) return Number(recorded) || 0;
@@ -184,7 +304,11 @@ function costAt(rate, billsec) {
   return ((billable / 60) * rate.millicents_per_min + rate.connect_fee_millicents) / 1000;
 }
 
-/** Re-rates every CDR for a tenant -- used after a rate or a tax rate changes. */
+/**
+ * Re-rates every CDR for a tenant -- used after a rate or a tax rate changes.
+ * Each call by the rule it was first priced by: one from before
+ * pricedAsRungFrom is looked up as it was typed, as it always was.
+ */
 export function rerateTenant(tenantId, { from, to } = {}) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) return 0;
@@ -208,9 +332,10 @@ export function rerateTenant(tenantId, { from, to } = {}) {
         billsec: c.billsec,
         direction: c.direction,
         taxPct,
+        calldate: c.calldate,
       });
       // The outside leg of a call that came in and was sent on.
-      const leg = c.sent_out ? rateCall({ deckId: deck.id, dialed: c.sent_out, billsec: c.billsec, direction: 'outbound' }).costCents : 0;
+      const leg = c.sent_out ? rateCall({ deckId: deck.id, dialed: c.sent_out, billsec: c.billsec, direction: 'outbound', calldate: c.calldate }).costCents : 0;
       update.run(r.millicentsPerMin, r.costCents, r.taxCents, leg, c.id);
     }
   });

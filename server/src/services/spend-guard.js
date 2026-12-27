@@ -77,13 +77,13 @@ export function totalToday(tenant, now = new Date()) {
   const [from, to] = dayWindow(day, tenant?.timezone);
   const out = { day, calls: 0, sent_on: 0, seconds: 0, cost_cents: 0 };
   const cost = paidCosts(tenant);
-  for (const r of db.prepare(`SELECT direction, dst, billsec, cost_cents, sent_out, sent_out_cents ${CALLS}`).iterate({ id: Number(tenant.id), from, to })) {
+  for (const r of db.prepare(`SELECT calldate, direction, dst, billsec, cost_cents, sent_out, sent_out_cents ${CALLS}`).iterate({ id: Number(tenant.id), from, to })) {
     const outbound = r.direction === 'outbound';
     if (!countsAsOutside(outbound ? r.dst : r.sent_out)) continue;
     out.calls += 1;
     if (!outbound) out.sent_on += 1;
     out.seconds += Number(r.billsec) || 0;
-    out.cost_cents += outbound ? cost(r.dst, r.billsec, r.cost_cents) : r.sent_out_cents;
+    out.cost_cents += outbound ? cost(r.dst, r.billsec, r.cost_cents, r.calldate) : r.sent_out_cents;
   }
   out.cost_cents = round(out.cost_cents, 100);
   out.minutes = round(out.seconds / 60, 10);
@@ -120,7 +120,7 @@ export function startingFigure(now = new Date()) {
       const shift = `-${(start % 86_400_000) / 60_000} minutes`;
       const days = new Map();
       const rows = db.prepare(
-        `SELECT date(calldate, @shift) AS day, CASE WHEN direction = 'outbound' THEN dst ELSE sent_out END AS number, billsec,
+        `SELECT calldate, date(calldate, @shift) AS day, CASE WHEN direction = 'outbound' THEN dst ELSE sent_out END AS number, billsec,
                 CASE WHEN direction = 'outbound' THEN cost_cents ELSE sent_out_cents END AS cents ${CALLS}`,
       );
       const cost = paidCosts(tenant);
@@ -128,7 +128,7 @@ export function startingFigure(now = new Date()) {
         if (!countsAsOutside(r.number) || over.has(`${tenant.id} ${r.day}`)) continue;
         const d = days.get(r.day) ?? { minutes: 0, cents: 0 };
         d.minutes += r.billsec / 60;
-        d.cents += cost(r.number, r.billsec, r.cents);
+        d.cents += cost(r.number, r.billsec, r.cents, r.calldate);
         days.set(r.day, d);
       }
       for (const [day, d] of days) {
