@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, askPhone, goToSignIn, leaveIfOver, onSessionOver, qs, sessionOver, untilSignedOut } from '../lib/api';
+import {
+  api, goToSignIn, holdPage, leaveIfOver, onSessionOver, phoneBusy, qs, sessionOver, staysForRingBack, stillSignedIn, untilSignedOut,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { cleanDial, isEmergency } from '../lib/dial';
 import { timeOfDay } from '../lib/format';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
@@ -67,6 +70,7 @@ export type CallState = {
   muted: boolean;
   startedAt: number | null;
   endedReason: string;
+  /** To 911 or 933, or one that came in when 911 may be ringing back. */
   emergency: boolean;
 };
 
@@ -76,7 +80,10 @@ type Ctx = {
   lineError: string;
   call: CallState | null;
   waiting: CallState | null;
+  /** Such a call is up here. Nothing on the page ends it but the people on it. */
+  onEmergency: boolean;
   connect: () => Promise<void>;
+  /** Nothing while such a call is up. */
   disconnect: () => void;
   dial: (number: string) => void;
   answer: () => void;
@@ -88,7 +95,7 @@ type Ctx = {
   toggleMute: () => void;
   dtmf: (tone: string) => void;
   transfer: (number: string) => void;
-  /** Until when 911 may ring back, while that is what keeps the page here. */
+  /** Until when 911 may ring this phone back; 0 when nobody called it. */
   ringBackUntil: number;
 };
 
@@ -113,21 +120,16 @@ export function useSoftphoneStatus(enabled = true) {
   });
 }
 
-/** 911, 933 and the three-digit services that must always be dialled as typed. The switch takes 9911 as 911. */
-const EMERGENCY = /^(9?911|933)$/;
-
 /** How long after a 911 call the phone stays connected when the session is over, for the dispatcher to ring back. */
 const RING_BACK_MS = 30 * 60_000;
 /** How often a connected phone asks whether its person is still signed in. */
 const CHECK_MS = 2 * 60_000;
 
-/** What a person types, as something the switch's dialplan will take: digits, * and #, or a leading +. */
-export function cleanDial(raw: string): string {
-  const t = raw.trim();
-  const plus = t.startsWith('+');
-  const digits = t.replace(/[^0-9*#]/g, '');
-  return plus ? `+${digits}` : digits;
-}
+/** What a phone whose person is signed out says to anything but 911 and 933. */
+const ONLY_911 = 'Your session has ended. Until you sign in again this phone can only call 911 and 933.';
+
+/** The call has been over long enough to have read that it is. */
+const READ_MS = 1200;
 
 /** A short ring, made in the browser, so no sound file has to be fetched or allowed. */
 function makeRinger() {
@@ -200,7 +202,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     ringBackRef.current = until;
     setRingBackUntil(until);
   }, []);
-  const emergencyRef = useRef<any>(null);
+  /** The calls that nothing on the page may end. */
+  const emergencies = useRef(new WeakSet<object>());
   const configRef = useRef<SoftphoneConfig | null>(null);
   configRef.current = status?.config ?? null;
 
@@ -230,7 +233,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         muted: false,
         startedAt: null,
         endedReason: '',
-        emergency: EMERGENCY.test(target),
+        // The dispatcher rings back from any number, so whoever rings now may be one.
+        emergency: direction === 'out' ? isEmergency(target) : phoneBusy('911') || ringBackRef.current > Date.now(),
       };
       const update = (patch: Partial<CallState>) => {
         const apply = (c: CallState | null) => (c && c.id === id ? { ...c, ...patch } : c);
@@ -244,7 +248,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         sessionRef.current = session;
         setCall(initial);
       }
-      if (initial.emergency) emergencyRef.current = session;
+      if (initial.emergency) emergencies.current.add(session);
       if (session.connection) playRemote(session.connection);
       session.on('peerconnection', (e: any) => playRemote(e.peerconnection));
       // The browser gathers its network addresses before the call is offered,
@@ -275,13 +279,12 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       session.on('unmuted', () => update({ muted: false }));
       const finish = (e: any) => {
         if (direction === 'in') ringer.stop();
-        if (emergencyRef.current === session) emergencyRef.current = null;
-        if (/911$/.test(target) && initial.emergency) {
+        if (/911$/.test(target) && direction === 'out' && initial.emergency) {
           ringBack(Date.now() + RING_BACK_MS);
           window.setTimeout(leaveIfOver, RING_BACK_MS + 1000);
         }
-        // Once "Call ended" has been read. Nothing happens while the session is good.
-        window.setTimeout(leaveIfOver, 2000);
+        // Nothing happens while the session is good.
+        window.setTimeout(leaveIfOver, READ_MS);
         const reason = e?.cause && e.cause !== 'Terminated' && e.cause !== 'Bye' ? String(e.cause) : '';
         if (waitingRef.current === session) {
           waitingRef.current = null;
@@ -291,7 +294,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         if (sessionRef.current === session) sessionRef.current = null;
         update({ phase: 'ended', endedReason: reason });
         // Left on the panel briefly, so "Busy" or "Rejected" is read rather than flashed.
-        window.setTimeout(() => setCall((c) => (c && c.id === id ? null : c)), reason ? 4000 : 1200);
+        window.setTimeout(() => setCall((c) => (c && c.id === id ? null : c)), reason ? 4000 : READ_MS);
       };
       session.on('ended', finish);
       session.on('failed', finish);
@@ -300,14 +303,17 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   );
 
   // What holds this page when the session is over (lib/api.ts).
-  useEffect(
-    () => askPhone(() => {
-      if (emergencyRef.current) return '911';
-      if (sessionRef.current || waitingRef.current) return 'call';
-      return uaRef.current && ringBackRef.current > Date.now() ? 'callback' : '';
-    }),
-    [],
-  );
+  useEffect(() => {
+    holdPage(() => {
+      const up = [sessionRef.current, waitingRef.current].filter(Boolean);
+      return [
+        ...(up.some((s) => emergencies.current.has(s)) ? ['911' as const] : []),
+        ...(up.length ? ['call' as const] : []),
+        ...(uaRef.current && ringBackRef.current > Date.now() ? ['callback' as const] : []),
+      ];
+    });
+    return () => holdPage(false);
+  }, []);
 
   const stop = useCallback(() => {
     ringer.stop();
@@ -419,6 +425,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   }, [start]);
 
   const disconnect = useCallback(() => {
+    // Nothing on the page ends a 911 call but Hang up. The button says so as well.
+    if (phoneBusy('911')) return;
     sessionRef.current?.terminate?.();
     waitingRef.current?.terminate?.();
     stop();
@@ -441,7 +449,10 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   const running = line === 'connecting' || line === 'ready';
   useEffect(() => {
     if (!running) return;
-    const t = window.setInterval(() => void api('/auth/me', { background: true }).catch(() => undefined), CHECK_MS);
+    const t = window.setInterval(() => {
+      leaveIfOver();
+      void api('/auth/me', { background: true }).catch(() => undefined);
+    }, CHECK_MS);
     return () => window.clearInterval(t);
   }, [running]);
   useEffect(() => {
@@ -450,18 +461,50 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('pagehide', leaving);
   }, [stop]);
 
+  // Leaving the page ends the call, and a reload is leaving it: asked first.
+  // Not where the page goes by itself because the session is over.
+  const inCall = Boolean((call && call.phase !== 'ended') || waiting);
+  useEffect(() => {
+    if (!inCall) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      if (sessionOver() && !phoneBusy('911')) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [inCall]);
+
   const media = () => ({
     mediaConstraints: { audio: true, video: false },
     pcConfig: { iceServers: configRef.current?.sip.ice_servers ?? [] },
   });
 
+  /**
+   * Every way of calling a number from here goes through this. 911 and 933 at
+   * once and always; anybody else only for a person who is still signed in,
+   * because the phone stays on the switch after a 911 call when they are not.
+   */
+  const ifAllowed = async (target: string, go: () => void) => {
+    setLineError((e) => (e === ONLY_911 ? '' : e));
+    if (isEmergency(target) || (await stillSignedIn())) go();
+    else setLineError(ONLY_911);
+  };
+
+  useEffect(() => onSessionOver(() => {
+    if (!sessionOver()) setLineError((e) => (e === ONLY_911 ? '' : e));
+  }), []);
+
   const dial = useCallback(
     (raw: string) => {
-      const cfg = configRef.current;
       const target = cleanDial(raw);
-      if (!cfg || !uaRef.current || !target || sessionRef.current) return;
-      const session = uaRef.current.call(`sip:${target}@${cfg.sip.domain}`, media());
-      watch(session, 'out', target);
+      if (!target) return;
+      void ifAllowed(target, () => {
+        const cfg = configRef.current;
+        if (!cfg || !uaRef.current || sessionRef.current) return;
+        const session = uaRef.current.call(`sip:${target}@${cfg.sip.domain}`, media());
+        watch(session, 'out', target);
+      });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [watch],
@@ -474,6 +517,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     call,
     waiting,
     ringBackUntil,
+    onEmergency,
     connect,
     disconnect,
     dial,
@@ -519,6 +563,11 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     },
     dtmf: (tone: string) => {
       if (!/^[0-9*#]$/.test(tone)) return;
+      // * and # begin the switch's own transfer keys, which call a number.
+      if (sessionOver() && !/^[0-9]$/.test(tone) && !(call?.emergency && call.direction === 'out')) {
+        setLineError(ONLY_911);
+        return;
+      }
       try {
         sessionRef.current?.sendDTMF(tone, { transportType: 'RFC2833' });
       } catch {
@@ -528,7 +577,9 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     transfer: (raw: string) => {
       const cfg = configRef.current;
       const target = cleanDial(raw);
-      if (!cfg || !target || !sessionRef.current) return;
+      const session = sessionRef.current;
+      // Not a dispatcher: to a number that is busy, that ends the 911 call.
+      if (!cfg || !target || !session || emergencies.current.has(session)) return;
       // A blind transfer: the switch takes the caller to the number and this
       // phone's part of the call ends.
       //
@@ -536,8 +587,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       // end hangs up once it has been accepted, which is what lets the
       // switch drop this leg and leave the caller with the new party. A
       // refused transfer leaves the call as it was and says so.
-      const session = sessionRef.current;
-      session.refer(`sip:${target}@${cfg.sip.domain}`, {
+      void ifAllowed(target, () => session.refer(`sip:${target}@${cfg.sip.domain}`, {
         eventHandlers: {
           accepted: () => {
             try {
@@ -549,7 +599,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
           requestFailed: () => setLineError(`The transfer to ${target} was refused. The caller is still with you.`),
           failed: () => setLineError(`The transfer to ${target} did not go through. The caller is still with you.`),
         },
-      });
+      }));
     },
   };
 
@@ -647,6 +697,9 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
           This browser phone has no registered 911 address. Tell the dispatcher where you are.
         </p>
       )}
+      {call.emergency && call.direction === 'in' && (
+        <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">You called 911 a short time ago. This may be the dispatcher ringing back.</p>
+      )}
       {call.emergency && address?.dispatchable && (
         <p className="text-sm text-slate-700 dark:text-neutral-300">
           911 address of this browser phone: <strong>{address.address}</strong>. If you are somewhere else, tell the dispatcher.
@@ -662,8 +715,17 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
           <Button variant="danger" onClick={phone.hangup}>Hang up</Button>
           <Button disabled={call.phase !== 'up'} onClick={phone.toggleHold}>{call.held ? 'Resume' : 'Hold'}</Button>
           <Button disabled={call.phase !== 'up'} onClick={phone.toggleMute}>{call.muted ? 'Unmute' : 'Mute'}</Button>
-          <Button disabled={call.phase !== 'up'} onClick={() => setShowKeys((v) => !v)}>Keypad</Button>
-          <Button disabled={call.phase !== 'up'} onClick={() => setTransferTo('')}>Transfer</Button>
+          <Button
+            disabled={call.phase !== 'up'}
+            onClick={() => {
+              setShowKeys((v) => !v);
+              // Some keys call a number, except on a call to 911. See dtmf.
+              if (!(call.emergency && call.direction === 'out')) void stillSignedIn();
+            }}
+          >
+            Keypad
+          </Button>
+          {!call.emergency && <Button disabled={call.phase !== 'up'} onClick={() => setTransferTo('')}>Transfer</Button>}
         </div>
       ) : null}
       <SessionOverNote />
@@ -714,20 +776,25 @@ export function SessionOverNote() {
   const phone = useSoftphone();
   const over = useSyncExternalStore(onSessionOver, sessionOver);
   if (!phone || !over) return null;
+  const until = phone.ringBackUntil > Date.now() ? timeOfDay(new Date(phone.ringBackUntil).toISOString()) : '';
+  const words = 'rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100';
   if (phone.call) {
     return (
-      <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
-        Your session has ended, so pages open empty. You can sign in again when this call is over.
+      <p role="status" className={words}>
+        {!phone.onEmergency
+          ? 'Your session has ended. You can sign in again when this call is over.'
+          : staysForRingBack()
+            ? 'Your session has ended. This call goes on until you hang up, and 911 can ring this phone back for 30 minutes after you called it.'
+            : 'You are signed out. This call goes on until you hang up. Then the browser phone disconnects, and 911 cannot ring it back.'}
       </p>
     );
   }
   return (
-    <div role="status" className="space-y-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+    <div role="status" className={cx('space-y-2', words)}>
       <p>
-        Your session has ended, so pages open empty.{' '}
-        {phone.ringBackUntil > Date.now()
-          ? `The browser phone stays connected until ${timeOfDay(new Date(phone.ringBackUntil).toISOString())}, so that 911 can call you back. Signing in now disconnects it.`
-          : 'Sign in again to continue.'}
+        {until
+          ? `Your session has ended. This phone stays connected until ${until}, so that 911 can ring you back. It can call 911 and 933, and nothing else. Signing in here disconnects it; signing in from another tab does not.`
+          : 'Your session has ended. Sign in again to continue.'}
       </p>
       <Button size="sm" onClick={goToSignIn}>Sign in now</Button>
     </div>
@@ -737,15 +804,14 @@ export function SessionOverNote() {
 /** The call, in the corner of every page that is not the Phone page. */
 export function SoftphoneDock({ hidden }: { hidden?: boolean }) {
   const phone = useSoftphone();
-  const over = useSyncExternalStore(onSessionOver, sessionOver);
-  if (!phone || !(phone.call || over) || hidden) return null;
+  if (!phone?.call || hidden) return null;
   return (
     <div
       role="dialog"
-      aria-label={phone.call ? 'Browser phone call' : 'Browser phone'}
+      aria-label="Browser phone call"
       className="fixed bottom-4 right-4 z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-4 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
     >
-      {phone.call ? <CallPanel compact /> : <SessionOverNote />}
+      <CallPanel compact />
     </div>
   );
 }

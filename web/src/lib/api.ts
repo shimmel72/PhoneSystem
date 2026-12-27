@@ -118,63 +118,126 @@ export function isTransient(err: unknown): boolean {
  * ---------------------------------------------------------------------------
  *
  * The page goes to the sign-in page, which stops the browser phone: it lives
- * in this page. So while a call is up the page stays where it is, says so, and
- * goes when the call is over. After a 911 call it stays for a while longer, so
- * that the dispatcher can ring back.
+ * in this page. So a call to 911, or one that may be 911 ringing back, keeps
+ * the page where it is until the people on it hang up, whoever or whatever
+ * ended the session. Then it goes.
+ *
+ * Two more things keep it when the session only ran out, or was signed out in
+ * another tab: an ordinary call, and the half hour after a 911 call in which
+ * the dispatcher may ring back. They do not when somebody ended the session, or
+ * pressed Sign out here.
  *
  * What the phone is doing is asked at the moment it matters rather than kept
  * here, so there is no copy that could be behind.
  */
-export type PhoneBusy = '' | 'call' | '911' | 'callback';
-let phone: () => PhoneBusy = () => '';
+export type PhoneBusy = '911' | 'call' | 'callback';
+const ONLY_911: PhoneBusy[] = ['911'];
+const ANYTHING: PhoneBusy[] = ['911', 'call', 'callback'];
+
+let phone: () => PhoneBusy[] = () => [];
 let over = false;
+let afterwards: { leave: () => void; keeps: PhoneBusy[] } | null = null;
 const told = new Set<() => void>();
 /** The session this page is showing. Other tabs share the stored one, and may take it away or change it. */
 let mine = typeof localStorage === 'undefined' ? null : getToken();
 
-export const phoneBusy = () => phone();
+const kept = (by: PhoneBusy[]) => phone().some((what) => by.includes(what));
+const tell = () => told.forEach((listener) => listener());
+const signInPage = () => location.pathname.startsWith('/login');
+
+export const phoneBusy = (what: PhoneBusy) => phone().includes(what);
+/** The page has only stayed for its phone, or is on its way out. */
 export const sessionOver = () => over;
 export function onSessionOver(listener: () => void) {
   told.add(listener);
   return () => void told.delete(listener);
 }
-/** The browser phone says what it is doing, for as long as it is on the page. */
-export function askPhone(ask: () => PhoneBusy) {
-  phone = ask;
-  return () => {
-    phone = () => '';
-  };
+/** Whether 911 can still ring this page back once the call that is up is over. */
+export const staysForRingBack = () => !over || Boolean(afterwards?.keeps.includes('callback'));
+
+/**
+ * Keeps the page where it is: for a 911 call, with true, or for whatever the
+ * browser phone answers when it is asked.
+ */
+export function holdPage(by: boolean | (() => PhoneBusy[])) {
+  phone = typeof by === 'function' ? by : () => (by ? ONLY_911 : []);
+  leaveIfOver();
 }
 
-const tell = () => told.forEach((listener) => listener());
-const signInPage = () => location.pathname.startsWith('/login');
+/**
+ * Leaves the page: at once, or where something on its phone keeps it, when that
+ * is over. Says whether it was at once.
+ */
+export function leavePage(leave: () => void, keeps: PhoneBusy[] = ONLY_911): boolean {
+  over = true;
+  if (kept(keeps)) {
+    // Somebody ending the session after it ran out counts. The other way round
+    // changes nothing.
+    if (!afterwards || keeps.length <= afterwards.keeps.length) afterwards = { leave, keeps };
+    tell();
+    return false;
+  }
+  afterwards = null;
+  leave();
+  return true;
+}
+
+/** Called when a call ends, and when the time for ringing back is up. */
+export function leaveIfOver() {
+  const next = afterwards;
+  if (!next || kept(next.keeps)) return;
+  // Not in the same breath: the browser phone still has its question up for
+  // whoever leaves during a call, and would ask it of a call that is over.
+  setTimeout(() => {
+    if (afterwards === next) leavePage(next.leave, next.keeps);
+  }, 0);
+}
 
 /** To the sign-in page, whatever the phone is doing. For a person who pressed the button. */
 export const goToSignIn = () => {
   location.href = '/login';
 };
-/** To the sign-in page if the session is over and nothing holds this one. Called when a call ends. */
-export function leaveIfOver() {
-  if (over && !phone()) goToSignIn();
+
+// The browser's Back button can bring such a page back as it was left.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && over) goToSignIn();
+  });
 }
-export function endSession() {
-  if (signInPage()) return;
-  if (!phone()) goToSignIn();
-  else if (!over) {
-    over = true;
-    tell();
-  }
+
+/** Ended by somebody, rather than by time. Nobody can go on using the page, asked for or not. */
+const ENDED_BY_SOMEBODY = ['revoked', 'password_changed', 'mfa_reset', 'gone', 'disabled', 'closed', 'portal_off'];
+
+/** `why` is what the server calls it; see `unauthorised` in server/src/lib/http.js. */
+export function endSession(why = '') {
+  if (!signInPage()) leavePage(goToSignIn, ENDED_BY_SOMEBODY.includes(why) ? ONLY_911 : ANYTHING);
 }
-/** Signed out on this page. */
+
+/**
+ * Signed out on this page. On the server at once, so that the session ends
+ * rather than the token merely being forgotten here. Best effort: a failed call
+ * must not leave somebody looking at a console they pressed "sign out" on.
+ */
 export function forgetSession() {
+  // Never the session somebody else has since stored from another tab.
+  if (mine && getToken() === mine) {
+    api('/auth/logout', { method: 'POST' }).catch(() => {});
+    setToken(null);
+  }
   mine = null;
-  setToken(null);
 }
-function carryOnWith(token: string) {
-  mine = token;
+
+/** The page is somebody's again, or the sign-in form's: nothing is left of the session that ended. */
+export function startAfresh() {
+  afterwards = null;
   if (!over) return;
   over = false;
   tell();
+}
+function carryOnWith(token: string) {
+  mine = token;
+  forgetWhyEnded();
+  startAfresh();
 }
 
 /** Who a session belongs to. Read for comparing only; the server decides what it opens. */
@@ -187,42 +250,91 @@ function accountOf(token: string | null) {
   }
 }
 
+/** Whether a session stored by another tab is a whole one: with the password alone it opens nothing. */
+async function signedInWith(token: string) {
+  try {
+    const res = await fetch('/api/softphone', { headers: { authorization: `Bearer ${token}`, 'x-background': '1' } });
+    return res.status !== 401 && res.status < 500;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The stored session was changed by another tab.
  *
- * The same person's new one is carried on with: they changed their password,
- * or signed in again. Somebody else's is not, because this page would show one
- * person, and hold their phone, while acting as another. Taken away, the
- * server is asked why: signed out ends this page too, and a session that only
- * sat idle leaves it alone, as in the tab that noticed.
+ * The same person's new one is carried on with, once it is signed in all the
+ * way: they changed their password, or signed in again. Somebody else's is not,
+ * because this page would show one person, and hold their phone, while acting as
+ * another. Taken away, the server is asked why: signed out ends this page too,
+ * and a session that only sat idle leaves it alone, as in the tab that noticed.
  */
 export async function sessionChangedElsewhere() {
   const now = getToken();
   if (now === mine || !mine) return;
   if (now) {
-    if (accountOf(now) && accountOf(now) === accountOf(mine)) carryOnWith(now);
-    else endSession();
+    if (!accountOf(now) || accountOf(now) !== accountOf(mine)) endSession('signed_out');
+    else if ((await signedInWith(now)) && getToken() === now && mine) carryOnWith(now);
     return;
   }
+  if (over) return;
   try {
     await api('/auth/me', { background: true });
     // The server had not heard of it yet, but it was taken away.
-    endSession();
+    endSession('signed_out');
   } catch {
     // api() has acted on the reason, if there was one to act on.
   }
 }
 
+/**
+ * Whether the person at this page is signed in, asked before the browser phone
+ * calls anybody but 911 for them: the phone is on the switch and would go on
+ * working without. No answer counts as yes, so that a portal that is restarting
+ * does not stop the phones.
+ */
+export async function stillSignedIn(): Promise<boolean> {
+  if (!over) {
+    await Promise.race([api('/auth/me').catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
+  }
+  return !over;
+}
+
+/**
+ * Why the server ended the session, for the sign-in page to say: that page is
+ * loaded afresh, and an empty form tells somebody whose login was switched off
+ * to type the same password again. For this tab, and read once.
+ */
+const ENDED_KEY = 'phonesystem.ended';
+const keepWhyEnded = (message: unknown) => {
+  try {
+    if (typeof message === 'string' && message) sessionStorage.setItem(ENDED_KEY, message.slice(0, 300));
+  } catch {
+    // Storage is blocked: the form comes without the sentence.
+  }
+};
+export const whyEnded = () => {
+  try {
+    return sessionStorage.getItem(ENDED_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+export const forgetWhyEnded = () => {
+  try {
+    sessionStorage.removeItem(ENDED_KEY);
+  } catch {
+    // Nothing was kept.
+  }
+};
+
 const isOver = () =>
   new ApiError(
     401,
-    ['call', '911'].includes(phone())
+    phoneBusy('call') || phoneBusy('911')
       ? 'Your session has ended. You can sign in again when this call is over.'
       : 'Your session has expired. Sign in again to continue.',
   );
-
-/** Ended by somebody, rather than by time. Nobody can go on using the page, asked for or not. */
-const ENDED_BY_SOMEBODY = ['signed_out', 'revoked', 'password_changed', 'mfa_reset', 'gone'];
 
 type Options = {
   method?: string;
@@ -236,7 +348,7 @@ type Options = {
    * put off the automatic sign-out. And a session that ran out does not send
    * the browser to the sign-in page: nobody clicked anything, and somebody may
    * be waiting for a call on the browser phone. The next thing the person does
-   * takes them there. One that somebody ended does (ENDED_BY_SOMEBODY). Ask
+   * takes them there. One that was signed out or that somebody ended does. Ask
    * with `untilSignedOut` as the interval.
    */
   background?: boolean;
@@ -309,17 +421,26 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  if (res.status === 401 && !path.startsWith('/auth/login')) {
-    const refusal = await res.json().catch(() => ({}));
-    // A mistyped code or password: the session is as it was, and the server's
-    // own words say what was wrong.
-    if (refusal.session === 'kept') throw new ApiError(401, refusal.error || refused(401));
-    if (background && !ENDED_BY_SOMEBODY.includes(refusal.session)) throw new ApiError(401, refusal.error || refused(401));
-    // Not one that another tab has stored since this was asked.
-    if (getToken() === token) setToken(null);
-    if (background && getToken() && !over) throw new ApiError(401, refusal.error || refused(401));
-    endSession();
-    throw isOver();
+  // A login or an account that was switched off is a 403, and says so.
+  if ((res.status === 401 || res.status === 403) && !path.startsWith('/auth/login')) {
+    const refusal = await res.clone().json().catch(() => ({}));
+    if (res.status === 401 || ENDED_BY_SOMEBODY.includes(refusal.session)) {
+      const said = new ApiError(res.status, refusal.error || refused(res.status));
+      // A mistyped code or password: the session is as it was, and the server's
+      // own words say what was wrong.
+      if (refusal.session === 'kept') throw said;
+      // About a session this page is not showing: the one before it, or one that
+      // another tab is still signing in with.
+      if (token && token !== mine) throw said;
+      if (background && ![...ENDED_BY_SOMEBODY, 'signed_out'].includes(refusal.session)) throw said;
+      // Not one that another tab has stored since this was asked.
+      if (getToken() === token) setToken(null);
+      if (background && getToken() && !over) throw said;
+      // The first one refused says why. The ones after it were sent with nothing.
+      if (token && !signInPage()) keepWhyEnded(refusal.error);
+      endSession(refusal.session);
+      throw isOver();
+    }
   }
 
   if (raw) {

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, phoneBusy } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Markdown } from '../lib/markdown';
 import { Button, ErrorNote, Field, Input, LoadingBlock } from './ui';
@@ -119,7 +119,9 @@ export function AcknowledgementGate() {
     );
   }
   const documents = pending.data?.documents ?? [];
-  if (pending.isError || !documents.length) return <Outlet />;
+  // Not while the browser phone is on a 911 call, or may be rung back after one:
+  // it runs in the page that these would take the place of.
+  if (pending.isError || !documents.length || phoneBusy('911') || phoneBusy('callback')) return <Outlet />;
   return <AcknowledgementStep documents={documents} />;
 }
 

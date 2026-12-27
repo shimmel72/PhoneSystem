@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { cleanDial } from '../lib/dial';
 import { post, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader } from '../components/ui';
 import { LocationModal, type E911Row } from '../components/e911';
 import {
-  CallPanel, Keypad, LineBadge, NoticeModal, SessionOverNote, cleanDial, useSoftphone, useSoftphoneStatus,
+  CallPanel, Keypad, LineBadge, NoticeModal, SessionOverNote, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
 
 /**
@@ -81,6 +82,14 @@ export function Phone() {
         </Card>
       )}
 
+      {/* Switched off by an administrator while a call is up: the person on it still has to be able to end it. */}
+      {!config && phone.call && (
+        <Card>
+          <CardHeader title="Call" />
+          <div className="p-5"><CallPanel /></div>
+        </Card>
+      )}
+
       {config && (
         <>
           <Card>
@@ -119,11 +128,20 @@ export function Phone() {
                 {phone.lineError && (
                   <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/50 dark:text-red-200">{phone.lineError}</p>
                 )}
-                <div className="flex flex-wrap gap-2">
+                <div className="space-y-2">
                   {phone.line === 'off' || phone.line === 'failed' || phone.line === 'elsewhere' ? (
                     <Button variant="primary" onClick={connect}>Connect</Button>
                   ) : (
-                    <Button onClick={phone.disconnect}>Disconnect</Button>
+                    <Button disabled={phone.onEmergency} onClick={phone.disconnect}>Disconnect</Button>
+                  )}
+                  {phone.onEmergency ? (
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">
+                      You are on a 911 call. The phone can be disconnected when it is over.
+                    </p>
+                  ) : phone.ringBackUntil > Date.now() && (
+                    <p className="text-xs text-slate-500 dark:text-neutral-400">
+                      You called 911 a short time ago. If you disconnect, the dispatcher cannot ring this phone back.
+                    </p>
                   )}
                 </div>
                 <form

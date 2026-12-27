@@ -184,3 +184,24 @@ test('a refusal says what became of the session, and a wrong code is not the end
   assert.equal(await why(''), 'none');
   assert.equal(await why('not.a.token'), 'expired');
 });
+
+test('a login or an account that was switched off says so to an open page, and to nobody else', async () => {
+  const { token } = (await post('/auth/login', '', { email: 'nurse@clinic.test', password: PASSWORD })).body;
+  db.prepare("UPDATE sessions SET mfa_ok = 1 WHERE actor = 'user' AND actor_id = 50").run();
+  const refused = async () => {
+    const res = await api('/auth/me', { token, headers: { 'x-background': '1' } });
+    return [res.status, res.body.session, res.body.error];
+  };
+  db.prepare("UPDATE users SET status = 'disabled' WHERE id = 50").run();
+  assert.deepEqual(await refused(), [403, 'disabled', 'This account is disabled']);
+  db.prepare("UPDATE users SET status = 'active' WHERE id = 50").run();
+  db.prepare("UPDATE tenants SET status = 'cancelled' WHERE id = 2").run();
+  const closed = await refused();
+  assert.deepEqual(closed.slice(0, 2), [403, 'closed']);
+  assert.match(closed[2], /closed/);
+  db.prepare("UPDATE tenants SET status = 'active' WHERE id = 2").run();
+  // Something this person may not do ends nothing.
+  const other = await api('/staff', { token });
+  assert.equal(other.status, 403);
+  assert.ok(!('session' in other.body));
+});

@@ -160,7 +160,7 @@ export function authenticate(req, _res, next) {
   // carrying on means registering with a SIP account the switch has dropped,
   // every refusal counted by the SIP jail against the address the phone is on.
   if (user.status !== 'active') {
-    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, 'This account is disabled'));
+    return next(unauthorised('disabled', 'This account is disabled', HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403));
   }
   // The same for a person whose company's account has been cancelled: every
   // session they already hold stops on its next request, the apps included,
@@ -168,7 +168,7 @@ export function authenticate(req, _res, next) {
   // rather than carrying on. Staff belong to no account and pass straight on.
   const closed = closedAccountMessage(user);
   if (closed) {
-    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, closed));
+    return next(unauthorised('closed', closed, HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403));
   }
 
   // A session older than the account's last password change is over.

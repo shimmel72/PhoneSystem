@@ -45,11 +45,21 @@ the **Devices** page stays off until it is switched back on there.
   service rather than as a handset on the plan (like the mobile app).
 - One tab at a time. Open in a second tab, it says it is already open
   elsewhere instead of fighting the first one for the line.
-- Signing out in another tab of the same browser disconnects it at once. A session
-  ended from somewhere else (*End my other sessions*, a changed password, a reset
-  authenticator) does within two minutes. During a call it waits for the call to
-  end. A session that only ran out leaves the phone connected until the
-  next click in the portal, so somebody waiting for calls goes on getting them.
+- **Signing out disconnects it**, and ends an ordinary call. Signing out in another
+  tab of the same browser does too, after the call that is up.
+- A session ended by somebody (*End my other sessions*, a changed password, a reset
+  authenticator, a login or an account that was switched off) disconnects it within
+  two minutes, or at the next click, and ends an ordinary call. The sign-in page
+  says why.
+- A session that only ran out leaves the phone connected until the next click in the
+  portal, so somebody waiting for calls goes on getting them. During a call the page
+  stays until the call is over.
+- **Once the session has ended it calls 911 and 933 and nobody else**, and says so.
+  Before any other number, and before a transfer, it asks the portal whether the
+  person is still signed in. When the portal does not answer within three seconds,
+  the call goes out.
+
+A 911 call, and the half hour after one, are different: see below.
 
 ## 911
 
@@ -74,12 +84,23 @@ phone or the office.
 - **Nothing in the portal hangs up a 911 call.** If the browser phone is
   switched off by an administrator during one, the call carries on and the
   phone disconnects when it ends.
-- **Nor does signing out, or a session that has ended.** The portal signs people
-  out after an hour without use (15 minutes on a health-information account), and
-  the next click then goes to the sign-in page, which disconnects the phone. During
-  any call the page stays where it is, says that the session has ended, and goes
-  when the call is over. After a 911 call it stays for another 30 minutes, so that
-  the dispatcher can ring back; **Sign in now** ends that sooner.
+- **Nor does signing out, or a session that has ended**, however it ended: by time
+  (an hour without use, 15 minutes on a health-information account), by **Sign out**
+  here or in another tab, or by an administrator. The session ends at once; the page
+  shows the browser phone and nothing else, and goes when the call is over.
+  **Disconnect** cannot be pressed and the call cannot be transferred. What ends it
+  is **Hang up**, or closing the page, which the browser asks about first.
+- 911 is known however it is typed: 911, 9911, +911, +1911, with dashes, or with
+  *67 in front, which is left out. The same for 933.
+- **For 30 minutes after a 911 call the dispatcher can ring back.** Any call that
+  comes in then may be the dispatcher, so it is treated like a 911 call. A session
+  that runs out in that time, or is signed out in another tab, leaves the phone
+  connected until the time is up. A session ended by somebody does not.
+  - **Sign out** asks first: *"the dispatcher will not be able to ring this phone
+    back"*. **Stay**, or **Sign out anyway**.
+  - Only another 911 call starts the time again; 933 and calls that come in do not.
+  - The same person signing in in another tab carries on here, and the phone never
+    disconnects. **Sign in now** on this page disconnects it.
 
 ## On the server (platform operator, once)
 
@@ -237,9 +258,15 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   and a 911 call with no address going down the unregistered emergency route.
 
 - A session that ended during a call: `server/test/session-end-web.test.js`, and in
-  a browser against Asterisk 22.8.2: a 911 extension on a test switch stayed up
-  through a click after the time limit, a sign-out in the same tab and one in
-  another, and could be rung back afterwards.
+  a browser against Asterisk 22.8.2 with a made-up carrier: calls to 911, 9911, +911,
+  +1911, *67 911 and 933, and a call back from the dispatcher, stayed up through a
+  click after the time limit, a sign-out in the same tab and in another, a session
+  ended by an administrator, a login switched off and the browser phone switched
+  off. The page went afterwards, or stayed for the half hour, as said above.
+  On an ended session 911, 9911 and 933 went out, and other numbers, a transfer and
+  the switch's own transfer keys did not. Signing in from such a page by password,
+  with two steps, by company sign-in (the provider was made up) and after a welcome
+  link worked, as the same person and as another.
 - The media relay: `server/test/turn-installer.test.js`, and calls from a browser
   that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
   password the portal made: sound both ways through coturn 4.19.2 over UDP, over

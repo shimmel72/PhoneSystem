@@ -1,16 +1,18 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
-import { Badge, Button, cx, StatusDot } from './ui';
+import { Badge, Button, cx, Modal, StatusDot } from './ui';
 import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
 import { MaintenanceBanner } from './maintenance';
-import { SoftphoneDock, SoftphoneProvider, useSoftphoneStatus } from './softphone';
+import { SoftphoneDock, SoftphoneProvider, useSoftphone, useSoftphoneStatus } from './softphone';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
+import { Phone } from '../pages/Phone';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -230,6 +232,10 @@ export function Layout() {
   const location = useLocation();
   const [dark, setDark] = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  // The session is over and the page has stayed for its browser phone, so that
+  // is all it shows, wherever a click goes: nothing of the person who is signed
+  // out can be looked through, and 911 can be called again.
+  const onlyPhone = useSyncExternalStore(onSessionOver, sessionOver);
 
   if (!user) return null;
 
@@ -491,20 +497,7 @@ export function Layout() {
                 {user.reseller.code}
               </span>
             )}
-            <Button
-              size="sm"
-              // The account name beside it can be long, and a flex row shares
-              // the shortfall out -- so "Sign out" wrapped to two lines and
-              // made the header taller than the content it sits above. It is
-              // two words and should stay on one line; the name truncates
-              // instead, which is what truncation is for.
-              className="shrink-0 whitespace-nowrap"
-              onClick={() => {
-                if (logout()) navigate('/login');
-              }}
-            >
-              Sign out
-            </Button>
+            <SignOut />
           </div>
         </header>
 
@@ -521,15 +514,66 @@ export function Layout() {
 
         <main id="main" tabIndex={-1} className="flex-1 px-4 focus:outline-none py-6 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-7xl">
-            <Outlet />
+            {onlyPhone && location.pathname !== '/phone' ? <Phone /> : <Outlet />}
           </div>
         </main>
         {location.pathname === '/phone' && <MaintenanceBanner from="/maintenance/current" />}
       </div>
     </div>
     {/* A browser phone call in the corner of every page but its own. */}
-    <SoftphoneDock hidden={location.pathname === '/phone'} />
+    <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
     </SoftphoneProvider>
+  );
+}
+
+/**
+ * Sign out. For half an hour after a 911 call it asks first, because the browser
+ * phone goes with the page and the dispatcher may be about to ring it.
+ */
+function SignOut() {
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const phone = useSoftphone();
+  const [asking, setAsking] = useState(false);
+  // Pressed during a 911 call, and waits for it.
+  const [signingOut, setSigningOut] = useState(false);
+  const leave = () => {
+    setAsking(false);
+    if (logout()) navigate('/login');
+    else setSigningOut(true);
+  };
+  const stay = () => setAsking(false);
+  // Out of the way of a call that comes in while it is asking.
+  if (asking && phone?.onEmergency) setAsking(false);
+  return (
+    <>
+      <Button
+        size="sm"
+        // The account name beside it can be long, and a flex row shares
+        // the shortfall out -- so "Sign out" wrapped to two lines and
+        // made the header taller than the content it sits above. It is
+        // two words and should stay on one line; the name truncates
+        // instead, which is what truncation is for.
+        className="shrink-0 whitespace-nowrap"
+        disabled={signingOut}
+        onClick={() => (phoneBusy('callback') && !phoneBusy('911') ? setAsking(true) : leave())}
+      >
+        Sign out
+      </Button>
+      {/* On the page itself: the header is drawn as a sheet of its own, and would hold the dialog in it. */}
+      {createPortal(<Modal open={asking} title="911 may still ring you back" onClose={stay}>
+        <div className="space-y-4 text-sm text-slate-700 dark:text-neutral-300">
+          <p>
+            You called 911 from this browser phone less than 30 minutes ago. If you sign out, it disconnects, and the
+            dispatcher will not be able to ring this phone back.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="primary" onClick={stay}>Stay</Button>
+            <Button onClick={leave}>Sign out anyway</Button>
+          </div>
+        </div>
+      </Modal>, document.body)}
+    </>
   );
 }
 

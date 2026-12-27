@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, endSession, forgetSession, isTransient, phoneBusy, sessionChangedElsewhere,
+  api, forgetSession, isTransient, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
   setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
@@ -79,7 +79,7 @@ type AuthValue = {
   completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
   adopt: (token: string, user: User) => void;
-  /** False when the page stays because a 911 call is up: it goes when that is over. */
+  /** Signs out, and says whether the page may go at once: it stays for a 911 call in the browser phone. */
   logout: () => boolean;
   /** Replace the signed-in user after they change something about themselves. */
   refreshUser: (user: User | null) => void;
@@ -173,13 +173,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Signed out in another tab: this one goes too, and its browser phone with it.
+  // Signed out in another tab, or signed in again: this one hears of it. Looked
+  // at again when somebody comes back to the tab, because a second step given in
+  // another one changes nothing that is stored.
   useEffect(() => {
     if (!user) return;
     const changed = () => void sessionChangedElsewhere();
     window.addEventListener('storage', changed);
-    return () => window.removeEventListener('storage', changed);
-  }, [user]);
+    window.addEventListener('focus', changed);
+    // Signed in again there: what was refused meanwhile is asked for again.
+    const back = onSessionOver(() => void (sessionOver() || qc.invalidateQueries()));
+    return () => {
+      window.removeEventListener('storage', changed);
+      window.removeEventListener('focus', changed);
+      back();
+    };
+  }, [user, qc]);
 
   const value = useMemo<AuthValue>(
     () => ({
@@ -270,25 +279,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         arrive(next);
       },
       logout() {
-        // Tell the server first, so the session ends rather than the token
-        // merely being forgotten here. Best effort: a failed call must not
-        // leave somebody looking at a console they pressed "sign out" on.
-        api('/auth/logout', { method: 'POST' }).catch(() => {});
         // And forget which customer was being worked in. The stored selection
         // is keyed to the person who made it and would be ignored for anybody
         // else anyway -- this is so it is not sitting on a shared machine at
         // all, and so signing back in as yourself starts from the console
         // rather than wherever you happened to leave off.
         forgetTenantSelection();
+        // The session is over at once. The page, with the browser phone in it,
+        // goes when a 911 call on it is.
         forgetSession();
-        // The browser phone goes with this page, and a 911 call is ended by
-        // the people on it and nothing else.
-        if (phoneBusy() === '911') {
-          endSession();
-          return false;
-        }
-        arrive(null);
-        return true;
+        return leavePage(() => {
+          arrive(null);
+          startAfresh();
+        });
       },
       /** After the person changes their own zone, so screens re-render in it. */
       refreshUser: arrive,
