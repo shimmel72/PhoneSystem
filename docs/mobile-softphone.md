@@ -178,7 +178,11 @@ do it. It can: `POST /auth/mfa/setup` returns a secret and an `otpauth://` URI,
 and `POST /auth/mfa/enable` with `{ secret, code }` turns it on and returns ten
 backup codes — shown once. Both accept the half-signed-in token. Enrolling
 also satisfies the challenge, so the app goes straight on to
-`/auth/mobile/verify`.
+`/auth/mobile/verify`. It is only for a login that has no second step: with
+`mfa: "required"` these answer 401 (409 from `setup`) until the code has been
+given, because otherwise the password alone would be enough to replace the app.
+An administrator can take a lost authenticator off; the app is then signed out,
+and the next sign-in answers `mfa: "enrol"`.
 
 #### Why `config` is withheld rather than the API being refused
 

@@ -345,6 +345,11 @@ export const ACCOUNT_CHANGES = {
     subject: 'Two-step sign-in was reset',
     what: 'Two-step sign-in was reset for your sign-in. The authenticator app that was set up no longer works, and a new one is set up at the next sign-in.',
   },
+  // The same reset, told to the other administrators.
+  mfa_reset_other: {
+    subject: 'Two-step sign-in was reset for somebody else',
+    what: 'Two-step sign-in was reset for another person’s sign-in. Their authenticator app no longer works, and they set up a new one the next time they sign in. This notice goes to the other administrators, so that a reset nobody asked for is seen.',
+  },
   sms_added: {
     subject: 'A phone for sign-in codes was added',
     what: 'A mobile number was added to your sign-in for receiving sign-in codes by text message.',
@@ -379,7 +384,7 @@ export const ACCOUNT_CHANGES = {
  * sent to an old address would be giving away -- and `when` is already in the
  * reader's time zone. `support` is who to tell if it was not them.
  */
-export function accountChangeEmail({ to, name = '', change, when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
+export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
   const words = ACCOUNT_CHANGES[change] ?? { subject: 'Your sign-in details were changed', what: 'Your sign-in details were changed.' };
   const base = baseUrl();
   const tell = support || 'your administrator or your provider’s support team';
@@ -389,21 +394,26 @@ export function accountChangeEmail({ to, name = '', change, when, by, support = 
   const notMe =
     change === 'billing_email' || change === 'address'
       ? `If you did not expect this, contact ${tell} straight away.`
+      : change === 'mfa_reset_other'
+        ? `If you do not know why this was done, ask that person now, by telephone. If they do not know either, somebody may be trying to use their sign-in: reset their password, and contact ${tell} straight away.`
       : change === 'email'
         ? `If this was not you, contact ${tell} straight away so the address can be put back.`
         : base
           ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
           : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
 
+  const fine = whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
+
   const lines = [
     name ? `Hello ${name},` : 'Hello,',
     '',
     words.what,
     '',
+    ...(whose ? [`Whose:       ${whose}`] : []),
     `When:        ${when}`,
     `Changed by:  ${by}`,
     '',
-    'If this was you, there is nothing more to do.',
+    fine,
     notMe,
   ];
 
@@ -411,10 +421,11 @@ export function accountChangeEmail({ to, name = '', change, when, by, support = 
     greeting(name),
     p(escapeHtml(words.what)),
     facts([
+      ...(whose ? [['Whose', whose]] : []),
       ['When', when],
       ['Changed by', by],
     ]),
-    p('If this was you, there is nothing more to do.', { size: 14 }),
+    p(fine, { size: 14 }),
     callout('warning', escapeHtml(notMe)),
   ].join('');
 

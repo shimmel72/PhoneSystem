@@ -15,7 +15,7 @@ import {
   driftSteps, STEP_SECONDS,
 } from '../lib/totp.js';
 import {
-  endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor,
+  endSession, endAllSessions, markMfaOk, sessionById, liveSessions, idleLimitFor, maxLifetimeFor,
 } from '../lib/sessions.js';
 import {
   rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
@@ -24,6 +24,7 @@ import {
 import {
   sendCode, verifyCode, forgetNumber, maskNumber, smsFactorAvailable, requiresStrongFactor,
 } from '../lib/mfa-sms.js';
+import { confirmSelf } from '../lib/confirm-self.js';
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
 import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
@@ -274,6 +275,24 @@ const factorsFor = (u) => {
  * else.
  */
 
+/**
+ * Refuses to put a new second step on a login that has one, to somebody who
+ * has shown only the password.
+ *
+ * The half-signed-in token reaches the setting-up routes, because somebody
+ * with no second step has to be able to make one there. For somebody who has
+ * one it was also the way round it: whoever had the password could set up an
+ * authenticator of their own in place of the real one, and was signed in by
+ * doing so. Where an app is required and there is only a number, setting up
+ * the app is what the sign-in asks for, so that stays open.
+ */
+function assertMayAddFactor(req) {
+  if (sessionById(req.sessionId)?.mfa_ok) return;
+  if (hasTotp(req.user) || (hasSmsFactor(req.user) && !mfaRequirement(req.user).required)) {
+    throw new HttpError(401, 'Finish signing in with your authenticator app');
+  }
+}
+
 /** A new secret to put in an authenticator app. Enrolling is the next call. */
 router.post(
   '/mfa/setup',
@@ -302,6 +321,12 @@ router.post(
   authenticate,
   throttle({ name: 'mfa-enable', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
+    // The same refusal as setup's, here too: setup is not the only way to a
+    // secret, and a session left open must not be enough to swap the app.
+    if (req.user.mfa_enabled) {
+      throw new HttpError(409, 'This account already has an authenticator. Remove it first.');
+    }
     const body = parse(
       z.object({ secret: z.string().min(16), code: z.string().min(6).max(8) }),
       req.body,
@@ -313,9 +338,9 @@ router.post(
     const codes = newBackupCodes();
     db.prepare(
       req.user.is_staff
-        ? `UPDATE staff SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+        ? `UPDATE staff SET mfa_secret = ?, mfa_enabled = 1, mfa_must_enrol = 0, mfa_backup_codes = ?,
                             mfa_enrolled_at = datetime('now') WHERE id = ?`
-        : `UPDATE users SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+        : `UPDATE users SET mfa_secret = ?, mfa_enabled = 1, mfa_must_enrol = 0, mfa_backup_codes = ?,
                             mfa_enrolled_at = datetime('now') WHERE id = ?`,
     ).run(encrypt(body.secret), JSON.stringify(codes.map(hashBackupCode)), req.user.id);
 
@@ -331,6 +356,50 @@ router.post(
     // The only time these are ever readable. Stored as hashes, so a lost set
     // is replaced rather than recovered.
     res.json({ ok: true, backup_codes: codes });
+  }),
+);
+
+/** How many backup codes are left. Never the codes: only their hashes are kept. */
+router.get(
+  '/mfa/backup-codes',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    let left = 0;
+    try {
+      left = JSON.parse(req.user.mfa_backup_codes || '[]').length;
+    } catch {
+      // Not readable is none that work.
+    }
+    res.json({ data: { left } });
+  }),
+);
+
+/**
+ * A new set of one's own backup codes, for a card that is lost or used up.
+ * The old ones stop. It takes the password and a code from the app, because
+ * ten new ways in are worth more than a session somebody walked away from.
+ */
+router.post(
+  '/mfa/backup-codes',
+  authenticate,
+  requireMfaComplete,
+  throttle({ name: 'mfa-backup-codes', limit: 10, windowMs: 60_000, keyBy: (r) => `${r.user.is_staff ? 'staff' : 'user'}:${r.user.id}` }),
+  wrap(async (req, res) => {
+    confirmSelf(req, parse(
+      z.object({ password: z.string().min(1, 'Type your password'), code: z.string().trim().min(6, 'Type the code').max(20) }),
+      req.body, signInPassword,
+    ));
+    const codes = newBackupCodes();
+    db.prepare(`UPDATE ${req.user.is_staff ? 'staff' : 'users'} SET mfa_backup_codes = ? WHERE id = ?`)
+      .run(JSON.stringify(codes.map(hashBackupCode)), req.user.id);
+    audit(req, {
+      action: 'auth.backup_codes_made',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'backup_codes', actor: req.user });
+    res.json({ data: { backup_codes: codes } });
   }),
 );
 
@@ -536,6 +605,7 @@ router.post(
   authenticate,
   smsCodeThrottle,
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
     const { number } = parse(z.object({ number: z.string().min(7).max(24) }), req.body);
     const parsed = toE164(number);
     if (!parsed.ok) throw new HttpError(422, parsed.reason);
@@ -564,6 +634,7 @@ router.post(
   authenticate,
   throttle({ name: 'mfa-sms-confirm', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
     const { code } = parse(z.object({ code: z.string().min(6).max(8) }), req.body);
     const check = verifyCode({ user: req.user, code, purpose: 'enrol' });
     if (!check.ok) {

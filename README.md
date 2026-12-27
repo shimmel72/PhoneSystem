@@ -2251,6 +2251,10 @@ left off, is billed exactly as before.
   kept 7 days. And a **maintenance notice** (Settings → System) at the top of
   the portal and on the sign-in page, for everybody or a reseller's customers.
   [docs/support.md](docs/support.md).
+- **A lost authenticator** — new backup codes for yourself under **Settings**, and
+  **Reset two-step** beside somebody else on **Users** and **Staff logins**: it
+  takes your own password and code, ends their sessions and emails them and the
+  other administrators. [docs/break-glass.md](docs/break-glass.md).
 - **The activity log on your own log system** — on **Activity log**, for the
   platform: every entry sent on by syslog over TLS or HTTPS. Off until you set
   it. [docs/security.md](docs/security.md). And a **staging copy** that cannot

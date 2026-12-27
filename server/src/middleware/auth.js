@@ -256,6 +256,16 @@ export function authenticate(req, _res, next) {
 export function mfaRequirement(user) {
   if (!user) return { required: false, reason: '' };
 
+  // An administrator took theirs off because it was lost. Before the rules
+  // below, because it is so on a server that asks nobody for one, and because
+  // it is the reason this person would recognise.
+  if (user.mfa_must_enrol && !user.mfa_enabled) {
+    return {
+      required: true,
+      reason: 'Your two-step sign-in was reset by an administrator. Set up a new authenticator app to go on.',
+    };
+  }
+
   // PHI first, because it is the one that cannot be switched off. Even a
   // deployment that sets MFA_REQUIRED=false keeps it here.
   if (user.tenant_id && carriesPhi(user.tenant_id)) {

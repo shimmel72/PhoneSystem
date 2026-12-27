@@ -254,6 +254,7 @@ export const SESSION_MESSAGES = {
   revoked: 'This session was ended by an administrator. Please sign in again.',
   signed_out: 'You are signed out. Please sign in again.',
   password_changed: 'Your password was changed -- please sign in again.',
+  mfa_reset: 'Your two-step sign-in was reset. Please sign in again and set up a new authenticator app.',
   unknown: 'Your session predates a security change -- please sign in again.',
   ended: 'This session has ended. Please sign in again.',
 };

@@ -10,6 +10,7 @@ import {
 } from '../components/ui';
 import { currentZone, dateTime, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
+import { OwnBackupCodes } from '../components/two-step';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
@@ -913,6 +914,8 @@ function SecondFactorCard() {
             )}
           </div>
         ) : null}
+
+        {(on || smsOn) && !enrolling ? <OwnBackupCodes byText={!on} /> : null}
 
         {on && devices.data?.data?.length ? (
           <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">

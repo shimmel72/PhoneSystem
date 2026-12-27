@@ -5,6 +5,7 @@ import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { ImportDialog } from '../components/onboarding';
+import { ResetTwoStep } from '../components/two-step';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, relative } from '../lib/format';
 import {
@@ -43,6 +44,8 @@ type PortalUser = {
   welcome_status?: string;
   welcome_error?: string;
   welcome_at?: string | null;
+  // Whether there is a second step on this login that could be lost.
+  two_step?: 0 | 1;
   extensions: UserExtension[];
 };
 
@@ -75,6 +78,7 @@ export function Users() {
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<PortalUser | null>(null);
+  const [lostPhone, setLostPhone] = useState<PortalUser | null>(null);
   // Deleting somebody destroys service for people who are not them -- whoever
   // was ringing that extension -- so it asks in a dialog that names what goes,
   // rather than a confirm() that names only the email address.
@@ -334,6 +338,9 @@ export function Users() {
             <Button size="sm" onClick={() => setEditing(u)}>Edit</Button>
             {NEEDS_WELCOME.has(u.welcome_status ?? '') && <ResendWelcome user={u} />}
             <Button size="sm" onClick={() => setResetting(u)}>Reset password</Button>
+            {u.two_step && !(isCustomer && u.id === user?.id) ? (
+              <Button size="sm" onClick={() => setLostPhone(u)}>Reset two-step</Button>
+            ) : null}
             {u.id !== user?.id && (
               <Button size="sm" variant="ghost" onClick={() => setDeleting(u)}>
                 Delete
@@ -458,6 +465,7 @@ export function Users() {
         />
       )}
       {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
+      {lostPhone && <ResetTwoStep of="users" target={lostPhone} onClose={() => setLostPhone(null)} />}
       {deleting && <DeleteModal target={deleting} onClose={() => setDeleting(null)} />}
       {granting && (
         <GrantService target={granting} params={params} onClose={() => setGranting(null)} />
