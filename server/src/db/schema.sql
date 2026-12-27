@@ -2855,6 +2855,47 @@ CREATE TABLE IF NOT EXISTS contract_notices (
   UNIQUE (tenant_id, ends_on, step, audience)
 );
 
+-- A month of our call records held against the carrier's own
+-- (services/carrier-comparison.js). `report` is the whole answer as JSON. It
+-- is only ever read: nothing here changes a call or a bill.
+CREATE TABLE IF NOT EXISTS carrier_comparisons (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  month       TEXT    NOT NULL,                       -- YYYY-MM, in UTC
+  status      TEXT    NOT NULL DEFAULT 'running',     -- running | done | failed
+  automatic   INTEGER NOT NULL DEFAULT 0,
+  started_by  TEXT    NOT NULL DEFAULT '',
+  started_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  progress    TEXT    NOT NULL DEFAULT '',
+  progress_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  finished_at TEXT,
+  error       TEXT    NOT NULL DEFAULT '',
+  findings    INTEGER NOT NULL DEFAULT 0,
+  report      TEXT    NOT NULL DEFAULT '{}',
+  told_to     TEXT    NOT NULL DEFAULT '',            -- who was emailed, once they were
+  told_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparisons_month ON carrier_comparisons(month, id);
+
+-- The calls that comparison could not pair up, or whose lengths disagree.
+-- They go with the account they belong to, and with the call records' own age
+-- limit (services/cdr-retention.js).
+CREATE TABLE IF NOT EXISTS carrier_comparison_calls (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  comparison_id INTEGER NOT NULL REFERENCES carrier_comparisons(id) ON DELETE CASCADE,
+  tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL,                     -- carrier_only | ours_only | length
+  direction     TEXT    NOT NULL,
+  call_at       TEXT    NOT NULL,
+  from_number   TEXT    NOT NULL DEFAULT '',
+  to_number     TEXT    NOT NULL DEFAULT '',
+  our_seconds   INTEGER,
+  carrier_seconds INTEGER,
+  billed_seconds  INTEGER,
+  cost_cents    REAL
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparison_calls ON carrier_comparison_calls(comparison_id, kind);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparison_calls_tenant ON carrier_comparison_calls(tenant_id);
+
 -- What collections did about one invoice, once each: a reminder sent N days
 -- after it fell due (`step` is N), the late fee put on the account, the
 -- notice that calling would be restricted, and the restriction itself.

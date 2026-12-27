@@ -1830,6 +1830,34 @@ export function taxCertificateExpiringEmail({
 const termAfter = (renews) =>
   renews ? `renews by itself for ${renews} month${renews === 1 ? '' : 's'}` : 'does not renew by itself';
 
+/** What a month's comparison with the carrier found, or that it could not be made. To the operator. */
+export function carrierComparisonEmail({ month, findings, error = '', link = '' }) {
+  const name = new Date(`${month}-01T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const headline = error
+    ? `The calls of ${name} could not be compared with Telnyx’s records after three tries.`
+    : `The calls of ${name} were compared with Telnyx’s records, and ${findings.length === 1 ? 'one thing does' : `${findings.length} things do`} not match.`;
+  const after = 'No call record and no bill was changed.';
+  const subject = error ? `Calls of ${name} not compared with Telnyx` : `Calls of ${name}: differences from Telnyx’s records`;
+  return {
+    subject,
+    text: nl([headline, '', ...(error ? [error] : findings.map((f) => `- ${f}`)), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Carrier check',
+      title: error ? 'Calls were not compared' : 'Calls do not match',
+      body: [
+        p(escapeHtml(headline)),
+        ...(error ? [p(escapeHtml(error))] : findings.map((f) => p(escapeHtml(f)))),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open the comparison') : '',
+      ].join(''),
+      tone: 'warning',
+    }),
+  };
+}
+
 /**
  * Contract terms nearly up, to whoever provides the accounts: everything one
  * address is due, in one message.

@@ -27,6 +27,9 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // the settings file decides instead whenever it is there.
   billing_proration: '',
   billing_proration_since: '',
+  // '0' while last month's calls are not compared with the carrier's records
+  // by themselves on the 3rd (services/carrier-comparison.js). It only reads.
+  carrier_comparison: '1',
 });
 
 export function platformSetting(key) {

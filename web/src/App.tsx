@@ -27,6 +27,7 @@ import { Resources } from './pages/Resources';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
 import { Recordings } from './pages/Recordings';
+import { CarrierCheck } from './pages/CarrierCheck';
 import { Compliance } from './pages/Compliance';
 import { Voicemail } from './pages/Voicemail';
 import { Plans } from './pages/Plans';
@@ -182,6 +183,7 @@ export function App() {
         {isAdmin && <Route path="quotes" element={<Quotes />} />}
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
+        {user.role === 'super_admin' && <Route path="carrier-check" element={<CarrierCheck />} />}
         {isAdmin && <Route path="tax" element={<TaxRates />} />}
         {/* Every reseller's earnings and every customer's bill side by side:
             the platform operator's alone. Opened in its own tab from Invoices. */}

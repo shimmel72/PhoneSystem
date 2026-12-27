@@ -155,6 +155,45 @@ receiving a customer's calls with nothing anywhere recording that it exists.
 
 ---
 
+## Checking our call records against Telnyx's
+
+**Carrier check**, under Platform, compares a month of our call history with
+Telnyx's own records (`GET /detail_records`, record type `sip-trunking`). It
+reads only. No call record, balance or invoice is changed by it.
+
+Two calls are the same one when the direction and the number called match and
+they started within two minutes of each other. What is left over is the result:
+
+| It says | What it usually is |
+|---|---|
+| Telnyx charged for a call that is in nobody's history | A call that was never billed: the portal was down when the call ended, or the record was lost |
+| Telnyx charged for a call on a number not on this system | A number missing from **Phone numbers**, or something else signed in to the same Telnyx account |
+| An answered call is not at Telnyx | A call that went out another way, or a record written twice |
+| The lengths differ by more than a minute | The switch lost track of when the call ended |
+| Outgoing calls cost more than our wholesale rates say | **Wholesale rates** needs a newer rate list |
+
+Things to know when reading it:
+
+- **Days and months are in UTC**, because Telnyx's are.
+- **Accounts on their own trunk with another carrier are left out.** Telnyx
+  never carried their calls. The result says how many calls that was.
+- **911 and other short numbers are not compared.** They are counted and left
+  out; the Emergency page is where those calls are.
+- **Incoming calls are not compared on price.** We file them at no cost, so
+  the difference would be the whole bill.
+- **It refuses rather than guesses.** If Telnyx does not send a whole day, or a
+  record has no number or length in it, the run fails and says which. A month
+  that is half read would report every other call as missing.
+
+Last month is compared by itself once, on the 3rd, when a Telnyx key is saved
+and the calls go through Telnyx. It is tried again twice if Telnyx does not
+answer. The alert address is emailed only when something differs or all three
+tries failed. The switch on the page turns the automatic run off; a month can
+still be compared by hand. The calls listed are deleted with the call history
+they came from.
+
+---
+
 ## Testing without a carrier
 
 The simulated provider can be told to refuse, so each failure path is

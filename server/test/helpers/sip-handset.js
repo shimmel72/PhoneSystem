@@ -18,6 +18,7 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *                         `headers` are [name, value] pairs to send with it
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
+ *     .hungUp          -> { id, at } of each call the switch ended
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
@@ -41,7 +42,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   const waiting = new Map();
   const ringing = new Map();
   const over = new Set();
-  const state = { port: mine, rung: [], invites: [], cancelled: [] };
+  const state = { port: mine, rung: [], invites: [], cancelled: [], hungUp: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
@@ -63,7 +64,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
     if (!m) return;
     if (!m.method) return void waiting.get(header(m, 'call-id'))?.(m);
     if (m.method === 'ACK') return;
-    if (m.method === 'BYE') over.add(header(m, 'call-id'));
+    if (m.method === 'BYE') {
+      over.add(header(m, 'call-id'));
+      state.hungUp.push({ id: header(m, 'call-id'), at: Date.now() });
+    }
     let answer = { status: 200, reason: 'OK' };
     if (m.method === 'INVITE') {
       state.rung.push(m.uri);

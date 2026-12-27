@@ -22,6 +22,7 @@ import {
   invoiceReminderEmail,
   callingRestrictedEmail,
   taxCertificateExpiringEmail,
+  carrierComparisonEmail,
   contractsEndingEmail,
   contractCustomerEmail,
   payoutStatementEmail,
@@ -239,6 +240,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Tax exemption certificate expiring',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account’s tax exemption certificate expires within 30 days. Sent once per certificate; recording a renewed one with a new expiry date starts it again.',
+  },
+  {
+    slug: 'carrier-comparison',
+    title: 'Calls do not match the carrier’s records',
+    audience: 'The platform’s alert address',
+    when: 'Last month’s calls were compared with Telnyx’s records on the 3rd and something differed, or the comparison failed three times. Nothing is sent when they match.',
   },
   {
     slug: 'contracts-ending',
@@ -638,6 +645,18 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           daysLeft: 30,
           covers: ['sales and communications tax'],
           link: `${base()}/customers`,
+        }),
+      };
+    case 'carrier-comparison':
+      return {
+        to: 'alerts@skyway.example',
+        ...carrierComparisonEmail({
+          month: '2026-11',
+          findings: [
+            'Telnyx charged for 14 calls (52 minutes, $0.47) that are in no customer’s call history, so they were not billed.',
+            'Outgoing calls cost $212.40 at Telnyx; the wholesale rates here put the same calls at $188.02. The rates on the Wholesale rates page are too low.',
+          ],
+          link: `${base()}/carrier-check`,
         }),
       };
     case 'contracts-ending':

@@ -2234,6 +2234,12 @@ left off, is billed exactly as before.
   and its credit lines into account credit. API: `POST /api/billing/charges`
   `{tenant_id, description, unit_cents, quantity?, taxable?}`, `DELETE
   /api/billing/charges/:id`.
+- **Carrier check** — on **Carrier check**, for the platform: a month of call
+  records beside Telnyx's own, call by call. It lists the calls Telnyx charged
+  for that nobody was billed for, the ones it has no record of, and wholesale
+  rates that are too low. Last month is compared by itself on the 3rd and
+  emails you only when something differs. It changes nothing.
+  [docs/voice-billing.md](docs/voice-billing.md).
 - **Paying resellers** — on **Payouts**, inside a reseller: where their money
   is sent, their W-9, and emailing them each statement. A change of bank
   details waits three days. The reseller that is really your own direct sales

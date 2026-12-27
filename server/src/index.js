@@ -25,6 +25,7 @@ import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js'
 import { runCollections } from './services/payments.js';
 import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
+import { runMonthlyComparison } from './services/carrier-comparison.js';
 import { runContractReminders } from './services/contracts.js';
 import { runResellerNotices } from './services/reseller-notices.js';
 import { forgetReplacedNumbers } from './services/reseller-payout-details.js';
@@ -46,6 +47,7 @@ import { sweepLeftovers } from './services/e911-leftovers.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
+import { router as carrierComparisonRoutes } from './routes/carrier-comparison.js';
 import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
@@ -495,6 +497,8 @@ secured.use('/provisioning/test-phones', testPhoneRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
+// Our call records against the carrier's. Ahead of the router its path sits under.
+secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
@@ -1166,6 +1170,20 @@ async function runCallReports() {
 }
 setInterval(leaderOnly('runCallReports', runCallReports), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runCallReports', runCallReports), 90_000).unref?.();
+
+// Last month's calls against the carrier's own records, from the 3rd
+// (services/carrier-comparison.js). Does nothing the rest of the month.
+async function runCarrierComparison() {
+  try {
+    const { ran, told } = await runMonthlyComparison();
+    if (ran) console.log(`[carrier] compared last month's calls with the carrier's: ${ran.status === 'done' ? `${ran.findings.length} finding(s)` : ran.error}`);
+    if (told?.error) console.warn(`[carrier] ${told.error}`);
+  } catch (err) {
+    console.error(`[carrier] the call comparison failed: ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runCarrierComparison', runCarrierComparison), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runCarrierComparison', runCarrierComparison), 120_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();

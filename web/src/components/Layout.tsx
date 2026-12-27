@@ -63,6 +63,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // rate deck is that per destination.
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
       { to: '/rates', label: 'Wholesale rates', icon: 'tag', roles: ['super_admin'] },
+      // Our call records against Telnyx's: what every call cost.
+      { to: '/carrier-check', label: 'Carrier check', icon: 'chart', roles: ['super_admin'] },
       // Provisioning templates belong to the platform and to each reseller,
       // never to one customer's phone system, so the screen lives with the
       // operator's other tools. It was listed under Phone system as well, and
