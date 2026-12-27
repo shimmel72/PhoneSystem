@@ -410,6 +410,7 @@ phones, and not when a colleague in the same ring group or queue did.
 | `POST /api/mobile/logout` | Sign out. The install is **silenced, not forgotten** — see below. |
 | `POST /api/mobile/push-test` | See above. |
 | `GET` / `PUT /api/mobile/location` | This phone's 911 address. Optional -- see *`emergency`* above. |
+| `GET /api/mobile/app-update` and `.../apk` | A new build of the Android app, if the server offers one -- see *Updates for the Android app* below. |
 
 Every one of these resolves the device from the **session**, never from an id
 in the path. An app is a phone in somebody's pocket, and the one thing it must
@@ -471,6 +472,49 @@ they put down.
 An administrator revoking an install is a different act and still deletes the
 row: `DELETE /api/devices/:id`, which is what the Revoke button on the Devices
 page calls.
+
+### Updates for the Android app
+
+The Android app is installed from an APK rather than a store, so the server
+offers new builds itself. It fetches each one from the app's (private) GitHub
+release with a token of its own, checks its size and SHA-256, and keeps it;
+the phone never needs a GitHub credential. Server side: *App updates* in
+`docs/deploy-centos10.md`. The shapes below are agreed with the app's
+repository and change only together with it.
+
+Both routes answer anybody who may use the app and refuse any other session
+with the same `403` as the routes above. Neither involves an install, so
+neither takes an `install_id` or answers `410`. Their bodies are bare, not
+wrapped in `data`.
+
+`GET /api/mobile/app-update` is always a `200`:
+
+```json
+{ "available": true,
+  "versionCode": 1000001234, "versionName": "1.2.0", "buildId": "cacd3ad",
+  "size": 41234567, "sha256": "<hex>", "notes": "...", "minSdk": 24,
+  "publishedAt": "2026-12-27T02:05:00Z",
+  "download": "/api/mobile/app-update/apk?v=1000001234" }
+```
+
+or `{ "available": false, "reason": "...", "detail": "<a sentence>" }`, the
+reason being `not_configured` (this server does not offer updates),
+`not_fetched_yet` (it has just started) or `fetch_failed` (it holds no build
+and could not fetch one; `detail` says what GitHub answered, never which
+repository). `available: true` means the server holds that build and has
+checked it -- **not** that it is newer than yours: compare `versionCode` with
+your own. A server from before these routes answers `404`; read it as "no
+updates here".
+
+`GET /api/mobile/app-update/apk?v=<versionCode>` is the APK:
+`Content-Type: application/vnd.android.package-archive`, `Content-Length`,
+`ETag: "<sha256>"`, `Accept-Ranges: bytes`, `Cache-Control: private,
+no-store` and `Content-Disposition: attachment;
+filename="skyway-<buildId>.apk"`. A cut-off download resumes with `Range`
+(and `If-Range` with the ETag, so a resume never joins two builds), answered
+`206`. `409` when `v` is not the build held now -- it has been replaced, so
+ask the first route again; `404` when none is held. Check the SHA-256 of what
+arrived against `sha256` before handing it to the installer.
 
 ### Everything else is the ordinary API
 

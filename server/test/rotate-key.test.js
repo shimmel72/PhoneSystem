@@ -285,14 +285,17 @@ describe('rotating the encryption key', () => {
       fs.renameSync(d.p('data/recordings/2026/12'), elsewhere);
       fs.symlinkSync(elsewhere, d.p('data/recordings/2026/12'));
       const file = d.p('other-disk/12/call.wav.enc');
-      fs.chownSync(file, 65534, 65534);
+      // Only root may give a file away. Anybody else -- the CI runner -- still
+      // checks the mode and the linked directory, with an owner of its own.
+      const owner = process.getuid?.() === 0 ? 65534 : fs.statSync(file).uid;
+      if (owner === 65534) fs.chownSync(file, 65534, 65534);
       fs.chmodSync(file, 0o640);
       const audio = openFile(file, d.key());
       const r = d.run('--yes');
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.equal(openFile(file, d.key()), audio);
       const st = fs.statSync(file);
-      assert.equal(st.uid, 65534);
+      assert.equal(st.uid, owner);
       assert.equal(st.mode & 0o777, 0o640);
     } finally {
       d.done();

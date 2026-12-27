@@ -6661,7 +6661,12 @@ function renderEmergency(tenant) {
     ` same => n,Gosub(e911-loc-${tenant.id},\${CHANNEL(endpoint)},1)`,
     ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
     ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
-    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
+    // Only when there is one, as on 911. A phone with no registered location
+    // has no id, and an unconditional add sent `Geolocation: <>` -- a header
+    // the carrier may refuse the whole call over -- so the test failed for a
+    // reason the real 911 call from the same phone does not have, and said
+    // nothing true about the road it is there to prove.
+    ' same => n,ExecIf($["${E911_GEO_ID}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>))',
     // The same notice a 911 call sends, marked as a test all the way down, so
     // an administrator can prove somebody on site is told without placing an
     // emergency call to find out.

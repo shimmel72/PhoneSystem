@@ -7,6 +7,7 @@ import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 import { sharedStorageProblems } from './shared-storage.js';
 import { baseAddress, processorConfig } from '../services/payment-processor.js';
+import { appUpdateConfig } from '../services/app-update.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -319,6 +320,15 @@ export function preflight(env = process.env) {
           'FCM_SERVICE_ACCOUNT for Android -- see docs/mobile-softphone.md.',
       );
     }
+  }
+
+  // App updates set up half way. Nothing says so otherwise: the app is told
+  // only that this phone system does not offer updates -- it must not be
+  // told which repository -- and goes quiet, which is what it does on a
+  // server that never meant to offer them. Both unset is a choice, not this.
+  {
+    const updates = appUpdateConfig(env);
+    if (updates.problem) incomplete.push(`${updates.problem} See "App updates" in docs/deploy-centos10.md.`);
   }
 
   if (!mailer().configured) {

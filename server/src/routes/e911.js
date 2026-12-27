@@ -601,7 +601,11 @@ export function saveLocation(req, device, body) {
       status,
       callback.number,
       callback.source,
-      body.notes ?? '',
+      // Kept when the save does not mention them. Neither the portal's own
+      // Emergency page nor the app sends notes, and the app is never shown
+      // them, so `?? ''` wiped whatever an administrator had written each
+      // time either saved the address. An empty string still clears them.
+      body.notes ?? before?.notes ?? '',
       status === 'verified' ? new Date().toISOString() : null,
     );
 
