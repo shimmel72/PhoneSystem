@@ -62,6 +62,13 @@ export const FEATURE_CODES = {
   forward_off: '*73',
   dnd_on: '*78',
   dnd_off: '*79',
+  /**
+   * In front of an outside number, for one call that does not show the caller's:
+   * `*6712125550143`. The code North American phone companies use for it. In
+   * front of 911, 933, 988 or 711 it is ignored: the number is reached as if
+   * dialled alone, with everything it is sent with.
+   */
+  hide_number: '*67',
 };
 
 /**

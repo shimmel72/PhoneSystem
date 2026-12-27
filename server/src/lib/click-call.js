@@ -6,7 +6,7 @@ import { FEATURE_CODES } from './feature-codes.js';
 import { holderOf, parkedNumbers } from './numbering.js';
 import { isPlainUser, ownLineNumbers } from './own-lines.js';
 import { devicesOnLine, realDevices, silenced } from './ring-set.js';
-import { emergencyNumberIn, serviceNumber } from './service-numbers.js';
+import { emergencyNumberIn, withoutHideCode, serviceNumber } from './service-numbers.js';
 import { countHit } from '../middleware/throttle.js';
 import { asterisk } from '../services/asterisk.js';
 
@@ -63,7 +63,7 @@ export function numberToCall(raw) {
   // Only the marks people write between digits. A line break is not one of
   // them, and stays to be refused.
   const number = typed.replace(/[ \u00a0().\-\u2010-\u2015]/g, '');
-  if (!/^\+?[0-9*#]{2,32}$/.test(number)) throw new HttpError(422, 'Enter a number to call, digits only.');
+  if (!/^(?:\*67)?\+?[0-9*#]{2,32}$/.test(number)) throw new HttpError(422, 'Enter a number to call, digits only.');
   return number;
 }
 
@@ -73,9 +73,10 @@ function assertNotEmergency(tenantId, number) {
   if (!emergency) return;
   // Extension 1911, or 112, is somebody's phone. 911, 9911, 933, 988 and 711
   // never are: the switch answers those before anything of the account's.
-  const digits = number.replace(/\D/g, '');
+  const asked = withoutHideCode(number);
+  const digits = asked.replace(/\D/g, '');
   const theirs =
-    !number.startsWith('+') &&
+    !asked.startsWith('+') &&
     serviceNumber(digits)?.handling !== 'first' &&
     (holderOf(tenantId, digits) || parkedNumbers(tenantId).has(digits));
   if (theirs) return;

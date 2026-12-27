@@ -381,6 +381,7 @@ export function accountFeatureCodes(tenant) {
     // Only on a hot desk phone, of an account with hot desking on.
     { code: FEATURE_CODES.hotdesk_in, what: 'Hot desk: sign in (then your extension and voicemail PIN)', available: Boolean(Number(tenant.hotdesk_enabled)), group: 'other' },
     { code: FEATURE_CODES.hotdesk_out, what: 'Hot desk: sign out', available: Boolean(Number(tenant.hotdesk_enabled)), group: 'other' },
+    { code: `${FEATURE_CODES.hide_number} + number`, what: 'Call an outside number without showing yours, for that call only', available: true, group: 'other' },
     { code: FEATURE_CODES.directory, what: 'Company directory', available: true, group: 'other' },
   ];
 }

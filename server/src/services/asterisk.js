@@ -3269,7 +3269,9 @@ function renderEmergencyOnly(tenant, answered) {
   const L = [`[${EMERGENCY_ONLY_CONTEXT(tenant.id)}]  ; phones that make emergency calls only`];
   for (const number of [...NEVER_CHECKED, '9911'].filter((n) => answered.has(n))) {
     const reached = number === '9911' ? '911' : number;
-    for (const dialled of number === '9911' ? [number] : [number, `+${number}`, `+1${number}`]) {
+    const forms = number === '9911' ? [number] : [number, `+${number}`, `+1${number}`];
+    // And with *67 in front, which somebody who always dials it does here too.
+    for (const dialled of [...forms, ...forms.map(withHideCode)]) {
       L.push(
         `exten => ${dialled},1,Set(${ringBackUntil(tenant.id, '${CHANNEL(endpoint)}')}=$[\${EPOCH} + ${RING_BACK_SECONDS[reached] ?? RING_BACK_DEFAULT}])`,
         ` same => n,Goto(tenant-${tenant.id},${number},1)`,
@@ -9695,6 +9697,41 @@ function renderCallerId(tenant) {
   return L;
 }
 
+/** A number or a pattern with *67 in front of it. */
+const withHideCode = (dialled) => (dialled.startsWith('_') ? `_${FEATURE_CODES.hide_number}${dialled.slice(1)}` : `${FEATURE_CODES.hide_number}${dialled}`);
+
+/**
+ * The lines that keep a call's number from being shown, after the ordinary
+ * ones have chosen it.
+ *
+ * The caller id is marked private, so the switch writes "anonymous" where it
+ * goes in From, and leaves out the P-Asserted-Identity it otherwise builds. The
+ * carrier has to have the number all the same: it signs the call with it, bills
+ * by it, answers for it if the call is traced, and refuses a call without one.
+ * So it is said on the carrier's leg, with the request not to pass it on.
+ *
+ * REC_TOUCH_OPT is the one thing the outbound path takes from whoever comes
+ * into it, and whatever the recording put there stays. It is why nothing about
+ * this is written in the outbound contexts, where 911 is.
+ */
+const hideNumber = (tenant) => [
+  ' same => n,Set(_HIDDEN_NUMBER=${FILTER(0-9+,${CALLERID(num)})})',
+  ' same => n,Set(CALLERID(pres)=prohib)',
+  ` same => n,Set(REC_TOUCH_OPT=\${REC_TOUCH_OPT}b(cidhide-${tenant.id}^s^1))`,
+];
+
+function renderHiddenNumber(tenant) {
+  const host = sanitize(outboundTrunkFor(tenant.id)?.host).replace(/[^A-Za-z0-9.-]/g, '');
+  return [
+    `[cidhide-${tenant.id}]  ; on the carrier's leg of a call dialled with ${FEATURE_CODES.hide_number}`,
+    // The two headers of RFC 3325: who it is, for the carrier, and not to say so.
+    ...(host ? [`exten => s,1,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${HIDDEN_NUMBER}@${host}>)`] : ['exten => s,1,NoOp(no carrier trunk on this account)']),
+    ' same => n,Set(PJSIP_HEADER(add,Privacy)=id)',
+    ' same => n,Return()',
+    '',
+  ];
+}
+
 /**
  * Call recording, compiled per extension into its own context.
  *
@@ -11578,9 +11615,13 @@ function renderDialplanUnguarded(tenantId) {
       );
     }
   }
-  for (const pattern of [...(restricted ? [] : outboundPatterns), ...passedThrough.filter(unclaimed).map((s) => s.number)]) {
+  // `hidden` is the same call with *67 in front of the number: every line of the
+  // ordinary one, so that it is recorded, limited and refused as that is, and
+  // three more that keep the number from being shown (renderHiddenNumber).
+  const callOut = (pattern, hidden = false) => {
+    const number = hidden ? '${EXTEN:3}' : '${EXTEN}';
     L.push(
-      `exten => ${pattern},1,NoOp(Outbound \${EXTEN} from \${CHANNEL(endpoint)})`,
+      `exten => ${hidden ? withHideCode(pattern) : pattern},1,NoOp(Outbound ${number} from \${CHANNEL(endpoint)}${hidden ? ', number not shown' : ''})`,
       ' same => n,Set(__CALL_DIRECTION=outbound)',
       // The same fact, recorded where the CDR can carry it. CALL_DIRECTION is
       // a channel variable and channel variables do not reach cdr_manager --
@@ -11603,10 +11644,28 @@ function renderDialplanUnguarded(tenantId) {
       // would send rec-<tenant> looking up an extension called +12125550100,
       // and the call would silently stop being recorded.
       ` same => n,Gosub(cid-${tenant.id},\${CALLER_LINE},1)`,
-      ' same => n,Goto(outbound,${EXTEN},1)',
+      ...(hidden ? hideNumber(tenant) : []),
+      ` same => n,Goto(outbound,${number},1)`,
       '',
     );
+  };
+  const calledOut = [...(restricted ? [] : outboundPatterns), ...passedThrough.filter(unclaimed).map((s) => s.number)];
+  for (const pattern of calledOut) callOut(pattern);
+
+  // *67 and a number: the call, without showing whose it is. Not one of the
+  // four that must never fail to arrive, nor ever arrive without saying where
+  // from: with *67 in front they are the number itself, through its own entry,
+  // and nothing about them is hidden. An exact number is matched before any
+  // pattern, so none of the ones below can take them.
+  for (const number of NEVER_CHECKED.filter((n) => answered.has(n))) {
+    for (const form of [number, `+${number}`, `+1${number}`, ...(number === '911' ? ['9911'] : [])]) {
+      L.push(`exten => ${withHideCode(form)},1,Goto(${number},1)`);
+    }
   }
+  L.push('');
+  for (const pattern of calledOut) callOut(pattern, true);
+  // On hold for an unpaid bill: refused as the number is without it.
+  if (restricted) for (const pattern of outboundPatterns) L.push(`exten => ${withHideCode(pattern)},1,Goto(\${EXTEN:3},1)`, '');
 
   // 411 and 611 are answered here and go nowhere. 411 is directory assistance,
   // which the carrier charges for by the call, and 611 is a telephone
@@ -11683,6 +11742,7 @@ function renderDialplanUnguarded(tenantId) {
   // Nothing at all on an account with no phone kept for emergency calls.
   L.push(...renderEmergencyOnly(tenant, answered), ...emergencyBack);
   L.push(...renderCallerId(tenant));
+  L.push(...renderHiddenNumber(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));

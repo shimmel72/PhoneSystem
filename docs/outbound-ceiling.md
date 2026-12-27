@@ -289,6 +289,22 @@ account has that extension: it is how 19115 begins on a phone that sends one
 digit at a time, and one key too many after 191. No check, ceiling or block is
 in the way of the others.
 
+**`*67` in front of a number** places that one call without showing whose it is.
+It is the same call in every other way: the same check, the same ceiling and
+daily limits, the same recording. The carrier is still told the real number, in
+`P-Asserted-Identity` with `Privacy: id` beside it, because it signs, bills and
+traces the call by it; `From` says anonymous. In front of 911, 933, 988 or 711
+the code is ignored: they go to the entry for the number itself, with everything
+that sends, on a phone kept for emergency calls as well. The code works for
+outside numbers only; with an extension behind it nothing is dialled.
+
+*Confirm it once on your own carrier.* Dial `*67` and the number of a mobile you
+have in your hand. It should ring and say Private, or No caller ID. If it shows
+your number, or the call is refused, ask the carrier whether it honours
+`Privacy: id`; with Telnyx, look at the caller ID override on the SIP connection
+first. A toll-free number sees who is calling whatever was asked for. That is so
+on every network.
+
 What follows a semicolon is not part of a number: `+12125550123;ext=123`, which
 some softphones make out of a link, rings `+12125550123`.
 

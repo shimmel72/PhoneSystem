@@ -634,6 +634,7 @@ answered on it).
 | record code | On-demand recording, per account (`recording_settings.on_demand_code`, default `*3`). |
 | pause code | Pauses and resumes the recording, per account (`recording_settings.pause_code`, none by default). A call feature, `recpause<id>` in `features.conf`, given to the account's own phones by `RECPAUSE` on their endpoints. It runs `[recpause]`, which raises `RecordingKey` and waits two seconds for the portal's answer in `recpause/<call id>-<press>`. See [recording-pause.md](recording-pause.md). |
 | press 1 to accept | Asked of an outside phone rung by find-me or ring-together, on lines with `extensions.forward_confirm`. The leg is dialled into `fwdask-<account>` rather than `fwdout-<account>`, and once it is picked up runs `fwdkey-<account>`, which raises `ForwardAsk` and waits a second for the portal's answer in `fwdask/<account>/<call id>` before it asks. No answer connects the call. |
+| `*67` + number | The ordinary outside call with the caller's number hidden. Beside `CALLERID(pres)=prohib`, the carrier's leg gets `P-Asserted-Identity` and `Privacy: id` from `cidhide-<account>`, run by a `b()` that reaches `Dial` through `REC_TOUCH_OPT`. `*67911`, `*67933`, `*67988` and `*67711` jump to the number's own entry. See [outbound-ceiling.md](outbound-ceiling.md). |
 
 ## 4a. Call parking
 

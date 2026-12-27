@@ -106,26 +106,35 @@ export function parseMarkdown(src: string): Block[] {
   return blocks;
 }
 
+/**
+ * A star that is a star: `\*97` is a code somebody dials, and the marks for bold
+ * and italic are found by looking for stars. Set aside before that, as a
+ * character no text has in it, and put back in what is shown.
+ */
+const STAR = '\uE000';
+const starred = (text: string) => text.replaceAll(STAR, '*');
+
 /** Bold, italic, code and links inside a line. */
-export function inline(text: string): ReactNode[] {
+export function inline(source: string): ReactNode[] {
+  const text = source.replaceAll('\\*', STAR);
   const out: ReactNode[] = [];
   const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|\*[^*\s][^*]*\*)/g;
   let last = 0;
   let key = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m.index > last) out.push(starred(text.slice(last, m.index)));
     const tok = m[0];
-    if (tok.startsWith('**')) out.push(<strong key={key++}>{tok.slice(2, -2)}</strong>);
-    else if (tok.startsWith('`')) out.push(<code key={key++} className="rounded bg-slate-100 px-1 text-[0.9em] dark:bg-neutral-800">{tok.slice(1, -1)}</code>);
+    if (tok.startsWith('**')) out.push(<strong key={key++}>{starred(tok.slice(2, -2))}</strong>);
+    else if (tok.startsWith('`')) out.push(<code key={key++} className="rounded bg-slate-100 px-1 text-[0.9em] dark:bg-neutral-800">{starred(tok.slice(1, -1))}</code>);
     else if (tok.startsWith('[')) {
       const link = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       if (link && /^(https?:|mailto:)/.test(link[2])) {
-        out.push(<a key={key++} href={link[2]} target="_blank" rel="noreferrer" className="underline">{link[1]}</a>);
-      } else out.push(link ? link[1] : tok);
-    } else out.push(<em key={key++}>{tok.slice(1, -1)}</em>);
+        out.push(<a key={key++} href={starred(link[2])} target="_blank" rel="noreferrer" className="underline">{starred(link[1])}</a>);
+      } else out.push(starred(link ? link[1] : tok));
+    } else out.push(<em key={key++}>{starred(tok.slice(1, -1))}</em>);
     last = m.index + tok.length;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(starred(text.slice(last)));
   return out;
 }
 

@@ -111,10 +111,11 @@ const EMERGENCY = /^(911|933)$/;
 
 /** What a person types, as something the switch's dialplan will take: digits, * and #, or a leading +. */
 export function cleanDial(raw: string): string {
-  const t = raw.trim();
-  const plus = t.startsWith('+');
-  const digits = t.replace(/[^0-9*#]/g, '');
-  return plus ? `+${digits}` : digits;
+  const [, hide = '', typed] = /^(\*67)?\s*(.*)$/s.exec(raw.trim()) ?? [];
+  const number = (typed.startsWith('+') ? '+' : '') + typed.replace(/[^0-9*#]/g, '');
+  // *67 hides the caller's number, and in front of an emergency number it is
+  // ignored: said here as the call it is, so that the page treats it as one.
+  return (hide && /^(?:\+1?)?(911|933)$/.exec(number)?.[1]) || hide + number;
 }
 
 /** A short ring, made in the browser, so no sound file has to be fetched or allowed. */

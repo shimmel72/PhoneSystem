@@ -475,7 +475,14 @@ describe('restricted calling', () => {
       assert.equal(exten(during, ex), exten(before, ex), `${ex} changed`);
       assert.doesNotMatch(exten(during, ex), /restricted/);
     }
-    for (const ex of ['_NXXNXXXXXX', '_1NXXNXXXXXX', '_011.', '_+.']) {
+    const outside = ['_NXXNXXXXXX', '_1NXXNXXXXXX', '_011.', '_+.'];
+    // With *67 in front it is refused by the entry for the number itself.
+    const hidden = outside.map((ex) => `_*67${ex.slice(1)}`);
+    for (const ex of hidden) {
+      assert.match(exten(before, ex), /Goto\(outbound,/);
+      assert.equal(exten(during, ex).trim(), `exten => ${ex},1,Goto(\${EXTEN:3},1)`);
+    }
+    for (const ex of outside) {
       assert.match(exten(before, ex), /Goto\(outbound,/);
       const refused = exten(during, ex);
       assert.match(refused, /calling is restricted/);
@@ -484,7 +491,7 @@ describe('restricted calling', () => {
       assert.match(refused, /Hangup\(21\)/);
     }
     // Everything but the outside patterns is the same plan.
-    const strip = (plan) => ['_NXXNXXXXXX', '_1NXXNXXXXXX', '_011.', '_+.'].reduce((p, ex) => p.replace(exten(p, ex), ''), plan).replace(/\n{2,}/g, '\n');
+    const strip = (plan) => [...outside, ...hidden].reduce((p, ex) => p.replace(exten(p, ex), ''), plan).replace(/\n{2,}/g, '\n');
     assert.equal(strip(during), strip(before));
     // Unrestricted again, it is byte for byte the plan it was.
     db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = ?').run(tenantId);

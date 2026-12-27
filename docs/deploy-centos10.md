@@ -2540,6 +2540,12 @@ can dial. The forwarding and do-not-disturb codes — `*72` plus a number,
 `*73`, `*78`, `*79` — are **off** until you press **Turn them on** for an
 account.
 
+**`*67` and a number** calls it without showing yours, for that one call. It is
+on for every account. 911, 933, 988 and 711 ignore the code and are reached as
+they always are. Try it once after the update, from a desk phone to a mobile in
+your hand: it should ring and say Private.
+[outbound-ceiling.md](outbound-ceiling.md) says what to look at if it does not.
+
 **What to type.** Nothing beyond the usual update:
 
 ```bash

@@ -34,7 +34,7 @@ const { AmiClient } = await import('../src/services/ami.js');
 const render = await import('../src/services/asterisk.js');
 
 const EVERY_FORM = [
-  '911', '933', '988', '711', '112', '999', '9911', '1911', '+911', '+1911', '+1 911', '9-1-1', '(911)', '911#', '*911', '91911', '011911', '9011911', '00911',
+  '911', '933', '988', '711', '112', '999', '*67911', '*67 933', '*67+1911', '*679911', '9911', '1911', '+911', '+1911', '+1 911', '9-1-1', '(911)', '911#', '*911', '91911', '011911', '9011911', '00911',
   '+933', '+1933', '9933', '1988', '+988', '+1711', '9711', '+112', '+999', '1999',
 ];
 
@@ -199,7 +199,7 @@ describe('through the portal, as each kind of person', () => {
   test("the account's own 1911 or 112 may be called; the number of the same digits may not", async () => {
     portal.inDb(`for (const n of ['1911', '112']) db.prepare('INSERT INTO extensions (tenant_id, number, display_name) VALUES (${tenantOf()}, ?, ?)').run(n, n); return 1`);
     for (const to of ['1911', '112']) assert.equal((await ring(ADMIN, { from: theirs, to })).status, 200, to);
-    for (const to of ['+1911', '911', '1988']) assert.equal((await ring(ADMIN, { from: theirs, to })).status, 422, to);
+    for (const to of ['+1911', '911', '1988', '*67911']) assert.equal((await ring(ADMIN, { from: theirs, to })).status, 422, to);
   });
 
   test('so many a minute, and it is in the activity log', async () => {
