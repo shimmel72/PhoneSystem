@@ -1017,6 +1017,11 @@ export const ADDED_COLUMNS = [
   ['extensions', 'followme_to', "TEXT NOT NULL DEFAULT ''"],
   ['extensions', 'followme_seconds', 'INTEGER NOT NULL DEFAULT 20'],
   ['extensions', 'simring_to', "TEXT NOT NULL DEFAULT ''"],
+  // Whoever answers the find-me or ring-together number outside has to press 1
+  // before the caller is put through. Off, so that a line which rang a mobile
+  // before this existed goes on doing exactly that; routes/extensions.js
+  // switches it on for a number set up from now on.
+  ['extensions', 'forward_confirm', 'INTEGER NOT NULL DEFAULT 0'],
   // *72 / *73 / *78 / *79 from the phone. Off until the account switches
   // them on.
   ['tenants', 'star_codes_enabled', 'INTEGER NOT NULL DEFAULT 0'],

@@ -59,7 +59,8 @@ import { audit } from '../lib/audit.js';
 import { recordQueueEvent, settleStaleQueueCalls, callerJoined, queueByName } from './queue-events.js';
 import { renderQueueAgents, renderSupervisor, agentControlExten, PAUSE_REASONS } from './queue-dialplan.js';
 import { promptPathFor, mohClassFor } from './media-refs.js';
-import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { ASK_EVENT, ASK_PROMPTS, asksFirst, forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
+import { forwardAsked } from './forward-confirm.js';
 import { keep, phoneNamed } from '../lib/dialplan-filter.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
 import { askForPin, askWhichMailbox, mailboxPinEvent, renderMailboxLogins } from './mailbox-lock.js';
@@ -523,6 +524,10 @@ class MockDriver {
 
   async setFeatureResult(tenantId, endpoint, id, verdict) {
     return { success: true, simulated: true, message: `phone code ${tenantId}/${endpoint} ${id}: ${verdict} (simulated)` };
+  }
+
+  async setForwardAskResult(tenantId, id, answer) {
+    return { success: true, simulated: true, message: `forwarded call ${tenantId}/${id}: ${answer} (simulated)` };
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
@@ -1141,6 +1146,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e, this);
         // The key that pauses a recording. See services/recording-key.js.
         else if (e.UserEvent === PAUSE_EVENT) recordingKeyPressed(e, this);
+        // An outside phone was picked up, and may have to press 1. See services/forward-confirm.js.
+        else if (e.UserEvent === ASK_EVENT) forwardAsked(e, this);
         // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
         // A voicemail PIN is being asked for, or was right or wrong. See mailbox-lock.js.
@@ -2993,6 +3000,17 @@ export class AmiDriver {
     return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
   }
 
+  /** Whether an outside phone just picked up is asked for a key, left where that call looks for it. */
+  async setForwardAskResult(tenantId, id, answer) {
+    const res = await this.client.action({
+      Action: 'DBPut',
+      Family: `fwdask/${Number(tenantId)}`,
+      Key: String(id).replace(/[^A-Za-z0-9._-]/g, ''),
+      Val: String(answer).replace(/[^a-z]/g, ''),
+    });
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
+  }
+
   async setNightMode(tenantId, mode, scheduleId = null) {
     const family = 'nightmode';
     // A named schedule's own button (services/schedules.js) has a key of its own.
@@ -4269,11 +4287,19 @@ function renderPauseKey() {
 /** Tones from the core set every installation has. The doctor looks for them. */
 export const PAUSE_SOUNDS = { paused: 'descending-2tone', resumed: 'ascending-2tone', no: 'beeperr' };
 
-/** Which of those this switch does not have, while an account has the key. */
-export function missingPauseSounds() {
-  if (!pauseKeys().length) return [];
+const notRecorded = (names) => {
   const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
-  return Object.values(PAUSE_SOUNDS).filter((name) => !soundRecorded(name, [path.join(root, 'en'), root]));
+  return names.filter((name) => !soundRecorded(name, [path.join(root, 'en'), root]));
+};
+
+/** Which of those this switch does not have, while an account has the key. */
+export const missingPauseSounds = () => (pauseKeys().length ? notRecorded(Object.values(PAUSE_SOUNDS)) : []);
+
+/** The same for "press 1 to accept this call", while a line asks it. */
+export function missingAskSounds() {
+  const lines = db.prepare("SELECT * FROM extensions WHERE forward_confirm = 1 AND status = 'active'").all();
+  const asks = lines.some((e) => asksFirst(db.prepare('SELECT * FROM tenants WHERE id = ?').get(e.tenant_id), e));
+  return asks ? notRecorded(ASK_PROMPTS) : [];
 }
 
 /**

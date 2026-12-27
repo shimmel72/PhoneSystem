@@ -18,6 +18,9 @@ import { internationalAllowed, premiumAllowed, NANP_ALLOWED, PREMIUM_AREA_CODES 
  *                        for followme_seconds, before voicemail
  *   simring_to           ring this at the same time as the line's phones
  *
+ * With `forward_confirm` the last two, when they are outside numbers, have to
+ * be accepted with a key before the caller is put through.
+ *
  * A destination is either a number on the account (another extension, a ring
  * group, a queue, a menu) or an outside number. An outside number is dialled
  * the way any outside call from that line is -- the line's caller ID, the
@@ -36,6 +39,9 @@ export const FORWARD_FIELDS = ['forward_busy', 'forward_noanswer', 'forward_unav
 
 /** Whether a line uses any of the conditional forwarding settings. */
 export const usesForwarding = (ext) => FORWARD_FIELDS.some((f) => String(ext?.[f] ?? '').trim() !== '');
+
+/** Whether it rings an outside number itself, rather than sending the caller to one. */
+export const ringsOutside = (ext) => ['followme_to', 'simring_to'].some((f) => String(ext?.[f] ?? '').trim().startsWith('+'));
 
 const N11 = /^[2-9]11$/;
 const FORWARDABLE = new Set(['extensions', 'ring_groups', 'queues', 'ivrs']);

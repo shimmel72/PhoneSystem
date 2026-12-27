@@ -152,6 +152,7 @@ const { opusSupport, offersOpus, codecList, ATTRIBUTE_MODULE } = await import(
 );
 const { switchConverts } = await import('../server/src/lib/switch-codecs.js');
 const {
+  missingAskSounds,
   missingPauseSounds,
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind, emergencyRouteAccounts,
@@ -2949,6 +2950,11 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
   if (silent.length) {
     warn('Recording pause key', `the switch has no recording of ${silent.join(', ')}, so a phone that presses the key hears nothing`,
       "Install Asterisk's core sounds (in the menu of make menuselect, or the asterisk-core-sounds-en package). The pausing itself works.");
+  }
+  const unasked = missingAskSounds();
+  if (unasked.length) {
+    warn('Press 1 to accept a forwarded call', `the switch has no recording of ${unasked.join(', ')}, so whoever answers is put straight through without being asked`,
+      "Install Asterisk's core sounds (in the menu of make menuselect, or the asterisk-core-sounds-en package).");
   }
   // Recordings are transcribed by the same service, whether or not a mailbox is.
   const speaksOnlyEnglish = speechLanguageNote();

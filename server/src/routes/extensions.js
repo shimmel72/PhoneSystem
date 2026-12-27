@@ -11,7 +11,7 @@ import { assertNumberFree, releaseNumbers } from '../lib/numbering.js';
 import { EXTENSION_MODES, settingsFor, policyFor } from '../services/recording.js';
 import { holdsNumber, isE164, normalizeE164, presentedBy } from '../services/caller-id.js';
 import { assertEndpointUser } from '../lib/endpoint-users.js';
-import { FORWARD_FIELDS, checkForwardTarget } from '../lib/forwarding.js';
+import { FORWARD_FIELDS, checkForwardTarget, ringsOutside } from '../lib/forwarding.js';
 import { accountFeatureCodes } from '../services/forward-dialplan.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { syncDeviceLines } from '../lib/device-lines.js';
@@ -177,6 +177,8 @@ const extensionSchema = z.object({
   followme_to: z.string().max(32).optional(),
   followme_seconds: z.coerce.number().int().min(5).max(120).optional(),
   simring_to: z.string().max(32).optional(),
+  // Whether whoever answers either of the two above, outside, presses 1 first.
+  forward_confirm: z.coerce.boolean().optional(),
   call_recording: z.enum(EXTENSION_MODES).optional(),
   // How long the handsets ring before the caller reaches voicemail. Bounded
   // here as well as in the generator: five seconds is about one ring, and
@@ -506,6 +508,10 @@ router.patch(
       }
       body[field] = target?.value ?? '';
     }
+    // The first outside number a line rings asks for a key unless it was said
+    // not to: a mobile's own voicemail answering is what people find out about
+    // from a caller. A line that already rang one is left as it is.
+    if (body.forward_confirm === undefined && !ringsOutside(ext) && ringsOutside({ ...ext, ...body })) body.forward_confirm = true;
 
     if (body.outbound_cid !== undefined && String(body.outbound_cid).trim()) {
       const wanted = normalizeE164(body.outbound_cid);
@@ -530,7 +536,7 @@ router.patch(
     // to be set here -- see below.
     const selfService = [
       'call_forward', 'dnd', 'voicemail_enabled', 'vm_to_email', 'outbound_cid',
-      ...FORWARD_FIELDS, 'followme_seconds',
+      ...FORWARD_FIELDS, 'followme_seconds', 'forward_confirm',
     ];
     const allowed =
       req.user.role === 'customer_user'
@@ -541,7 +547,7 @@ router.patch(
             // column in the SET clause twice.
             'display_name', 'outbound_cid', 'voicemail_enabled',
             'vm_to_email', 'call_forward', 'dnd', 'call_recording',
-            'ring_timeout', 'timezone', ...FORWARD_FIELDS, 'followme_seconds',
+            'ring_timeout', 'timezone', ...FORWARD_FIELDS, 'followme_seconds', 'forward_confirm',
             'recording_retention_days', 'recording_notify_email', 'recording_notify_sms',
             'status', 'user_id', 'assigned_type', 'assigned_id', 'assigned_value',
           ];

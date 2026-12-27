@@ -2516,6 +2516,25 @@ allowed to call, and your own phone numbers are refused with the reason.
 Calls forwarded to an outside number show the line's own caller ID and count
 toward the account's outbound limits like any other outside call.
 
+**Ask the person who answers to press 1.** For *find me* and *ring at the same
+time*, when they are outside numbers. A mobile that is off answers with its own
+voicemail, and the caller would be left talking to that. With this on, whoever
+picks up hears "You have an incoming call. Press 1 to accept this call, or 2 to
+reject it", and has ten seconds; until then the caller hears ringing and the
+line's other phones go on ringing. No key, 2, or hung up, and the call goes on to
+the other phones or to voicemail here. A line that already rang a mobile keeps
+working as it did, without the question, until somebody turns it on; a number
+set up from now on starts with it on. *Forward every call* and the forwards on
+busy, no answer and not connected never ask, because there the caller is meant
+to reach that number, its voicemail included.
+
+The question is skipped, and the call put straight through, for an hour after
+anybody on the account has called 911, since it may be the dispatcher ringing
+back; when the portal is not running to say so; and when the switch has no
+recording of the question (the doctor says when that is). Your carrier may still
+charge for a mobile that picked up and was not accepted: the call record shows
+it as busy, with no time on it.
+
 **Phone codes** (Settings → Calls → Phone codes) shows every code your people
 can dial. The forwarding and do-not-disturb codes — `*72` plus a number,
 `*73`, `*78`, `*79` — are **off** until you press **Turn them on** for an

@@ -467,6 +467,9 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
   );
 }
 
+/** A full phone number as somebody types one, rather than an extension. */
+const isOutside = (typed: unknown) => String(typed ?? '').replace(/\D/g, '').length > 6;
+
 /**
  * Where calls go when this line does not answer them, and what else rings.
  * Each is an extension on the account or a full outside number; empty is off.
@@ -485,8 +488,17 @@ function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
     simring_to: line.simring_to ?? '',
   });
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  // Off on a line that rang a mobile before this could be asked; on for a number
+  // being set up now, until somebody says otherwise.
+  const [confirm, setConfirm] = useState<boolean | null>(null);
+  const rings = (row: any) => [row.simring_to, row.followme_to].some((v) => isOutside(v));
+  const asks = confirm ?? (rings(line) ? !!line.forward_confirm : true);
   const save = useAction({
-    request: () => patch(`/extensions/${line.id}`, { ...form, followme_seconds: Number(form.followme_seconds) || 20 }),
+    request: () => patch(`/extensions/${line.id}`, {
+      ...form,
+      followme_seconds: Number(form.followme_seconds) || 20,
+      ...(rings(form) ? { forward_confirm: asks } : {}),
+    }),
     invalidate: [['person'], ['extensions'], ['users']],
     success: 'Forwarding saved',
   });
@@ -520,9 +532,18 @@ function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
               onChange={(e) => set({ followme_seconds: e.target.value })} />
           </Field>
         </div>
+        {rings(form) && (
+          <div className="space-y-2 rounded-lg border border-slate-200 p-4 dark:border-neutral-800">
+            <Toggle checked={asks} disabled={!canEdit} onChange={setConfirm} label="Ask the person who answers to press 1" />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              {asks
+                ? 'For “Ring at the same time” and “Find me”, when they are outside numbers. The caller hears ringing until 1 is pressed. Without it the call goes on to the other phones, or to voicemail here.'
+                : 'Without this, a mobile that is off or busy answers with its own voicemail, and the caller is left talking to that. Switch it on to have whoever answers press 1 first.'}
+            </p>
+          </div>
+        )}
         <p className="text-xs text-slate-500 dark:text-neutral-400">
-          A mobile that answers with its own voicemail at once will take every call when it rings at the same time —
-          turn its voicemail delay up, or use Find me instead. 911 and other emergency numbers cannot be forwarded to.
+          911 and other emergency numbers cannot be forwarded to.
         </p>
         {canEdit && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>

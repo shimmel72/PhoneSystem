@@ -26,6 +26,21 @@ const isExternal = (v) => String(v ?? '').startsWith('+');
 export const FWD_OUT = (tenantId) => `fwdout-${tenantId}`;
 const externalLeg = (tenant, e164) => `Local/${word(e164)}@${FWD_OUT(tenant.id)}/n`;
 
+/**
+ * The same, for a leg whose person has to press 1 before the caller is put
+ * through (renderForwardAsk): a mobile that is off answers with its own
+ * voicemail, and the caller would be talking to that.
+ */
+export const FWD_ASK = (tenantId) => `fwdask-${tenantId}`;
+const FWD_KEY = (tenantId) => `fwdkey-${tenantId}`;
+const askingLeg = (tenant, e164) => `Local/${word(e164)}@${FWD_ASK(tenant.id)}/n`;
+
+/** How long whoever answers has to press the key, once they have been asked. */
+const ASK_SECONDS = 10;
+
+/** The event the switch raises to hear whether to ask (services/forward-confirm.js). */
+export const ASK_EVENT = 'ForwardAsk';
+
 /** Seconds the find-me destination rings, bounded like a line's own ring time. */
 const followSeconds = (e) => {
   const n = Math.round(Number(e.followme_seconds));
@@ -47,10 +62,10 @@ const outsideOk = (tenant, e164) => !tenant.calling_restricted && !stoppedFrom(t
  * ring -- an outside number the account may not dial now, a colleague whose
  * line is out of service or on do-not-disturb, or a line with no phones.
  */
-function legFor(tenant, value) {
+function legFor(tenant, value, ask = false) {
   const v = String(value ?? '').trim();
   if (!v) return '';
-  if (isExternal(v)) return outsideOk(tenant, v) ? externalLeg(tenant, v) : '';
+  if (isExternal(v)) return outsideOk(tenant, v) ? (ask ? askingLeg : externalLeg)(tenant, v) : '';
   const there = internalStillThere(tenant.id, word(v));
   if (!there || there.table !== 'extensions' || there.dnd) return '';
   return lineTargets(tenant.id, word(v));
@@ -121,8 +136,15 @@ const EMERGENCY_LIKE = /^(?:911|933|988|711|112|999|[2-9]11)$/;
 export function forwardPlan(tenant, e) {
   if (!usesForwarding(e)) return null;
 
-  const simring = legFor(tenant, e.simring_to);
-  const followme = legFor(tenant, e.followme_to);
+  // Only these two are asked. A line that sends its calls on -- all of them, or
+  // on busy or no answer -- means them to reach that number, its voicemail
+  // included.
+  const ask = Boolean(Number(e.forward_confirm));
+  const simring = legFor(tenant, e.simring_to, ask);
+  const followme = legFor(tenant, e.followme_to, ask);
+  // Rung on its own, a phone picked up in the last second still leaves time to
+  // be asked and to answer.
+  const alone = (value) => followSeconds(e) + (ask && isExternal(value) ? ASK_SECONDS : 0);
   const anyExternal = ['forward_busy', 'forward_noanswer', 'forward_unavailable', 'followme_to', 'simring_to']
     .some((f) => isExternal(e[f]) && outsideOk(tenant, e[f]));
 
@@ -134,7 +156,7 @@ export function forwardPlan(tenant, e) {
   if (e.forward_busy) after.push(' same => n,GotoIf($["${DIALSTATUS}" = "BUSY"]?fwdbusy)');
   if (e.forward_unavailable) after.push(' same => n,GotoIf($["${DIALSTATUS}" = "CHANUNAVAIL"]?fwdunavail)');
   after.push(' same => n(fwdnoans),NoOp(not answered)');
-  if (followme) after.push(` same => n,NoOp(find-me: ringing ${word(e.followme_to)})`, ` same => n,Dial(${followme},${followSeconds(e)},r)`);
+  if (followme) after.push(` same => n,NoOp(find-me: ringing ${word(e.followme_to)})`, ` same => n,Dial(${followme},${alone(e.followme_to)},r)`);
   if (e.forward_noanswer) after.push(...forwardTo(tenant, e.forward_noanswer, 'no answer'));
   after.push(' same => n,Goto(fwddone)');
   after.push(` same => n(declined),NoOp(a phone on ${word(e.number)} was busy or declined)`, ` same => n,Goto(${e.forward_busy ? 'fwdbusy' : 'fwdnoans'})`);
@@ -152,9 +174,9 @@ export function forwardPlan(tenant, e) {
   const noDevices = e.forward_unavailable
     ? forwardTo(tenant, e.forward_unavailable, 'no phone on this line')
     : followme
-      ? [` same => n,Dial(${followme},${followSeconds(e)},r)`]
+      ? [` same => n,Dial(${followme},${alone(e.followme_to)},r)`]
       : simring
-        ? [` same => n,Dial(${simring},${followSeconds(e)},r)`]
+        ? [` same => n,Dial(${simring},${alone(e.simring_to)},r)`]
         : [];
 
   return { setup, extraTargets: simring ? [simring] : [], after, noDevices, anyExternal, ownsDeclined: true };
@@ -188,6 +210,81 @@ export function renderForwardOut(tenant, exts) {
     ' same => n,Set(FWD_LINE=${IF($["${FILTER(0-9,${FWD_LINE})}" = ""]?unknown:${FILTER(0-9,${FWD_LINE})})})',
     ` same => n,Gosub(cid-${tenant.id},\${FWD_LINE},1)`,
     ' same => n,Goto(outbound,${EXTEN},1)',
+    '',
+    ...renderForwardAsk(tenant, exts),
+  ];
+}
+
+/** Whether this line rings an outside number whose person has to press 1. */
+export const asksFirst = (tenant, e) =>
+  e.status === 'active' && Boolean(Number(e.forward_confirm)) && ['followme_to', 'simring_to'].some((f) => isExternal(e[f]) && outsideOk(tenant, e[f]));
+
+/** What the question is made of, from the core set every installation has. The doctor looks for them. */
+export const ASK_PROMPTS = ['followme/no-recording', 'followme/options'];
+
+/**
+ * "You have an incoming call. Press 1 to accept this call, or 2 to reject it."
+ *
+ * Run on the outside phone after it is picked up and before it is joined to
+ * anybody. The leg between it and the caller has not answered until the key is
+ * pressed, so the caller goes on hearing ringing, the line's other phones go on
+ * ringing, and the switch reports nothing as answered. No key, 2, or hung up,
+ * and the leg ends as a busy phone would.
+ *
+ * It gets there through the one option the outbound path takes from whoever
+ * comes into it, REC_TOUCH_OPT, which a forwarded leg otherwise leaves empty.
+ * So nothing about it is written in the outbound contexts, and no call that did
+ * not come through fwdask can ever be asked: not one to 911, 933, 988 or 711,
+ * and not the phones rung to say somebody dialled 911.
+ *
+ * Three things put the call straight through instead:
+ *   - somebody on this account has just called 911, and this may be the
+ *     dispatcher ringing back. The portal knows, so it is asked;
+ *   - the portal does not answer within a second, so nobody can say that;
+ *   - the switch has no recording of the question.
+ */
+function renderForwardAsk(tenant, exts) {
+  if (!exts.some((e) => asksFirst(tenant, e))) return [];
+  const id = tenant.id;
+  const there = (file) => `(\${${['gsm', 'wav', 'ulaw', 'alaw', 'g722', 'sln', 'sln16'].map((f) => `STAT(e,\${ASTDATADIR}/sounds/en/${file}.${f})`).join('} | ${')}})`;
+  return [
+    `[${FWD_ASK(id)}]`,
+    '; a find-me or simultaneous-ring leg whose person has to press 1',
+    'exten => _+X.,1,NoOp(whoever answers ${EXTEN} is asked to press 1)',
+    // The half the caller is waiting on, so that the question can stop when
+    // they have gone or somebody else has answered.
+    ' same => n,Set(__FWD_HELD=${CHANNEL:0:-1}1)',
+    ` same => n,Set(REC_TOUCH_OPT=U(${FWD_KEY(id)}))`,
+    ` same => n,Goto(${FWD_OUT(id)},\${EXTEN},1)`,
+    '',
+    `[${FWD_KEY(id)}]`,
+    '; on the outside phone, picked up and not yet joined to the caller',
+    // Said first, so that a phone hung up half way through is not one that accepted.
+    'exten => s,1,Set(GOSUB_RESULT=BUSY)',
+    ` same => n,Set(FK_ID=${keep('name', '${UNIQUEID}')})`,
+    ` same => n,UserEvent(${ASK_EVENT},FTenant: ${id},FId: \${FK_ID})`,
+    ' same => n,Set(FK_I=0)',
+    ' same => n(wait),Wait(0.1)',
+    ` same => n,Set(FK_SAID=\${DB(fwdask/${id}/\${FK_ID})})`,
+    ' same => n,GotoIf($["${FK_SAID}" != ""]?said)',
+    ' same => n,Set(FK_I=$[${FK_I} + 1])',
+    ' same => n,GotoIf($[${FK_I} < 10]?wait)',
+    ' same => n,NoOp(the portal did not say whether to ask: put through)',
+    ' same => n,Goto(yes)',
+    ` same => n(said),NoOp(\${DB_DELETE(fwdask/${id}/\${FK_ID})})`,
+    ' same => n,GotoIf($["${FK_SAID}" != "ask"]?yes)',
+    ...ASK_PROMPTS.map((file) => ` same => n,GotoIf($[${there(file)} = 0]?yes)`),
+    ` same => n,Read(FK_KEY,${ASK_PROMPTS.join('&')},1,,1,1)`,
+    ' same => n,Set(FK_I=1)',
+    ' same => n(heard),GotoIf($["${FK_KEY}" = "1"]?yes)',
+    ` same => n,GotoIf($["\${FK_KEY}" = "2" | \${FK_I} >= ${ASK_SECONDS} | "\${CHANNEL_EXISTS(\${FWD_HELD})}" != "1"]?no)`,
+    ' same => n,Read(FK_KEY,,1,,1,1)',
+    ' same => n,Set(FK_I=$[${FK_I} + 1])',
+    ' same => n,Goto(heard)',
+    ' same => n(no),NoOp(nobody took the call: it goes on without this phone)',
+    ' same => n,Return()',
+    ' same => n(yes),Set(GOSUB_RESULT=)',
+    ' same => n,Return()',
     '',
   ];
 }

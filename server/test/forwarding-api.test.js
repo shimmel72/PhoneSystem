@@ -77,6 +77,26 @@ describe('forwarding and phone codes over the API', () => {
     assert.equal(res.body.data.forward_busy, '');
   });
 
+  test('an outside number a line starts to ring asks for a key; one it already rang does not begin to', async () => {
+    const own = lines.find((e) => e.user_id === 2);
+    const patch = async (body, token = tokens.user) => {
+      const res = await call(`/extensions/${own.id}`, { token, method: 'PATCH', body });
+      assert.equal(res.status, 200, res.text);
+      return res.body.data;
+    };
+    assert.equal((await patch({ followme_to: '1001', forward_noanswer: '+12125550123' })).forward_confirm, 0, 'a colleague, and a number calls are sent on to');
+    assert.equal((await patch({ simring_to: '(212) 555-0177' })).forward_confirm, 1);
+    // Switched off, it stays off when the number changes or is saved again.
+    assert.equal((await patch({ forward_confirm: false })).forward_confirm, 0);
+    assert.equal((await patch({ simring_to: '+12125550178', followme_to: '+12125550179' })).forward_confirm, 0);
+    assert.equal((await patch({ simring_to: '+12125550178', forward_confirm: true }, tokens.admin)).forward_confirm, 1);
+    await patch({ simring_to: '', followme_to: '', forward_noanswer: '' });
+    // And said no to from the start is no.
+    assert.equal((await patch({ followme_to: '+12125550177', forward_confirm: false })).forward_confirm, 0);
+    await patch({ followme_to: '' });
+    assert.equal((await call(`/extensions/${own.id}`, { token: tokens.other, method: 'PATCH', body: { forward_confirm: true } })).status, 404);
+  });
+
   test('nobody else\'s line, and never another account\'s', async () => {
     const someoneElse = lines.find((e) => e.user_id && e.user_id !== 2);
     assert.equal((await call(`/extensions/${someoneElse.id}`, { token: tokens.user, method: 'PATCH', body: { forward_busy: '+12125550123' } })).status, 403);
