@@ -27,6 +27,7 @@ import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
 import { runMonthlyComparison } from './services/carrier-comparison.js';
 import { runFilingReminders } from './services/filings.js';
+import { collect as collectTraces, expireTraces } from './services/call-trace.js';
 import { runUnusualCalls } from './services/unusual-calls.js';
 import { runContractReminders } from './services/contracts.js';
 import { runResellerNotices } from './services/reseller-notices.js';
@@ -51,6 +52,8 @@ import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
 import { router as carrierComparisonRoutes } from './routes/carrier-comparison.js';
 import { router as filingRoutes } from './routes/filings.js';
+import { router as callTraceRoutes } from './routes/call-trace.js';
+import { router as maintenanceRoutes, publicRouter as maintenancePublicRoutes } from './routes/maintenance.js';
 import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
@@ -413,6 +416,9 @@ app.use('/api/quotes', quotePublicRouter);
 // this is: the sign-in page needs them before anybody has signed in. Only
 // what that page shows. Changing them is under /api/branding, signed in.
 app.use('/api/brand', brandPublicRoutes);
+// Planned work, for the sign-in page. Under a name of its own, so the brand's
+// answer keeps its shape.
+app.use('/api/notices', maintenancePublicRoutes);
 // A business signing itself up, when the operator has opened that; 404
 // otherwise. Limited per address inside the router.
 app.use('/api/signup', signupRoutes);
@@ -508,10 +514,12 @@ secured.use('/voicemail', voicemailRoutes);
 // outage log. Ahead of the router their paths sit under.
 secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
 secured.use('/platform/filings', filingRoutes);
+secured.use('/platform/call-traces', callTraceRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
 secured.use('/branding', brandRoutes);
+secured.use('/maintenance', maintenanceRoutes);
 // The new-account checklist, the spreadsheet import, and onboarding switches.
 secured.use('/onboarding', onboardingRoutes);
 // Signed reseller agreements, payout statement downloads, wholesale statements.
@@ -1216,6 +1224,19 @@ async function runOperatorReports() {
 }
 setInterval(leaderOnly('runOperatorReports', runOperatorReports), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runOperatorReports', runOperatorReports), 150_000).unref?.();
+
+// Call traces are kept a week (services/call-trace.js). At start, whatever a
+// restart cut short is marked so, or the next one could not begin.
+function runTraceSweep() {
+  try {
+    collectTraces();
+    expireTraces();
+  } catch (err) {
+    console.error(`[trace] ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runTraceSweep', runTraceSweep), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runTraceSweep', runTraceSweep), 30_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();

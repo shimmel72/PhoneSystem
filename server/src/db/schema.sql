@@ -2999,6 +2999,38 @@ CREATE TABLE IF NOT EXISTS billing_notices (
 );
 CREATE INDEX IF NOT EXISTS idx_billing_notices_tenant ON billing_notices(tenant_id);
 
+-- One trace of the switch's calls, asked for by a super administrator
+-- (services/call-trace.js). `report` is one encrypt() value: it has no
+-- passwords in it, and it does have who called whom. Deleted after 7 days.
+CREATE TABLE IF NOT EXISTS call_traces (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  token       TEXT    NOT NULL UNIQUE,         -- names its files in the request folder
+  status      TEXT    NOT NULL DEFAULT 'waiting', -- waiting | recording | done | failed | no_helper
+  seconds     INTEGER NOT NULL,
+  packets     INTEGER NOT NULL DEFAULT 0,
+  wanted      TEXT    NOT NULL DEFAULT '',  -- only calls with this in them
+  asked_by    TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  ends_at     TEXT,                            -- when a recording trace stops, UTC
+  finished_at TEXT,
+  calls       INTEGER,
+  report      TEXT    NOT NULL DEFAULT '',
+  error       TEXT    NOT NULL DEFAULT ''
+);
+
+-- "We are working on the phones on Saturday": shown at the top of the portal
+-- and on the sign-in page between the two times (routes/maintenance.js).
+-- Plain text. With no reseller it is for everybody.
+CREATE TABLE IF NOT EXISTS maintenance_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
+  message     TEXT    NOT NULL,
+  starts_at   TEXT    NOT NULL,                -- UTC
+  ends_at     TEXT    NOT NULL,
+  created_by  TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- An address mail could not be delivered to: as the mail server said at the
 -- moment of sending (a 5xx refusal of that recipient), or as Amazon or Telnyx
 -- said afterwards (routes/mail-webhooks.js). It holds nothing back.

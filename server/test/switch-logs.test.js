@@ -243,7 +243,8 @@ describe('the call trace turns its logging off however it ends', () => {
   });
 
   test('and what it turns off is everything it turned on', () => {
-    const stop = /const stop = \(\) => \{([\s\S]*?)\n\};/.exec(script)[1];
+    const stop = /function turnOff\(trace\) \{([\s\S]*?)\n\}/.exec(script)[1];
+    assert.match(/function stop\(\) \{([\s\S]*?)\n\}/.exec(script)[1], /turnOff\(trace\)/);
     for (const command of ['pjsip set logger off', 'rtp set debug off', 'logger remove channel']) {
       assert.ok(stop.includes(command), command);
     }

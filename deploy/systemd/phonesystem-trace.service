@@ -1,0 +1,37 @@
+# One call trace for the portal: scripts/call-trace.mjs, at most 3 minutes.
+#
+# Started by phonesystem-trace.path. Not enabled itself: with no request
+# waiting it has nothing to do and exits.
+
+[Unit]
+Description=Trace a call for the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/docs/support.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/phonesystem/app
+ExecStart=/usr/bin/node scripts/call-trace.mjs --requests
+# However it ended -- killed, out of memory, out of time -- the logging it
+# turned on is turned off and what it wrote is deleted. It does nothing when
+# the script has already done so itself.
+ExecStopPost=/usr/bin/node scripts/call-trace.mjs --off
+
+# Root, because Asterisk's console answers nobody else. The portal chooses how
+# long, whether packets are included, and a number to look for; the script
+# checks all three again, and takes nothing else from it.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+# Asterisk's socket, and a name server for the carrier's addresses.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# Looking must never be why a call breaks up, and a log too big to read must
+# never take the memory Asterisk is using.
+Nice=10
+MemoryMax=512M
+TimeoutStartSec=300

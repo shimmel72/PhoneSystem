@@ -133,6 +133,28 @@ export const dateTime = (value: string | null | undefined) =>
       })
     : '—';
 
+/**
+ * A stored UTC time as a datetime-local field takes it, and back, in the zone
+ * every other time on the page is shown in. That is not always the browser's
+ * own.
+ */
+export const localInput = (utc: string | null) => {
+  if (!utc) return '';
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone: currentZone(), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(`${utc.replace(' ', 'T').replace(/Z$/, '')}Z`)).map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};
+export const fromLocalInput = (local: string) => {
+  if (!local) return null;
+  const want = Date.parse(`${local}:00Z`);
+  let at = want;
+  // Twice, for a time beside a change of the clocks.
+  for (let i = 0; i < 2; i += 1) at += want - Date.parse(`${localInput(new Date(at).toISOString())}:00Z`);
+  return new Date(at).toISOString();
+};
+
 /** Just the clock, in the reader's own zone -- for something happening today. */
 export const timeOfDay = (value: string | null | undefined) =>
   value

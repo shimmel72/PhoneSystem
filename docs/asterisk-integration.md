@@ -499,17 +499,21 @@ was never once used.
   quickest way to tell "no digits arrived" from "the wrong digits arrived"
   from "the mailbox was never found".
 - **Where a key stopped: `sudo node scripts/call-trace.mjs`.** It adds a log
-  channel of its own (`logger add channel`, Asterisk 16+), turns on the SIP
-  logger and RTP debugging, waits while you make the call, turns all three off
+  channel of its own (`logger add channel`, Asterisk 16+), has the SIP logger
+  write to a file of its own (`pjsip set logger pcap`, so that no other log on
+  the server gets the messages), turns on RTP debugging, waits while you make
+  the call, turns all three off
   again (on Ctrl-C too), and reads the call back: each leg's SIP exchange with
   the codecs and `telephone-event` both sides offered, the keys each RTP stream
   or SIP INFO carried, the keys the switch read on each channel, what the
   dialplan did, and what is wrong with each leg (refused, answered but never
   ACKed, BYE never answered, no `telephone-event`). Strangers' registrations
-  and INVITEs are counted, not shown. The raw log holds digest
-  authentication, so it is deleted once read; the printed report has those
-  headers removed and can be pasted, and the full exchange is kept in
-  `/var/log/asterisk/call-trace-<time>.txt`, root-only.
+  and INVITEs are counted, not shown. What it reads holds digest
+  authentication, so it is deleted once read. The printed report has those
+  headers removed, and more than three keys in a row are counted rather than
+  shown, because they could be a PIN; it does have the numbers people called.
+  The full exchange is kept in `/var/log/asterisk/call-trace-<time>.txt`,
+  root-only. The same from the portal: [support.md](support.md#tracing-a-call).
 
 ## 4c. BLF keys
 

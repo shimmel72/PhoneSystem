@@ -1585,6 +1585,62 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -f "$SIP_JAIL" ] && [ ! -f "$
   say ""
 fi
 
+# ---- a call trace, when the portal asks for one
+#
+# Support queue has a "Trace a call" card for super administrators. The
+# portal cannot reach Asterisk's console, so it leaves a request that these two
+# units answer (scripts/call-trace.mjs). They sit idle until somebody presses
+# the button. The same rules as the watchdog's below: the repository's files
+# with this server's paths in them, put back whenever they differ, switched
+# on once, when first installed. None of it can fail the update: without them
+# the card gives the command to type instead.
+TRACE_UNITS=/etc/systemd/system
+TRACE_SRC="$APP/deploy/systemd"
+if [ -d "$TRACE_UNITS" ] && [ -f "$TRACE_SRC/phonesystem-trace.path" ] && [ -f "$TRACE_SRC/phonesystem-trace.service" ] \
+   && [ -f "$APP/scripts/call-trace.mjs" ] && systemctl list-unit-files phonesystem.service >/dev/null 2>&1; then
+  TRACE_NODE="$(command -v node || true)"
+  if [ -z "$TRACE_NODE" ] && [ -x "$(dirname "$NPM")/node" ]; then
+    TRACE_NODE="$(dirname "$NPM")/node"
+  fi
+  TRACE_NEW=0
+  TRACE_CHANGED=0
+  TRACE_OK=1
+  [ -f "$TRACE_UNITS/phonesystem-trace.path" ] || TRACE_NEW=1
+  # Both paths go into a unit file through sed, so they have to be paths and
+  # nothing sed or systemd would read as more than that.
+  if [ -n "$TRACE_NODE" ] && ! printf '%s\n%s\n' "$APP" "$TRACE_NODE" | grep -Evq '^/[A-Za-z0-9_./-]+$'; then
+    # The service first: the .path starts it.
+    for TRACE_UNIT in phonesystem-trace.service phonesystem-trace.path; do
+      TRACE_TMP="$(mktemp)"
+      sed -e "s|/opt/phonesystem/app|$APP|g" -e "s|/usr/bin/node|$TRACE_NODE|g" "$TRACE_SRC/$TRACE_UNIT" > "$TRACE_TMP" || TRACE_OK=0
+      if [ "$TRACE_OK" -eq 1 ] && ! cmp -s "$TRACE_TMP" "$TRACE_UNITS/$TRACE_UNIT"; then
+        if install -m 0644 -o root -g root "$TRACE_TMP" "$TRACE_UNITS/$TRACE_UNIT" 2>/dev/null; then
+          TRACE_CHANGED=1
+        else
+          TRACE_OK=0
+        fi
+      fi
+      rm -f "$TRACE_TMP"
+    done
+  else
+    TRACE_OK=0
+  fi
+  if [ "$TRACE_OK" -eq 1 ] && [ "$TRACE_CHANGED" -eq 1 ]; then
+    command -v restorecon >/dev/null 2>&1 \
+      && restorecon -F "$TRACE_UNITS/phonesystem-trace.service" "$TRACE_UNITS/phonesystem-trace.path" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [ "$TRACE_OK" -eq 1 ] && [ "$TRACE_NEW" -eq 1 ]; then
+    if systemctl enable --now phonesystem-trace.path >/dev/null 2>&1; then
+      say "A call can now be traced from the portal: Support queue, \"Trace a call\" (super administrators only)."
+    else
+      say "Tracing a call from the portal is not ready: its unit did not start. Until it does, the page gives a command to type:"
+      say "  sudo systemctl enable --now phonesystem-trace.path"
+    fi
+    say ""
+  fi
+fi
+
 # ---- being told when it breaks
 #
 # Nothing used to tell anybody when Asterisk stopped, the carrier trunk

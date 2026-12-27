@@ -16,6 +16,7 @@ import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { MediaLibrary } from '../components/media-picker';
+import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
 
 /**
@@ -212,6 +213,7 @@ export function Settings() {
             {isSuper && <ReturnedMailCard />}
             {isSuper && <SwitchCard />}
             {isSuper && <PlatformOptionsCard />}
+            {(isSuper || user?.role === 'reseller_admin') && <MaintenanceCard />}
 
             {tenantId && (
               <Card className="lg:col-span-2">

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { del, fieldErrors, patch, post, useAction } from '../lib/hooks';
-import { currentZone, date, dateTime, number } from '../lib/format';
+import { currentZone, date, dateTime, fromLocalInput, localInput, number } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select, Toggle, type Column,
 } from '../components/ui';
@@ -290,32 +290,11 @@ function Csv({ path, name }: { path: string; name: string }) {
   );
 }
 
-/**
- * A stored UTC time as the box shows it, and back, in the zone every other
- * time on the page is shown in. That is not always the browser's own.
- */
-const shown = (utc: string | null) => {
-  if (!utc) return '';
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', { timeZone: currentZone(), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-      .formatToParts(new Date(`${utc.replace(' ', 'T').replace(/Z$/, '')}Z`)).map((x) => [x.type, x.value]),
-  );
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
-};
-const stored = (local: string) => {
-  if (!local) return null;
-  const want = Date.parse(`${local}:00Z`);
-  let at = want;
-  // Twice, for a time beside a change of the clocks.
-  for (let i = 0; i < 2; i += 1) at += want - Date.parse(`${shown(new Date(at).toISOString())}:00Z`);
-  return new Date(at).toISOString();
-};
-
 function EditOutage({ outage, inService, onClose }: { outage: Outage | null; inService: { lines: number; numbers: number }; onClose: () => void }) {
   const [form, setForm] = useState({
-    started_at: outage ? shown(outage.started_at) : shown(new Date().toISOString()),
-    discovered_at: shown(outage?.discovered_at ?? null),
-    ended_at: shown(outage?.ended_at ?? null),
+    started_at: outage ? localInput(outage.started_at) : localInput(new Date().toISOString()),
+    discovered_at: localInput(outage?.discovered_at ?? null),
+    ended_at: localInput(outage?.ended_at ?? null),
     what: outage?.what ?? '', cause: outage?.cause ?? '', told: outage?.told ?? '',
     lines: String(outage?.lines ?? inService.lines), numbers: String(outage?.numbers ?? inService.numbers),
     complete_loss: Boolean(outage?.complete_loss), affected_911: outage?.affected_911 ?? 'unknown',
@@ -324,7 +303,7 @@ function EditOutage({ outage, inService, onClose }: { outage: Outage | null; inS
   const save = useAction({
     request: () => {
       const body = {
-        ...form, started_at: stored(form.started_at), discovered_at: stored(form.discovered_at), ended_at: stored(form.ended_at),
+        ...form, started_at: fromLocalInput(form.started_at), discovered_at: fromLocalInput(form.discovered_at), ended_at: fromLocalInput(form.ended_at),
         lines: Number(form.lines || 0), numbers: Number(form.numbers || 0),
       };
       return outage ? patch(`/platform/filings/outages/${outage.id}`, body) : post('/platform/filings/outages', body);

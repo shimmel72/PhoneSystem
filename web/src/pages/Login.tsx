@@ -6,6 +6,7 @@ import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SignInBrand } from '../components/Brand';
+import { MaintenanceBanner } from '../components/maintenance';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -230,6 +231,7 @@ export function Login() {
     <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <div className="grid w-full max-w-5xl gap-6 lg:grid-cols-[minmax(0,380px)_1fr]">
         <Card className="p-7">
+          <MaintenanceBanner from="/notices" className="mb-5 rounded-lg border px-3 py-2" />
           {/* The logo, rather than the letter P a rename left behind. This is
               the one screen where the platform's own name is the right one to
               show: nobody has signed in yet, so there is no reseller whose

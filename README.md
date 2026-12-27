@@ -2246,6 +2246,11 @@ left off, is billed exactly as before.
   31. It files nothing. [docs/filing-calendar.md](docs/filing-calendar.md), and
   a draft for your lawyer on
   [requests from the police and the courts](docs/legal-requests.md).
+- **Trace a call** — on **Support queue**, for the platform: what the switch did
+  with a call that goes wrong, up to 3 minutes at a time, without passwords,
+  kept 7 days. And a **maintenance notice** (Settings → System) at the top of
+  the portal and on the sign-in page, for everybody or a reseller's customers.
+  [docs/support.md](docs/support.md).
 - **Unusual calling** — on **Traceback & trust**: each account's calls of a day
   against its own last 30 days, by email once a day at most. Nothing is stopped
   by it. [docs/traceback-runbook.md](docs/traceback-runbook.md).

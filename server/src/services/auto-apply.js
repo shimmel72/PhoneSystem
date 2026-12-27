@@ -130,6 +130,9 @@ export const SKIP_PATHS = [
   '/provisioning/test-phones/sessions',
   '/provisioning/test-phones/rehearse',
   '/provisioning/test-phones/matrix',
+  // A trace turns on logging, and a notice is words on a page.
+  '/platform/call-traces',
+  '/maintenance',
 ];
 
 /** For tests and the doctor: what has happened so far. */

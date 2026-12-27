@@ -7,6 +7,7 @@ import { Badge, Button, cx, StatusDot } from './ui';
 import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
+import { MaintenanceBanner } from './maintenance';
 import { SoftphoneDock, SoftphoneProvider, useSoftphoneStatus } from './softphone';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
@@ -506,12 +507,17 @@ export function Layout() {
             Platform staff only: the component asks nothing and draws nothing
             for a reseller or a customer. */}
         <SimulatedBanner />
+        {/* Planned work. In the page, not over it, so it hides nothing. On the
+            phone it goes underneath: one that appears while somebody is
+            dialling must not move the keys under their finger. */}
+        {location.pathname !== '/phone' && <MaintenanceBanner from="/maintenance/current" />}
 
         <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-7xl">
             <Outlet />
           </div>
         </main>
+        {location.pathname === '/phone' && <MaintenanceBanner from="/maintenance/current" />}
       </div>
     </div>
     {/* A browser phone call in the corner of every page but its own. */}
