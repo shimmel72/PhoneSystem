@@ -5485,6 +5485,48 @@ describe('caller ID and CNAM', () => {
     assert.equal(res.status, 403);
   });
 
+  test('an account is not told what the provider pays for its number, by any of these answers', async () => {
+    const did = (await numbers())[3];
+    const at = `/caller-id/numbers/${did.id}`;
+    const set = (cents) => api(`/dids/${did.id}`, { token: tokens.super, method: 'PATCH', body: { wholesale_price_cents: cents } });
+    const was = (await api('/dids', { token: tokens.super })).body.data.find((d) => d.id === did.id).wholesale_price_cents;
+    assert.equal((await set(9876545)).status, 200);
+    try {
+      const cnam = { cnam: 'ACME PARTS', cnam_enabled: true };
+      const asked = [
+        [at, 'PUT', { ...cnam, publish: false }], [at, 'PUT', cnam],
+        [`${at}/publish`, 'POST', {}], [`${at}/refresh`, 'POST', {}], [at, 'DELETE', undefined],
+      ];
+      for (const [path, method, body] of asked) {
+        const mine = await api(path, { token: tokens.acme, method, body });
+        assert.equal(mine.status, 200, `${method} ${path}`);
+        assert.equal(mine.body.data.e164, did.e164);
+        assert.ok('cnam_status' in mine.body.data && 'monthly_price_cents' in mine.body.data);
+        assert.doesNotMatch(JSON.stringify(mine.body), /wholesale|9876545/, `${method} ${path}`);
+        // The provider's own answer is as it was.
+        assert.equal((await api(path, { token: tokens.super, method, body })).body.data.wholesale_price_cents, 9876545);
+      }
+
+      // The change of price is in the account's activity log, with a charge's
+      // cost beside it: the rows stay and the figures go.
+      const charge = await api('/billing/charges', {
+        token: tokens.super, method: 'POST',
+        body: { tenant_id: 1, description: 'Site visit', unit_cents: 100, wholesale_cents: 87 },
+      });
+      assert.equal(charge.status, 201, JSON.stringify(charge.body));
+      assert.equal((await api(`/billing/charges/${charge.body.data.id}`, { token: tokens.super, method: 'DELETE' })).status, 200);
+      const log = async (q, token = tokens.acme) => (await api(`/system/audit?limit=20&${q}`, { token })).body;
+      const [price, visit] = [(await log('action=did.updated')).data[0], (await log('action=charge.added')).data[0]];
+      assert.deepEqual(JSON.parse(price.detail), {});
+      assert.deepEqual(JSON.parse(visit.detail), { description: 'Site visit', quantity: 1, unit_cents: 100, taxable: true });
+      assert.equal((await log('q=9876545')).total, 0, 'a search that finds the row has said what is in it');
+      assert.equal((await log('q=9876545', tokens.super)).total, 1);
+      assert.match((await log('action=did.updated', tokens.super)).data[0].detail, /9876545/);
+    } finally {
+      await set(was);
+    }
+  });
+
   test('a listing cannot be set on somebody else\'s number', async () => {
     const all = (await api('/dids', { token: tokens.super })).body.data;
     const other = all.find((d) => d.tenant_id && d.tenant_id !== 1);

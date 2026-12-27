@@ -10,6 +10,7 @@ import {
 } from '../services/caller-id.js';
 import { refreshListing, submitListing } from '../services/cnam-store.js';
 import { reconcileTenantBilling } from '../services/voice-billing.js';
+import { withoutBuyPrice } from '../lib/own-lines.js';
 
 export const router = Router();
 
@@ -150,7 +151,7 @@ router.put(
       detail: { e164: did.e164, from: did.cnam, to: listing, enabled },
     });
 
-    if (body.publish === false) return res.json({ data: withState(did.id) });
+    if (body.publish === false) return res.json({ data: withState(req, loadNumber(req)) });
     return res.json({ data: await publish(req, did.id) });
   }),
 );
@@ -199,7 +200,7 @@ router.post(
         },
       });
     }
-    res.json({ data: { ...after, ...cnamState(after) } });
+    res.json({ data: withState(req, after) });
   }),
 );
 
@@ -218,7 +219,7 @@ router.delete(
       tenantId: did.tenant_id,
       detail: { e164: did.e164, was: did.cnam },
     });
-    res.json({ data: { ...after, ...cnamState(after) } });
+    res.json({ data: withState(req, after) });
   }),
 );
 
@@ -242,7 +243,7 @@ async function publish(req, didId) {
         still_showing: after.cnam_registered || '(nothing published before)',
       },
     });
-    return { ...after, ...cnamState(after) };
+    return withState(req, after);
   } catch (err) {
     audit(req, {
       action: 'cnam.rejected',
@@ -255,10 +256,8 @@ async function publish(req, didId) {
   }
 }
 
-const withState = (didId) => {
-  const row = db.prepare('SELECT * FROM dids WHERE id = ?').get(didId);
-  return { ...row, ...cnamState(row) };
-};
+/** A number and the state of its listing, as whoever asked may see it. */
+const withState = (req, did) => ({ ...withoutBuyPrice(req, did), ...cnamState(did) });
 
 /**
  * A number this caller may work with. 404 rather than 403 across the

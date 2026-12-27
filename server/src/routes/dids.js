@@ -9,6 +9,7 @@ import { assertTenantServed } from '../lib/service.js';
 import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
+import { withoutBuyPrice } from '../lib/own-lines.js';
 import { numberProvider } from '../services/number-provider.js';
 import { syncOwnedNumbers, carrierInventory, claimCarrierNumber } from '../services/number-sync.js';
 import { idleNumbers } from '../services/idle-numbers.js';
@@ -748,13 +749,6 @@ function loadDid(req) {
     req.scope.assertReseller(did.reseller_id);
   }
   return did;
-}
-
-/** A number as its account may see it: not what the provider pays for it. */
-function withoutBuyPrice(req, did) {
-  if (!did || !req.scope.isCustomer) return did;
-  const { wholesale_price_cents: _cost, ...rest } = did;
-  return rest;
 }
 
 /**

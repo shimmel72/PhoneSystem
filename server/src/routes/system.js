@@ -11,7 +11,7 @@ import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
 import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
-import { LIMIT_ROWS, logRowForCustomer } from '../lib/own-lines.js';
+import { PROVIDER_PRICE_ROWS, logRowForCustomer } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -491,7 +491,7 @@ function auditQuery(req) {
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
                  OR a.entity_id LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\'
-                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${LIMIT_ROWS}` : ''}))`);
+                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${PROVIDER_PRICE_ROWS}` : ''}))`);
     params.push(...Array(6).fill(like(q)));
   }
   const action = text(req.query.action);

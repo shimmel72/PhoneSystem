@@ -149,16 +149,28 @@ export function withoutSpendLimit(row) {
   return rest;
 }
 
-/** The activity log's rows about those limits, as SQL on an `audit_log` alias. */
-export const LIMIT_ROWS = "(a.action LIKE 'international.%' OR a.action LIKE 'outside\\_calls.%' ESCAPE '\\')";
+/** A number as its account may see it: not what the provider pays for it. */
+export function withoutBuyPrice(req, did) {
+  if (!did || !req.scope.isCustomer) return did;
+  const { wholesale_price_cents: _cost, ...rest } = did;
+  return rest;
+}
+
+/** The activity log's rows with the provider's own prices in them, as SQL on an `audit_log` alias. */
+export const PROVIDER_PRICE_ROWS = `(a.action LIKE 'international.%' OR a.action LIKE 'outside\\_calls.%' ESCAPE '\\' OR a.detail LIKE '%"wholesale\\_%' ESCAPE '\\')`;
 const ABOUT_A_LIMIT = /^(international|outside_calls)\./;
 const IN_CARRIER_PRICES = /^(cost_cents|limit_cents|(total_)?limit_dollars|was_reason)$/;
+// What the provider or its reseller pays, on a number or a charge: the row of
+// a changed price is filed under the account that has the number.
+const BUY_PRICE = /^wholesale_/;
 
 /** A row of the activity log as the account it is about may read it: the same figures are left out. */
 export function logRowForCustomer(row) {
-  if (!ABOUT_A_LIMIT.test(row.action) || !row.detail) return row;
+  const aboutALimit = ABOUT_A_LIMIT.test(row.action);
+  if (!row.detail || !(aboutALimit || row.detail.includes('"wholesale_'))) return row;
+  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key));
   try {
-    return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (IN_CARRIER_PRICES.test(key) ? undefined : value))) };
+    return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (hidden(key) ? undefined : value))) };
   } catch {
     // Not JSON, so there is no telling what is in it.
     return { ...row, detail: '' };

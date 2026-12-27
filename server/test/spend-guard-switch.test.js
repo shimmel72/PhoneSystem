@@ -259,6 +259,28 @@ describe('the daily limit on outside calls, on a real switch', { skip: NO_SWITCH
     assert.deepEqual(got, []);
   });
 
+  // The form refuses such a line, so this one was written some other way. The
+  // mailbox took the call instead of the service, on a stopped account only.
+  test('a line that leads to 911 or 988 is still connected, mailbox or not', async () => {
+    const lead = (to) => db.prepare("UPDATE extensions SET assigned_value = ? WHERE tenant_id = ? AND number = '1103'").run(to, OURS);
+    for (const restricted of [0, 1]) {
+      db.prepare('UPDATE tenants SET calling_restricted = ? WHERE id = ?').run(restricted, OURS);
+      for (const to of ['988', '+1911']) {
+        lead(to);
+        apply();
+        got = [];
+        const { status, call } = await ringIn(4);
+        assert.equal(status, 200);
+        await left(to);
+        if (!call.ended) await call.bye();
+        await quiet();
+      }
+    }
+    db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = ?').run(OURS);
+    lead('+12125550113');
+    apply();
+  });
+
   test('the account beside it calls out as before', async () => {
     got = [];
     const { status, call } = await phones[NEXT].dial('2125550123');

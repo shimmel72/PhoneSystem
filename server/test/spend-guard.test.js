@@ -234,5 +234,24 @@ describe('the files the switch is given', () => {
     db.prepare("UPDATE extensions SET assigned_value = '+18005550190' WHERE id = ?").run(line);
     db.prepare("UPDATE tenants SET spend_blocked_at = '2026-12-27 00:00:00' WHERE id = 1").run();
     assert.match(block(), /Goto\(outbound,\+18005550190,1\)/);
+    // So does one that leads to 911 or another public service. The form refuses
+    // those, so this is a row from somewhere else; [outbound] connects them
+    // whatever the account owes, and a mailbox must not take the call instead.
+    const outside = () => /^\[outbound-tenant-1\][\s\S]*?(?=^\[)/m.exec(renderOutbound())[0];
+    for (const field of ['spend_blocked_at', 'calling_restricted']) {
+      db.prepare("UPDATE tenants SET spend_blocked_at = NULL, calling_restricted = 0 WHERE id = 1").run();
+      db.prepare(`UPDATE tenants SET ${field} = ? WHERE id = 1`).run(field === 'calling_restricted' ? 1 : '2026-12-27 00:00:00');
+      for (const number of ['911', '+911', '+1911', '933', '988', '+1988', '711', '211', '311', '511', '811']) {
+        db.prepare('UPDATE extensions SET assigned_value = ? WHERE id = ?').run(number, line);
+        assert.ok(block().includes(`Goto(outbound,${number},1)`), `${field} ${number}`);
+        assert.doesNotMatch(block(), /VoiceMail\(/, `${field} ${number}`);
+        assert.ok(outside().includes(`\nexten => ${number},1,`), `${field}: nothing takes ${number}`);
+      }
+      for (const number of ['1911', '411', '+211', '+12125550190']) {
+        db.prepare('UPDATE extensions SET assigned_value = ? WHERE id = ?').run(number, line);
+        assert.match(block(), /VoiceMail\(1190@tenant-1,u\)/, `${field} ${number}`);
+      }
+    }
+    db.prepare('UPDATE tenants SET calling_restricted = 0 WHERE id = 1').run();
   });
 });

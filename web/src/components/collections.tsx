@@ -277,7 +277,7 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
                   variant="danger"
                   disabled={change.isPending}
                   onClick={() =>
-                    confirm(`Restrict this account's outgoing calls? ${STILL_CONNECT} still connect, and calls in and voicemail keep working.`) &&
+                    confirm(`Restrict this account's outgoing calls? ${STILL_CONNECT} still connect, and calls in and voicemail keep working, except that a call sent on to an outside number does not go there.`) &&
                     change.mutate(true)
                   }
                 >
