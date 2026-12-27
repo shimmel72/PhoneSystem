@@ -22,6 +22,7 @@ let dir;
 let portal;
 let spool;
 let env;
+let quiet;
 const commands = () => (fs.existsSync(path.join(dir, 'commands')) ? fs.readFileSync(path.join(dir, 'commands'), 'utf8').trim().split('\n') : []);
 
 /** What "logger show channels" answers on 22.8.2, names cut short and all, with these logs besides messages.log. */
@@ -46,7 +47,7 @@ const fs = require('fs');
 const c = process.argv[3];
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'commands'))}, c + '\\n');
 if (c === 'core show version') console.log('Asterisk 22.8.2');
-if (c === 'core show settings') console.log('  Log directory: ${logs}');
+if (c === 'core show settings') console.log('  Log directory:               ${logs}\\n  PID file:                    ${path.join(dir, 'pid')}');
 if (c === 'core show channels count') console.log('2 active channels');
 if (c === 'logger show channels') console.log(fs.readFileSync(${JSON.stringify(path.join(dir, 'channels'))}, 'utf8'));
 const pcap = /^pjsip set logger pcap (.*)/.exec(c);
@@ -63,11 +64,15 @@ if (log) {
 }
 `, { mode: 0o755 });
   otherLogs();
-  env = { ...process.env, ASTERISK_PID_FILE: path.join(dir, 'pid'), PATH: `${bin}:${process.env.PATH}`, TRACE_SPOOL: spool, TRACE_LOCK: path.join(dir, 'lock'), DB_PATH: path.join(dir, 'none.db') };
+  // The switch, printing to nowhere, as the unit it ships with has it.
+  quiet = spawn('sleep', ['600'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(dir, 'pid'), `${quiet.pid}\n`);
+  env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TRACE_SPOOL: spool, TRACE_LOCK: path.join(dir, 'lock'), DB_PATH: path.join(dir, 'none.db') };
   delete env.NODE_PATH;
   portal = await demoPortal({ prefix: 'phonesys-trace-db-', env: { TRACE_SPOOL: spool, TRACE_HELPER_MS: '1500' } });
 });
 after(() => {
+  quiet?.kill();
   portal?.stop();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -181,7 +186,10 @@ test('packets are left out while another log would keep them, and the report say
   fs.writeFileSync(path.join(dir, 'pid'), `${kept.pid}\n`);
   assert.equal(await traced(), false, 'the journal');
   kept.kill();
+  // A process that cannot be found is not taken for one that prints to nowhere.
   fs.rmSync(path.join(dir, 'pid'));
+  assert.equal(await traced(), false, 'no process to look at');
+  fs.writeFileSync(path.join(dir, 'pid'), `${quiet.pid}\n`);
 
   otherLogs('/var/log/asterisk/full              File     default    Enabled    - VERBOSE ');
   const asked = await start({ packets: true });

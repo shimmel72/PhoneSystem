@@ -150,3 +150,37 @@ test('the pages that ask on a timer of this kind say so', () => {
     ['components/log-shipping.tsx', /api<Shipping>\('\/platform\/log-shipping', \{ background: true \}\)/],
   ]) assert.match(web(file), call, file);
 });
+
+test('a refusal says what became of the session, and a wrong code is not the end of one', async () => {
+  const signIn = async () => (await post('/auth/login', '', { email: 'enrolled@platform.test', password: 'kettle-marble-quilt-9' })).body.token;
+  const why = async (token) => {
+    const res = await api('/auth/me', { token, headers: { 'x-background': '1' } });
+    assert.equal(res.status, 401);
+    return res.body.session;
+  };
+  const whole = async () => {
+    const token = await signIn();
+    db.prepare("UPDATE sessions SET mfa_ok = 1 WHERE rowid = (SELECT MAX(rowid) FROM sessions)").run();
+    return token;
+  };
+
+  const half = await signIn();
+  const wrong = await post('/auth/mfa/verify', half, { code: '000000' });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.body.session, 'kept');
+  assert.match(wrong.body.error, /That code is not right/);
+  assert.equal((await post('/auth/mfa/verify', half, { code: totp(secret) })).status, 200);
+  const password = await post('/auth/mfa/disable', half, { password: 'not this one' });
+  assert.deepEqual([password.status, password.body.session], [401, 'kept']);
+
+  const out = await whole();
+  await post('/auth/logout', out);
+  assert.equal(await why(out), 'signed_out');
+  const [first, second] = [await whole(), await whole()];
+  assert.equal((await post('/auth/sessions/end-others', second)).status, 200);
+  assert.equal(await why(first), 'revoked');
+  db.prepare("UPDATE sessions SET last_seen_at = datetime('now', '-61 minutes') WHERE rowid = (SELECT MAX(rowid) FROM sessions)").run();
+  assert.equal(await why(second), 'idle');
+  assert.equal(await why(''), 'none');
+  assert.equal(await why('not.a.token'), 'expired');
+});

@@ -9,6 +9,17 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * A 401, and what it says about the caller's session.
+ *
+ * One status stands for a session that sat idle, one that somebody ended, and
+ * a mistyped code from a person whose session is fine. The portal has to tell
+ * them apart: it goes to the sign-in page for the second, and must not for the
+ * third. `session` is why it is over (the words in lib/sessions.js), or
+ * 'kept' when it is not.
+ */
+export const unauthorised = (session, message) => Object.assign(new HttpError(401, message), { session });
+
 /** Wraps an async route so rejected promises reach the error middleware. */
 export const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -34,6 +45,7 @@ export function errorHandler(err, req, res, _next) {
   res.status(status).json({
     error: deliberate && err.message ? err.message : SERVER_FAILED,
     ...(deliberate && err.details ? { details: err.details } : {}),
+    ...(status === 401 && err.session ? { session: err.session } : {}),
   });
 }
 

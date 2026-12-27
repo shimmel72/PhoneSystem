@@ -28,7 +28,7 @@ import {
 import { confirmSelf } from '../lib/confirm-self.js';
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
-import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
+import { HttpError, unauthorised, wrap, parse, signInPassword } from '../lib/http.js';
 import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle, countHit } from '../middleware/throttle.js';
@@ -458,7 +458,7 @@ router.post(
         entity: req.user.is_staff ? 'staff' : 'user',
         entityId: req.user.id,
       });
-      throw new HttpError(401, refusalFor(req.user, code));
+      throw unauthorised('kept', refusalFor(req.user, code));
     }
 
     res.json({
@@ -755,7 +755,7 @@ router.post(
   wrap(async (req, res) => {
     const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
-      throw new HttpError(401, 'That password is not right.');
+      throw unauthorised('kept', 'That password is not right.');
     }
     // Refused where it would leave the account with no factor at all and one
     // is required. Removing the app is already refused for these accounts; the
@@ -855,7 +855,7 @@ router.post(
   wrap(async (req, res) => {
     const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
-      throw new HttpError(401, 'That password is not right.');
+      throw unauthorised('kept', 'That password is not right.');
     }
     // Refused wherever it is required, and the refusal says which rule is
     // doing the refusing rather than guessing at health information -- that

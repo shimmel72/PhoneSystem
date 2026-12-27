@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, getToken } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { setPageTitle } from '../lib/title';
@@ -199,6 +199,8 @@ export function Login() {
     } catch (err) {
       setError(err);
       setCode('');
+      // Half signed in for too long, so no code will do: back to the password.
+      if (!getToken()) setStep('password');
     } finally {
       setBusy(false);
     }
@@ -222,6 +224,7 @@ export function Login() {
     } catch (err) {
       setError(err);
       setTexted('');
+      if (!getToken()) setStep('password');
     } finally {
       setSending(false);
     }

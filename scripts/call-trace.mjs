@@ -54,8 +54,6 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const MIN_FREE = 1024 * 1024 * 1024;
 /** With more calls than this up, the packets are left out: a line each is thousands a second. */
 const MAX_CHANNELS_FOR_PACKETS = 40;
-/** Which process the switch is, to see where what it prints goes. */
-const PID_FILE = process.env.ASTERISK_PID_FILE || '/run/asterisk/asterisk.pid';
 /** What is given back to the portal, at most. */
 const MAX_REPORT = 900 * 1024;
 
@@ -99,7 +97,7 @@ const running = (pid) => {
  * turned on while there is such a log. Asked before this adds its own, which
  * the switch lists with its name cut short.
  */
-function otherLogOfPackets() {
+function otherLogOfPackets(settings) {
   const lines = rx('logger show channels').split('\n');
   const head = lines.findIndex((l) => /^Channel\s+Type\s.*Configuration/.test(l));
   if (head < 0) return 'a log this could not check';
@@ -109,14 +107,15 @@ function otherLogOfPackets() {
     return line.split(/\s/)[0] || 'another log';
   }
   // What it prints: thrown away by the unit Asterisk ships with, and in the
-  // journal with one that does not say so.
+  // journal with one that does not say so. The switch says which process it is;
+  // one that cannot be looked at is not taken for one that prints to nowhere.
   try {
-    const printed = fs.readlinkSync(`/proc/${Number(fs.readFileSync(PID_FILE, 'utf8'))}/fd/1`);
-    if (!printed.startsWith('/dev/')) return 'the system journal';
+    const pidFile = /PID file:\s*(\S+)/.exec(settings)?.[1] || '/run/asterisk/asterisk.pid';
+    const printed = fs.readlinkSync(`/proc/${Number(fs.readFileSync(pidFile, 'utf8'))}/fd/1`);
+    return printed.startsWith('/dev/') ? '' : 'the system journal';
   } catch {
-    // Not running from there, or not ours to look at.
+    return 'a place this could not check';
   }
-  return '';
 }
 
 // ---------------------------------------------------------------- turning off ---
@@ -213,7 +212,8 @@ async function trace({ seconds, packets = true, match = '', started = () => {}, 
 
   // Where Asterisk writes logs. A folder there, because Asterisk may write to
   // it whatever account it runs as, and SELinux agrees.
-  const logDir = /Log directory:\s*(\S+)/.exec(rx('core show settings'))?.[1] || '/var/log/asterisk';
+  const settings = rx('core show settings');
+  const logDir = /Log directory:\s*(\S+)/.exec(settings)?.[1] || '/var/log/asterisk';
   try {
     const { bavail, bsize } = fs.statfsSync(logDir);
     if (bavail * bsize < MIN_FREE) throw new CannotTrace(`There is under 1 GB free where Asterisk keeps its logs (${logDir}), so nothing was turned on.`);
@@ -233,7 +233,7 @@ async function trace({ seconds, packets = true, match = '', started = () => {}, 
   const sip = path.join(dir, 'sip');
 
   const busy = Number(/(\d+) active channel/.exec(rx('core show channels count'))?.[1] ?? 0);
-  const alsoIn = packets ? otherLogOfPackets() : '';
+  const alsoIn = packets ? otherLogOfPackets(settings) : '';
   const withPackets = packets && busy <= MAX_CHANNELS_FOR_PACKETS && !alsoIn;
   current = { pid: process.pid, dir, log, packets: withPackets };
   fs.writeFileSync(LOCK, JSON.stringify(current), { mode: 0o600 });

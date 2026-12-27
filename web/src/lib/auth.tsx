@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, isTransient, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
+  api, endSession, forgetSession, isTransient, phoneBusy, sessionChangedElsewhere,
+  setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
 
@@ -78,7 +79,8 @@ type AuthValue = {
   completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
   adopt: (token: string, user: User) => void;
-  logout: () => void;
+  /** False when the page stays because a 911 call is up: it goes when that is over. */
+  logout: () => boolean;
   /** Replace the signed-in user after they change something about themselves. */
   refreshUser: (user: User | null) => void;
   /** True when the caller may change things, not just look at them. */
@@ -170,6 +172,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
     };
   }, []);
+
+  // Signed out in another tab: this one goes too, and its browser phone with it.
+  useEffect(() => {
+    if (!user) return;
+    const changed = () => void sessionChangedElsewhere();
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, [user]);
 
   const value = useMemo<AuthValue>(
     () => ({
@@ -270,8 +280,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // all, and so signing back in as yourself starts from the console
         // rather than wherever you happened to leave off.
         forgetTenantSelection();
-        setToken(null);
+        forgetSession();
+        // The browser phone goes with this page, and a 911 call is ended by
+        // the people on it and nothing else.
+        if (phoneBusy() === '911') {
+          endSession();
+          return false;
+        }
         arrive(null);
+        return true;
       },
       /** After the person changes their own zone, so screens re-render in it. */
       refreshUser: arrive,

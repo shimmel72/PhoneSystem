@@ -197,7 +197,7 @@ function AcknowledgementStep({ documents }: { documents: LegalDocument[] }) {
             <Button variant="primary" disabled={busy || !everyBox || !name.trim()} onClick={accept}>
               {busy ? 'Saving…' : 'Accept and continue'}
             </Button>
-            <Button variant="ghost" onClick={logout}>
+            <Button variant="ghost" onClick={() => logout()}>
               Sign out
             </Button>
             {!everyBox && (

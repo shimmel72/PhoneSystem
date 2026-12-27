@@ -500,8 +500,7 @@ export function Layout() {
               // instead, which is what truncation is for.
               className="shrink-0 whitespace-nowrap"
               onClick={() => {
-                logout();
-                navigate('/login');
+                if (logout()) navigate('/login');
               }}
             >
               Sign out

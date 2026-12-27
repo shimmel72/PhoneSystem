@@ -45,6 +45,11 @@ the **Devices** page stays off until it is switched back on there.
   service rather than as a handset on the plan (like the mobile app).
 - One tab at a time. Open in a second tab, it says it is already open
   elsewhere instead of fighting the first one for the line.
+- Signing out in another tab of the same browser disconnects it at once. A session
+  ended from somewhere else (*End my other sessions*, a changed password, a reset
+  authenticator) does within two minutes. During a call it waits for the call to
+  end. A session that only ran out leaves the phone connected until the
+  next click in the portal, so somebody waiting for calls goes on getting them.
 
 ## 911
 
@@ -69,6 +74,12 @@ phone or the office.
 - **Nothing in the portal hangs up a 911 call.** If the browser phone is
   switched off by an administrator during one, the call carries on and the
   phone disconnects when it ends.
+- **Nor does signing out, or a session that has ended.** The portal signs people
+  out after an hour without use (15 minutes on a health-information account), and
+  the next click then goes to the sign-in page, which disconnects the phone. During
+  any call the page stays where it is, says that the session has ended, and goes
+  when the call is over. After a 911 call it stays for another 30 minutes, so that
+  the dispatcher can ring back; **Sign in now** ends that sooner.
 
 ## On the server (platform operator, once)
 
@@ -224,6 +235,10 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   third phone, hang-up; the call carried on another page; a second tab refused;
   and a 911 call with no address going down the unregistered emergency route.
 
+- A session that ended during a call: `server/test/session-end-web.test.js`, and in
+  a browser against Asterisk 22.8.2: a 911 extension on a test switch stayed up
+  through a click after the time limit, a sign-out in the same tab and one in
+  another, and could be rung back afterwards.
 - The media relay: `server/test/turn-installer.test.js`, and calls from a browser
   that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
   password the portal made: sound both ways through coturn 4.19.2 over UDP, over

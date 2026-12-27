@@ -1,8 +1,11 @@
 const TOKEN_KEY = 'phonesystem.token';
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
-export const setToken = (t: string | null) =>
-  t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY);
+export const setToken = (t: string | null) => {
+  if (!t) return localStorage.removeItem(TOKEN_KEY);
+  localStorage.setItem(TOKEN_KEY, t);
+  carryOnWith(t);
+};
 
 /**
  * The "don't ask me for a code on this browser" token.
@@ -109,6 +112,118 @@ export function isTransient(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string })?.name === 'TypeError';
 }
 
+/**
+ * ---------------------------------------------------------------------------
+ * When the session is over
+ * ---------------------------------------------------------------------------
+ *
+ * The page goes to the sign-in page, which stops the browser phone: it lives
+ * in this page. So while a call is up the page stays where it is, says so, and
+ * goes when the call is over. After a 911 call it stays for a while longer, so
+ * that the dispatcher can ring back.
+ *
+ * What the phone is doing is asked at the moment it matters rather than kept
+ * here, so there is no copy that could be behind.
+ */
+export type PhoneBusy = '' | 'call' | '911' | 'callback';
+let phone: () => PhoneBusy = () => '';
+let over = false;
+const told = new Set<() => void>();
+/** The session this page is showing. Other tabs share the stored one, and may take it away or change it. */
+let mine = typeof localStorage === 'undefined' ? null : getToken();
+
+export const phoneBusy = () => phone();
+export const sessionOver = () => over;
+export function onSessionOver(listener: () => void) {
+  told.add(listener);
+  return () => void told.delete(listener);
+}
+/** The browser phone says what it is doing, for as long as it is on the page. */
+export function askPhone(ask: () => PhoneBusy) {
+  phone = ask;
+  return () => {
+    phone = () => '';
+  };
+}
+
+const tell = () => told.forEach((listener) => listener());
+const signInPage = () => location.pathname.startsWith('/login');
+
+/** To the sign-in page, whatever the phone is doing. For a person who pressed the button. */
+export const goToSignIn = () => {
+  location.href = '/login';
+};
+/** To the sign-in page if the session is over and nothing holds this one. Called when a call ends. */
+export function leaveIfOver() {
+  if (over && !phone()) goToSignIn();
+}
+export function endSession() {
+  if (signInPage()) return;
+  if (!phone()) goToSignIn();
+  else if (!over) {
+    over = true;
+    tell();
+  }
+}
+/** Signed out on this page. */
+export function forgetSession() {
+  mine = null;
+  setToken(null);
+}
+function carryOnWith(token: string) {
+  mine = token;
+  if (!over) return;
+  over = false;
+  tell();
+}
+
+/** Who a session belongs to. Read for comparing only; the server decides what it opens. */
+function accountOf(token: string | null) {
+  try {
+    const { actor, sub } = JSON.parse(atob(token!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return `${actor}:${sub}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The stored session was changed by another tab.
+ *
+ * The same person's new one is carried on with: they changed their password,
+ * or signed in again. Somebody else's is not, because this page would show one
+ * person, and hold their phone, while acting as another. Taken away, the
+ * server is asked why: signed out ends this page too, and a session that only
+ * sat idle leaves it alone, as in the tab that noticed.
+ */
+export async function sessionChangedElsewhere() {
+  const now = getToken();
+  if (now === mine || !mine) return;
+  if (now) {
+    if (accountOf(now) && accountOf(now) === accountOf(mine)) carryOnWith(now);
+    else endSession();
+    return;
+  }
+  try {
+    await api('/auth/me', { background: true });
+    // The server had not heard of it yet, but it was taken away.
+    endSession();
+  } catch {
+    // api() has acted on the reason, if there was one to act on.
+  }
+}
+
+const isOver = () =>
+  new ApiError(
+    401,
+    ['call', '911'].includes(phone())
+      ? 'Your session has ended. You can sign in again when this call is over.'
+      : 'Your session has expired. Sign in again to continue.',
+  );
+
+/** Ended by somebody, rather than by time. Nobody can go on using the page, asked for or not. */
+const ENDED_BY_SOMEBODY = ['signed_out', 'revoked', 'password_changed', 'mfa_reset', 'gone'];
+
 type Options = {
   method?: string;
   body?: unknown;
@@ -118,10 +233,11 @@ type Options = {
    * Asked by the page itself, on a timer, wherever the portal is open.
    *
    * The server does not take it as somebody using the portal, so it does not
-   * put off the automatic sign-out. And an answer of "signed out" does not
-   * send the browser to the sign-in page: nobody clicked anything, and there
-   * may be a browser phone call in progress. The next thing the person does
-   * takes them there. Ask with `untilSignedOut` as the interval.
+   * put off the automatic sign-out. And a session that ran out does not send
+   * the browser to the sign-in page: nobody clicked anything, and somebody may
+   * be waiting for a call on the browser phone. The next thing the person does
+   * takes them there. One that somebody ended does (ENDED_BY_SOMEBODY). Ask
+   * with `untilSignedOut` as the interval.
    */
   background?: boolean;
 };
@@ -175,7 +291,12 @@ export function refused(status: number): string {
  */
 export async function api<T = any>(path: string, options: Options = {}): Promise<T> {
   const { method = 'GET', body, raw, envelope, background } = options;
-  const token = getToken();
+  // The page is only still here for its call. Another person may have signed in
+  // in another tab since, and nothing may be asked in their name.
+  if (over && !background) throw isOver();
+  // A timer goes on asking about the session this page is showing, so that the
+  // answer is what became of that one.
+  const token = background && (over || !getToken()) ? mine : getToken();
 
   const res = await fetch(`/api${path}`, {
     method,
@@ -188,10 +309,17 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  if (res.status === 401 && !background && !path.startsWith('/auth/login')) {
-    setToken(null);
-    if (!location.pathname.startsWith('/login')) location.href = '/login';
-    throw new ApiError(401, 'Your session has expired. Sign in again to continue.');
+  if (res.status === 401 && !path.startsWith('/auth/login')) {
+    const refusal = await res.json().catch(() => ({}));
+    // A mistyped code or password: the session is as it was, and the server's
+    // own words say what was wrong.
+    if (refusal.session === 'kept') throw new ApiError(401, refusal.error || refused(401));
+    if (background && !ENDED_BY_SOMEBODY.includes(refusal.session)) throw new ApiError(401, refusal.error || refused(401));
+    // Not one that another tab has stored since this was asked.
+    if (getToken() === token) setToken(null);
+    if (background && getToken() && !over) throw new ApiError(401, refusal.error || refused(401));
+    endSession();
+    throw isOver();
   }
 
   if (raw) {

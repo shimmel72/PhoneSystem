@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
-import { HttpError } from '../lib/http.js';
+import { HttpError, unauthorised } from '../lib/http.js';
 import { startSession, touchSession, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { carriesPhi } from '../lib/phi.js';
 import { closedAccountMessage } from '../services/account-closure.js';
@@ -107,7 +107,7 @@ export function withinTenancy(viewer, tenantId) {
 export function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return next(new HttpError(401, 'Sign in to continue'));
+  if (!token) return next(unauthorised('none', 'Sign in to continue'));
 
   // An account's API key: acts as the administrator who made it, within the
   // areas keys may reach. There is no session behind it, so nothing that
@@ -133,7 +133,7 @@ export function authenticate(req, _res, next) {
     // no future default -- and no token claiming another -- is ever accepted.
     claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch {
-    return next(new HttpError(401, 'Your session has expired. Sign in again to continue.'));
+    return next(unauthorised('expired', 'Your session has expired. Sign in again to continue.'));
   }
 
   // A token issued before staff and users were separate tables cannot be
@@ -142,7 +142,7 @@ export function authenticate(req, _res, next) {
   // customer user. Signing those sessions out is a re-login after an upgrade;
   // guessing would authenticate somebody as a person they are not.
   if (claims.actor !== 'staff' && claims.actor !== 'user') {
-    return next(new HttpError(401, 'Please sign in again to continue.'));
+    return next(unauthorised('unknown', 'Please sign in again to continue.'));
   }
 
   // Re-read the account so role/status changes take effect without waiting
@@ -153,7 +153,7 @@ export function authenticate(req, _res, next) {
     claims.actor === 'staff'
       ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.sub))
       : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
-  if (!user) return next(new HttpError(401, 'This account no longer exists'));
+  if (!user) return next(unauthorised('gone', 'This account no longer exists'));
   // A 401 to the phone and desktop apps, a 403 to the portal. A disabled
   // person's app has to stop, and a 401 is the one answer every build of it
   // acts on by signing out: builds before 1.2.0 log a 403 and carry on, and
@@ -196,7 +196,7 @@ export function authenticate(req, _res, next) {
     Number.isFinite(claims.iat) &&
     claims.iat < Math.floor(changedAt / 1000)
   ) {
-    return next(new HttpError(401, 'Your password was changed. Sign in again to continue.'));
+    return next(unauthorised('password_changed', 'Your password was changed. Sign in again to continue.'));
   }
 
   // The session behind the token: still open, and not idle.
@@ -211,7 +211,7 @@ export function authenticate(req, _res, next) {
   // using the portal.
   const over = touchSession(claims.jti, user, { renew: req.headers['x-background'] !== '1' });
   if (over) {
-    return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
+    return next(unauthorised(over, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
   }
 
   req.user = user;

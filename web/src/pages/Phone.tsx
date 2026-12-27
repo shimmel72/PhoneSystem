@@ -5,7 +5,7 @@ import { post, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader } from '../components/ui';
 import { LocationModal, type E911Row } from '../components/e911';
 import {
-  CallPanel, Keypad, LineBadge, NoticeModal, cleanDial, useSoftphone, useSoftphoneStatus,
+  CallPanel, Keypad, LineBadge, NoticeModal, SessionOverNote, cleanDial, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
 
 /**
@@ -155,7 +155,12 @@ export function Phone() {
             <Card>
               <CardHeader title="Call" />
               <div className="p-5">
-                {phone.call ? <CallPanel /> : <p className="text-sm text-slate-500 dark:text-neutral-400">No call right now.</p>}
+                {phone.call ? <CallPanel /> : (
+                  <div className="space-y-3">
+                    <p className="text-sm text-slate-500 dark:text-neutral-400">No call right now.</p>
+                    <SessionOverNote />
+                  </div>
+                )}
               </div>
             </Card>
           </div>
