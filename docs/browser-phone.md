@@ -53,6 +53,15 @@ the **Devices** page stays off until it is switched back on there.
   busy, declines, does not answer or hangs up, or the phone system refuses the
   transfer, the caller is still on hold with you, and the page says so. If the
   caller gives up while on hold, you are still talking to the colleague.
+  **Transfer now** is different: a number the phone system refuses leaves the
+  caller with you, but once the call to it has started they have left this
+  phone, and if it is busy or cannot be reached they are gone. The page says
+  which it was. **Speak to them first** when it matters. A 911 call can only be
+  passed on that way.
+- A caller from outside can be passed on to an outside number. That call is the
+  account's: it shows the account's own number, is charged and limited like any
+  other call out, and a number abroad is refused where the account does not
+  allow it.
 - Call waiting: a second call shows with **Answer, hold this one** or
   **Decline**; a third gets busy. When one of the two ends, the other is on the
   page with **Resume**.
@@ -107,7 +116,12 @@ phone or the office.
 - **Nothing in the portal hangs up a 911 call.** If the browser phone is
   switched off by an administrator during one, the call carries on and the
   phone disconnects when it ends. The same if the person's session ends during
-  one: the page goes to the sign-in form after the call, not during it.
+  one: the page goes to the sign-in form after the call, not during it. **Sign
+  out** pressed during one waits for the end of the call as well, and says so,
+  and **Disconnect** cannot be pressed. What ends it is **Hang up**, or closing
+  the page, which the browser asks about first.
+- 911 is known however it is typed: 911, 9911, +911, +1911, with dashes, or with
+  *67 in front, which is left out. The same for 933.
 
 ## Transfers and call recording
 

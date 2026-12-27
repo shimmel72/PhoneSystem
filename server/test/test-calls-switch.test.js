@@ -202,6 +202,30 @@ describe('test calls on a real switch', { skip: NO_SWITCH }, () => {
     assert.equal(dialled(), 5);
   });
 
+  test('a carrier that changes the caller ID: their phone rings once, and that is the end of it until somebody asks', async () => {
+    const plan = fs.readFileSync(path.join(carrier.etc, 'extensions.conf'), 'utf8');
+    const say = (text) => { carrier.put('extensions.conf', text); carrier.cli('dialplan reload'); };
+    say(plan.replace(' same => n,Dial(PJSIP/${EXTEN}@pbx,20)', ' same => n,Set(CALLERID(num)=+18005550199)\n same => n,Dial(PJSIP/${EXTEN}@pbx,20)'));
+    try {
+      const before = rang.length;
+      const HOUR = 3_600_000;
+      let memory = { outside: { number: TESTED } };
+      let results = [];
+      for (let h = 0; h < 72; h++) {
+        const now = new Date(Date.now() + h * HOUR);
+        ({ results, memory } = await check({ ...memory, inside: { at: now.toISOString() } }, { now }));
+        if (!h) await quiet();
+      }
+      assert.equal(rang.length - before, 1);
+      const said = results.find((r) => r.id === 'outside-call');
+      assert.deepEqual([said.level, said.stopped], ['warn', true], said.detail);
+      assert.match(said.detail, /may have rung/);
+    } finally {
+      say(plan);
+      pbx.cli('database deltree portal-probe');
+    }
+  });
+
   test('from another machine: its own account, only from its address, and only the echo', async () => {
     setPlatformSetting('probe_remote_from', '127.0.0.1');
     setPlatformSetting('probe_remote_word', 'abc');

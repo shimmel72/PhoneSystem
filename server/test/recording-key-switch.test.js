@@ -33,6 +33,7 @@ const { db, migrate } = await import('../src/db/index.js');
 const render = await import('../src/services/asterisk.js');
 const { renderQueuesConf } = await import('../src/services/queue-config.js');
 const { pauseCode, pauseCodeProblem } = await import('../src/services/recording.js');
+const { setRecordingPaused } = await import('../src/services/recording-key.js');
 const { shellEscapes } = await import('../src/lib/config-tripwire.js');
 
 const T = 1;
@@ -85,6 +86,41 @@ describe('the key itself', () => {
       line.replace('recpause1', 'recpause'), line.replace('(recpause,s,1)', '(recpause,s,1(x))'), `${line},x`, line.replace('*7', '#'),
     ];
     for (const other of near) assert.equal(shellEscapes(`[applicationmap]\n${other}\n`).length, 1, other);
+  });
+
+  test('where one of two recordings cannot be paused, neither is, and nobody is told that one was', async () => {
+    const muted = { a: false, b: false };
+    let stuck = 'b';
+    const driver = {
+      recordingsOn: async () => ['a', 'b'].map((id) => ({ uniqueid: id, channel: `PJSIP/${id}`, path: `${id}.wav` })),
+      pauseRecordChannel: async ({ uniqueid, paused }) => {
+        if (uniqueid === stuck) return { success: false, message: 'No such channel' };
+        muted[uniqueid] = paused;
+        return { success: true };
+      },
+    };
+    const press = (more) => setRecordingPaused({ driver, tenantId: T, channel: 'PJSIP/a', by: 'x', ...more });
+    const rows = () => db.prepare('SELECT * FROM recording_pauses WHERE resumed_at IS NULL ORDER BY id').all();
+    assert.equal((await press()).success, false);
+    assert.deepEqual([muted, rows()], [{ a: false, b: false }, []]);
+    stuck = '';
+    // Taken back because the phone had stopped waiting: both of them.
+    assert.equal((await press({ inTime: async () => false })).success, false);
+    assert.deepEqual([muted, rows()], [{ a: false, b: false }, []]);
+    // Two presses together are a pause and then a resume, and not half of each.
+    assert.deepEqual((await Promise.all([press(), press()])).map((x) => x.paused), [true, false]);
+    assert.deepEqual([muted, rows()], [{ a: false, b: false }, []]);
+    // One paused before the calls were joined starts again with the other, not before it.
+    key(T, '*7', { pause_resume_minutes: 5 });
+    await press({ now: () => 1_000 });
+    db.prepare("UPDATE recording_pauses SET resumed_at = 'x' WHERE uniqueid = 'b'").run();
+    assert.equal((await press({ now: () => 120_000 })).paused, true);
+    assert.deepEqual(rows().map((x) => [x.uniqueid, x.resume_due]), ['a', 'b'].map((id) => [id, new Date(420_000).toISOString()]));
+    stuck = 'a';
+    assert.equal((await press()).success, false);
+    assert.deepEqual([muted, rows().length], [{ a: true, b: true }, 2]);
+    db.prepare('DELETE FROM recording_pauses').run();
+    key(T, '*7', { pause_resume_minutes: 0 });
   });
 
   test('no line that takes a call to 911, 933, 988 or 711 changes', () => {
@@ -257,6 +293,13 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
     await call.press('*7');
     await settle(800);
     assert.deepEqual(all(), [], 'nothing for the caller');
+    // Record, pressed on either end of a call that is being recorded: one recording of it, not two.
+    const ends = (await calls()).filter((c) => c.tenant_id === T);
+    assert.equal(ends.length, 2);
+    for (const c of ends) {
+      const again = await api(boss(), `/system/channels/${c.uniqueid}/record`, 'POST');
+      assert.deepEqual([again.status, again.body.error], [409, 'This call is already being recorded'], c.channel);
+    }
     assert.equal(await press(p.taken.at(-1)), 'paused');
     assert.equal(open()[0].paused_by, 'line 1001 (phone key)');
     // Hung up while it is paused: it is over, and says so.
@@ -310,6 +353,80 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
     assert.equal(open().length, 1, 'and the outside party still has none');
   });
 
+  test('two recorded calls joined by a transfer: both files are silent', async () => {
+    const had = new Set(db.prepare('SELECT path FROM recordings').all().map((x) => x.path));
+    const first = await phone('p1001', yes());
+    await phone('app');
+    const third = await phone('p1003');
+    const { status, call: outside } = await (await pbx.sip({ address: CARRIER, user: '+13105550104' })).dial('+12125551001');
+    assert.equal(status, 200);
+    await settle();
+    const kept = first.taken.at(-1);
+    const { call } = await third.dial('1001');
+    await settle();
+    // Paused before the two are one: that is one of the recordings, and not the other.
+    assert.equal(await press(kept), 'paused');
+    assert.equal(await first.taken.at(-1).join(kept), 202);
+    await until('the first phone to be out of it', async () => !(await calls()).some((c) => c.channel.includes('p1001')));
+    const talking = outside.talk(9);
+    assert.ok((await calls()).every((c) => c.recording_paused === false), 'one of the two is recording, so the page does not say paused');
+    await settle(1800);
+    assert.equal(await press(call), 'paused', 'a press is a pause for as long as anything records');
+    assert.equal(open().length, 2);
+    assert.ok((await calls()).every((c) => c.recording_paused));
+    await settle(1500);
+    assert.equal(await press(call), 'resumed');
+    assert.equal(open().length, 0);
+    await settle(1200);
+    await call.bye();
+    await talking;
+    const filed = () => db.prepare('SELECT * FROM recordings').all().filter((x) => !had.has(x.path));
+    await until('both to be filed', () => filed().length >= 2);
+    await settle(800);
+    const files = filed();
+    assert.deepEqual(files.map((rec) => rec.status), ['stored', 'stored'], files.map((rec) => rec.path).join(' '));
+    for (const rec of files) {
+      const text = loud(path.join(dir, 'recordings', rec.path)).map((l) => (l ? '#' : '.')).join('');
+      assert.match(text, /\.{4,}#{1,4}\.*$/, `${rec.path}: ${text}`);
+      assert.equal((await api(boss(), `/recordings/${rec.id}`)).body.data.pauses.length, 1, rec.path);
+    }
+    assert.match(files.map((rec) => loud(path.join(dir, 'recordings', rec.path)).map((l) => (l ? '#' : '.')).join('')).join(' '), /#{3,}\.{4,}#/, 'and the one not paused before had sound until the press');
+  });
+
+  test('a caller passed on while it is paused stays paused, in the new recording as well', async () => {
+    const first = await phone('p1001', yes());
+    await phone('app');
+    const second = await phone('p1003', yes());
+    const { call: outside } = await (await pbx.sip({ address: CARRIER, user: '+13105550105' })).dial('+12125551001');
+    await settle();
+    assert.equal(await press(first.taken.at(-1)), 'paused');
+    const had = second.taken.length;
+    assert.equal(await first.taken.at(-1).transfer('1003'), 202);
+    await until('the other phone to have it', () => second.taken.length > had);
+    await until('the new recording to be paused too', () => open().length === 2);
+    const talking = outside.talk(4);
+    assert.ok((await calls()).filter((c) => !c.channel.includes('p1001')).every((c) => c.recording_paused));
+    await settle(1800);
+    assert.equal(await press(second.taken.at(-1)), 'resumed');
+    assert.equal(open().length, 0);
+    await settle(1200);
+    await outside.bye();
+    await talking;
+    const rec = await until('it to be filed', () => db.prepare('SELECT * FROM recordings WHERE path = ?').get(all().at(-1).path));
+    const text = loud(path.join(dir, 'recordings', rec.path)).map((l) => (l ? '#' : '.')).join('');
+    assert.match(text, /^\.{2,}#+\.*$/, text);
+  });
+
+  test('pressed slowly, one key after the other', async () => {
+    const p = await phone('p1002');
+    const { call } = await p.dial('3105550100');
+    await settle();
+    const from = pbx.log().length;
+    await call.press('*7', 1400);
+    await until('the tone', () => tones(from)[0]);
+    assert.equal(open().length, 1);
+  });
+
   test('the button and the key are one thing, and stay so across a restart of the portal', async () => {
     const p = await phone('p1002');
     const { call } = await p.dial('3105550100');
@@ -359,6 +476,8 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
       assert.equal(await act('record'), 200, 'and it can be recorded again');
       assert.equal(await press(call), 'paused');
       assert.equal(await press(call), 'resumed');
+      await call.bye();
+      await until('it to be filed', () => db.prepare("SELECT 1 FROM recordings WHERE trigger_type = 'on_demand' AND status = 'stored'").get());
     } finally {
       db.prepare("UPDATE recording_settings SET mode = 'all' WHERE tenant_id = ?").run(T);
       pbx.put('extensions.conf', files().slice(0, 4).join('\n').replaceAll('TrySystem(', 'NoOp('));

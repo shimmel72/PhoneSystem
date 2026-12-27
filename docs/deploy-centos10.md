@@ -2106,11 +2106,20 @@ Security page. Turn it off there.
 
 The one **out by the carrier and back in** costs money, so it is off until you
 pick a number for it on the Security page and agree to the price shown there. It
-rings one of the numbers on your own platform, one to three times a day; one
-that fails is tried once more before you are told, and the switch itself refuses
-a fifth in a day. The call comes back in on that number and goes to the echo:
-nobody's phone rings, and it is on no account's history or bill. Anybody else
-who rings the number gets through as always, even at that moment. There is
+rings one of the numbers on your own platform, one to three times a day,
+and the switch itself refuses a fifth in a day. The call comes back in on that
+number and goes to the echo: nobody's phone rings, and it is on no account's
+history or bill. Anybody else who rings the number gets through as always, even
+at that moment, unless they show the very caller ID the test does in the few
+seconds it is out: they get the echo.
+
+That depends on your carrier **passing on the caller ID**, which is how the
+switch knows its own call. A carrier that changes it delivers the call to the
+business whose number it is: their phone rings, and it is on their history. So
+a failure stops it. If the first call after you pick the number does not come
+back, or a later one is answered and its sound is not heard, no more are made;
+one that nobody answered is tried once more, and then stopped too. You are told,
+and it starts again when you press **Try again** on the Security page. There is
 nowhere to type a number, so 911, 933, 988 and 711 can never be one. It is put
 off while an emergency call is in progress.
 

@@ -28,7 +28,7 @@ function lastResults() {
   const checks = kept.state === 'ok' && Array.isArray(kept.data.checks) ? kept.data.checks : [];
   const of = (id) => {
     const c = checks.find((x) => x?.id === id);
-    return c ? { level: String(c.level), detail: String(c.detail ?? '').slice(0, 600), at: kept.data.ranAt ?? null } : null;
+    return c ? { level: String(c.level), detail: String(c.detail ?? '').slice(0, 600), at: kept.data.ranAt ?? null, stopped: c.stopped === true } : null;
   };
   return { inside: of('test-call'), outside: of('outside-call') };
 }
@@ -41,7 +41,8 @@ function view() {
     inside: { on: inside, last: inside ? last.inside : null },
     outside: {
       did_id: outside.did_id, per_day: outside.per_day, from: outside.from, why: outside.why,
-      last: outside.did ? last.outside : null,
+      // What was said before somebody asked for another is not the answer to it.
+      last: outside.did && !(Date.parse(last.outside?.at ?? '') < outside.asked) ? last.outside : null,
     },
     numbers: outsideNumbers().map((d) => ({ id: d.id, e164: d.e164, label: d.label, tenant_name: d.tenant_name, cost_cents: outsideCost(d) })),
     most_per_day: OUTSIDE_MOST,
@@ -84,7 +85,10 @@ router.put('/', wrap(async (req, res) => {
     if (body.inside !== undefined) set('probe_inside', body.inside ? '' : 'off');
     if (body.outside !== undefined) {
       set('probe_outside_did', body.outside?.did_id ?? '');
-      if (body.outside) set('probe_outside_per_day', body.outside.per_day);
+      if (body.outside) {
+        set('probe_outside_per_day', body.outside.per_day);
+        set('probe_outside_asked', Date.now());
+      }
     }
     if (body.remote) {
       // A new password each time it is set up, so that turning it off is also
@@ -94,6 +98,14 @@ router.put('/', wrap(async (req, res) => {
     }
   })();
   if (Object.keys(body).length) audit(req, { action: 'test_calls.changed', entity: 'platform', detail: body });
+  res.json({ data: view() });
+}));
+
+/** One that failed is not made again until a person says so: it may have rung somebody. */
+router.post('/try-again', wrap(async (req, res) => {
+  if (!testCallSettings().outside.did) throw new HttpError(409, 'Pick the number to ring and save it first.');
+  setPlatformSetting('probe_outside_asked', Date.now(), req.user.email);
+  audit(req, { action: 'test_calls.try_again', entity: 'platform' });
   res.json({ data: view() });
 }));
 

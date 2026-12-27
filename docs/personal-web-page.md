@@ -26,6 +26,9 @@ are charged like calls from any other phone where the plan charges for calls.
   do nothing else. The same is asked after an administrator resets it. Not asked
   of somebody signing in through their company's own identity provider, or who
   chose the password from an emailed link while the page was on.
+  Only the password they came with is refused as the new one. Nothing stops
+  somebody going back to it, or to one from before a reset, afterwards: where
+  either has got out, tell them not to use it again.
 - The apps use the same password. Changing it signs them out, as it always has;
   the page says so before and after. Desk phones are not affected.
 

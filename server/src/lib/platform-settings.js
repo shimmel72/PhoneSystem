@@ -41,6 +41,7 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   probe_inside: '',
   probe_outside_did: '',
   probe_outside_per_day: '',
+  probe_outside_asked: '',
   probe_remote_from: '',
   probe_remote_word: '',
 });

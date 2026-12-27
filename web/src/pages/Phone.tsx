@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { cleanDial } from '../lib/dial';
 import { post, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader } from '../components/ui';
 import { LocationModal, type E911Row } from '../components/e911';
 import {
-  CallPanel, Keypad, LineBadge, NoticeModal, SilentNote, cleanDial, useSoftphone, useSoftphoneStatus,
+  CallPanel, Keypad, LineBadge, NoticeModal, SilentNote, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
 import { MyMessages } from '../components/voicemail-parts';
 
@@ -133,14 +134,16 @@ export function Phone() {
                 )}
                 <div className="space-y-2">
                   {phone.line === 'connecting' || phone.line === 'ready' ? (
-                    <Button onClick={phone.disconnect}>Disconnect</Button>
+                    <Button disabled={phone.onEmergency} onClick={phone.disconnect}>Disconnect</Button>
                   ) : (
                     <Button variant="primary" onClick={connect}>
                       {phone.line === 'elsewhere' || phone.line === 'moved' ? 'Use it here' : 'Connect'}
                     </Button>
                   )}
                   <p className="text-xs text-slate-500 dark:text-neutral-400">
-                    {phone.line === 'ready'
+                    {phone.onEmergency
+                      ? 'You are on a 911 call. The phone can be disconnected when it is over.'
+                      : phone.line === 'ready'
                       ? 'It rings on every page of the portal, and connects again by itself after a reload, until you disconnect it.'
                       : 'Once connected it stays so in this browser, whenever the portal is open, until you disconnect it.'}
                   </p>

@@ -483,11 +483,12 @@ describe('988, 711 and the N11 numbers in the generated dialplan', () => {
     // that is not there hangs the channel up.
     assert.match(b, /GosubIf\(\$\[\$\{REGEX\("\^\[0-9a-z\]\." \$\{CALLER_LINE\}\)\}\]\?cid-1,/);
     assert.doesNotMatch(b, /^ same => n,Gosub\(/m);
-    // The guard has to admit exactly what cid-<tenant> answers, or a line
-    // would be sent out with no caller id of its own.
+    // The guard has to admit every line, and nothing cid-<tenant> does not
+    // answer. That answers more: a caller from outside passed on to an outside
+    // number, whose own number begins with a plus.
     const cid = contextOf(asterisk.renderDialplan(1), 'cid-1');
     assert.match(cid, /^exten => 1001,1,/m);
-    assert.match(cid, /^exten => _\[0-9a-z\]\.,1,/m);
+    assert.match(cid, /^exten => _\[\+0-9A-Za-z\]\.,1,/m);
     // Filed as an outbound call, like any other that leaves by the trunk.
     assert.match(b, /Set\(__CALL_DIRECTION=outbound\)/);
     assert.match(b, /Set\(CDR\(direction\)=outbound\)/);

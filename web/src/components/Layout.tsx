@@ -250,6 +250,8 @@ export function Layout() {
   const location = useLocation();
   const [dark, setDark] = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Sign out was pressed during a 911 call, and waits for it.
+  const [signingOut, setSigningOut] = useState(false);
 
   if (!user) return null;
 
@@ -511,14 +513,22 @@ export function Layout() {
               // two words and should stay on one line; the name truncates
               // instead, which is what truncation is for.
               className="shrink-0 whitespace-nowrap"
+              disabled={signingOut}
               onClick={() => {
-                logout();
-                navigate('/login');
+                if (logout()) navigate('/login');
+                else setSigningOut(true);
               }}
             >
               Sign out
             </Button>
           </div>
+          {/* Hung under the header, which stays in view: on a phone the page
+              is most often scrolled down to the call. */}
+          {signingOut && (
+            <p role="status" className="absolute inset-x-0 top-full border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+              You are on a 911 call, and signing out would end it. You will be signed out as soon as the call is over.
+            </p>
+          )}
         </header>
 
         {/* Carrier features this production server is only simulating, E911

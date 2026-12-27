@@ -187,7 +187,8 @@ export const phonesAnswer = (phones) =>
  * A login has been switched off: everything that person could still use goes
  * with it.
  *
- * Their sessions, remembered browsers and any reset link are ended, so
+ * Their sessions, remembered browsers, any reset link and any code to set a
+ * softphone up are ended, so
  * switching the login on again next year does not bring back a session left
  * open on somebody else's computer. The PIN of their own mailbox is replaced by one nobody knows, and
  * the old one kept for the way back: a mailbox opens from any phone, with a
@@ -205,6 +206,7 @@ export async function suspendPerson(req, user) {
     spendResetToken('user', user.id);
     forgetAllDevices({ id: user.id });
     endAllSessions({ actor: 'user', actorId: user.id, reason: 'revoked' });
+    db.prepare('DELETE FROM setup_codes WHERE used_at IS NULL AND device_id IN (SELECT id FROM devices WHERE user_id = ?)').run(user.id);
     return takeOff(user.tenant_id, { lines: lines.map((l) => l.id), userId: user.id });
   })();
   const pins = await holdPins(user);

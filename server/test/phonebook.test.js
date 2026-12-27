@@ -420,6 +420,44 @@ describe('Polycom', () => {
   });
 });
 
+describe('somebody who has left', () => {
+  test('their phone is kept for 911, and is not told who works here any more', async () => {
+    await turn({ polycom: true });
+    // On an ordinary person's line: the last administrator cannot be switched off.
+    const ids = phones.map((p) => p.id).join(',');
+    const { holder, line, was } = portal.inDb(`const l = db.prepare("SELECT e.id, e.user_id FROM extensions e JOIN users u ON u.id = e.user_id WHERE u.email = '${USER}' ORDER BY e.id").get();
+      return { holder: l.user_id, line: l.id, was: db.prepare('SELECT extension_id FROM devices WHERE id = ${phone('yealink').id}').get().extension_id }`);
+    const move = (to) => portal.inDb(`db.prepare('UPDATE devices SET extension_id = ? WHERE id IN (${ids})').run(${to})`);
+    move(line);
+    const login = async (status) => assert.equal((await as(SUPER, `/users/${holder}?tenantId=${account}`, { method: 'PATCH', body: { status } })).status, 200);
+    const makes = ['yealink', 'grandstream', 'snom', 'cisco', 'fanvil'];
+    const paths = {};
+    const were = {};
+    for (const d of makes) {
+      paths[d] = (await addressOf(phone(d))).split('/prov/')[1];
+      were[d] = (await fileOf(phone(d))).text;
+    }
+    paths.polycom = `${token}/${phone('polycom').mac}-directory.xml`;
+    const NOBODY = /<Name>|LastName|last_name|<ln>/;
+    await login('disabled');
+    try {
+      assert.equal(portal.inDb(`return db.prepare('SELECT status FROM devices WHERE id = ?').get(${phone('yealink').id}).status`), 'emergency_only');
+      for (const [d, path] of Object.entries(paths)) {
+        const r = await get(path);
+        assert.equal(r.status, 200, `${d}: refused, it would keep the list it has`);
+        assert.equal(parseXml(r.text).error, null, d);
+        assert.ok(!NOBODY.test(r.text), `${d}: ${r.text}`);
+        if (were[d]) assert.equal((await fileOf(phone(d))).text, were[d], `${d}: its settings are as they were`);
+      }
+    } finally {
+      await login('active');
+    }
+    for (const [d, path] of Object.entries(paths)) assert.match((await get(path)).text, NOBODY, `${d}: back with the login`);
+    move(was);
+    await turn({ polycom: false });
+  });
+});
+
 describe('turned off again', () => {
   test('the settings are taken back out, and a phone still asking is given an empty list', async () => {
     const paths = {};

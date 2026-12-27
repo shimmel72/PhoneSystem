@@ -92,6 +92,12 @@ may a Grandstream or a Snom. A Snom also keeps somebody who has left the
 company, for the same reason: the only way to tell it to drop a name would drop
 the names people saved themselves.
 
+**A phone kept for emergency calls only**, because the person's login or its line
+was switched off, is given an empty list the next time it asks, and the names
+come back when the login or the line does. What is said above about names a
+phone keeps holds here too: to be sure of a phone somebody has taken home,
+switch the phone itself off under Devices.
+
 **Who can read it.** The address a phone is given holds the account's
 provisioning token, the phone's own MAC address and a key made for that one
 phone, and works only over https. Another account's phone, or another phone on

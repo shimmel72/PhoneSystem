@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, forgetWhyEnded, whyEnded } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { MfaEnrolment } from '../components/MfaEnrolment';
@@ -33,6 +33,8 @@ export function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<unknown>(null);
+  const [ended] = useState(whyEnded);
+  useEffect(forgetWhyEnded, []);
   const [busy, setBusy] = useState(false);
   /**
    * The second step, when there is one.
@@ -351,6 +353,11 @@ export function Login() {
             )
           ) : (
           <form onSubmit={submit} className="space-y-4">
+            {ended && !error && (
+              <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+                {ended}
+              </p>
+            )}
             <Field label="Email">
               <Input
                 type="email" autoComplete="username" required value={email}

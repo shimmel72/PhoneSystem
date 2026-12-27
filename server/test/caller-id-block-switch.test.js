@@ -65,11 +65,14 @@ describe('the files the switch is given', () => {
     for (const t of [T, HELD]) {
       const own = blocks(section(t));
       for (const n of NUMBERS) {
-        for (const form of [n, `+${n}`, `+1${n}`]) assert.equal(own.get(`*67${form}`), `exten => *67${form},1,Goto(${n},1)`, `account ${t}`);
+        for (const form of [n, `+${n}`, `+1${n}`]) {
+          for (const code of ['*67', '*67*67']) assert.equal(own.get(`${code}${form}`), `exten => ${code}${form},1,Goto(${n},1)`, `account ${t}`);
+        }
       }
       assert.equal(own.get('*679911'), 'exten => *679911,1,Goto(911,1)');
     }
     const kept = blocks(section(T, `emergency-only-${T}`));
+    for (const form of [...NUMBERS, '9911', '+911']) assert.equal(kept.get(`*67*67${form}`)?.replace(`*67*67${form}`, form), kept.get(form), form);
     for (const form of [...NUMBERS, '9911', '+911']) assert.equal(kept.get(`*67${form}`)?.replace(`*67${form}`, form), kept.get(form), form);
   });
 

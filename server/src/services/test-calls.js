@@ -20,7 +20,8 @@ import { dnoNumbers } from './trust.js';
  *             machine and costs nothing. On unless it is turned off.
  *   outside   the same, out by the carrier and back in on a number the
  *             platform has. Off until somebody picks the number and has been
- *             shown the price.
+ *             shown the price, and stopped by a failure until somebody presses
+ *             Try again (scripts/lib/test-calls.mjs).
  *   remote    a second account for a script on another machine, which can
  *             reach the echo and nothing else. Off until its address is given.
  *
@@ -34,7 +35,8 @@ import { dnoNumbers } from './trust.js';
  * number it is. That number's own lines start with one more while this is on:
  * a call is sent to the echo only when a test call is out at that moment, and
  * it shows that same call's caller ID. Any other call is untouched, and with
- * the outside test off the line is not there.
+ * the outside test off the line is not there. A carrier that changes the
+ * caller ID therefore delivers the test to the business.
  */
 
 export const PROBE = 'portal-probe';
@@ -86,6 +88,8 @@ export function testCallSettings() {
       // will not take a call from a number to itself.
       from: did && (usable.find((d) => d.tenant_id === did.tenant_id && d.id !== did.id) ?? did).e164,
       per_day: Math.min(OUTSIDE_MOST, Math.max(1, Number(platformSetting('probe_outside_per_day')) || 1)),
+      // When somebody last asked for one, in milliseconds: picking the number, or Try again.
+      asked: Number(platformSetting('probe_outside_asked')) || 0,
       why: didId && !did ? 'The number that was picked can no longer be used: it is not active, or its account’s calls do not go out. No outside call is being made.' : '',
     },
     remote: { addresses: platformSetting('probe_remote_from').split(',').filter(isAddress) },
@@ -183,7 +187,7 @@ const digitsOf = (e164) => e164.replace(/\D/g, '');
 /** As the rest of the outbound dialplan sends it. */
 const sent = (e164) => ((process.env.OUTBOUND_DIAL_FORMAT || 'e164').trim().toLowerCase() === 'raw' ? digitsOf(e164) : e164);
 
-/** Where the test calls go. The two comments are read by the watchdog (scripts/lib/test-calls.mjs). */
+/** Where the test calls go. The comments are read by the watchdog (scripts/lib/test-calls.mjs). */
 export const renderProbeDialplan = whileGenerating(() => {
   const { inside, outside, remote } = testCallSettings();
   if (!inside && !outside.did && !remote.addresses.length) return '';
@@ -192,6 +196,7 @@ export const renderProbeDialplan = whileGenerating(() => {
     `; ${new Date().toISOString()}`,
     `; inside: ${inside ? 'on' : 'off'}`,
     `; outside: ${outside.did ? `${outside.per_day} a day to ${outside.did.e164}` : 'off'}`,
+    ...(outside.did && outside.asked ? [`; outside asked: ${outside.asked}`] : []),
     '',
   ];
   if (inside || outside.did) L.push(...echo(PROBE));

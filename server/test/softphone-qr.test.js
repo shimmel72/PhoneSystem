@@ -182,6 +182,33 @@ describe('a code', () => {
   });
 });
 
+describe('the person it is for', () => {
+  test('switched off: the code out is dead, and no other can be made; the same for their line', async () => {
+    const sofia = portal.inDb(`return db.prepare("SELECT u.id, e.id AS line FROM users u JOIN extensions e ON e.user_id = u.id WHERE u.tenant_id = 1 AND u.role = 'customer_user' AND u.email != '${USER}' AND u.status = 'active' AND e.status = 'active' GROUP BY u.id HAVING count(*) = 1 ORDER BY u.id LIMIT 1").get()`);
+    const own = await add({ label: 'Hers', user_id: sofia.id });
+    const login = (status) => as(ADMIN, `/users/${sofia.id}`, { method: 'PATCH', body: { status } });
+    const first = (await make(own.id)).body.data.url;
+    assert.equal((await login('disabled')).status, 200);
+    assert.equal(portal.inDb(`return db.prepare('SELECT status FROM devices WHERE id = ${own.id}').get().status`), 'active', 'the device itself says nothing');
+    const refused = await fetchCode(first);
+    assert.equal(refused.status, 404);
+    assert.ok(!refused.text.includes('passwd'));
+    const again = await make(own.id);
+    assert.equal(again.status, 409);
+    assert.match(again.body.error, /login is switched off/);
+    assert.equal((await login('active')).status, 200);
+    assert.equal((await fetchCode(first)).status, 404, 'and does not come back with the login');
+    // Written off some other way than by the button: the code asks for itself.
+    for (const [table, id] of [['users', sofia.id], ['extensions', sofia.line]]) {
+      const { url } = (await make(own.id)).body.data;
+      const was = portal.inDb(`const s = db.prepare('SELECT status FROM ${table} WHERE id = ${id}').get().status; db.prepare("UPDATE ${table} SET status = 'disabled' WHERE id = ${id}").run(); return s`);
+      assert.equal((await fetchCode(url)).status, 404, table);
+      portal.inDb(`db.prepare("UPDATE ${table} SET status = '${was}' WHERE id = ${id}").run()`);
+      assert.equal((await fetchCode(url)).status, 200, table);
+    }
+  });
+});
+
 describe('who and what', () => {
   test('another account can neither make one, see one nor end one', async () => {
     const elsewhere = portal.inDb(`return db.prepare("SELECT email FROM users WHERE tenant_id = 2 AND role = 'customer_admin' AND status = 'active' LIMIT 1").get().email`);

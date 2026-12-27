@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
+import { whyOff, whyOffSentence } from './leaver.js';
 import { decrypt } from './secrets.js';
 import { qrPath } from './qr.js';
 import { isWebSocket, registrarHost, sdesTransport, sipPort, transportProtocol } from './sip.js';
@@ -41,6 +42,9 @@ export function whyNoCode(device) {
   const auto = selfProvisions(device);
   if (auto.yes) return `There is nothing to scan. ${auto.how}`;
   if (device.status !== 'active') return 'This device is switched off. Switch it on first, under Edit.';
+  // Their login or their line. The softphone's own row stays as it was then.
+  const off = whyOff(device);
+  if (off) return whyOffSentence(off);
   if (isWebSocket(device.transport)) {
     return `${PROGRAM} cannot use the WebSocket transport this device is set to. Choose TLS under Edit first.`;
   }
@@ -109,8 +113,8 @@ export function dropSetupCodes(deviceId) {
  * Uses up a code and answers with the settings file, or null.
  *
  * Everything that was true when the code was made has to be true still: the
- * device is there, switched on and with the same person, and the account has
- * service. The one statement that marks it used is what makes it one use: two
+ * device is there, switched on and with the same person, their login and line
+ * are in service, and so is the account. The one statement that marks it used is what makes it one use: two
  * phones asking in the same moment cannot both change the same row.
  */
 export function redeemSetupCode(code, { ip = '', agent = '' } = {}) {

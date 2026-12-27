@@ -48,10 +48,10 @@ describe('its own sound', () => {
 
 /** A switch that has been given the test calls. */
 const etc = path.join(dir, 'etc');
-const give = ({ inside = 'on', outside = 'off' } = {}) => {
+const give = ({ inside = 'on', outside = 'off', asked = '' } = {}) => {
   for (const d of ['pjsip.d', 'extensions.d']) fs.mkdirSync(path.join(etc, d), { recursive: true });
   fs.writeFileSync(path.join(etc, 'pjsip.d/portal-probe.conf'), `[portal-probe]\ntype=endpoint\n\n[portal-probe]\ntype=auth\nusername=portal-probe\npassword=${'ab'.repeat(20)}\n\n[portal-probe-remote]\ntype=auth\npassword=${'cd'.repeat(20)}\n`);
-  fs.writeFileSync(path.join(etc, 'extensions.d/portal-probe.conf'), `; inside: ${inside}\n; outside: ${outside}\n`);
+  fs.writeFileSync(path.join(etc, 'extensions.d/portal-probe.conf'), `; inside: ${inside}\n; outside: ${outside}\n${asked && `; outside asked: ${asked}\n`}`);
 };
 const TRANSPORTS = `
 Transport:  <TransportId........>  <Type>  <cos>  <tos>  <BindAddress....................>
@@ -81,7 +81,7 @@ function watch(answer, { channels = () => '', busy = () => '' } = {}) {
         place: async (c) => {
           calls.push({ ms, ...c });
           const why = answer(c.number, ms);
-          return { ok: !why, why: why || 'fine', tookMs: 1200 };
+          return { ok: !why, why: why || 'fine', tookMs: 1200, answered: !why || /was answered/.test(why) };
         },
         ...more,
       });
@@ -101,7 +101,7 @@ describe('the watchdog making them', () => {
     assert.equal(plannedCalls(etc), null);
     assert.deepEqual(await watch(() => '').run(0), {});
     give({ outside: '2 a day to +12165550100' });
-    assert.deepEqual(plannedCalls(etc), { password: 'ab'.repeat(20), inside: true, outside: { perDay: 2, number: '+12165550100' } });
+    assert.deepEqual(plannedCalls(etc), { password: 'ab'.repeat(20), inside: true, outside: { perDay: 2, number: '+12165550100', asked: '' } });
     for (const odd of ['2 a day to 911', '9 to +12165550100', '2 a day to +442071234567']) {
       give({ outside: odd });
       assert.equal(plannedCalls(etc).outside, null, odd);
@@ -130,7 +130,7 @@ describe('the watchdog making them', () => {
   });
 
   test('one that has never worked on this server wakes nobody, for as long as it does not', async () => {
-    give({ outside: '1 a day to +12165550100' });
+    give();
     const w = watch(() => 'the call was not answered (404 Not Found)');
     let open = {};
     for (let m = 0; m < 26 * 60; m += 5) {
@@ -147,10 +147,7 @@ describe('the watchdog making them', () => {
     give({ inside: 'off', outside: '1 a day to +12165550100' });
     let why = '';
     const w = watch(() => why);
-    const days = async (from, to) => {
-      for (let m = from; m < to; m += 5) await w.run(m * MINUTE);
-    };
-    await days(0, 72 * 60);
+    for (let m = 0; m < 72 * 60; m += 5) await w.run(m * MINUTE);
     assert.deepEqual(w.calls.map((c) => c.number), ['2', '2', '2']);
     why = 'the call was not answered (503 Service Unavailable)';
     await w.run(72 * HOUR);
@@ -162,22 +159,65 @@ describe('the watchdog making them', () => {
     assert.equal(w.calls.length, 5);
   });
 
-  test('outside, broken for days: said, tried again, and never more than four in any day', async () => {
-    give({ inside: 'off', outside: '3 a day to +12165550100' });
-    const w = watch((_n, ms) => (ms < HOUR ? '' : 'the call was not answered (503 Service Unavailable)'));
+  /** Days of it, from `from` hours on: how many calls were made, and how often somebody was told. */
+  const days = async (w, from, to) => {
+    const before = w.calls.length;
     let told = 0;
     let open = {};
-    for (let m = 0; m < 5 * 24 * 60; m += 5) {
+    for (let m = from * 60; m < to * 60; m += 5) {
       const step = advance({ open, results: Object.values(await w.run(m * MINUTE)), now: at(m * MINUTE) });
       open = step.open;
       told += step.notify.fresh.length;
     }
-    assert.equal(told, 1);
-    assert.equal(w.results['outside-call'].level, 'fail');
-    const perDay = {};
-    for (const c of w.calls) perDay[at(c.ms).toISOString().slice(0, 10)] = (perDay[at(c.ms).toISOString().slice(0, 10)] ?? 0) + 1;
-    assert.ok(Object.values(perDay).every((n) => n <= 4), JSON.stringify(perDay));
-    assert.ok(w.calls.length > 12, 'and it is still being tried, or it could never be found working');
+    return { made: w.calls.length - before, told };
+  };
+  const NO_ANSWER = 'the call was not answered (480 Temporarily Unavailable)';
+  const NO_SOUND = 'the call was answered, and no sound came back';
+
+  test('outside: one that has never come back is made once, said, and left until somebody asks for another', async () => {
+    for (const why of [NO_ANSWER, NO_SOUND]) {
+      const outside = '3 a day to +12165550100';
+      give({ inside: 'off', outside, asked: 1 });
+      const w = watch(() => why);
+      assert.deepEqual(await days(w, 0, 72), { made: 1, told: 1 }, why);
+      const said = w.results['outside-call'];
+      assert.deepEqual([said.level, said.stopped], ['warn', true]);
+      assert.match(said.detail, /may have rung the phones of the business.*until you press Try again/);
+      give({ inside: 'off', outside, asked: 2 });
+      assert.equal((await days(w, 72, 96)).made, 1, 'asked for once, made once');
+    }
+  });
+
+  test('outside, where it has worked: stopped at once by one that was answered, and by two that were not', async () => {
+    for (const [why, made] of [[NO_SOUND, 1], [NO_ANSWER, 2]]) {
+      give({ inside: 'off', outside: '3 a day to +12165550100' });
+      let now = '';
+      const w = watch(() => now);
+      await days(w, 0, 1);
+      now = why;
+      assert.deepEqual(await days(w, 1, 120), { made, told: 1 }, why);
+      assert.deepEqual([w.results['outside-call'].level, w.results['outside-call'].stopped], ['fail', true]);
+      assert.match(w.results['outside-call'].detail, /It last worked at .*press Try again/);
+      now = '';
+      give({ inside: 'off', outside: '3 a day to +12165550100', asked: 5 });
+      assert.equal((await days(w, 120, 144)).made, 3, 'and it goes on once one has come back');
+      assert.equal(w.results['outside-call'].level, 'ok');
+    }
+  });
+
+  test('outside: never more than four in a day, however often somebody asks; and one the switch could not take is none', async () => {
+    give({ inside: 'off', outside: '1 a day to +12165550100' });
+    const w = watch(() => NO_ANSWER);
+    for (let i = 1; i <= 9; i++) {
+      give({ inside: 'off', outside: '1 a day to +12165550100', asked: i });
+      await w.run(i * 5 * MINUTE);
+    }
+    assert.equal(w.calls.length, 4);
+    const early = watch(() => '');
+    await early.run(0, { run: () => ({ stdout: '' }) });
+    assert.match(early.results['outside-call'].detail, /^not made: the switch has not read/);
+    await early.run(5 * MINUTE);
+    assert.deepEqual([early.calls.length, early.results['outside-call'].level], [1, 'ok']);
   });
 
   test('outside: not while somebody is on an emergency call, not with something else broken, not by a look by hand', async () => {
@@ -378,7 +418,7 @@ esac
 
   test('only the platform sees it or changes it', async () => {
     for (const who of ['r1', 'tech', 'admin']) {
-      for (const [method, where] of [['GET', ''], ['PUT', ''], ['POST', '/remote-password']]) {
+      for (const [method, where] of [['GET', ''], ['PUT', ''], ['POST', '/remote-password'], ['POST', '/try-again']]) {
         assert.equal((await api(method, method === 'GET' ? null : { inside: false }, { token: tokens[who], at: where })).status, 403, `${who} ${method}`);
       }
     }
@@ -426,6 +466,16 @@ esac
     assert.deepEqual([...on['extensions.d/portal-probe.conf'].matchAll(/Dial\((.*)\)/g)].map((m) => m[1]), ['PJSIP/+12165550100@trunk-1,20']);
   });
 
+  test('Try again: the file says when, and what was said before is no longer the answer', async () => {
+    const asked = () => Number(/^; outside asked: (\d+)$/m.exec(files()['extensions.d/portal-probe.conf'])[1]);
+    const first = asked();
+    assert.ok(first > 0, 'picking the number asks for one');
+    const { status, body } = await api('POST', {}, { at: '/try-again' });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.data.outside.last, null);
+    assert.ok(asked() > first);
+  });
+
   test('the number leaves, or its account stops: no more calls, and the page says so', async () => {
     for (const [change, back] of [
       ["UPDATE dids SET tenant_id = NULL WHERE id = 1", "UPDATE dids SET tenant_id = 1 WHERE id = 1"],
@@ -442,6 +492,7 @@ esac
     }
     assert.equal((await api('PUT', { outside: null })).status, 200);
     assert.deepEqual(files(), quiet);
+    assert.equal((await api('POST', {}, { at: '/try-again' })).status, 409);
   });
 
   test('the other machine: an address, a password only after it, and a new one each time it is set up', async () => {

@@ -15,6 +15,14 @@ import { probeCall } from '../../server/src/services/probe-call.js';
  * worked on this server. Until it has, "it does not get through" says as much
  * about how this server is set up as about the service, and somebody would be
  * woken by the update that brought it.
+ *
+ * The one outside is stopped by a failure, until a person asks for it again.
+ * It is known for a test when it comes back by its caller ID, and a carrier
+ * that changes that delivers it to the business whose number it is: a test
+ * that went on trying would ring somebody's customer several times a day,
+ * with nobody there. So the first one after the number was picked has to come
+ * back, and so does any that was answered; only one that nobody answered, on a
+ * server where it has worked, is tried a second time.
  */
 
 const MINUTE = 60_000;
@@ -42,10 +50,11 @@ export function plannedCalls(etc) {
   const password = /^password=([0-9a-f]+)$/m.exec(auth ?? '')?.[1];
   if (!password) return null;
   const outside = /^; outside: ([1-9]) a day to (\+1\d{10})$/m.exec(dialplan);
+  const asked = /^; outside asked: (\d+)$/m.exec(dialplan)?.[1] ?? '';
   return {
     password,
     inside: /^; inside: on$/m.test(dialplan),
-    outside: outside ? { perDay: Number(outside[1]), number: outside[2] } : null,
+    outside: outside ? { perDay: Number(outside[1]), number: outside[2], asked } : null,
   };
 }
 
@@ -91,10 +100,10 @@ export async function checkTestCalls({ run, asterisk = 'ok', etc, registrar = ''
   let door = null;
   const call = async (number, more) => {
     if (!/^\s*Endpoint:\s+portal-probe\b/m.test(run('asterisk', ['-rx', `pjsip show endpoint ${INSIDE}`]).stdout)) {
-      return { ok: false, why: 'the switch has not read the test calls’ file yet' };
+      return { unmade: true, why: 'the switch has not read the test calls’ file yet' };
     }
     door ??= switchDoors(run('asterisk', ['-rx', 'pjsip show transports']).stdout, registrar)[0];
-    if (!door) return { ok: false, why: 'the switch is not listening on a port this can call' };
+    if (!door) return { unmade: true, why: 'the switch is not listening on a port this can call' };
     // Its sound comes from the same machine, whatever address it gives
     // phones outside.
     return place({ user: INSIDE, password: plan.password, to: { ...door, media: door.host }, server: door.transport === 'tls' ? registrar : door.host, number, ...more });
@@ -123,13 +132,12 @@ export async function checkTestCalls({ run, asterisk = 'ok', etc, registrar = ''
     const mine = next.outside;
     if (mine.number !== plan.outside.number) next.outside = { number: plan.outside.number, day: mine.day, made: mine.made };
     const its = next.outside;
+    // Picked, saved or asked for again on the Security page: once more from the start.
+    if ((its.asked ?? '') !== plan.outside.asked) Object.assign(its, { asked: plan.outside.asked, at: undefined, failing: '', twice: false, answered: false });
     if (its.day !== day(now)) Object.assign(its, { day: day(now), made: 0 });
-    // Again on the next run after one that did not work, and then not until
-    // its time comes round: every one of these is paid for.
-    const again = its.failing && !its.twice;
-    // While it is failing it is tried as often as four a day allows, which is
-    // how it is found to be working again.
-    const due = again || past(its.at, now) >= (24 * 60 * MINUTE) / (its.failing ? OUTSIDE_CAP : plan.outside.perDay) - MINUTE;
+    const stopped = () => Boolean(its.failing && (its.twice || its.answered || !its.okAt));
+    const again = its.failing && !stopped();
+    const due = again || (!its.failing && past(its.at, now) >= (24 * 60 * MINUTE) / plan.outside.perDay - MINUTE);
     let waiting = '';
     if (due && its.made < OUTSIDE_CAP) {
       const inUse = run('asterisk', ['-rx', 'core show channels concise']).stdout;
@@ -138,19 +146,28 @@ export async function checkTestCalls({ run, asterisk = 'ok', etc, registrar = ''
       else if (/![+1]*(?:911|933|988|711)!|emergency|e911/i.test(inUse)) waiting = 'due, and put off: an emergency call is in progress';
       else {
         const made = await call('2', { ringMs: 22_000, hearMs: 5000 });
-        Object.assign(its, { at: now.toISOString(), made: its.made + 1, twice: !made.ok && Boolean(again), failing: made.ok ? '' : made.why, tookMs: made.tookMs });
+        if (made.unmade) waiting = `not made: ${made.why}`;
+        else Object.assign(its, { at: now.toISOString(), made: its.made + 1, twice: !made.ok && Boolean(again), answered: !made.ok && Boolean(made.answered), failing: made.ok ? '' : made.why, tookMs: made.tookMs });
         if (made.ok) its.okAt = now.toISOString();
       }
     }
     const to = `to ${plan.outside.number}`;
-    if (waiting && !its.twice) results.push(skip('outside-call', waiting));
+    // Whoever's number it is may have been rung, and only the operator can ask.
+    const rung = `It may have rung the phones of the business whose number it is: a carrier that changes the caller ID delivers it there. No more are made until you press Try again on the Security page, under Test calls`;
+    if (waiting) results.push(skip('outside-call', waiting));
     else if (!its.failing) results.push(its.at ? ok('outside-call', `the last one, ${to} at ${when(its.at)}, went out by the carrier, came back in, and its own sound was heard, in ${seconds(its.tookMs ?? 0)}`) : skip('outside-call', `${to}: today’s ${OUTSIDE_CAP} have been made already`));
-    else if (!its.okAt) results.push(skip('outside-call', `${to}: it has not worked on this server yet, so nobody is told: ${its.failing}`));
-    else if (!its.twice) results.push(skip('outside-call', `${to}: ${its.failing}. It is tried once more before anybody is told`));
-    else {
+    else if (!stopped()) results.push(skip('outside-call', `${to}: ${its.failing}. It is tried once more before anybody is told`));
+    else if (!its.okAt) {
       results.push({
-        id: 'outside-call', name: NAMES['outside-call'], level: 'fail', title: 'A call out by the carrier and back does not work',
-        detail: `two calls in a row ${to} did not work: ${its.failing}. It last worked at ${when(its.okAt)}`,
+        id: 'outside-call', name: NAMES['outside-call'], level: 'warn', stopped: true, title: 'The test call out and back did not come back, and has been stopped',
+        detail: `the first one ${to} did not work: ${its.failing}. ${rung}`,
+        impact: 'None, unless somebody was rung by it. The test cannot be used until it comes back.',
+        fix: `ring ${plan.outside.number} from a mobile phone, and ask your carrier whether it passes on the caller ID of a call from your own number`,
+      });
+    } else {
+      results.push({
+        id: 'outside-call', name: NAMES['outside-call'], level: 'fail', stopped: true, title: 'A call out by the carrier and back does not work',
+        detail: `${its.twice ? 'two calls in a row' : 'a call'} ${to} did not work: ${its.failing}. It last worked at ${when(its.okAt)}. ${rung}`,
         impact: 'Calls to outside numbers may fail, calls from outside may not arrive, or either may have no sound. Calls between your own extensions are not affected by this.',
         fix: `sudo asterisk -rx "pjsip show registrations"   (then ring ${plan.outside.number} from a mobile phone, and ring out from a desk phone)`,
       });

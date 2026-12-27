@@ -321,6 +321,45 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     assert.deepEqual(sent(), []);
   });
 
+  test('an outside caller passed on to an outside number gets there, and shows the account’s number', async () => {
+    db.prepare("DELETE FROM call_blocks WHERE tenant_id = ? AND kind = 'anonymous'").run(CLOSED);
+    writePlan(pbx.put);
+    pbx.cli('dialplan reload');
+    const desk = await phone(CLOSED, 'p1001', { reply: () => yes('127.0.0.1') });
+    const passOn = async (user, to) => {
+      answers = (name, address) => yes(address);
+      got = [];
+      db.prepare('DELETE FROM cdrs').run();
+      const { status, call } = await (await pbx.sip({ address: `127.0.0.${70 + CLOSED}`, user })).dial(`+1212555${1000 + CLOSED}`);
+      assert.equal(status, 200, user);
+      await until('the desk to have it', () => desk.taken.length);
+      // It hears a beep before it is joined to the caller.
+      await until('the two to be joined', () => /2\s+(basic|simple_bridge)/.test(pbx.cli('bridge show all')));
+      assert.equal(await desk.taken.pop().transfer(to), 202);
+      return call;
+    };
+    // With its plus, without, and what is sent for somebody who hides theirs.
+    for (const user of ['+13105550100', '3105550101', 'Anonymous', 'anonymous']) {
+      const call = await passOn(user, '3105550199');
+      await leaves(`the call of ${user}`, CLOSED);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepEqual(sent(), [`${CLOSED} +13105550199`], user);
+      assert.match(got[0][1].headers.find(([n]) => n.toLowerCase() === 'from')[1], new RegExp(`<sip:\\+1212555${1000 + CLOSED}@`), user);
+      assert.equal(call.ended, false, `${user} was hung up on`);
+      await call.bye();
+      await quiet();
+      const rows = await until('the record of it', () => { const r = db.prepare('SELECT * FROM cdrs').all(); return r.some((x) => x.dst === '+13105550199' || x.dst === '3105550199') && r; });
+      for (const r of rows.filter((x) => /3105550199$/.test(x.dst))) assert.deepEqual([r.tenant_id, r.direction, r.disposition], [CLOSED, 'outbound', 'ANSWERED'], user);
+    }
+    // And no further than somebody here could ring.
+    const from = pbx.log().length;
+    const abroad = await passOn('+13105550100', '8765551212');
+    await until('the refusal', () => /Executing \[intl@outbound-tenant-1:1\]/.test(pbx.log().slice(from)));
+    assert.deepEqual(sent(), []);
+    if (!abroad.ended) await abroad.bye();
+    await quiet();
+  });
+
   /** Rings the account from outside with these headers, as Bob or as `user`: what became of it. */
   const ringIn = async (h, headers, user = '+13105550100') => {
     const caller = await pbx.sip({ address: `127.0.0.${70 + CLOSED}`, user, shows: 'Bob' });

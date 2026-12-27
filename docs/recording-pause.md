@@ -32,6 +32,14 @@ Press it during the call, before the card number, and again after.
   tone: nothing was changed** (the call is not being recorded, or the portal did
   not answer in two seconds). Wait for the falling tone before the number is
   read out.
+- **No tone at all: nothing was changed**, and the call is one the key does not
+  reach: one picked up from a parking slot, one that rang back because nobody
+  picked it up, and a conference room. Use **Pause recording** on Live calls for
+  the first two. A conference room is not recorded by the account, but a call put
+  through to one goes on being recorded: pause it before.
+- Up to two and a half seconds may pass between the star and the digit. Because
+  the phone system waits for that, a star pressed by itself, for a menu at the
+  other end, reaches it that much later on the phones of an account with a key.
 - Whoever pressed it is out of the call for that moment. The other person hears
   nothing and is not told.
 - Only the account's own phones have the key, whichever end of the call they are:
@@ -69,6 +77,12 @@ call that is not being recorded says so.
 - It works for recordings the account makes automatically, ones started from a
   handset, and ones started part-way with **Record**: the recording is found
   whichever side of the call it is on.
+- **Two recorded calls joined by a transfer go on in two files.** The key and the
+  button pause both, and say "paused" only when both are. If the one was paused
+  before they were joined and the other was not, the next press pauses the other
+  and leaves the first as it is.
+- A caller passed on with a plain transfer while the recording is paused stays
+  paused, in the new recording too, until somebody presses the key again.
 
 A transcript of the recording does not say where the pause was: the service that
 makes it returns the words without their times.

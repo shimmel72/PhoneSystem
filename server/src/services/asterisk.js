@@ -68,7 +68,7 @@ import { askForPin, askWhichMailbox, mailboxPinEvent, renderMailboxLogins } from
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import {
-  PAUSE_EVENT, pausedCalls, pausesFound, pausesMeasured, recordingKeyPressed, recordingOver,
+  PAUSE_EVENT, pausedCalls, pausesFound, pausesMeasured, recordingBegan, recordingKeyPressed, recordingOver,
 } from './recording-key.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
@@ -463,9 +463,9 @@ class MockDriver {
     return { success: true, message: 'Recording started' };
   }
 
-  async recordingOn({ uniqueid }) {
+  async recordingsOn({ uniqueid }) {
     const ch = this.channels.get(uniqueid);
-    return ch?.on_demand ? { uniqueid, channel: ch.channel, path: '' } : null;
+    return ch?.on_demand ? [{ uniqueid, channel: ch.channel, path: '' }] : [];
   }
 
   async channelOf(uniqueid) {
@@ -923,6 +923,8 @@ export class AmiDriver {
     this.legs = new Map();
     // Who is talking to whom: the channels in each bridge, by unique id.
     this.bridges = new Map();
+    // The channels a recording has been heard to begin on.
+    this.recordings = new Set();
     this.contacts = new Map();
     this.ringingForClick = new Map();
     this.askingRecords = new Set();
@@ -1093,7 +1095,12 @@ export class AmiDriver {
       case 'Hangup':
         this.live.delete(e.Uniqueid);
         this.legs.delete(e.Uniqueid);
+        this.recordings.delete(e.Uniqueid);
         recordingOver(e.Uniqueid);
+        break;
+      case 'MixMonitorStart':
+        this.recordings.add(e.Uniqueid);
+        recordingBegan({ driver: this, channel: e.Channel, uniqueid: e.Uniqueid });
         break;
       // Stopped, by the key on a phone or from the portal.
       // The switch leaves the file's name on the channel when one is stopped,
@@ -1101,6 +1108,7 @@ export class AmiDriver {
       // call could not be recorded again, and the pause key would say "paused"
       // of a call nobody was recording.
       case 'MixMonitorStop':
+        this.recordings.delete(e.Uniqueid);
         recordingOver(e.Uniqueid);
         this.client.action({ Action: 'Setvar', Channel: e.Channel, Variable: 'MIXMONITOR_FILENAME', Value: '' }).catch(() => {});
         break;
@@ -1219,6 +1227,7 @@ export class AmiDriver {
     // while the list was on its way.
     const up = new Set((channels.rows || []).map((row) => row.Uniqueid));
     for (const id of before) if (!up.has(id)) this.legs.delete(id);
+    for (const id of this.recordings) if (!up.has(id)) this.recordings.delete(id);
     pausesFound(up);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel' || String(row.Context).startsWith(PROBE)) continue;
@@ -2029,15 +2038,19 @@ export class AmiDriver {
    *                  such thing, and the id rather than the address because a
    *                  CDR user field is not long enough to spend on an email.
    *
+   * After a semicolon comes what is written on the other channel of the call:
+   * the switch puts the two together. A recording started from the portal on
+   * the phone that was called is only there. A rec: is not taken from it: that
+   * channel has a record of its own, which says whose recording it is.
+   *
    * The paths are treated as untrusted even though we generated them: they
    * have been through a config file and a PBX, and resolveFile() in the store
    * is what stops a doctored one reading outside the recordings directory.
    */
   #indexRecording(e, { tenantId, cdrId, direction, billsec }) {
-    const fields = String(e.UserField || '')
-      .split(',')
-      .map((t) => t.trim());
-    const tokens = fields.filter((t) => /^(rec|otr):/.test(t));
+    const [own, ...others] = String(e.UserField || '').split(';').map((side) => side.split(',').map((t) => t.trim()));
+    const fields = [...own, ...others.flat().filter((t) => !t.startsWith('rec:'))];
+    const tokens = [...new Set(fields.filter((t) => /^(rec|otr):/.test(t)))];
     if (!tokens.length) return;
 
     const byId = Number(fields.find((t) => /^otrby:\d+$/.test(t))?.slice(6));
@@ -2144,15 +2157,10 @@ export class AmiDriver {
    * knows to expire it.
    */
   async recordChannel({ uniqueid, channel, file, format = 'wav', startedByUserId = null }) {
-    // Asked of the channel rather than of anything this process remembers: a
-    // feature code pressed on a handset never reaches the portal, and a second
-    // MixMonitor on the same channel would give two files of one conversation.
-    const running = await this.client.action({
-      Action: 'Getvar',
-      Channel: channel,
-      Variable: 'MIXMONITOR_FILENAME',
-    });
-    if (String(running.Value ?? '').replace(/^\(null\)$/, '')) {
+    // Asked of the switch rather than of anything this process remembers: a
+    // feature code pressed on a handset never reaches the portal. And of the
+    // whole call, not this end of it: the recording may be running on the other.
+    if ((await this.recordingsOn({ channel })).length) {
       return { success: false, message: 'This call is already being recorded' };
     }
 
@@ -2202,33 +2210,32 @@ export class AmiDriver {
   }
 
   /**
-   * Which channel of this call the recording runs on, as { uniqueid, channel,
-   * path }, or null when nothing is recorded.
+   * Every recording of the conversation this channel is in, each as
+   * { uniqueid, channel, path } of the channel it runs on.
    *
-   * Not always the phone asked about. The account's own recording is on the
+   * Seldom the phone asked about. The account's own recording is on the
    * channel that ran the dialplan, the caller's on a call that came in, and a
    * phone app beside a desk phone is reached through a pair of channels of the
    * switch's own: so whoever is at the other end is asked, and at the other end
-   * of that, a few steps and never round in a circle.
+   * of that, until there is nobody new. And there can be more than one: two
+   * recorded calls joined by a transfer go on into a file each.
    */
-  async recordingOn({ channel }) {
+  async recordingsOn({ channel }) {
     const ask = async (ch, v) => String((await this.client.action({ Action: 'Getvar', Channel: ch, Variable: v })).Value ?? '').replace(/^\(null\)$/, '');
+    const found = [];
     const seen = new Set();
-    let next = [channel];
-    for (let step = 0; step < 5 && next.length; step++) {
-      const further = [];
-      for (const ch of next) {
-        if (!ch || seen.has(ch)) continue;
-        seen.add(ch);
-        const file = await ask(ch, 'MIXMONITOR_FILENAME');
-        if (file) return { channel: ch, uniqueid: await ask(ch, 'UNIQUEID'), path: path.relative(storageRoot(), file) };
-        const half = /^(Local\/.+;)([12])$/.exec(ch);
-        if (half) further.push(`${half[1]}${half[2] === '1' ? 2 : 1}`);
-        further.push(...(await ask(ch, 'BRIDGEPEER')).split(','));
-      }
-      next = further;
+    // A set is walked in the order it is filled, what is added on the way included.
+    const everybody = new Set([channel]);
+    for (const ch of everybody) {
+      if (!ch || seen.has(ch)) continue;
+      seen.add(ch);
+      const file = await ask(ch, 'MIXMONITOR_FILENAME');
+      if (file) found.push({ channel: ch, uniqueid: await ask(ch, 'UNIQUEID'), path: path.relative(storageRoot(), file) });
+      const half = /^(Local\/.+;)([12])$/.exec(ch);
+      if (half) everybody.add(`${half[1]}${half[2] === '1' ? 2 : 1}`);
+      for (const other of (await ask(ch, 'BRIDGEPEER')).split(',')) everybody.add(other);
     }
-    return null;
+    return found;
   }
 
   /** Tells the phone that pressed the pause key what became of it (renderPauseKey). */
@@ -2243,15 +2250,13 @@ export class AmiDriver {
   }
 
   /**
-   * Pauses or resumes whatever recording is running on the channel -- the
-   * account's own policy or one started part-way. MixMonitorMute writes
+   * Pauses or resumes whatever is being recorded on this one channel, which
+   * recordingsOn() has named -- the account's own policy or one started part-way. MixMonitorMute writes
    * silence for the paused stretch rather than cutting it out, so the file
    * still runs the length of the call and shows plainly where the gap was.
    */
   async pauseRecordChannel({ uniqueid, channel, paused }) {
-    const on = await this.recordingOn({ channel });
-    if (!on) return { success: false, message: 'This call is not being recorded' };
-    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: on.channel, Direction: 'both', State: paused ? '1' : '0' });
+    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: channel, Direction: 'both', State: paused ? '1' : '0' });
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
@@ -2439,7 +2444,7 @@ export class AmiDriver {
       tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
     }));
     await this.#askNumbers(legs).catch((err) => console.error(`[asterisk] could not ask what calls were dialled at: ${err.message}`));
-    const pausedNow = pausedCalls(legs);
+    const pausedNow = pausedCalls(legs, this.recordings);
     const rows = withEndRefused((res.rows || []).map((r) => ({
       uniqueid: r.Uniqueid,
       tenant_id: tenantIdFromContext(r.Context),
@@ -3275,8 +3280,10 @@ function renderEmergencyOnly(tenant, answered) {
   for (const number of [...NEVER_CHECKED, '9911'].filter((n) => answered.has(n))) {
     const reached = number === '9911' ? '911' : number;
     const forms = number === '9911' ? [number] : [number, `+${number}`, `+1${number}`];
-    // And with *67 in front, which somebody who always dials it does here too.
-    for (const dialled of [...forms, ...forms.map(withHideCode)]) {
+    // And with *67 in front, which somebody who always dials it does here too,
+    // or twice, on a phone that puts it there by itself as well.
+    const hidden = forms.map(withHideCode);
+    for (const dialled of [...forms, ...hidden, ...hidden.map(withHideCode)]) {
       L.push(
         `exten => ${dialled},1,Set(${ringBackUntil(tenant.id, '${CHANNEL(endpoint)}')}=$[\${EPOCH} + ${RING_BACK_SECONDS[reached] ?? RING_BACK_DEFAULT}])`,
         ` same => n,Goto(tenant-${tenant.id},${number},1)`,
@@ -4236,9 +4243,21 @@ const PAUSE_FEATURE = (tenantId) => `recpause${Number(tenantId)}`;
  * and is not inherited, so a caller from outside, a leg to an outside number
  * and a Local channel all find it empty. Whatever was there before is replaced:
  * that was a receptionist's keypad, and this call has left the receptionist.
+ *
+ * And how long that phone may take between the star and the digit. The switch
+ * waits one second, and somebody looking for the 7 takes longer: the key then
+ * did nothing and played nothing, not even the error tone. Set on these phones
+ * and not in features.conf, because the price of waiting is that a star pressed
+ * by itself, for a menu at the other end, is passed on that much later.
  */
 const pauseKeyOn = (settings) =>
-  pauseCode(settings) ? [' same => n,ExecIf($["${RECPAUSE}" != ""]?Set(DYNAMIC_FEATURES=${RECPAUSE}))'] : [];
+  pauseCode(settings)
+    ? [
+        ' same => n,ExecIf($["${RECPAUSE}" != ""]?Set(DYNAMIC_FEATURES=${RECPAUSE}))',
+        ` same => n,ExecIf($["\${RECPAUSE}" != ""]?Set(FEATURE(featuredigittimeout)=${PAUSE_KEY_GAP_MS}))`,
+      ]
+    : [];
+const PAUSE_KEY_GAP_MS = 2500;
 
 /** Every account whose phones have the key, and the key. */
 const pauseKeys = () =>
@@ -9695,12 +9714,24 @@ function renderCallerId(tenant) {
   // A line added since the last config push gets the account default, which
   // is what every other unconfigured line gets. Presenting nothing here would
   // look like a trunk fault rather than a stale config.
-  L.push('exten => _[0-9a-z].,1,NoOp(no caller id compiled for ${EXTEN} -- using the account default)');
+  // So does a caller from outside whom somebody here has passed on to another
+  // outside number: the call is the account's, and its own number is the only
+  // one the carrier takes it with. Such a caller is +1 and ten digits, and a
+  // Gosub that finds no extension hangs the channel up.
+  L.push(`exten => ${ANYBODY},1,NoOp(no caller id compiled for \${EXTEN} -- using the account default)`);
   if (fallback.e164) L.push(` same => n,Set(CALLERID(num)=${fallback.e164})`);
   L.push(' same => n,Return()', '');
 
   return L;
 }
+
+/**
+ * Whoever may be calling, as the last pattern of rec-<tenant> and cid-<tenant>:
+ * a line written since the last push, a number from outside with or without its
+ * plus, or the word a carrier sends for a caller who hides theirs. Not a single
+ * character, which is what the switch's own extensions are (h, i, t).
+ */
+const ANYBODY = '_[+0-9A-Za-z].';
 
 /** A number or a pattern with *67 in front of it. */
 const withHideCode = (dialled) => (dialled.startsWith('_') ? `_${FEATURE_CODES.hide_number}${dialled.slice(1)}` : `${FEATURE_CODES.hide_number}${dialled}`);
@@ -9853,7 +9884,7 @@ function renderRecording(tenant) {
   // An extension not in the table -- added since the last config push --
   // must not silently start recording, and must not fail the call either.
   L.push(
-    'exten => _[0-9a-z].,1,NoOp(no recording policy for ${EXTEN})',
+    `exten => ${ANYBODY},1,NoOp(no recording policy for \${EXTEN})`,
     ' same => n,Set(REC_FILE=)',
     ' same => n,Set(REC_ANNOUNCE=)',
     ...touchClear(),
@@ -11667,6 +11698,9 @@ function renderDialplanUnguarded(tenantId) {
   for (const number of NEVER_CHECKED.filter((n) => answered.has(n))) {
     for (const form of [number, `+${number}`, `+1${number}`, ...(number === '911' ? ['9911'] : [])]) {
       L.push(`exten => ${withHideCode(form)},1,Goto(${number},1)`);
+      // Twice is what comes of a phone that puts it in front by itself, under
+      // somebody who dials it as well: refused, for these four, it was nobody.
+      L.push(`exten => ${withHideCode(withHideCode(form))},1,Goto(${number},1)`);
     }
   }
   L.push('');

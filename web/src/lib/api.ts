@@ -114,18 +114,59 @@ export function isTransient(err: unknown): boolean {
  *
  * A session that is over takes the browser to the sign-in page, and leaving
  * the page hangs up a call the browser phone is on. An administrator switching
- * somebody's web page off, or an idle limit running out, must not end a call
- * to 911: the page stays until the call is over, and goes then.
+ * somebody's web page off, an idle limit running out, or Sign out pressed by
+ * whoever is at the desk, must not end a call to 911: the page stays until the
+ * call is over, and goes then.
  */
 let held = false;
-let leaveAfter = false;
+let afterwards: (() => void) | null = null;
+const toSignIn = () => {
+  location.href = '/login';
+};
 export function holdPage(on: boolean) {
   held = on;
-  if (!on && leaveAfter) {
-    leaveAfter = false;
-    location.href = '/login';
-  }
+  if (on) return;
+  const leave = afterwards;
+  afterwards = null;
+  // Not in the same breath: the browser phone still has its question up for
+  // whoever leaves during a call, and would ask it of a call that is over.
+  if (leave) setTimeout(() => leavePage(leave), 0);
 }
+
+/** Leaves the page: at once, or where a 911 call holds it, when that is over. Says whether it was at once. */
+export function leavePage(leave: () => void): boolean {
+  if (held) afterwards = leave;
+  else leave();
+  return !held;
+}
+
+/**
+ * Why the server ended the session, for the sign-in page to say: that page is
+ * loaded afresh, and an empty form tells somebody whose web page was switched
+ * off to type the same password again. For this tab, and read once.
+ */
+const ENDED_KEY = 'phonesystem.ended';
+const keepWhyEnded = (message: unknown) => {
+  try {
+    if (typeof message === 'string' && message) sessionStorage.setItem(ENDED_KEY, message.slice(0, 300));
+  } catch {
+    // Storage is blocked: the form comes without the sentence.
+  }
+};
+export const whyEnded = () => {
+  try {
+    return sessionStorage.getItem(ENDED_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+export const forgetWhyEnded = () => {
+  try {
+    sessionStorage.removeItem(ENDED_KEY);
+  } catch {
+    // Nothing was kept.
+  }
+};
 
 type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
 
@@ -187,9 +228,12 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
   });
 
   if (res.status === 401 && !path.startsWith('/auth/login')) {
+    // The first one refused says why. The ones after it were sent with nothing.
+    if (token && !location.pathname.startsWith('/login')) {
+      keepWhyEnded((await res.json().catch(() => null))?.error);
+    }
     setToken(null);
-    if (held) leaveAfter = true;
-    else if (!location.pathname.startsWith('/login')) location.href = '/login';
+    if (!location.pathname.startsWith('/login')) leavePage(toSignIn);
     throw new ApiError(401, 'Your session has expired. Sign in again to continue.');
   }
 

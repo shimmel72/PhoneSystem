@@ -5,7 +5,7 @@ import { phone, relative } from '../lib/format';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggle } from './ui';
 
-type Last = { level: 'ok' | 'warn' | 'fail' | 'skip'; detail: string; at: string | null } | null;
+type Last = { level: 'ok' | 'warn' | 'fail' | 'skip'; detail: string; at: string | null; stopped?: boolean } | null;
 type TestCalls = {
   inside: { on: boolean; last: Last };
   outside: { did_id: number | null; per_day: number; from: string | null; why: string; last: Last };
@@ -23,7 +23,7 @@ function Result({ last, waiting }: { last: Last; waiting: string }) {
   const tone = last.level === 'ok' ? 'good' : last.level === 'fail' ? 'critical' : last.level === 'warn' ? 'warning' : 'neutral';
   return (
     <div className="flex flex-wrap items-start gap-2 text-sm">
-      <Badge tone={tone}>{last.level === 'ok' ? 'working' : last.level === 'skip' ? 'not known' : 'broken'}</Badge>
+      <Badge tone={tone}>{last.level === 'ok' ? 'working' : last.level === 'skip' ? 'not known' : last.level === 'warn' ? 'stopped' : 'broken'}</Badge>
       <p className="min-w-0 flex-1 basis-60 break-words text-slate-600 dark:text-neutral-400">
         {last.detail.charAt(0).toUpperCase() + last.detail.slice(1)}.
         {last.at && <span className="text-slate-500 dark:text-neutral-500"> Checked {relative(last.at)}.</span>}
@@ -50,6 +50,11 @@ export function TestCallsCard() {
       setPassword('');
       setForm((f) => f && { ...f, agreed: false });
     },
+  });
+  const again = useAction({
+    request: () => post('/test-calls/try-again', {}),
+    invalidate: [key],
+    success: 'One more is made within a few minutes',
   });
   const show = useAction({
     request: () => post('/test-calls/remote-password', {}),
@@ -79,8 +84,13 @@ export function TestCallsCard() {
         <section className="space-y-3 border-t border-slate-200 pt-5 dark:border-neutral-800">
           <h3 className={heading}>Out by the carrier and back in</h3>
           <p className={says}>
-            Rings one of your own numbers from this switch. The call comes back in to the echo: nobody’s phone rings, and it
+            Rings one of your own numbers from this switch. The call comes back in to the echo, so nobody’s phone rings and it
             is on no account’s history. For a second or two it can be seen among the live calls of the account whose number it is.
+          </p>
+          <p className={says}>
+            That depends on your carrier passing on the caller ID. One that changes it delivers the call to the business whose
+            number it is, and their phone rings. So if the first call does not come back, or one is answered by something other
+            than the echo, no more are made until you press Try again. Pick a number of your own, or tell whoever has it.
           </p>
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
             <Field label="Number to ring" hint="Only numbers on this platform. Toll-free ones are left out: they cost you twice">
@@ -104,8 +114,7 @@ export function TestCallsCard() {
             <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
               <p className={says}>
                 At your own rates each call costs <strong>{dollars(cost)}</strong>, so about <strong>{dollars(cost * perDay * 30)}</strong> a month.
-                One that fails is tried again, to at most {d.cap_per_day} calls a day, which is {dollars(cost * d.cap_per_day * 30)} a month
-                if it failed every day. Your carrier may charge for the call coming in as well. The platform pays; the account is not billed.
+                One that is not answered is tried once more, and never more than {d.cap_per_day} are made in a day. Your carrier may charge for the call coming in as well. The platform pays; the account is not billed.
               </p>
               <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-neutral-300">
                 <input type="checkbox" className="mt-0.5" checked={form.agreed} onChange={(e) => setForm({ ...form, agreed: e.target.checked })} />
@@ -120,7 +129,10 @@ export function TestCallsCard() {
           >
             {form.did === '' && changed ? 'Turn off' : 'Save'}
           </Button>
-          {d.outside.did_id && !d.outside.why && !changed && <Result last={d.outside.last} waiting="No result yet. The first call is made a few minutes after the switch has it." />}
+          {d.outside.did_id && !d.outside.why && !changed && <Result last={d.outside.last} waiting="No result yet. The call is made a few minutes after the switch has it." />}
+          {d.outside.did_id && !d.outside.why && !changed && d.outside.last?.stopped && (
+            <Button size="sm" disabled={again.isPending} onClick={() => again.mutate({})}>Try again</Button>
+          )}
         </section>
 
         <section className="space-y-3 border-t border-slate-200 pt-5 dark:border-neutral-800">

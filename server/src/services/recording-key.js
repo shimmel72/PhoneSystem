@@ -25,54 +25,82 @@ const ANSWER_BY_MS = 1500;
 
 const at = (ms) => new Date(ms).toISOString();
 
+/** A pause that is on now. More than one row where the channel is recorded in more than one file. */
+const OPEN = 'uniqueid = ? AND resumed_at IS NULL AND ended_at IS NULL';
+
 /** The pause a recording is in now, or undefined. */
-const openPause = (uniqueid) =>
-  db.prepare('SELECT * FROM recording_pauses WHERE uniqueid = ? AND resumed_at IS NULL AND ended_at IS NULL ORDER BY id DESC').get(String(uniqueid));
+const openPause = (uniqueid) => db.prepare(`SELECT * FROM recording_pauses WHERE ${OPEN} ORDER BY id DESC`).get(String(uniqueid));
 
 // One change at a time to a recording: two people pressing together, or one
 // pressing twice, are two changes and not one done twice.
 const turns = new Map();
-function inTurn(uniqueid, act) {
-  const done = (turns.get(uniqueid) ?? Promise.resolve()).then(act, act);
+function inTurn(uniqueids, act) {
+  const done = Promise.all(uniqueids.map((id) => turns.get(id))).then(act);
   const quiet = done.catch(() => {}).then(() => {
-    if (turns.get(uniqueid) === quiet) turns.delete(uniqueid);
+    for (const id of uniqueids) if (turns.get(id) === quiet) turns.delete(id);
   });
-  turns.set(uniqueid, quiet);
+  for (const id of uniqueids) turns.set(id, quiet);
   return done;
 }
 
 /**
- * Pauses or resumes the recording this channel's call is being recorded in.
- * `paused` left out means the other one from now. Answers { success, message,
- * paused }, and success only when the switch has said it is so.
+ * Pauses or resumes every recording of the conversation this channel is in:
+ * two recorded calls joined by a transfer go on into a file each, and a card
+ * number is in both. `paused` left out means the other one from now, which is
+ * paused as long as anything is still recording. Answers { success, message,
+ * paused }, and success only when the switch has said it of every one of them;
+ * otherwise none is left changed.
  *
  * `inTime()` is asked once it is done; an answer of false takes it back.
  */
 export async function setRecordingPaused({ driver, tenantId, channel, uniqueid, paused = null, by = '', inTime = async () => true, now = Date.now }) {
-  const on = await driver.recordingOn({ channel, uniqueid });
-  if (!on) return { success: false, message: 'This call is not being recorded' };
-  return inTurn(on.uniqueid, async () => {
-    const open = openPause(on.uniqueid);
-    const pause = paused ?? !open;
-    const change = (value) => driver.pauseRecordChannel({ uniqueid: on.uniqueid, channel: on.channel, paused: value });
-    const res = await change(pause);
-    if (!res.success) return { success: false, message: res.message };
+  const on = await driver.recordingsOn({ channel, uniqueid });
+  if (!on.length) return { success: false, message: 'This call is not being recorded' };
+  return inTurn(on.map((r) => r.uniqueid), async () => {
+    for (const r of on) r.open = openPause(r.uniqueid);
+    const pause = paused ?? on.some((r) => !r.open);
+    const change = (r, value) => driver.pauseRecordChannel({ uniqueid: r.uniqueid, channel: r.channel, paused: value });
+    const changed = [];
+    let said;
+    const takeBack = async () => {
+      for (const r of changed) if (pause === !r.open) await change(r, !pause);
+    };
+    for (const r of on) {
+      const res = await change(r, pause).catch((err) => ({ success: false, message: err.message }));
+      if (!res.success) {
+        await takeBack();
+        return { success: false, message: res.message };
+      }
+      changed.push(r);
+      said = res.message;
+    }
 
     const moment = now();
     const minutes = Number(settingsFor(tenantId).pause_resume_minutes) || 0;
-    let undo = () => {};
-    if (pause && !open) {
-      const { lastInsertRowid } = db
-        .prepare('INSERT INTO recording_pauses (tenant_id, uniqueid, path, paused_at, paused_by, resume_due) VALUES (?,?,?,?,?,?)')
-        .run(Number(tenantId), on.uniqueid, String(on.path ?? '').startsWith('..') ? '' : (on.path ?? ''), at(moment), by, minutes ? at(moment + minutes * 60_000) : null);
-      undo = () => db.prepare('DELETE FROM recording_pauses WHERE id = ?').run(lastInsertRowid);
-    } else if (!pause && open) {
-      db.prepare('UPDATE recording_pauses SET resumed_at = ?, resumed_by = ? WHERE id = ?').run(at(moment), by, open.id);
-      undo = () => db.prepare("UPDATE recording_pauses SET resumed_at = NULL, resumed_by = '' WHERE id = ?").run(open.id);
+    const due = minutes ? at(moment + minutes * 60_000) : null;
+    const undo = [];
+    for (const { open, uniqueid: id, path } of on) {
+      if (pause && !open) {
+        const { lastInsertRowid } = db
+          .prepare('INSERT INTO recording_pauses (tenant_id, uniqueid, path, paused_at, paused_by, resume_due) VALUES (?,?,?,?,?,?)')
+          .run(Number(tenantId), id, String(path ?? '').startsWith('..') ? '' : (path ?? ''), at(moment), by, due);
+        undo.push(() => db.prepare('DELETE FROM recording_pauses WHERE id = ?').run(lastInsertRowid));
+      } else if (pause) {
+        // Paused already, before a transfer. It starts again with the rest of
+        // them, and not sooner, in the middle of what this press was for.
+        db.prepare(`UPDATE recording_pauses SET resume_due = ? WHERE ${OPEN}`).run(due, id);
+        undo.push(() => db.prepare(`UPDATE recording_pauses SET resume_due = ? WHERE ${OPEN}`).run(open.resume_due, id));
+      } else if (open) {
+        const rows = db.prepare(`SELECT id FROM recording_pauses WHERE ${OPEN}`).all(id);
+        db.prepare(`UPDATE recording_pauses SET resumed_at = ?, resumed_by = ? WHERE ${OPEN}`).run(at(moment), by, id);
+        undo.push(() => {
+          for (const row of rows) db.prepare("UPDATE recording_pauses SET resumed_at = NULL, resumed_by = '' WHERE id = ?").run(row.id);
+        });
+      }
     }
-    if (await inTime(pause)) return { success: true, message: res.message, paused: pause };
-    undo();
-    if (pause === !open) await change(!pause);
+    if (await inTime(pause)) return { success: true, message: said, paused: pause };
+    for (const back of undo) back();
+    await takeBack();
     return { success: false, message: 'The phone had stopped waiting' };
   });
 }
@@ -138,6 +166,29 @@ export async function recordingKeyPressed(e, driver, { now = Date.now } = {}) {
 const endPauses = (uniqueid, unheard) =>
   db.prepare('UPDATE recording_pauses SET ended_at = ?, end_unheard = ? WHERE uniqueid = ? AND ended_at IS NULL').run(at(Date.now()), unheard ? 1 : 0, uniqueid);
 
+/**
+ * A recording has begun on this channel. Where one was going there already and
+ * is paused -- a caller passed on to another line, whose recording is a file
+ * of its own -- the new one is paused with it: the page says paused, and the
+ * next press of the key is taken for "record again".
+ */
+export async function recordingBegan({ driver, channel, uniqueid }) {
+  try {
+    if (!uniqueid || !openPause(uniqueid)) return;
+    const { path = '' } = (await driver.recordingsOn({ channel })).find((r) => r.uniqueid === uniqueid) ?? {};
+    await inTurn([uniqueid], async () => {
+      const open = openPause(uniqueid);
+      if (!open || open.path === path) return;
+      const res = await driver.pauseRecordChannel({ uniqueid, channel, paused: true });
+      if (!res.success) throw new Error(res.message);
+      db.prepare('INSERT INTO recording_pauses (tenant_id, uniqueid, path, paused_at, paused_by, resume_due) VALUES (?,?,?,?,?,?)')
+        .run(open.tenant_id, uniqueid, path.startsWith('..') ? '' : path, at(Date.now()), open.paused_by, open.resume_due);
+    });
+  } catch (err) {
+    console.warn(`[recording] a recording that began during a pause may not be paused: ${err.message}`);
+  }
+}
+
 /** The recording on this channel is over: its call was hung up, or it was stopped. */
 export function recordingOver(uniqueid) {
   try {
@@ -160,14 +211,22 @@ export function pausesFound(up) {
   }
 }
 
-/** Which of these channels are in a call whose recording is paused (true) or was and is not now (false). By call. */
-export function pausedCalls(channels) {
+/**
+ * Which of these channels are in a call whose recording is paused (true) or was
+ * and is not now (false). By call. Paused is said only where every recording of
+ * the call is: `recording` is the calls the switch has begun one on, and one
+ * that was never paused has nothing written about it.
+ */
+export function pausedCalls(channels, recording = new Set()) {
   const calls = new Map();
   const rows = db.prepare('SELECT uniqueid, max(resumed_at IS NULL) AS paused FROM recording_pauses WHERE ended_at IS NULL GROUP BY uniqueid').all();
   if (!rows.length) return calls;
   const states = new Map(rows.map((r) => [r.uniqueid, Boolean(r.paused)]));
   for (const c of channels) {
-    if (states.has(c.uniqueid)) calls.set(c.linkedid, states.get(c.uniqueid) || calls.get(c.linkedid) === true);
+    if (states.has(c.uniqueid)) calls.set(c.linkedid, states.get(c.uniqueid) && calls.get(c.linkedid) !== false);
+  }
+  for (const c of channels) {
+    if (calls.has(c.linkedid) && recording.has(c.uniqueid) && !states.has(c.uniqueid)) calls.set(c.linkedid, false);
   }
   return calls;
 }
@@ -185,7 +244,8 @@ export async function resumeDuePauses({ driver, now = Date.now }) {
     .all(at(now()));
   for (const row of due) {
     const channel = await driver.channelOf(row.uniqueid);
-    if (!channel) continue;
+    // Gone, or started again a moment ago with the others of its call.
+    if (!channel || !openPause(row.uniqueid)) continue;
     const done = await setRecordingPaused({ driver, tenantId: row.tenant_id, channel, uniqueid: row.uniqueid, paused: false, by: 'by itself', now });
     if (done.success) {
       resumed++;

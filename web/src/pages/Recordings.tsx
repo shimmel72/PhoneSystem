@@ -955,7 +955,8 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
                   again, and an error tone when nothing was changed: wait for the falling tone before the card number is
                   read out. The other person is not told and never has the key. Some conference services use codes like *6
                   and *7 themselves; those keys no longer reach them from your phones. It works on calls started a minute
-                  or so after you save.
+                  or so after you save. It does nothing, and no tone is heard, on a call picked up from a parking slot
+                  or in a conference room: for a parked call, use Pause recording on Live calls.
                 </p>
               )}
             </>

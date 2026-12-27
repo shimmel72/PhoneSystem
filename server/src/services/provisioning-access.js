@@ -409,7 +409,7 @@ export function decideFetch({ token = '', file = '', authorization = '', visitor
   // setting to be told anything else. With the directory off, or off for this
   // make, it goes on being answered as it always was.
   if (file.toLowerCase() === `${mac}-directory.xml` && isPolycomConfig(result.body)) {
-    const book = polycomBookFor(tenant);
+    const book = polycomBookFor(tenant, device);
     if (book) {
       return {
         outcome: 'directory_served',
@@ -486,7 +486,7 @@ export function decidePhonebook({ token = '', mac = '', key = '', query = {}, vi
   const model = device.phone_model_id
     ? db.prepare(`SELECT template FROM phone_models WHERE id = ? AND status = 'active'`).get(device.phone_model_id)
     : null;
-  const body = bookFor({ tenant, dialect: dialectOf(model?.template), url: phonebookUrl(tenant, device), query });
+  const body = bookFor({ tenant, device, dialect: dialectOf(model?.template), url: phonebookUrl(tenant, device), query });
   if (!body) return no;
   return { status: 200, headers: [['content-type', 'application/xml'], NO_STORE], body, read: device.id };
 }

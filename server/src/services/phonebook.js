@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { directory } from '../lib/directory.js';
 import { dialectOf } from '../lib/phone-dialect.js';
 import { decrypt, secretKey } from '../lib/secrets.js';
+import { EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import { emergencyNumberIn } from '../lib/service-numbers.js';
 
 /**
@@ -205,15 +206,23 @@ const BOOKS = { yealink, fanvil, grandstream, snom, cisco };
 /** Whether a phone of this dialect can be told where the list is. */
 export const canBeTold = (dialect) => Object.hasOwn(BOOKS, dialect ?? '');
 
+/**
+ * What this phone may show. A phone kept for emergency calls only is most
+ * often a leaver's: it can ring nobody on the list, and whoever has it is not
+ * to go on being told who works here. Empty rather than refused, because a
+ * phone that is refused keeps the list it has.
+ */
+const shownOn = (tenant, device) => (tenant.phonebook === 1 && device?.status !== EMERGENCY_ONLY ? entriesFor(tenant.id) : []);
+
 /** The list for one phone, or null when its make has no form of it here. */
-export function bookFor({ tenant, dialect, url = '', query = {} }) {
+export function bookFor({ tenant, device, dialect, url = '', query = {} }) {
   if (!canBeTold(dialect) || !tenant.phonebook) return null;
-  return BOOKS[dialect](tenant.phonebook === 1 ? entriesFor(tenant.id) : [], { url, query });
+  return BOOKS[dialect](shownOn(tenant, device), { url, query });
 }
 
 /** The answer to a Polycom's <MAC>-directory.xml, or null where that is not on. */
-export const polycomBookFor = (tenant) =>
-  (tenant.phonebook === 1 && tenant.phonebook_poly === 1 ? polycomBook(entriesFor(tenant.id)) : null);
+export const polycomBookFor = (tenant, device) =>
+  (tenant.phonebook === 1 && tenant.phonebook_poly === 1 ? polycomBook(shownOn(tenant, device)) : null);
 
 /* -------------------------------------------------- where a phone reads it -- */
 

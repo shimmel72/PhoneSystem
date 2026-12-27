@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, isTransient, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
+  api, isTransient, setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection, leavePage,
 } from './api';
 import { setViewerZone } from './format';
 
@@ -80,7 +80,8 @@ type AuthValue = {
   completeMfaEnrolment: (user: User) => void;
   /** Take a session the server issued without a sign-in — see below. */
   adopt: (token: string, user: User) => void;
-  logout: () => void;
+  /** Signs out, and says whether that was at once: a 911 call in the browser phone is waited for. */
+  logout: () => boolean;
   /** Replace the signed-in user after they change something about themselves. */
   refreshUser: (user: User | null) => void;
   /** True when the caller may change things, not just look at them. */
@@ -259,7 +260,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setToken(token);
         arrive(next);
       },
-      logout() {
+      logout: () => leavePage(() => {
         // Tell the server first, so the session ends rather than the token
         // merely being forgotten here. Best effort: a failed call must not
         // leave somebody looking at a console they pressed "sign out" on.
@@ -272,7 +273,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         forgetTenantSelection();
         setToken(null);
         arrive(null);
-      },
+      }),
       /** After the person changes their own zone, so screens re-render in it. */
       refreshUser: arrive,
       canEdit: user?.role !== 'customer_user',

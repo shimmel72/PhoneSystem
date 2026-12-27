@@ -2020,8 +2020,8 @@ agreement with their maker.
 not the password. The address
 
 - works once, for ten minutes, and only until another code is made for that
-  device, its password is rotated, it is switched off, or it is given to
-  somebody else;
+  device, its password is rotated, it is switched off, it is given to somebody
+  else, or the login or the line of whoever has it is switched off;
 - is answered over HTTPS only, and only to Linphone. The phone's ordinary
   camera opens it in a browser, and a chat fetches it to draw a preview; those
   get a page that says to open it in Linphone, and the code stays good;

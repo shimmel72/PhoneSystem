@@ -299,7 +299,8 @@ describe('failing over', () => {
     vrrp(b, 'MASTER'); // the two cannot see each other, and each thinks it is alone
     await until('bravo gives up', () => fs.readFileSync(path.join(b.run, 'role'), 'utf8').startsWith('refused'));
     assert.ok(active(a) && !active(b));
-    assert.match(fs.readFileSync(path.join(b.units, 'log'), 'utf8'), /alpha is running and has not handed over/);
+    // Said after the role is written: on a busy machine the test is here first.
+    await until('it says why', () => /alpha is running and has not handed over/.test(fs.readFileSync(path.join(b.units, 'log'), 'utf8')));
   });
 
   test('handed over with every change when the active server has lost the address', async () => {

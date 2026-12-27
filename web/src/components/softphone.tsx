@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, holdPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { cleanDial, isEmergency } from '../lib/dial';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
 
@@ -91,7 +92,10 @@ type Ctx = {
   note: string;
   /** The browser will not play a ring until somebody has clicked on the page. */
   silent: boolean;
+  /** A 911 or 933 call is up here. Nothing on the page ends it but Hang up. */
+  onEmergency: boolean;
   connect: () => Promise<void>;
+  /** Nothing while a 911 call is up. */
   disconnect: () => void;
   dial: (number: string) => void;
   answer: () => void;
@@ -136,17 +140,33 @@ export function useSoftphoneStatus(enabled = true) {
   });
 }
 
-/** 911, 933 and the three-digit services that must always be dialled as typed. */
-const EMERGENCY = /^(911|933)$/;
+/** Why a call did not go through, for the person who made it. The library's own words are for the people who make phones. */
+const WHY: Record<string, string> = {
+  Busy: 'That line is busy',
+  Rejected: 'The call was refused',
+  Unavailable: 'Nobody can be reached there right now',
+  'Not Found': 'That number cannot be called',
+  'Address Incomplete': 'There is no such number, or it is not complete',
+  'No Answer': 'Nobody answered',
+  Expires: 'Nobody answered',
+  'Request Timeout': 'The phone system did not answer',
+  'Connection Error': 'The connection to the phone system was lost',
+  'RTP Timeout': 'The connection to the phone system was lost',
+  'User Denied Media Access': 'The browser did not allow the microphone',
+};
+const whyOver = (cause: unknown, direction: 'in' | 'out') => {
+  if (!cause || cause === 'Terminated' || cause === 'Bye') return '';
+  if (cause === 'Canceled') return direction === 'in' ? 'They hung up before you answered' : '';
+  return WHY[String(cause)] ?? 'The call did not go through';
+};
 
-/** What a person types, as something the switch's dialplan will take: digits, * and #, or a leading +. */
-export function cleanDial(raw: string): string {
-  const [, hide = '', typed] = /^(\*67)?\s*(.*)$/s.exec(raw.trim()) ?? [];
-  const number = (typed.startsWith('+') ? '+' : '') + typed.replace(/[^0-9*#]/g, '');
-  // *67 hides the caller's number, and in front of an emergency number it is
-  // ignored: said here as the call it is, so that the page treats it as one.
-  return (hide && /^(?:\+1?)?(911|933)$/.exec(number)?.[1]) || hide + number;
-}
+/**
+ * What the switch says of a transfer it could not finish. With the first ones
+ * it never let go of the caller. With the others the caller had already left
+ * this phone, for a number that was busy or could not be reached.
+ */
+const STILL_HERE = [400, 403, 404, 500];
+const GONE = [486, 503, 603];
 
 /** What a call is called in a sentence. */
 const nameOf = (c: { remote: string; remoteName: string } | null | undefined) => c?.remoteName || c?.remote || 'The caller';
@@ -293,6 +313,9 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   /** What to say once both are joined; empty when nobody is being put through. */
   const joining = useRef('');
   const takingBack = useRef(false);
+  /** The call whose caller left for a number that could not be reached. */
+  const passedAway = useRef<any>(null);
+  const emergencyUp = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ringer = useMemo(makeRinger, []);
   const releaseLock = useRef<(() => void) | null>(null);
@@ -353,7 +376,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         muted: false,
         startedAt: null,
         endedReason: '',
-        emergency: EMERGENCY.test(target),
+        emergency: isEmergency(target),
         consult: consultRef.current === session,
       };
       const update = (patch: Partial<CallState>) => {
@@ -406,7 +429,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       };
       const finish = (e: any) => {
         if (direction === 'in') ringer.stop();
-        const reason = e?.cause && e.cause !== 'Terminated' && e.cause !== 'Bye' ? String(e.cause) : '';
+        const reason = whyOver(e?.cause, direction);
         const consulted = consultRef.current;
         const isConsult = consulted === session;
         if (isConsult) consultRef.current = null;
@@ -426,14 +449,15 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         if (waitingRef.current && !joining.current) {
           if (isConsult && !takingBack.current) {
             const held = names.current.get(waitingRef.current);
-            setNote(`${names.current.get(session)}: ${reason ? reason.toLowerCase() : 'that call is over'}. ${held} is still on hold.`);
+            setNote(`${names.current.get(session)}: ${reason ? reason[0].toLowerCase() + reason.slice(1) : 'that call is over'}. ${held} is still on hold.`);
           }
           promote();
           return;
         }
-        update({ phase: 'ended', endedReason: joining.current ? '' : reason });
+        const lost = passedAway.current === session;
+        update({ phase: 'ended', endedReason: joining.current || lost ? '' : reason });
         // Left on the panel briefly, so "Busy" or "Rejected" is read rather than flashed.
-        window.setTimeout(() => setCalls((c) => (c.call?.id === id ? { ...c, call: null } : c)), reason || joining.current ? 4000 : 1200);
+        window.setTimeout(() => setCalls((c) => (c.call?.id === id ? { ...c, call: null } : c)), lost ? 10_000 : reason || joining.current ? 4000 : 1200);
         joined();
       };
       session.on('ended', finish);
@@ -648,6 +672,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   }, [stop]);
 
   const disconnect = useCallback(() => {
+    // Nothing on the page ends a 911 call but Hang up. The button says so as well.
+    if (emergencyUp.current) return;
     switchedOff.set(true);
     tellServer(false);
     drop();
@@ -787,8 +813,9 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
 
   // Signing out, or the phone being switched off on the server, stops it --
   // except during a 911 call, which nothing in the portal ends but the
-  // people on it. The phone stops as soon as that call is over.
+  // people on it. Both wait, and happen as soon as that call is over.
   const onEmergency = Boolean((call?.emergency && call.phase !== 'ended') || waiting?.emergency);
+  emergencyUp.current = onEmergency;
   useEffect(() => {
     if (!onEmergency) return;
     holdPage(true);
@@ -867,6 +894,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     waiting,
     note,
     silent,
+    onEmergency,
     connect,
     disconnect,
     dial,
@@ -909,7 +937,10 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     dtmf: (tone: string) => {
       if (!/^[0-9*#]$/.test(tone)) return;
       try {
-        sessionRef.current?.sendDTMF(tone, { transportType: 'RFC2833' });
+        // A tenth of a second between two of them. Half a second, which is
+        // what the library does otherwise, makes a code of two or three keys
+        // so slow that the phone system no longer takes it for one.
+        sessionRef.current?.sendDTMF(tone, { transportType: 'RFC2833', duration: 100, interToneGap: 100 });
       } catch {
         // Not yet answered: nothing to send to.
       }
@@ -931,7 +962,24 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         eventHandlers: {
           accepted: () => end(session),
           requestFailed: () => setNote(`The transfer to ${target} was refused. The caller is still with you.`),
-          failed: () => setNote(`The transfer to ${target} did not go through. The caller is still with you.`),
+          failed: (e: any) => {
+            const code = Number(e?.status_line?.status_code);
+            if (STILL_HERE.includes(code)) {
+              setNote(`The transfer to ${target} did not go through. The caller is still with you.`);
+              return;
+            }
+            const gone = GONE.includes(code);
+            setNote(
+              gone
+                ? `${names.current.get(session)} was passed on to ${target}, but the call could not be connected there, and they are no longer on the line. Ring them back.`
+                : `The transfer to ${target} did not go through. If you no longer hear the caller, ring them back.`,
+            );
+            // Nobody is left at the other end of this call.
+            if (gone) {
+              passedAway.current = session;
+              end(session);
+            }
+          },
         },
       });
     },
@@ -1122,7 +1170,7 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
           className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (cleanDial(transferTo)) phone.transfer(transferTo);
+            if (cleanDial(transferTo) && !call.emergency) phone.transfer(transferTo);
             setTransferTo(null);
           }}
         >
@@ -1149,7 +1197,8 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
             >
               Speak to them first
             </Button>
-            <Button type="submit" disabled={!cleanDial(transferTo)}>Transfer now</Button>
+            {/* Not a dispatcher: to a number that is busy, that ends the 911 call. */}
+            {!call.emergency && <Button type="submit" disabled={!cleanDial(transferTo)}>Transfer now</Button>}
             <Button type="button" onClick={() => setTransferTo(null)}>Cancel</Button>
           </div>
           <p className="text-xs text-slate-500 dark:text-neutral-400">
