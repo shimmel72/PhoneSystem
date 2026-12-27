@@ -3744,6 +3744,25 @@ CREATE TABLE IF NOT EXISTS sms_campaigns (
 );
 CREATE INDEX IF NOT EXISTS idx_sms_campaigns_tenant ON sms_campaigns(tenant_id);
 
+-- The form a toll-free number is verified with
+-- (services/tollfree-verification.js): one per number, and the account's that
+-- wrote it. `details` is the answers, by the names that service gives them;
+-- `sent_details` is what Telnyx was last sent. Where the request stands is on
+-- the number itself (dids.tollfree_status), which is what a send is checked
+-- against. `revision` goes up with each save, so that what is sent is what
+-- the person sending was looking at.
+CREATE TABLE IF NOT EXISTS sms_tollfree_forms (
+  did_id          INTEGER PRIMARY KEY REFERENCES dids(id) ON DELETE CASCADE,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  details         TEXT    NOT NULL DEFAULT '{}',
+  revision        INTEGER NOT NULL DEFAULT 1,
+  sent_details    TEXT    NOT NULL DEFAULT '{}',
+  sent_at         TEXT,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sms_tollfree_forms_tenant ON sms_tollfree_forms(tenant_id);
+
 -- Somebody who texted STOP to one of the account's numbers. Per account,
 -- not per number: a person who asked a business to stop texting them asked
 -- the business, and the carrier blocks the whole messaging profile anyway.

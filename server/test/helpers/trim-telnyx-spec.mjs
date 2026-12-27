@@ -50,7 +50,9 @@ const USED = [
   ['post', '/10dlc/brand/{brandId}/smsOtp'], ['put', '/10dlc/brand/{brandId}/smsOtp'],
   ['post', '/10dlc/campaignBuilder'], ['get', '/10dlc/campaign/{campaignId}'],
   ['post', '/10dlc/phone_number_campaigns'], ['get', '/10dlc/phone_number_campaigns/{phoneNumber}'],
-  ['get', '/messaging_tollfree/verification/requests/{id}'],
+  ['get', '/messaging_tollfree/verification/requests'], ['post', '/messaging_tollfree/verification/requests'],
+  ['get', '/messaging_tollfree/verification/requests/{id}'], ['patch', '/messaging_tollfree/verification/requests/{id}'],
+  ['delete', '/messaging_tollfree/verification/requests/{id}'],
   // fax and transcription
   ['get', '/faxes'], ['post', '/faxes'], ['get', '/faxes/{id}'], ['get', '/fax_applications/{id}'],
   ['post', '/ai/audio/transcriptions'],

@@ -1118,6 +1118,8 @@ export const ADDED_COLUMNS = [
   ['dids', 'tollfree_request_id', "TEXT NOT NULL DEFAULT ''"],
   ['dids', 'tollfree_mode', "TEXT NOT NULL DEFAULT 'manual'"],
   ['dids', 'tollfree_checked_at', 'TEXT'],
+  // Telnyx's own word for it, as sms_brands keeps the registry's.
+  ['dids', 'tollfree_provider_status', "TEXT NOT NULL DEFAULT ''"],
   // The carrier's answer to "send this number's texts under that campaign".
   ['dids', 'sms_assignment_status', "TEXT NOT NULL DEFAULT ''"],
   // The messaging profile the carrier has the number on, as last read from

@@ -107,8 +107,12 @@ export function assignmentVerdict(a) {
 
 export function tollFreeVerdict(v) {
   const s = String(v?.verificationStatus ?? '').trim().toLowerCase();
-  if (s === 'verified') return { status: 'approved', reason: '' };
+  // The schema says Verified; the guide's own example answers Approved.
+  if (s === 'verified' || s === 'approved') return { status: 'approved', reason: '' };
   if (s === 'rejected') return { status: 'rejected', reason: String(v?.reason ?? '').slice(0, 500) || 'Rejected by the carrier.' };
+  // Sent back with a question. It is still open, and nothing moves until
+  // somebody here answers it, so what was asked is kept.
+  if (s === 'waiting for customer') return { status: 'pending', reason: String(v?.reason ?? '').slice(0, 500) };
   return { status: 'pending', reason: '' };
 }
 
@@ -419,14 +423,28 @@ export async function refreshTollFree(did) {
   if (!did.tollfree_request_id) throw new HttpError(422, 'Enter the verification request id first');
   if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask Telnyx.');
   const res = await call('GET', `/messaging_tollfree/verification/requests/${encodeURIComponent(did.tollfree_request_id)}`);
+  return applyTollFree(did, res);
+}
+
+/**
+ * Writes down where a verification request stands, as Telnyx just said it.
+ *
+ * Only while the number is still recorded under that request: it can have
+ * been given to another account while Telnyx was being asked, and the old
+ * account's approval is not the new one's.
+ */
+export function applyTollFree(did, res) {
   const verdict = tollFreeVerdict(res);
-  noteChange(did.tenant_id, 'did', did.id, did.tollfree_status, verdict, 'texting.tollfree_status', { number: did.e164 });
-  return db
+  const row = db
     .prepare(
-      `UPDATE dids SET tollfree_status = ?, tollfree_reason = ?, tollfree_mode = 'telnyx', tollfree_checked_at = datetime('now')
-        WHERE id = ? RETURNING *`,
+      `UPDATE dids SET tollfree_status = ?, tollfree_reason = ?, tollfree_provider_status = ?, tollfree_mode = 'telnyx',
+              tollfree_checked_at = datetime('now')
+        WHERE id = ? AND tenant_id = ? AND tollfree_request_id = ? RETURNING *`,
     )
-    .get(verdict.status, verdict.reason, did.id);
+    .get(verdict.status, verdict.reason, String(res?.verificationStatus ?? '').slice(0, 60), did.id, did.tenant_id, did.tollfree_request_id);
+  if (!row) return db.prepare('SELECT * FROM dids WHERE id = ?').get(did.id);
+  noteChange(did.tenant_id, 'did', did.id, did.tollfree_status, verdict, 'texting.tollfree_status', { number: did.e164 });
+  return row;
 }
 
 // ------------------------------------------------------- carrier's notices ---
@@ -448,8 +466,17 @@ export function handleRegistrationEvent(event, record) {
   } else if (event.startsWith('10dlc.phone_number')) {
     const d = record?.phoneNumber && db.prepare('SELECT * FROM dids WHERE e164 = ? AND tenant_id IS NOT NULL').get(String(record.phoneNumber));
     if (d) later(refreshAssignment(d), `number ${d.e164}`);
+  } else if (TOLLFREE_EVENT.test(event)) {
+    // One request can cover several numbers.
+    const rows = record?.id
+      ? db.prepare(`SELECT * FROM dids WHERE tollfree_request_id = ? AND tenant_id IS NOT NULL`).all(String(record.id))
+      : [];
+    for (const d of rows) later(refreshTollFree(d), `toll-free ${d.e164}`);
   }
 }
+
+/** Telnyx's notice that a toll-free verification moved (toll_free_verification.status_update in its guide). */
+export const TOLLFREE_EVENT = /^toll_?free_verification\./;
 
 /** Slow catch-up for registrations still waiting, in case a notice was missed. */
 export async function sweepRegistrations() {

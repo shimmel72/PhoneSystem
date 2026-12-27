@@ -622,6 +622,7 @@ router.patch(
       sets.push(
         'sms_campaign_id = NULL', "sms_assignment_status = ''", "tollfree_status = 'not_started'",
         "tollfree_reason = ''", "tollfree_request_id = ''", "tollfree_mode = 'manual'", 'tollfree_checked_at = NULL',
+        "tollfree_provider_status = ''",
         // An opening-hours schedule belongs to the account the number leaves.
         'schedule_id = NULL',
       );
@@ -654,6 +655,8 @@ router.patch(
     db.prepare(`UPDATE dids SET ${sets.join(', ')} WHERE id = ?`).run(...params);
     // Who could text from it were the old account's people.
     if (movingTenant) db.prepare('DELETE FROM sms_number_people WHERE did_id = ?').run(did.id);
+    // And the form it was verified with is about the old account's business.
+    if (movingTenant) db.prepare('DELETE FROM sms_tollfree_forms WHERE did_id = ?').run(did.id);
 
     // Moving a number between accounts, or suspending it, changes what each
     // side can present outbound -- so both sides are re-checked, not just the

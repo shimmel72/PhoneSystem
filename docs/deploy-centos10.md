@@ -2747,8 +2747,9 @@ PUBLIC_BASE_URL=https://...   needed only to send pictures
 3. **10DLC** (local numbers): either let the portal submit (see below), or
    register here under **Messaging → 10DLC → Brands** and **Campaigns**, then
    assign the numbers to the campaign under the campaign's **Phone Numbers**.
-4. **Toll-free numbers:** **Messaging → Toll-Free Verification →** submit a
-   request for the number, and copy its request id.
+4. **Toll-free numbers:** nothing here; the form is sent from the portal (see
+   below). One already submitted under **Messaging → Toll-Free Verification**
+   is found from the portal with **Look for it at Telnyx**.
 
 **In the portal, for each account that will text:**
 
@@ -2760,8 +2761,9 @@ PUBLIC_BASE_URL=https://...   needed only to send pictures
 3. You press **Submit to Telnyx** on the brand, then on the campaign once the
    brand is approved, then **Attach to campaign at Telnyx** on each number —
    or, if you registered in the Telnyx portal, **Record by hand** with the ids
-   and statuses Telnyx shows. For toll-free numbers, **Record verification**
-   with the request id, then **Check at Telnyx**.
+   and statuses Telnyx shows. For a toll-free number, open **Fill in the form**
+   on the number, check every field, tick the box and press **Save and send to
+   Telnyx**. Carriers usually answer in one to two weeks.
 
 **Check it.** A number that can send shows **Can send**; one that cannot says
 why in red. Text it from a mobile: the reply appears under **Texting**.

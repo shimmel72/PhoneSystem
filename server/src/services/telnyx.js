@@ -26,6 +26,9 @@ import { HttpError } from '../lib/http.js';
 
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
 
+/** Which field of the request an error is about, in either of the ways Telnyx says it. */
+const fieldOf = (e) => String(e?.field ?? e?.source?.pointer ?? '').split('/').filter((p) => p && !/^\d+$/.test(p) && p !== 'body').shift() ?? '';
+
 /**
  * One request to Telnyx.
  *
@@ -35,7 +38,7 @@ const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
  * not found in the MSAG", "listing rejected by the LIDB provider" -- so they
  * are surfaced rather than flattened into "the request failed".
  */
-export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx' }) {
+export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx', timeoutMs = 0 }) {
   if (!apiKey) {
     throw new HttpError(503, `${what} cannot reach the carrier: this platform has no carrier API key configured (TELNYX_API_KEY)`);
   }
@@ -46,12 +49,15 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
       ...(body ? { 'content-type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
     const detail =
-      payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
+      payload?.errors?.map((e) => e.detail || e.title || (e.message ? [fieldOf(e), e.message].filter(Boolean).join(': ') : '')).filter(Boolean).join('; ') ||
+      // Its messaging service answers some refusals without the list.
+      (typeof payload?.detail === 'string' && payload.detail) ||
       `Telnyx returned ${res.status}`;
     const err = new HttpError(res.status === 422 ? 422 : 502, detail);
     // The status we *serve* is not the status Telnyx sent -- a 404 from them
@@ -64,7 +70,7 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     // STOP and a number that is on no messaging profile (services/texting.js).
     err.providerCodes = (payload?.errors ?? []).map((e) => String(e.code ?? '')).filter(Boolean);
     err.providerErrors = (payload?.errors ?? []).map((e) => ({
-      code: String(e.code ?? ''), title: String(e.title ?? ''), detail: String(e.detail ?? ''),
+      code: String(e.code ?? ''), title: String(e.title ?? ''), detail: String(e.detail ?? e.message ?? ''), field: fieldOf(e),
     }));
     throw err;
   }

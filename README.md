@@ -1977,7 +1977,8 @@ for an account; a local number sends only once its 10DLC brand and campaign
 are approved, a toll-free number once verified, and every refusal says why.
 STOP/START/HELP are handled, each account has a daily limit, and
 conversations are kept as long as the account chooses. Registration is
-submitted to Telnyx from the portal or recorded by hand. Steps:
+submitted to Telnyx from the portal, toll-free verification forms included, or
+recorded by hand. Steps:
 `docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
 
 ### Opening-hours schedules
