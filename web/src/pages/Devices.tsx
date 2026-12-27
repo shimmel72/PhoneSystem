@@ -35,7 +35,7 @@ type Device = {
   codecs: string;
   max_contacts: number;
   status: string;
-  /** Who switched it off: 'admin', 'signed_out', or '' when on or not recorded. */
+  /** Who or what switched it off: 'admin', 'signed_out', 'login_off', 'line_off', or '' when on or not recorded. */
   disabled_by: string;
   last_seen_at: string | null;
   user_name: string | null;
@@ -79,7 +79,19 @@ const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
  * stopped undoing it. One switched off before that was recorded is shown as
  * signed out, which is how signing in still treats it.
  */
-const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' && d.disabled_by !== 'admin';
+const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' && d.disabled_by !== 'admin' && !wentOffWith(d);
+
+/** Switched off along with a login or a line, and put back by itself when that is switched on again. */
+const wentOffWith = (d: Device) => d.disabled_by === 'login_off' || d.disabled_by === 'line_off';
+const WENT_OFF: Record<string, string> = {
+  login_off: 'because the login it was with is switched off. It comes back by itself when that login is switched on again.',
+  line_off: 'because its line is switched off. It comes back by itself when the line is in service again.',
+};
+
+/** Reaches 911, 933, 988 and 711 and no other number. */
+const isEmergencyOnly = (d: { status: string }) => d.status === 'emergency_only';
+/** What can be kept that way: a phone somebody can pick up where it stands. The server's list is lib/emergency-only.js. */
+const CAN_STAY = ['desk_phone', 'ata', 'fax_ata', 'conference'];
 
 /**
  * Whether this device gets its SIP credential without anybody typing it.
@@ -234,8 +246,12 @@ export function Devices() {
         // signing in -- the app is refused -- and the person they ask will
         // look here.
         hint: isAppInstall(d)
-          ? 'Switched off by an administrator: it is not dialled, and signing in on the app is refused. Edit it to switch it back on.'
-          : 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
+          ? wentOffWith(d)
+            ? `Switched off ${WENT_OFF[d.disabled_by]}`
+            : 'Switched off by an administrator: it is not dialled, and signing in on the app is refused. Edit it to switch it back on.'
+          : wentOffWith(d)
+            ? `Switched off ${WENT_OFF[d.disabled_by]}`
+            : 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
       };
     }
     if (registrations.isError) {
@@ -360,6 +376,14 @@ export function Devices() {
               ? ` · ${d.status === 'disabled' ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
               : ''}
           </p>
+          {isEmergencyOnly(d) && (
+            <p
+              className="text-xs font-medium text-amber-700 dark:text-amber-400"
+              title={`It can call 911, 933, 988 and 711 and nothing else${WENT_OFF[d.disabled_by] ? `, ${WENT_OFF[d.disabled_by]}` : '.'}`}
+            >
+              Emergency calls only
+            </p>
+          )}
           {/* In words and not only as a badge further along: on a narrow
               screen the 911 column is off the edge. */}
           {d.status !== 'disabled' && mayLocate(e911ByDevice.get(d.id)) && !e911ByDevice.get(d.id)?.dispatchable && (
@@ -1126,9 +1150,30 @@ function DeviceModal({
               <Field label="Status">
                 <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                   <option value="active">Active</option>
+                  {(CAN_STAY.includes(form.kind) || isEmergencyOnly(form)) && (
+                    <option value="emergency_only">Emergency calls only</option>
+                  )}
                   <option value="disabled">Disabled</option>
                 </Select>
               </Field>
+              {CAN_STAY.includes(form.kind) && form.status !== 'active' && (
+                <p
+                  className={cx(
+                    'rounded-lg border px-3 py-2 text-xs leading-relaxed sm:col-span-2',
+                    isEmergencyOnly(form)
+                      ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                      : 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200',
+                  )}
+                >
+                  {isEmergencyOnly(form)
+                    ? `It can call 911, 933, 988 and 711 and nothing else, and rings only when it is called back after an emergency call.${
+                        device && isEmergencyOnly(device) && WENT_OFF[device.disabled_by]
+                          ? ` It is like this ${WENT_OFF[device.disabled_by]} To use it before then, assign it to somebody whose line is in service.`
+                          : ''
+                      }`
+                    : 'Switched off completely, this phone will not reach 911. If it stays where somebody could pick it up, choose “Emergency calls only” instead.'}
+                </p>
+              )}
 
               {/* One field, not two. This used to sit beside a "Rings as"
                   picker, and nothing made the pair agree -- so a handset could

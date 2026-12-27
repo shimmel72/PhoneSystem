@@ -12,6 +12,7 @@ import { coverage } from '../services/e911.js';
 import { noticeState } from '../lib/emergency-notify.js';
 import { accountTrunk } from '../services/account-trunk.js';
 import { COLUMNS, apply, preview, templateCsv } from '../services/bulk-import.js';
+import { canCall911 } from '../lib/emergency-only.js';
 
 /**
  * Getting an account ready: what is still to do, and a spreadsheet import
@@ -34,7 +35,7 @@ export function setupChecklist(tenantId, { staff = false } = {}) {
   const count = (sql) => db.prepare(sql).get(tenantId).n;
   const numbers = count("SELECT count(*) AS n FROM dids WHERE tenant_id = ? AND status = 'active'");
   const people = count("SELECT count(*) AS n FROM extensions WHERE tenant_id = ? AND status = 'active' AND user_id IS NOT NULL");
-  const devices = count("SELECT count(*) AS n FROM devices WHERE tenant_id = ? AND status = 'active' AND kind != 'test_phone'");
+  const devices = count("SELECT count(*) AS n FROM devices WHERE tenant_id = ? AND status IN ('active', 'emergency_only') AND kind != 'test_phone'");
   const mailboxes = count("SELECT count(*) AS n FROM voicemail_boxes WHERE tenant_id = ? AND status = 'active'");
   const routed = count(
     "SELECT count(*) AS n FROM dids WHERE tenant_id = ? AND status = 'active' AND destination_type != 'unrouted' AND destination_id IS NOT NULL",
@@ -43,7 +44,7 @@ export function setupChecklist(tenantId, { staff = false } = {}) {
   let e911 = { total: 0, covered: 0 };
   try {
     const c = coverage(tenantId);
-    const live = c.devices.filter((d) => d.device_status === 'active');
+    const live = c.devices.filter((d) => canCall911(d.device_status));
     e911 = { total: live.length, covered: live.filter((d) => d.dispatchable).length };
   } catch {}
 

@@ -28,6 +28,8 @@ import { isTestPhone } from '../lib/ring-set.js';
 import { removeTestPhone } from '../services/test-phones.js';
 import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
 import { newPhoneWarning } from '../services/e911-missing.js';
+import { EMERGENCY_KINDS, EMERGENCY_ONLY } from '../lib/emergency-only.js';
+import { linesChanged, whyOff, whyOffSentence } from '../lib/leaver.js';
 
 export const router = Router();
 
@@ -300,8 +302,14 @@ const deviceSchema = z.object({
       return checked.codecs;
     }),
   max_contacts: z.coerce.number().min(1).max(10).optional(),
-  status: z.enum(['active', 'disabled']).optional(),
+  status: z.enum(['active', 'disabled', EMERGENCY_ONLY]).optional(),
 });
+
+/** An app goes with the person, and a speaker has nothing to dial with. */
+function assertCanStay(kind) {
+  if (EMERGENCY_KINDS.includes(kind)) return;
+  throw new HttpError(422, 'Only a desk phone, a conference phone or an adapter can be kept for emergency calls. Switch this one off instead.');
+}
 
 router.post(
   '/',
@@ -338,6 +346,7 @@ router.post(
     // is refused while somebody still has the box in front of them -- rather
     // than created, shipped, and found unregistrable at a customer site.
     const serial = assertSerialFor(body.phone_model_id, body.serial_number);
+    if (body.status === EMERGENCY_ONLY) assertCanStay(body.kind ?? 'desk_phone');
 
     const info = db
       .prepare(
@@ -375,7 +384,7 @@ router.post(
         body.status ?? 'active',
         // Added switched off by whoever added it, which is an administrator:
         // a plain user cannot get this far.
-        body.status === 'disabled' ? 'admin' : '',
+        (body.status ?? 'active') === 'active' ? '' : 'admin',
       );
 
     audit(req, {
@@ -491,7 +500,7 @@ router.patch(
     // switch off. Switching it on clears it, whoever switched it off.
     if (allowed.includes('status') && body.status !== undefined) {
       if (body.status === 'active') sets.push("disabled_by = ''");
-      else if (device.status !== 'disabled') sets.push("disabled_by = 'admin'");
+      else if (device.status !== body.status) sets.push("disabled_by = 'admin'");
     }
     // Handing a phone to somebody else moves which line it rings, in the same
     // write. Left to a later step it would be a window -- however short -- in
@@ -501,6 +510,22 @@ router.patch(
       params.push(impliedExtensionFor(body.user_id, device.tenant_id));
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+
+    // What the phone will be once this is saved.
+    const becomes = {
+      status: allowed.includes('status') ? body.status ?? device.status : device.status,
+      kind: allowed.includes('kind') ? body.kind ?? device.kind : device.kind,
+      user_id: moving ? body.user_id ?? null : device.user_id,
+      extension_id: moving ? impliedExtensionFor(body.user_id, device.tenant_id) : device.extension_id,
+    };
+    if (becomes.status === EMERGENCY_ONLY) assertCanStay(becomes.kind);
+    // Its line is off, or its person is: switched on by itself it would call
+    // out from a line that is out of service, which is what switching the line
+    // off was meant to end. Only when this edit is what switches it on.
+    if (becomes.status === 'active' && device.status !== 'active') {
+      const why = whyOff(becomes);
+      if (why) throw new HttpError(409, whyOffSentence(why));
+    }
 
     // Checked against what the row will *become*, not what was sent. Setting a
     // template that needs a serial on a phone that has none has to be refused
@@ -536,6 +561,10 @@ router.patch(
       tenantId: device.tenant_id,
       detail: body,
     });
+
+    // Moved to somebody whose line is in service, a phone that was kept for
+    // emergency calls is an ordinary phone again.
+    if (moving) linesChanged(req, { tenantId: device.tenant_id, entity: 'device', entityId: device.id });
 
     const after = db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id);
     const macChanged = after.mac_address !== before.mac;

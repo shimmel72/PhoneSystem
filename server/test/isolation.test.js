@@ -843,7 +843,7 @@ describe('nothing is assigned to anything without service', () => {
       headers: { authorization: `Bearer ${tokens.super}` },
     })).text();
 
-  test('disabling a login takes their line and handset out of service', async () => {
+  test('disabling a login takes their line out of service, and leaves the handset 911 and nothing else', async () => {
     const { user, ext, device } = await personWithService();
 
     // In service first, so the dark half of the test is proving a change
@@ -869,14 +869,18 @@ describe('nothing is assigned to anything without service', () => {
     assert.match(block, /ss-noservice/);
     assert.doesNotMatch(block, /Dial\(/, 'nothing may ring');
 
-    // And the handset has no endpoint, so it cannot even register.
-    assert.ok(!(await pjsip()).includes(`[${device.sip_username}]`), 'no endpoint, no REGISTER');
+    // The handset is a phone on a desk, so it stays signed in, where the only
+    // numbers there are to dial are the emergency ones (lib/leaver.js).
+    const conf = await pjsip();
+    const endpoint = conf.slice(conf.indexOf(`[${device.sip_username}]\ntype=endpoint`)).split('\n\n')[0];
+    assert.match(endpoint, /^context=emergency-only-1$/m);
+    const context = plan.slice(plan.indexOf('[emergency-only-1]'));
+    assert.doesNotMatch(context.slice(0, context.indexOf('\n[')), /Dial\(|include =>/, 'nothing it dials is placed from there');
   });
 
   test('re-enabling the login restores service with nothing to rebuild', async () => {
-    // Derived, not cascaded: nothing was written to the line or the device
-    // when the login went dark, so nothing has to be repaired when it comes
-    // back -- the renderers simply see an active holder again.
+    // Nothing was written to the line when the login went dark, and the
+    // handset carries the mark that brings it back with the login.
     const { user, ext, device } = await personWithService();
     await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
     await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'active' } });

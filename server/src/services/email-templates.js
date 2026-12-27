@@ -1200,6 +1200,44 @@ export function callsStoppedEmail({ to, name = '', account = '', support = '', b
   };
 }
 
+/**
+ * To an account's administrators, when switching off a login or a line left
+ * phones that make emergency calls only.
+ */
+export function phonesKeptEmail({ to, account = '', who, phones = [], support = '', brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const one = phones.length === 1;
+  const named = phones.slice(0, 20).map((d) => (d.line ? `${d.label} (extension ${d.line})` : d.label));
+  if (phones.length > 20) named.push(`and ${phones.length - 20} more`);
+  const subject = one ? `${phones[0].label} now makes emergency calls only` : `${phones.length} phones now make emergency calls only`;
+  const why = `${who} was switched off. ${one ? 'This phone was' : 'These phones were'} on it, or belonged with it:`;
+  const still = `${one ? 'It can' : 'They can'} still call 911, 933, 988 and 711, exactly as before. Any other number is answered by a recording, and nobody can ring ${one ? 'it' : 'them'} except to call back after an emergency call.`;
+  const act = `If people still use ${one ? 'this phone' : 'one of them'}, move it to somebody whose line is in service: open Devices, choose the phone, and choose a person. If a phone has been unplugged, nothing is needed.`;
+  const lines = ['Hello,', '', why, '', ...named.map((n) => `  - ${n}`), '', still, '', act, ...(base ? ['', `${base}/devices`] : []), ...(support ? ['', `Questions: ${support}`] : [])];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `${who} was switched off.`,
+      eyebrow: 'Phones',
+      tone: 'warning',
+      title: one ? 'A phone now makes emergency calls only' : 'Some phones now make emergency calls only',
+      context: account,
+      body: [
+        p(escapeHtml(why)),
+        `<ul>${named.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`,
+        callout('good', escapeHtml(still), { title: 'Still working' }),
+        p(escapeHtml(act)),
+        base ? button(`${base}/devices`, 'Open Devices', { color: brand.color }) : '',
+      ].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
 // ------------------------------------------------------------ call report ---
 
 /** Seconds as "3 h 12 min", "4 min", "0 min": talk time in a summary, not a stopwatch. */

@@ -29,7 +29,8 @@ import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silence
 import { hasTestPhones, testCallable, testPhoneAddresses } from '../lib/test-phone-calls.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
 import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
-import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164 } from './e911.js';
+import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164, locationFor } from './e911.js';
+import { EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
@@ -2794,6 +2795,179 @@ const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 /** Where a test phone's calls start. See renderTestPhones. */
 const TEST_CONTEXT = (tenantId) => `testphone-${tenantId}`;
 
+/** Where the calls of a phone kept for emergency calls start. See renderEmergencyOnly. */
+const EMERGENCY_ONLY_CONTEXT = (tenantId) => `emergency-only-${tenantId}`;
+
+/** Where a call to one of the account's numbers first asks for such a phone. See renderEmergencyBack. */
+const EMERGENCY_BACK_CONTEXT = (tenantId) => `e911-back-${tenantId}`;
+
+/**
+ * What keeps such a phone's calls where they start: it can neither transfer a
+ * call nor forward one that rings it into the account.
+ */
+const emergencyOnlyEndpoint = (tenant) => [
+  'allow_transfer=no',
+  `set_var=__FORWARD_CONTEXT=${EMERGENCY_ONLY_CONTEXT(tenant.id)}`,
+  `set_var=__TRANSFER_CONTEXT=${EMERGENCY_ONLY_CONTEXT(tenant.id)}`,
+];
+
+/**
+ * How long after an emergency call the account's number goes on ringing the
+ * phone that made it, in seconds. Two hours for 911, 988 and 711: a dispatcher
+ * who is cut off rings back at once, and a responder at the wrong door may do
+ * it much later. A quarter of an hour for 933, which is long enough for an
+ * administrator to dial it, hang up and ring the number to hear the phone ring.
+ */
+const RING_BACK_SECONDS = { 933: 15 * 60 };
+const RING_BACK_DEFAULT = 2 * 60 * 60;
+
+/** Until when that is, kept on the switch: written by the call, not by the portal, which may be down. */
+const ringBackUntil = (tenantId, endpoint) => `DB(e911back/${tenantId}/${endpoint})`;
+
+/** The phones on an account that are kept for emergency calls, with the line each is on. */
+function emergencyOnlyPhones(tenantId) {
+  return db
+    .prepare(
+      `SELECT d.id, d.sip_username, d.label, d.status, d.extension_id, e.number, e.outbound_cid
+         FROM devices d
+         LEFT JOIN extensions e ON e.id = d.extension_id
+        WHERE d.tenant_id = ? AND d.status = ? AND d.kind != 'test_phone'
+        ORDER BY d.id`,
+    )
+    .all(Number(tenantId), EMERGENCY_ONLY);
+}
+
+/**
+ * Everything a phone kept for emergency calls can dial.
+ *
+ * It is a phone on a desk or a wall whose line, or whose person, was switched
+ * off (lib/leaver.js). The people standing next to it do not know that, and
+ * the law is about the phone: it must still reach 911. So it stays signed in,
+ * and this is all it has -- 911, the 933 test, 988 and 711.
+ *
+ * NOTHING HERE PLACES AN EMERGENCY CALL. Each entry hands the call to the
+ * account's own, in the account's own context, where every other phone's 911
+ * call is placed: the same address, the same roads to the carrier and the same
+ * notice on site, and the call is recorded there as theirs are. An entry
+ * written here as well would be the copy that is forgotten the day the other
+ * one is changed.
+ *
+ * The one line ahead of that notes when the call was made, so that somebody
+ * ringing back is put through to this phone (renderEmergencyBack). A Set() of
+ * a value the switch works out by itself: it cannot fail in a way that ends
+ * the call, as the lines of the location table cannot.
+ *
+ * 988 and 711 are left out where the account's own context does not answer
+ * them, because a parking lot holds the number (renderAlwaysConnected).
+ *
+ * The rest is refused aloud, in the account's activity log as well. Which
+ * patterns matters more than it looks. A phone that sends its digits one at a
+ * time is answered by the first thing that matches what it has sent so far, so
+ * nothing here may match the beginning of 911, 9911, 933, 988 or 711, with or
+ * without a plus.
+ */
+function renderEmergencyOnly(tenant, answered) {
+  if (!emergencyOnlyPhones(tenant.id).length) return [];
+  const L = [`[${EMERGENCY_ONLY_CONTEXT(tenant.id)}]  ; phones that make emergency calls only`];
+  for (const number of [...NEVER_CHECKED, '9911'].filter((n) => answered.has(n))) {
+    const reached = number === '9911' ? '911' : number;
+    for (const dialled of number === '9911' ? [number] : [number, `+${number}`, `+1${number}`]) {
+      L.push(
+        `exten => ${dialled},1,Set(${ringBackUntil(tenant.id, '${CHANNEL(endpoint)}')}=$[\${EPOCH} + ${RING_BACK_SECONDS[reached] ?? RING_BACK_DEFAULT}])`,
+        ` same => n,Goto(tenant-${tenant.id},${number},1)`,
+        '',
+      );
+    }
+  }
+  for (const pattern of ['_XXXX!', '_[0-8]XX', '_9[0-8]X', '_99[02-9]', '_+XXXXX!', '_*!', '_#!']) {
+    L.push(`exten => ${pattern},1,Set(DIALNUM=\${FILTER(0-9+*#,\${EXTEN})})`, ' same => n,Goto(emergency_only,1)');
+  }
+  L.push('', ...refusalLines(tenant, 'emergency_only', 'this phone makes emergency calls only', 'ss-noservice'));
+  return L;
+}
+
+/**
+ * The account's numbers that ring a phone kept for emergency calls when a
+ * dispatcher rings back, each with the phones it rings.
+ *
+ * Such a phone's line is switched off, so its number says "not in service" --
+ * to a dispatcher as well, who was on the line to somebody in trouble a minute
+ * ago. Two kinds of number are put right: one routed to the phone's own line,
+ * and one its call goes out with that reaches nobody. A number that rings
+ * somebody else -- a reception, a menu -- is rung back there, as it is for
+ * every other phone.
+ */
+function emergencyBackNumbers(tenant) {
+  const phones = emergencyOnlyPhones(tenant.id);
+  if (!phones.length) return new Map();
+  const numbers = callbackNumbers(tenant.id);
+  const found = new Map();
+  for (const phone of phones) {
+    const location = locationFor(phone.id);
+    const { dialplan } = emergencyCallback(tenant, phone, { location, numbers });
+    const sent = [
+      dialplan, location?.registered_callback, location?.callback_number, phone.outbound_cid, tenant.default_outbound_cid,
+    ].map((n) => callbackE164(n)).filter(Boolean);
+    for (const n of numbers) {
+      const own = phone.extension_id && n.type === 'extension' && n.destination_id === phone.extension_id;
+      const nobody = n.reach === 'nobody' && !['fax', 'conference'].includes(n.type) && sent.includes(callbackE164(n.e164));
+      if (!own && !nobody) continue;
+      if (!found.has(n.e164)) found.set(n.e164, { phones: [], line: own ? phone.extension_id : null });
+      const entry = found.get(n.e164);
+      entry.phones.push(phone);
+      if (own) entry.line = phone.extension_id;
+    }
+  }
+  return found;
+}
+
+/**
+ * Asked first by a call to one of those numbers, before a blocked-caller list,
+ * a spam verdict or the opening hours can keep a dispatcher out: has a phone
+ * kept for emergency calls just made one? If not, which is nearly always, the
+ * call goes on exactly as it would have.
+ *
+ * If so the phone rings. With the line's own phones where the line is still in
+ * service, since the caller may be anybody and it is their number too; on a
+ * line that is switched off, alone, and for a full minute. After that minute
+ * the caller hears that nobody answered, and not that the number does not
+ * exist: a dispatcher told that would not try again.
+ */
+function renderEmergencyBack(tenant, numbers, exts) {
+  if (!numbers.size) return [];
+  const L = [`[${EMERGENCY_BACK_CONTEXT(tenant.id)}]  ; a call back to a phone that makes emergency calls only`];
+  for (const [e164, { phones, line }] of numbers) {
+    L.push(
+      `exten => ${e164},1,Set(E911_BACK=)`,
+      // No call can have been noted for later than this. One that was, by a
+      // switch whose clock was wrong at the time, is not believed: it would
+      // send this number's callers to that phone for months.
+      ` same => n,Set(E911_LATEST=$[\${EPOCH} + ${RING_BACK_DEFAULT} + 60])`,
+    );
+    for (const phone of phones) {
+      const until = `\${${ringBackUntil(tenant.id, phone.sip_username)}}`;
+      L.push(` same => n,ExecIf($["${until}" > "\${EPOCH}" & "${until}" <= "\${E911_LATEST}"]?Set(E911_BACK=\${E911_BACK}&PJSIP/${phone.sip_username}))`);
+    }
+    L.push(
+      ' same => n,GotoIf($["${E911_BACK}" = ""]?no)',
+      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) call to ${e164} rings the phone that made an emergency call)`,
+    );
+    const ext = exts.find((e) => e.id === line && e.status === 'active' && (!e.holder_status || e.holder_status === 'active'));
+    if (ext) {
+      const plain = !ext.dnd && !ext.call_forward && (ext.assigned_type ?? 'user') === 'user' && !['fax', 'paging'].includes(ext.kind);
+      const beside = plain ? lineTargets(tenant.id, ext.number) : '';
+      L.push(` same => n,Dial(\${E911_BACK:1}${beside ? `&${beside}` : ''},${ringTime(ext)},ri)`);
+    } else {
+      L.push(
+        ' same => n,Dial(${E911_BACK:1},60,ri)',
+        ' same => n,Hangup(${IF($["${DIALSTATUS}" = "BUSY"]?17:19)})',
+      );
+    }
+    L.push(' same => n(no),Return()', '');
+  }
+  return L;
+}
+
 /**
  * What a test phone's endpoint has that a phone's does not.
  *
@@ -2893,15 +3067,20 @@ function renderPjsipConfUnguarded(tenantId) {
          -- The line it rings as: the person signed in to it, on a hot desk
          -- (services/hotdesk.js), else its own. Its 911 identity is not read
          -- from here and stays the phone's own.
-         LEFT JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
+         -- A phone kept for emergency calls is nobody's hot desk.
+         LEFT JOIN extensions e ON e.id = COALESCE(CASE d.status WHEN 'active' THEN d.hotdesk_extension_id END, d.extension_id)
         WHERE d.tenant_id = ?
           -- No endpoint, no REGISTER: a device out of service cannot even
           -- sign in to the switch, which is what "no service" has to mean at
           -- this layer. Both halves were gaps before this -- a *disabled*
           -- device still rendered and could register, and a device held by a
           -- disabled login was indistinguishable from anybody else's.
-          AND d.status = 'active'
-          AND (d.user_id IS NULL OR (SELECT status FROM users u WHERE u.id = d.user_id) = 'active')
+          --
+          -- A desk phone kept for emergency calls signs in whoever it is
+          -- filed to, and its calls start somewhere else: see EMERGENCY_ONLY.
+          AND ((d.status = 'active'
+                AND (d.user_id IS NULL OR (SELECT status FROM users u WHERE u.id = d.user_id) = 'active'))
+               OR (d.status = 'emergency_only' AND d.kind != 'test_phone'))
         ORDER BY e.number, d.id`,
     )
     .all(tenantId);
@@ -2930,17 +3109,22 @@ function renderPjsipConfUnguarded(tenantId) {
 
   for (const d of devices) {
     const id = d.sip_username;
-    const recording = d.call_recording ?? 'off';
     const test = isTestPhone(d);
+    const only = d.status === EMERGENCY_ONLY;
+    const recording = only ? 'off' : d.call_recording ?? 'off';
     // Not a test phone: *8 is answered by the switch before the dialplan is
-    // looked at, so in a group it could take a customer's ringing call.
-    const pickup = test ? [] : pickupByExtension.get(String(d.number)) ?? [];
+    // looked at, so in a group it could take a customer's ringing call. Nor a
+    // phone kept for emergency calls, for the same reason, and its lamp does
+    // not say what is in the mailbox of somebody who has left.
+    const pickup = test || only ? [] : pickupByExtension.get(String(d.number)) ?? [];
+    if (only) d.mailbox = null;
     out.push(
       `; ${d.label || d.kind}${d.number ? ` -- extension ${d.number}` : ' -- no extension assigned'}`,
       `[${id}]`,
       'type=endpoint',
-      `context=${test ? TEST_CONTEXT(tenant.id) : `tenant-${tenant.id}`}`,
+      `context=${test ? TEST_CONTEXT(tenant.id) : only ? EMERGENCY_ONLY_CONTEXT(tenant.id) : `tenant-${tenant.id}`}`,
       ...(test ? testEndpoint(tenant) : []),
+      ...(only ? emergencyOnlyEndpoint(tenant) : []),
       // Which account this call belongs to, stamped on the channel itself.
       //
       // The context used to be the only answer, and it is the wrong one for
@@ -6390,7 +6574,7 @@ export function emergencyRouteAccounts() {
     .prepare(
       `SELECT t.id, t.name,
               (SELECT count(*) FROM devices d
-                WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone') AS phones
+                WHERE d.tenant_id = t.id AND d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone') AS phones
          FROM tenants t
         WHERE t.status != 'cancelled'
         ORDER BY t.id`,
@@ -7280,7 +7464,7 @@ export function serviceCallFailure(event) {
 function renderEmergencyLocations(tenant) {
   const devices = db
     .prepare(
-      `SELECT d.id, d.sip_username, d.label, d.extension_id, e.number, e.outbound_cid,
+      `SELECT d.id, d.sip_username, d.label, d.status, d.extension_id, e.number, e.outbound_cid,
               u.name AS holder, lu.name AS line_holder
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
@@ -9390,7 +9574,7 @@ const refusedArg = (variable) => keep('dialled', `\${${variable}}`);
 const keepDialled = (value) => ` same => n,ExecIf($["\${CDR(did)}" = ""]?Set(CDR(did)=${keep('dialled', value)}))`;
 
 /** Where a refused call ends in the dialplan: names, never something anybody dialled. */
-const REFUSED_AT = new Set(['intl', 'premium', 'spend', 'malformed', 'ceiling', 'dno', 'refused']);
+const REFUSED_AT = new Set(['intl', 'premium', 'spend', 'malformed', 'ceiling', 'dno', 'refused', 'emergency_only']);
 
 function refusedRecord(tenant, reason, said) {
   return [
@@ -10702,8 +10886,11 @@ function renderDialplanUnguarded(tenantId) {
     );
   }
 
+  let emergencyBack = [];
   if (dids.length) {
     L.push(`; ---- inbound DID routing (from [from-pstn])`);
+    const ringsBack = emergencyBackNumbers(tenant);
+    emergencyBack = renderEmergencyBack(tenant, ringsBack, exts);
     for (const d of dids) {
       L.push(
         `exten => ${d.e164},1,NoOp(Inbound ${sanitize(d.label || d.e164)})`,
@@ -10732,6 +10919,10 @@ function renderDialplanUnguarded(tenantId) {
         // a trailing line, because this call can end in a menu, a mailbox or
         // a transfer and only a handler runs on all of them.
         ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
+        // Somebody ringing back about an emergency call, on an account with a
+        // phone kept for those (renderEmergencyBack). Nothing at all on any
+        // other, nor on a number no such phone is rung back on.
+        ...(ringsBack.has(d.e164) ? [` same => n,Gosub(${EMERGENCY_BACK_CONTEXT(tenant.id)},${d.e164},1)`] : []),
         // Blocked callers first, before anything else looks at the call.
         // A blocked caller must not reach the night greeting either -- that
         // is still an answer, and answering tells a dialler the number is
@@ -10949,6 +11140,8 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderEmergencyOutbound(tenant));
   L.push(...renderEmergencyAlert(tenant, appOnLine));
+  // Nothing at all on an account with no phone kept for emergency calls.
+  L.push(...renderEmergencyOnly(tenant, answered), ...emergencyBack);
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));

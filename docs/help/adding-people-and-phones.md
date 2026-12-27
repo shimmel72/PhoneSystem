@@ -15,3 +15,18 @@
 **Users → Import from a spreadsheet** takes a CSV file with one row per
 person. Download the template, fill it in, press **Check the file** to see
 any problems, then **Import**. Running the same file again changes nothing.
+
+## When somebody leaves
+
+1. Open **Users**, press **Edit** beside their name, choose **Disabled** under
+   **Status** and save. They are signed out everywhere and their line stops
+   taking calls. Their number, messages and recordings are kept.
+2. Their desk phone, and any other desk phone on their line, now makes
+   **emergency calls only**. You are emailed which ones.
+3. If people still use one of those phones, open **Devices**, press **Edit**
+   and assign it to somebody whose line is in service.
+
+Choose **Active** again and everything comes back as it was.
+
+The only administrator of an account cannot be switched off: make somebody
+else an administrator first.

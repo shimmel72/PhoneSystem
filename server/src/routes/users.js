@@ -14,6 +14,8 @@ import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
 import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
 import { switchOffBrowserPhones } from '../lib/softphone.js';
+import { assertNotLastAdmin } from '../lib/last-admin.js';
+import { phonesAnswer, restorePerson, suspendPerson } from '../lib/leaver.js';
 
 export const router = Router();
 
@@ -374,6 +376,13 @@ router.patch(
     }
 
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    // Including by themselves, which is how it usually happens.
+    if ((body.status ?? target.status) !== 'active' || (body.role ?? target.role) !== 'customer_admin') {
+      assertNotLastAdmin(target.id, {
+        actor: req.user,
+        doing: (body.status ?? target.status) === target.status ? 'change this one' : 'switch this login off',
+      });
+    }
     params.push(target.id);
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -428,6 +437,13 @@ router.patch(
     }
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
+    // Switched off, or on again: what they could still use goes with it, and
+    // the phone on their desk is kept for emergency calls (lib/leaver.js).
+    // Only when this edit is what did it. The form sends the whole record back.
+    const nowOn = (body.status ?? target.status) === 'active';
+    const phones = nowOn === (target.status === 'active')
+      ? {}
+      : await (nowOn ? restorePerson : suspendPerson)(req, { ...target, name: body.name ?? target.name });
     // The address a login answers to is where every reset link and every
     // notice goes, so moving it is told to both: the old address, in case the
     // move was not theirs, and the new one. Compared ignoring case, because
@@ -443,6 +459,7 @@ router.patch(
     }
     res.json({
       data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price,can_monitor FROM users WHERE id=?').get(target.id),
+      ...phonesAnswer(phones),
     });
   }),
 );
@@ -509,7 +526,10 @@ router.delete(
   '/:id',
   wrap(async (req, res) => {
     const target = assertManageable(req, req.params.id);
-    if (target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
+    // Staff are numbered in a table of their own, and one can share a number
+    // with a person here without being them.
+    if (!req.user.is_staff && target.id === req.user.id) throw new HttpError(400, 'You cannot delete your own account');
+    assertNotLastAdmin(target.id, { actor: req.user, doing: 'delete this login' });
 
     /**
      * A deleted person takes their lines with them, so both the extension
@@ -558,6 +578,8 @@ function assertManageable(req, id) {
   if (RANK[user.role] > RANK[req.user.role]) throw denied;
   if (s.isReseller && user.reseller_id === s.resellerId) return user;
   if (s.isCustomer && req.user.role === 'customer_admin' && user.tenant_id === s.tenantId) return user;
-  if (user.id === req.user.id) return user;
+  // Themselves. Not staff: they are numbered in a table of their own, and one
+  // with the same number as a customer's user is not that user.
+  if (!req.user.is_staff && user.id === req.user.id) return user;
   throw denied;
 }

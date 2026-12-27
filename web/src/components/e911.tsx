@@ -73,6 +73,8 @@ export type E911Row = {
    * on purpose, and it should not be replaced without somebody looking.
    */
   may_be_typed?: boolean | null;
+  /** 'emergency_only' for a phone that can call 911, 933, 988 and 711 and nothing else. */
+  device_status?: string;
   /** The name a 911 call from this phone carries, and a note when it is worth a second look. */
   sent_name?: string | null;
   name_note?: string | null;
@@ -162,7 +164,8 @@ export function E911Gaps({ params }: { params: Record<string, any> }) {
     enabled: !plain,
   });
   if (plain || !data || data.account_cancelled) return null;
-  const phones = data.gaps.filter((g) => g.device_status === 'active');
+  // One kept for emergency calls is counted: calling 911 is all it is there for.
+  const phones = data.gaps.filter((g) => g.device_status === 'active' || g.device_status === 'emergency_only');
   if (!phones.length && !data.notify_problem) return null;
   const named = phones.slice(0, 3).map((g) => g.label).join(', ');
   return (

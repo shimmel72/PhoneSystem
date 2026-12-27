@@ -63,7 +63,7 @@ export function Phone() {
       {status.allowed && !config && (
         <Card>
           <div className="space-y-3 p-5 text-sm text-slate-700 dark:text-neutral-300">
-            {status.device && status.device.status !== 'active' && status.device.disabled_by !== 'softphone_off' ? (
+            {status.device && status.device.status !== 'active' && !['softphone_off', 'login_off', 'line_off'].includes(status.device.disabled_by) ? (
               <p>Your browser phone was switched off on the Devices page by an administrator. Ask them to switch it back on.</p>
             ) : (
               <>

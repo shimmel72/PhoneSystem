@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { decrypt } from '../lib/secrets.js';
 import { renderForDevice } from './provisioning.js';
+import { canCall911 } from '../lib/emergency-only.js';
 
 /**
  * What a phone asking for a file is given, and why.
@@ -259,7 +260,7 @@ export function decideFetch({ token = '', file = '', authorization = '', visitor
   const device = db
     .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND mac_address = ?`)
     .get(tenant.id, mac);
-  if (!device || device.status !== 'active' || (visitor && isTestPhone(device))) {
+  if (!device || !canCall911(device.status) || (visitor && isTestPhone(device))) {
     return refuse('unknown_device', {
       audit: { action: 'provisioning.unknown_device', tenantId: tenant.id, detail: { file, mac } },
     });

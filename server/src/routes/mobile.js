@@ -9,6 +9,7 @@ import {
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { endSession } from '../lib/sessions.js';
 import { addressLiteral } from '../lib/known-addresses.js';
+import { OFF_WITH_LINE } from '../lib/leaver.js';
 import { locationSchema, saveLocation } from './e911.js';
 import { checkForwardTarget } from '../lib/forwarding.js';
 import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
@@ -149,6 +150,9 @@ router.get(
               'signed in here. Ask them to switch it back on, then sign in again.'
           : device.disabled_by === 'signed_out'
             ? 'This phone was signed out, so it is no longer signed in here. Sign in again to use it.'
+            : device.disabled_by === OFF_WITH_LINE
+              ? 'Your line has been switched off by an administrator, so this phone is no longer signed in here. ' +
+                'Ask them to switch it back on, then sign in again.'
             : 'This phone has been switched off on the phone system, so it is no longer signed in here.',
       );
     }

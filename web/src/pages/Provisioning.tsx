@@ -978,7 +978,7 @@ function VendorConsole() {
           <div className="text-xs">
             <p className="text-slate-700 dark:text-neutral-300">
               {r.redirect_status || 'never registered'}
-              {r.device_status && r.device_status !== 'active' && ` · ${r.device_status}`}
+              {r.device_status && r.device_status !== 'active' && ` · ${r.device_status === 'emergency_only' ? 'emergency calls only' : r.device_status}`}
             </p>
             {r.redirect_error && (
               <p className="text-amber-600 dark:text-amber-400">{r.redirect_error}</p>

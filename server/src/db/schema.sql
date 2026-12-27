@@ -776,10 +776,14 @@ CREATE TABLE IF NOT EXISTS devices (
   -- are written 'ulaw,alaw' where they are created and must stay there.
   codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
-  status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
+  -- active | disabled | emergency_only: still on the switch, and able to dial
+  -- 911, 933, 988 and 711 and nothing else (lib/emergency-only.js).
+  status         TEXT    NOT NULL DEFAULT 'active',
   -- Who switched it off, while it is off: 'signed_out' (the person, on the
   -- app; signing in brings it back) or 'admin' (somebody on the Devices page;
-  -- signing in is refused until they switch it back on). Empty on a device
+  -- signing in is refused until they switch it back on), or 'login_off' and
+  -- 'line_off' (the person or the line it was on was switched off, and
+  -- switching that back on brings it back: lib/leaver.js). Empty on a device
   -- that is on, and on one switched off before this was recorded -- which
   -- signing in still brings back, as it always did.
   disabled_by    TEXT    NOT NULL DEFAULT '',
@@ -2259,6 +2263,19 @@ CREATE TABLE IF NOT EXISTS voicemail_boxes (
 );
 CREATE INDEX IF NOT EXISTS idx_vmbox_tenant ON voicemail_boxes(tenant_id);
 
+-- The PIN a mailbox had before its owner's login was switched off, kept so
+-- that switching the login on again gives it back (lib/leaver.js). `stand_in`
+-- is the one nobody knows that took its place: if the mailbox no longer has
+-- that, somebody has chosen another meanwhile and it is theirs that stands.
+-- Both encrypted, like the PIN they stand beside. In a table of its own, so
+-- that nothing which reads out a mailbox can come to read these out with it.
+CREATE TABLE IF NOT EXISTS voicemail_pins_held (
+  box_id   INTEGER PRIMARY KEY REFERENCES voicemail_boxes(id) ON DELETE CASCADE,
+  pin      TEXT NOT NULL,
+  stand_in TEXT NOT NULL DEFAULT '',
+  held_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- One row per message left. The audio is a file; this is the index, the
 -- access control and the retention clock for it -- the same split as
 -- recordings, and for the same reasons.
@@ -3336,7 +3353,9 @@ CREATE VIEW ps_endpoints AS
     d.sip_username                  AS auth,
     -- A test phone may call its account's extensions and nothing else: see
     -- renderTestPhones in services/asterisk.js.
-    CASE d.kind WHEN 'test_phone' THEN 'testphone-' ELSE 'tenant-' END || d.tenant_id AS context,
+    -- And one kept for emergency calls may dial those: see renderEmergencyOnly.
+    CASE WHEN d.kind = 'test_phone' THEN 'testphone-' WHEN d.status = 'emergency_only' THEN 'emergency-only-'
+         ELSE 'tenant-' END || d.tenant_id AS context,
     d.codecs                        AS allow,
     'all'                           AS disallow,
     coalesce(e.display_name, d.label) AS callerid,
@@ -3363,7 +3382,7 @@ CREATE VIEW ps_endpoints AS
     END                             AS record_calls,
     -- A device on a disabled extension is disabled with it: the line is off,
     -- so the handset should not be registering either.
-    CASE WHEN d.status = 'active' AND coalesce(e.status, 'active') = 'active'
+    CASE WHEN d.status = 'emergency_only' OR (d.status = 'active' AND coalesce(e.status, 'active') = 'active')
          THEN 'yes' ELSE 'no' END   AS enabled
   FROM devices d
   LEFT JOIN extensions e          ON e.id = d.extension_id

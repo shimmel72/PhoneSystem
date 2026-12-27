@@ -5,7 +5,8 @@ import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { ImportDialog } from '../components/onboarding';
-import { del, patch, post, put, useAction } from '../lib/hooks';
+import { del, post, put, useAction } from '../lib/hooks';
+import { phonesNote } from '../lib/phones-note';
 import { money, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
@@ -723,7 +724,8 @@ function UserModal({
   const save = useAction({
     request: async (body: any) => {
       const saved = target
-        ? await patch(`/users/${target.id}`, {
+        ? // The envelope: what became of the phones is beside `data`.
+          await api<any>(`/users/${target.id}`, { method: 'PATCH', envelope: true, body: {
             // No role: nothing here changes it, and sending it back unchanged
             // is a write waiting to go wrong on stale form state.
             name: body.name,
@@ -733,7 +735,7 @@ function UserModal({
             // Only sent by the account's own administrator, who is the only
             // one the server lets change it.
             ...(user!.role === 'customer_admin' ? { can_monitor: body.can_monitor ? 1 : 0 } : {}),
-          })
+          } }).then((r) => ({ ...r.data, phones: r.phones }))
         : await post('/users', {
             ...body,
             // The account comes from the selector at the top of the page
@@ -768,16 +770,16 @@ function UserModal({
       }
       return { ...(saved ?? {}), pin_warning: pinWarning };
     },
-    invalidate: [['users'], ['voicemail-boxes'], ['voicemail'], ['extensions'], ['dids-free'], ['endpoint-users']],
+    invalidate: [['users'], ['voicemail-boxes'], ['voicemail'], ['extensions'], ['dids-free'], ['endpoint-users'], ['devices'], ['e911'], ['e911-coverage']],
     // "User invited" was said whether or not anybody was told anything, which
     // was true right up until it mattered. The account is created either way;
     // what changes is whether the person knows, and that is the part the
     // administrator needs to hear now rather than from them next week.
     success: (d: any) =>
       d?.pin_warning ??
-      (target ? 'User updated' : WELCOME_NOTE[d?.welcome?.status] ?? `${d?.name ?? 'User'} created`),
+      (target ? `User updated. ${phonesNote(d?.phones)}`.trim() : WELCOME_NOTE[d?.welcome?.status] ?? `${d?.name ?? 'User'} created`),
     tone: (d: any) =>
-      d?.pin_warning ? 'warning' : target || SENT.has(d?.welcome?.status) ? 'good' : 'warning',
+      d?.pin_warning || d?.phones?.emergency_only?.length || d?.phones?.pins_to_set?.length ? 'warning' : target || SENT.has(d?.welcome?.status) ? 'good' : 'warning',
     onDone: onClose,
   });
 
@@ -826,7 +828,7 @@ function UserModal({
           {target && (
             <Field
               label="Status"
-              hint="Disabled means no service, not just no sign-in: their line answers not-in-service and their phones cannot register. Re-enabling restores everything."
+              hint="Disabled means no service, not just no sign-in: their line answers not-in-service and their apps stop working. A desk phone on it can still call 911 and nothing else. Re-enabling restores everything."
             >
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                 <option value="active">Active</option>

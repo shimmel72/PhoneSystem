@@ -114,7 +114,7 @@ export function accountsWithoutNotice() {
     .prepare(
       `SELECT t.id, t.name, t.emergency_notify,
               (SELECT count(*) FROM devices d
-                WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone') AS phones
+                WHERE d.tenant_id = t.id AND d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone') AS phones
          FROM tenants t
         WHERE t.status != 'cancelled'
         ORDER BY t.id`,

@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
+import { phonesNote } from '../lib/phones-note';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
@@ -381,6 +382,9 @@ export function Emergency() {
             {KINDS[l.kind] ?? l.kind}
             {l.extension_number && ` · ext ${l.extension_number}`}
           </p>
+          {l.device_status === 'emergency_only' && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400">Emergency calls only</p>
+          )}
         </div>
       ),
     },
@@ -754,6 +758,8 @@ export function Emergency() {
               plain user's page never asks for it. */}
           <LeftAtCarrier params={params} ready={ready && canRegister} />
 
+          <DarkPhones params={params} ready={ready && canRegister} />
+
           {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
@@ -965,6 +971,82 @@ function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: 
           endpoint or address a device still uses is never removed. One that has not been asked yet is removed by
           the server within about a quarter of an hour. If the carrier keeps refusing, remove the endpoint and then the address in
           its own portal, and press the button once more to clear the line.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
+/** A phone in full service on a line, or with a login, that is switched off. */
+type DarkPhone = {
+  device_id: number;
+  label: string;
+  extension: string | null;
+  person: string | null;
+  because: 'login_off' | 'line_off';
+  /** Whether it can still ring any number, or was cut off altogether and reaches nothing, 911 included. */
+  calls_out: boolean;
+  /** Whether it is something that can be kept for emergency calls. An app is not. */
+  can_stay: boolean;
+};
+
+/**
+ * Phones left behind from before switching a line off did anything about
+ * them. Shown with a button and never changed by themselves: somebody may be
+ * using one, and this page is where they would find out.
+ */
+function DarkPhones({ params, ready }: { params: Record<string, any>; ready: boolean }) {
+  const { data: rows = [] } = useQuery({
+    queryKey: ['e911-dark-phones', params],
+    queryFn: () => api<DarkPhone[]>(`/e911/dark-phones${qs(params)}`),
+    enabled: ready,
+  });
+  const settle = useAction({
+    request: () => api<any>(`/e911/dark-phones/settle${qs(params)}`, { method: 'POST', envelope: true }),
+    invalidate: [['e911-dark-phones'], ['e911'], ['e911-coverage'], ['devices']],
+    success: (d: any) => phonesNote(d?.phones) || 'Nothing needed changing',
+  });
+  if (!rows.length) return null;
+  const stay = rows.filter((r) => r.can_stay).length;
+  const go = rows.length - stay;
+  const does = [
+    stay && `keep ${stay === 1 ? 'one phone' : `${stay} phones`} for emergency calls only`,
+    go && `switch ${go === 1 ? 'one app or softphone' : `${go} apps or softphones`} off`,
+  ].filter(Boolean).join(' and ');
+  return (
+    <Card className="mb-6 border-amber-300 dark:border-amber-800">
+      <CardHeader
+        title="Phones on a line that is switched off"
+        subtitle="Their line, or the login it belongs to, was switched off and nobody decided what these phones should do. Nothing changes until you do."
+      />
+      <div className="px-5 py-4">
+        <ErrorNote error={settle.error} />
+        <ul className="space-y-2 text-sm">
+          {rows.map((r) => (
+            <li key={r.device_id}>
+              <p className="font-medium text-slate-800 dark:text-neutral-200">
+                {r.label}
+                {r.extension && <span className="tnum ml-2 text-xs font-normal text-slate-500 dark:text-neutral-400">extension {r.extension}</span>}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-neutral-300">
+                {r.because === 'line_off' ? 'Its line is switched off' : `${r.person}'s login is switched off`}
+                {r.calls_out ? ', and it can still ring any number on your bill.' : ', so it reaches nothing at all, 911 included.'}
+              </p>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4">
+          <Button
+            variant="primary"
+            disabled={settle.isPending}
+            onClick={() => confirm(`This will ${does}. Continue?`) && settle.mutate(undefined)}
+          >
+            {settle.isPending ? 'Saving…' : stay ? 'Keep them for emergency calls only' : 'Switch them off'}
+          </Button>
+        </div>
+        <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
+          A desk phone kept this way still calls 911, 933, 988 and 711, and rings when a dispatcher calls it back. If
+          people use one of these phones, assign it on the Devices page to somebody whose line is in service instead.
         </p>
       </div>
     </Card>

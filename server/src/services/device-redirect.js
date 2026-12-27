@@ -392,7 +392,7 @@ function otherRegistered(tenantId, exceptDeviceId) {
   return db
     .prepare(
       `SELECT COUNT(*) AS n FROM devices
-        WHERE tenant_id = ? AND id != ? AND status = 'active' AND redirect_status = 'registered'`,
+        WHERE tenant_id = ? AND id != ? AND status IN ('active', 'emergency_only') AND redirect_status = 'registered'`,
     )
     .get(tenantId, exceptDeviceId).n;
 }

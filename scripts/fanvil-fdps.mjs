@@ -482,7 +482,7 @@ async function whereBound(cleaned) {
   const owner = db
     .prepare(
       `SELECT t.name, t.provisioning_token, t.provisioning_user FROM devices d JOIN tenants t ON t.id = d.tenant_id
-        WHERE d.mac_address = ? AND d.status = 'active' ORDER BY d.id DESC LIMIT 1`,
+        WHERE d.mac_address = ? AND d.status IN ('active', 'emergency_only') ORDER BY d.id DESC LIMIT 1`,
     )
     .get(cleaned);
   const publicBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');

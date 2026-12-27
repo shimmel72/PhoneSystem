@@ -129,7 +129,7 @@ export function deviceFor(tenantId, { deviceId, endpoint }) {
   const phone = (where, value) =>
     db
       .prepare(
-        `SELECT d.id, d.label, d.sip_username, d.extension_id, e.number, e.display_name,
+        `SELECT d.id, d.label, d.status, d.sip_username, d.extension_id, e.number, e.display_name,
                 u.name AS holder, lu.name AS line_holder
            FROM devices d
            LEFT JOIN extensions e ON e.id = d.extension_id

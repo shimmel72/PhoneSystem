@@ -6,6 +6,7 @@ import { e911MissingEmail } from './email-templates.js';
 import { coverage, isDispatchable, locationFor } from './e911.js';
 import { noticeState } from '../lib/emergency-notify.js';
 import { isTestPhone } from '../lib/ring-set.js';
+import { canCall911 } from '../lib/emergency-only.js';
 
 /**
  * Telling people that a phone has no 911 address, and that nobody on site
@@ -50,7 +51,7 @@ function missingNow() {
               l.provider_endpoint_id, l.sip_from_id, l.device_id AS located
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
          LEFT JOIN e911_locations l ON l.device_id = d.id
-        WHERE d.status = 'active' AND d.kind != 'test_phone' AND t.status != 'cancelled'`,
+        WHERE d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone' AND t.status != 'cancelled'`,
     )
     .all()
     .filter((r) => !isDispatchable(r.located ? r : null));
@@ -100,7 +101,7 @@ function due() {
                   AND x.since <= datetime('now', '-${SETTLE_MINUTES} minutes')) AS fresh
          FROM tenants t LEFT JOIN e911_missing_mail m ON m.tenant_id = t.id
         WHERE t.status != 'cancelled'
-          AND EXISTS (SELECT 1 FROM devices d WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone')`,
+          AND EXISTS (SELECT 1 FROM devices d WHERE d.tenant_id = t.id AND d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone')`,
     )
     .all();
   const out = [];
@@ -152,11 +153,11 @@ function readers(tenantId) {
 async function tell({ tenant, problem, fresh, weekly }, driver) {
   const report = coverage(tenant.id);
   const phones = report.gaps
-    .filter((g) => g.device_status === 'active')
+    .filter((g) => canCall911(g.device_status))
     .map((g) => ({ label: g.label, who: g.user_name ?? '', extension: g.number ?? '', reason: g.reason }));
   const { admins, provider } = readers(tenant.id);
   const { brand } = brandForTenant(tenant.id);
-  const words = { account: tenant.name, tenantId: tenant.id, phones, total: report.devices.filter((d) => d.device_status === 'active').length, fresh, weekly, problem };
+  const words = { account: tenant.name, tenantId: tenant.id, phones, total: report.devices.filter((d) => canCall911(d.device_status)).length, fresh, weekly, problem };
   const before = db.prepare('SELECT error FROM e911_missing_mail WHERE tenant_id = ?').get(tenant.id)?.error ?? '';
   const failed = [];
   let sent = 0;

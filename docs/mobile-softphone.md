@@ -446,8 +446,14 @@ says which of the two it was. Signing out of an install that is already
 switched off leaves it switched off, and the per-person cap neither counts nor
 retires one. Installs switched off before this was recorded have an empty
 `disabled_by` and still come back on sign-in, because nobody knows which kind
+they `disabled_by` and still come back on sign-in, because nobody knows which kind
 they were.
 
+**Switched off with the line** (`line_off`). When an administrator takes the
+person's last line out of service, their app goes off with it and
+`GET /api/mobile/config` says so. The install is switched on again when
+the line is; an app that had signed itself out meanwhile is signed in again by
+the person, on the phone. Until the line is back, signing in is refused.
 **Send the same `install_id` you signed in with.** That is the whole of what
 keeps one handset one device. An app that generates a fresh one per sign-in is
 back to a device per sign-in, and the per-person cap

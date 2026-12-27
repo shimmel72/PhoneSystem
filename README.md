@@ -748,6 +748,41 @@ address, the right address described as *unregistered* or with routing
 notice, marked as a test — and the notice arriving proves the notice, not the
 call.
 
+#### When a login or a line is switched off
+
+A desk phone, a conference phone or an adapter on it is not taken off the
+switch, because somebody may still pick it up. It is kept for **emergency calls
+only** (`devices.status = 'emergency_only'`): it calls 911, 933, 988 and 711,
+by the same entries and with the same address and callback number as before, and
+every other number is answered with the not-in-service recording. An app, a
+softphone or a speaker on the line is switched off.
+
+The phone's number tells callers it is not in service, as any switched-off line
+does, with one exception: **for two hours after a 911 call from it (fifteen
+minutes after a 933 test) calls to the number it gave ring that phone**,
+whatever the opening hours or the blocked callers say, so a dispatcher who is
+cut off can ring back. The switch keeps that by itself, in its own database,
+and needs nothing from the portal while it does.
+
+- Everything comes back when the login or the line is switched on again, and
+  only what went with it: a phone somebody switched off or changed by hand since
+  stays as they left it (`devices.disabled_by`).
+- A person whose login is switched off is signed out everywhere, and the PIN of
+  their mailbox stops working until the login is on again. Their line, number,
+  messages, recordings and 911 registrations are not touched.
+- The account's administrators are emailed the names of the phones, and the
+  Activity log has them.
+- **Devices → Edit → Status** chooses *Emergency calls only* for a phone by hand,
+  and says that one switched off completely will not reach 911.
+- Phones that were on a switched-off line before this existed are listed on
+  **Emergency (E911)** and changed only when an administrator presses the button.
+
+The rules are in `server/src/lib/leaver.js`, the switch's part in
+`renderEmergencyOnly` and `renderEmergencyBack` (`services/asterisk.js`), and an
+account with no such phone gets the configuration it always did. The only active
+administrator of an account, and the only platform administrator, cannot be
+switched off, deleted or given another role (`lib/last-admin.js`).
+
 #### Where a device's 911 address is set
 
 Every screen that shows a device sets its address, with the same form and the

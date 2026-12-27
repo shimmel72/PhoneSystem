@@ -15,6 +15,7 @@ import { mailer } from '../services/mailer.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
+import { phonesAnswer, phonesOnDarkLines, settleDarkLines } from '../lib/leaver.js';
 import { leftoversFor, noteLeftAtCarrier, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
@@ -264,6 +265,38 @@ router.post(
   }),
 );
 
+/**
+ * Phones still in full service on a line, or with a person, that is switched
+ * off: from before switching either off did anything about them. Listed, and
+ * changed only when an administrator says so, because somebody may be relying
+ * on one and nobody was ever told.
+ */
+router.get(
+  '/dark-phones',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: phonesOnDarkLines(tenant.id) });
+  }),
+);
+
+router.post(
+  '/dark-phones/settle',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const phones = settleDarkLines(tenant.id);
+    audit(req, {
+      action: 'phones.out_of_service',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { emergency_calls_only: phones.kept.map((d) => d.label), switched_off: phones.off.map((d) => d.label) },
+    });
+    res.json({ data: phonesOnDarkLines(tenant.id), ...phonesAnswer(phones) });
+  }),
+);
+
 /** Registered locations for the account, with the devices that have none. */
 router.get(
   '/',
@@ -303,7 +336,7 @@ router.get(
         // from is not theirs to read.
         const hidden = req.user.role === 'customer_user' && r.user_id !== req.user.id;
         const loc = r.location_id ? r : null;
-        const phone = { id: r.device_id, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
+        const phone = { id: r.device_id, status: r.device_status, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
         // The number a 911 call from this phone calls back to and what it
         // reaches, worked out by the function the coverage report and the
         // switch's location table use.

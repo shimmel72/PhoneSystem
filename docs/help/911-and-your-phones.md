@@ -23,3 +23,11 @@ location and test again.
 
 A softphone or mobile app is a phone of its own, with its own 911 address.
 Update it when you work from somewhere else.
+
+## Phones that make emergency calls only
+
+A desk phone whose line has been switched off still calls 911, 933, 988 and
+711, and nothing else. After a 911 call it rings if the dispatcher calls back.
+A phone set to **Disabled** on the **Devices** page does not reach 911 at all:
+choose **Emergency calls only** there if it stays where somebody could pick it
+up.

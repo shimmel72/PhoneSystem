@@ -16,6 +16,7 @@ import { deleteLinesHeldBy } from '../lib/line-teardown.js';
 import { assertNotServiceNumber, assertNumberFree } from '../lib/numbering.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
 import { newPhoneWarning } from '../services/e911-missing.js';
+import { linesChanged, linesSwitchedOff, phonesAnswer } from '../lib/leaver.js';
 
 /**
  * Tells somebody how to use the phone they have just been given.
@@ -531,9 +532,11 @@ router.post(
       tenantId: user.tenant_id,
       detail: { from: user.plan_id ?? null, to: Number(body.plan_id), extension: ext.number },
     });
+    const phones = linesChanged(req, { tenantId: user.tenant_id, entity: 'user', entityId: user.id });
     res.json({
       data: { has_service: true, in_service: true, plan_id: Number(body.plan_id), extension_id: ext.id },
       state: user.plan_id ? 'plan_changed' : 'subscribed',
+      ...phonesAnswer(phones),
     });
   }),
 );
@@ -548,10 +551,11 @@ router.delete(
     const lines = db.prepare('SELECT id, number FROM extensions WHERE user_id = ?').all(user.id);
     db.transaction(() => {
       db.prepare('UPDATE users SET plan_id = NULL WHERE id = ?').run(user.id);
-      // Out of service, kept. The line answers not-in-service and its
-      // handsets stop registering; the number stays pointed at it and the
-      // mailbox keeps its messages, so adding a subscription back restores
-      // exactly what they had.
+      // Out of service, kept. The line answers not-in-service, the phone on
+      // the desk makes emergency calls only (lib/leaver.js) and an app on the
+      // line is switched off; the number stays pointed at it and the mailbox
+      // keeps its messages, so adding a subscription back restores exactly
+      // what they had.
       db.prepare("UPDATE extensions SET status = 'disabled' WHERE user_id = ?").run(user.id);
     })();
 
@@ -562,10 +566,12 @@ router.delete(
       tenantId: user.tenant_id,
       detail: { plan_released: user.plan_id, lines_out_of_service: lines.map((l) => l.number) },
     });
+    const phones = lines.length ? linesSwitchedOff(req, { tenantId: user.tenant_id, lines, entity: 'user', entityId: user.id }) : {};
     res.json({
       ok: true,
       plan_released: user.plan_id,
       lines_out_of_service: lines.map((l) => l.number),
+      ...phonesAnswer(phones),
     });
   }),
 );

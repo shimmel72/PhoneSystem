@@ -126,14 +126,14 @@ export function knownAddresses(now = new Date()) {
   const rows = db
     .prepare(
       `SELECT contact_ip AS ip, 'registered' AS reason FROM devices
-        WHERE status = 'active' AND kind != 'test_phone' AND contact_ip != '' AND datetime(last_seen_at) >= datetime(?)
+        WHERE status IN ('active', 'emergency_only') AND kind != 'test_phone' AND contact_ip != '' AND datetime(last_seen_at) >= datetime(?)
        UNION ALL
        SELECT app_seen_ip, 'app' FROM devices
         WHERE status = 'active' AND kind = 'mobile' AND app_seen_ip != ''
           AND datetime(app_seen_at) >= datetime(?)
        UNION ALL
        SELECT provisioned_ip, 'provisioned' FROM devices
-        WHERE status = 'active' AND provisioned_ip != '' AND datetime(provisioned_at) >= datetime(?)`,
+        WHERE status IN ('active', 'emergency_only') AND provisioned_ip != '' AND datetime(provisioned_at) >= datetime(?)`,
     )
     .all(stamp(at - REGISTERED_WINDOW_MS), stamp(at - APP_WINDOW_MS), stamp(at - PROVISIONED_WINDOW_MS));
 
@@ -161,7 +161,8 @@ export function knownAddresses(now = new Date()) {
  * office's phones go quiet: by the time somebody asks, every one of them may
  * be past its window.
  *
- * Switched-on only, for the same reason as the list. A switched-off device
+ * Switched-on only -- a phone kept for emergency calls is one, since the
+ * switch still knows it -- for the same reason as the list. A switched-off device
  * that goes on trying from its address is meant to be counted and banned
  * there, so that address is not an office cut off, and the device is not a
  * phone of ours to name.
@@ -175,7 +176,7 @@ export function devicesByAddress() {
     .prepare(
       `SELECT d.sip_username, d.label, t.name AS tenant, d.contact_ip, d.app_seen_ip, d.provisioned_ip
          FROM devices d JOIN tenants t ON t.id = d.tenant_id
-        WHERE d.status = 'active' AND d.kind != 'test_phone' AND (d.contact_ip != '' OR d.app_seen_ip != '' OR d.provisioned_ip != '')
+        WHERE d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone' AND (d.contact_ip != '' OR d.app_seen_ip != '' OR d.provisioned_ip != '')
         ORDER BY d.id`,
     )
     .all();

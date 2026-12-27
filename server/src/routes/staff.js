@@ -9,6 +9,7 @@ import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
+import { assertNotLastOperator } from '../lib/last-admin.js';
 
 /**
  * Platform and reseller logins.
@@ -215,6 +216,9 @@ router.patch(
       if (role === 'reseller_tech') (sets.push('can_price = ?'), params.push(body.can_price ? 1 : 0));
     }
     if (!sets.length) throw new HttpError(400, 'Nothing to change');
+    if ((body.status ?? target.status) !== 'active' || (body.role ?? target.role) !== 'super_admin') {
+      assertNotLastOperator(target.id, { doing: body.status && body.status !== target.status ? 'switch this login off' : 'change this one' });
+    }
     params.push(target.id);
     db.prepare(`UPDATE staff SET ${sets.join(', ')} WHERE id = ?`).run(...params);
 
@@ -259,6 +263,7 @@ router.delete(
     if (req.user.role === 'reseller_tech') throw new HttpError(403, 'A technician cannot remove logins');
     const target = loadStaff(req);
     if (target.id === req.user.id) throw new HttpError(400, 'You cannot remove your own login');
+    assertNotLastOperator(target.id, { doing: 'remove this login' });
     db.prepare('DELETE FROM staff WHERE id = ?').run(target.id);
     audit(req, { action: 'staff.deleted', entity: 'staff', entityId: target.id, detail: { email: target.email } });
     res.json({ ok: true });
