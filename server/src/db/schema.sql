@@ -2793,8 +2793,8 @@ CREATE TABLE IF NOT EXISTS seat_events (
 CREATE INDEX IF NOT EXISTS idx_seat_events_tenant ON seat_events(tenant_id, invoice_id);
 
 -- Minutes that cost the platform something besides the carrier, recorded
--- where they happen: an AI receptionist's conversation (from the call's
--- record) and a voicemail turned into text. Billed only on an account whose
+-- where they happen: an AI receptionist's conversation (services/ai-usage.js)
+-- and a voicemail turned into text. Billed only on an account whose
 -- plan bills usage; recorded for every account so the figure is there the
 -- day somebody turns that on. `ref` names what it was, once.
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -2802,7 +2802,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
   tenant_id   INTEGER NOT NULL,
   kind        TEXT    NOT NULL,                 -- ai_receptionist | transcription
   seconds     INTEGER NOT NULL DEFAULT 0,
-  ref         TEXT    NOT NULL,                 -- 'cdr:123', 'voicemail:45'
+  ref         TEXT    NOT NULL,                 -- 'ai:1767.12' or 'cdr:123', 'voicemail:45'
   occurred_at TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (kind, ref)
 );

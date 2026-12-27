@@ -18,6 +18,8 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *                         `headers` are [name, value] pairs to send with it
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
+ *     .on(invite)      -> the call one of .invites brought, once it was answered
+ *     .serve(port)     -> the switch is on this port; for a handset made before it was
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
@@ -144,6 +146,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
 
   state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
   state.dial = (number, headers = []) => ask('INVITE', `sip:${number}@${domain}`, [...headers, ['Content-Type', 'application/sdp']], sdp(address, speaks));
+  // The call that `m`, one of .invites, brought in and `reply` answered.
+  state.on = (m) => answered({ id: header(m, 'call-id'), body: m.body, n: 1, to: header(m, 'from'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] });
+  // Where the switch turned out to be, for one made before it was started.
+  state.serve = (at) => { port = at; };
   state.close = () => socket.close();
   return state;
 }

@@ -33,6 +33,7 @@ for (const name of ['AMI_HOST', 'OUTBOUND_DIAL_FORMAT', 'BILLING_PRORATION', 'TA
 const { db, migrate, DB_PATH } = await import('../src/db/index.js');
 const rating = await import('../src/services/rating.js');
 const { AmiDriver, outboundTrunkFor } = await import('../src/services/asterisk.js');
+const { AI_ENDPOINT } = await import('../src/services/ai-receptionist.js');
 const billing = await import('../src/services/billing.js');
 const { totalToday, startingFigure, forgetStartingFigure } = await import('../src/services/spend-guard.js');
 const { usageToday } = await import('../src/services/toll-guard.js');
@@ -213,6 +214,25 @@ describe('the record of a call', () => {
     const was = db.prepare('SELECT sent_out_cents AS c FROM cdrs ORDER BY id').all();
     rating.rerateTenant(1);
     assert.deepEqual(db.prepare('SELECT sent_out_cents AS c FROM cdrs ORDER BY id').all(), was);
+  });
+
+  test('of a call to a receptionist still charges its minutes, at the time on the record, and not for one it never answered', () => {
+    decide();
+    const was = db.prepare('SELECT plan_id FROM tenants WHERE id = 1').get().plan_id;
+    db.prepare("INSERT INTO plans (id, name, monthly_price_cents, max_extensions, status, usage_billed, ai_minute_cents) VALUES (803, 'Robot', 0, 3, 'active', 1, 10)").run();
+    db.prepare('UPDATE tenants SET plan_id = 803 WHERE id = 1').run();
+    try {
+      const toRobot = { Destination: '740', CallDirection: 'inbound', DestinationChannel: `PJSIP/${AI_ENDPOINT}-00000001` };
+      const before = file({ ...toRobot, StartTime: '2026-12-28 04:59:59' });
+      const since = file(toRobot);
+      file({ ...toRobot, Disposition: 'BUSY' });
+      const charged = db.prepare("SELECT ref, call_id, seconds, occurred_at FROM usage_events WHERE tenant_id = 1 AND kind = 'ai_receptionist' ORDER BY id").all();
+      assert.deepEqual(charged.map((u) => ({ ...u })), [before, since].map((r) => ({ ref: `cdr:${r.id}`, call_id: r.uniqueid, seconds: 60, occurred_at: r.calldate })));
+      assert.deepEqual([before.calldate, since.calldate], [BEFORE, FROM]);
+    } finally {
+      db.prepare('DELETE FROM usage_events').run();
+      db.prepare('UPDATE tenants SET plan_id = ? WHERE id = 1').run(was);
+    }
   });
 
   test('a room or an extension with a long number is not taken for an outside number', () => {

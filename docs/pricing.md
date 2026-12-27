@@ -422,7 +422,9 @@ from before the last invoice is ever charged.
 **Usage, off by default.** On *Plans*, edit one of the platform's plans and
 tick *Bill usage on top of the seat price*. Calls are billed at their rated
 cost plus the markup you set (0% is at cost); the AI receptionist and voicemail
-transcription at a price per minute (0 leaves that one included). The invoice
+transcription at a price per minute (0 leaves that one included). The
+receptionist's minutes are the time callers talk to it, not the menu before it
+or the person it puts them through to. The invoice
 then has one line for each, with how many and how much, and *Download the
 detail (CSV)* on the invoice lists every call and minute behind them. An
 account bills usage when the plan set on the account (the one new users are
