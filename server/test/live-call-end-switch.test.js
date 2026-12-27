@@ -371,8 +371,9 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     await settle();
     const own = await carriers();
     assert.deepEqual([own.mine, own.can_end, own.end_refused, 'phones' in own], [false, true, null, false]);
-    assert.deepEqual([(await end(me, own)).status, (await end(me, own)).status], [200, 404]);
+    assert.equal((await end(me, own)).status, 200);
     await until('it to end', async () => (await legs()).length === 0);
+    assert.equal((await end(me, own)).status, 404);
     assert.ok(call.ended);
     // While the far end is still ringing.
     carrierSays = rings;

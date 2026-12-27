@@ -163,7 +163,8 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
     },
   });
 
-  state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
+  // Nothing signs in a second time, so once has to outlast the longest suite on a busy machine.
+  state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '1800']])).status;
   state.dial = (number, headers = []) => ask('INVITE', `sip:${number}@${domain}`, [...headers, ['Content-Type', 'application/sdp']], sdp(address, speaks));
   // The call that `m`, one of .invites, brought in and `reply` answered.
   state.on = (m) => answered({ id: header(m, 'call-id'), body: m.body, n: 1, to: header(m, 'from'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] });
