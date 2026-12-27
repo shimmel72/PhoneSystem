@@ -100,6 +100,7 @@ export type Applied = {
   name: string;
   skipped: string[];
   variables?: { name: string; description: string }[];
+  setup?: string[];
   /** For an existing receptionist, saved and pushed at once: how that went. */
   sync?: string;
   syncError?: string;
@@ -126,7 +127,7 @@ function TemplateHeader({
     const fields = { ...choice.form, agent_settings: { ...(choice.form.agent_settings ?? {}), mode: choice.mode } };
     if (!row) {
       set({ ...fields, ...(form.name || /^blank/i.test(choice.source.name) ? {} : { name: choice.source.name }) });
-      onApplied({ name: choice.source.name, skipped: choice.skipped, variables: choice.variables });
+      onApplied({ name: choice.source.name, skipped: choice.skipped, variables: choice.variables, setup: choice.setup });
       setOpen(false);
       return;
     }
@@ -144,6 +145,7 @@ function TemplateHeader({
         name: choice.source.name,
         skipped: choice.skipped,
         variables: choice.variables,
+        setup: choice.setup,
         sync: saved?.agent_sync,
         syncError: saved?.agent_sync_error,
       });
@@ -212,6 +214,16 @@ function TemplateHeader({
                 <li key={s}>Not carried over — {s}</li>
               ))}
             </ul>
+          )}
+          {!!applied.setup?.length && (
+            <>
+              <p className="mt-2 font-medium">Before callers reach it</p>
+              <ul className="mt-1 list-disc pl-4">
+                {applied.setup.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
       )}

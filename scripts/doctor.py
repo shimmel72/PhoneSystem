@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -267,6 +268,33 @@ def check_seeded(report: Report) -> None:
         report.warn("Demo database", "not seeded yet", "npm run seed", advisory=True)
 
 
+def check_receptionist_templates(report: Report) -> None:
+    """The AI receptionist templates are text that goes stale quietly."""
+    source = ROOT / "server" / "src" / "data" / "receptionist-templates.js"
+    try:
+        dated = re.findall(
+            r"name: '([^'\n]+)',\n(?:(?!\bname:).*\n){0,4}?\s*reviewed: '(\d{4})-(\d{2})'",
+            source.read_text(encoding="utf-8"),
+        )
+    except OSError:
+        return
+    today = date.today()
+    old = [
+        name
+        for name, year, month in dated
+        if (today.year - int(year)) * 12 + today.month - int(month) > 18
+    ]
+    if old:
+        report.warn(
+            "AI receptionist templates",
+            f"not read through for 18 months: {', '.join(old)}",
+            "Read them in server/src/data/receptionist-templates.js, then set 'reviewed' to this month",
+            advisory=True,
+        )
+    elif dated:
+        report.ok("AI receptionist templates", f"{len(dated)}, all read through in the last 18 months")
+
+
 def main() -> int:
     as_json = "--json" in sys.argv
     strict = "--strict" in sys.argv
@@ -279,6 +307,7 @@ def main() -> int:
     check_install(report)
     check_native_abi(report, node_version)
     check_seeded(report)
+    check_receptionist_templates(report)
 
     warned = sum(1 for r in report.rows if r["status"] == "warn")
     blocking = sum(1 for r in report.rows if r["status"] == "warn" and not r["advisory"])

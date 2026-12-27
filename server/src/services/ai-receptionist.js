@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { telnyxRequest } from './telnyx.js';
-import { libraryTemplate, libraryTemplates, librarySource } from './telnyx-library.js';
+import { isLibraryId, libraryTemplate, libraryTemplates } from './receptionist-templates.js';
 import { storedJson } from '../lib/config-safe.js';
 
 /**
@@ -372,7 +372,7 @@ const promptStep = z
     type: z.literal('prompt'),
     name: z.string().max(80).optional(),
     // May be empty: a step that appends nothing runs on the main
-    // instructions alone, which is how Telnyx's own templates start.
+    // instructions alone, which is how a blank one starts.
     instructions: z.string().max(32000),
     // replace (Telnyx's default): the step's instructions are used alone.
     // append: they follow the main instructions.
@@ -1092,7 +1092,10 @@ export async function retireAssistant(row) {
   }
 }
 
-// ------------------------------------------------ templates from Telnyx ---
+// ----------------------------------------------------------- templates ---
+//
+// The templates of our own come first (services/receptionist-templates.js).
+// After them, assistants from the platform's Telnyx account.
 //
 // Telnyx's API has no endpoint for the starter templates its own portal
 // offers -- those exist only in its UI. What the API does have is every
@@ -1141,8 +1144,8 @@ function mayStartFrom(a, { operator }) {
 
 /** The assistants this caller may start a receptionist from. */
 export async function listTemplates({ operator }) {
-  // Telnyx's own library first: published templates, for everybody, and
-  // there whether or not the account can be asked.
+  // Our own first: for everybody, and there whether or not the account can
+  // be asked.
   const library = libraryTemplates().map((t) => ({
     id: t.id,
     name: t.name,
@@ -1206,8 +1209,10 @@ export async function templateAsForm(assistantId, { operator }) {
     return {
       ...assistantToForm({ ...fromLibrary.assistant, id: fromLibrary.id, name: fromLibrary.name }),
       variables: fromLibrary.variables,
+      setup: fromLibrary.setup,
     };
   }
+  if (isLibraryId(assistantId)) throw new HttpError(404, 'That template is no longer offered. Choose another.');
   const { apiKey, problem } = telnyxReady();
   if (!apiKey) throw new HttpError(503, problem);
   const a = await telnyxRequest({

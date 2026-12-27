@@ -920,23 +920,24 @@ the Telnyx console:
   belong to the platform's Telnyx account. The API refuses all of them
   (`AGENT_SETTINGS` in `server/src/services/ai-receptionist.js`), and a value
   stored before a rule existed is dropped at push time rather than sent.
-- **Creating one works like Telnyx's own dialog.** *New AI receptionist*
-  asks first how it is written — **Single prompt** (Telnyx's "Classic") or
+- **Creating one starts from a template.** *New AI receptionist* asks first
+  how it is written — **Single prompt** (Telnyx's "Classic") or
   **Conversation workflow** — then shows the templates of that kind, browsed
-  by use case (Healthcare, Sales & Lead Gen, Scheduling & Booking, Payments &
-  Collections, Customer Service & Routing, Multilingual), each card with the
-  tools it ships with; tools that do not come across are struck through.
-  Continue fills the form from the template, and the first save creates the
-  agent at Telnyx. On an existing receptionist, *Start again from a
-  template…* saves and pushes the chosen template at once, after saying what
-  it replaces (name, numbers, transfer options and fallbacks stay).
-- **The templates are Telnyx's.** Telnyx's API has no endpoint for them —
-  they are data inside Mission Control's front-end code — so
-  `npm run telnyx-templates` reads them from there into
-  `server/src/services/telnyx-library.json`: it parses the code with acorn
-  (`npm install --no-save acorn` first) and never runs it, writes nothing if
-  it cannot find them, and reports anything it could not read. Run it when
-  Telnyx changes its templates. After Telnyx's come any assistants on the
+  by use case. Continue fills the form from the template and says what to do
+  before callers reach it; the first save creates the agent at Telnyx. On an
+  existing receptionist, *Start again from a template…* saves and pushes the
+  chosen template at once, after saying what it replaces (name, numbers,
+  transfer options and fallbacks stay).
+- **The templates are our own**, sixteen of them, in
+  `server/src/data/receptionist-templates.js`. Each says that it is an
+  automated assistant, sends an emergency to 911, offers a person, and gives
+  no price, medical or legal advice; the tests hold a new one to the same.
+  They are starting copies: changing the file changes no receptionist that
+  exists. After reading one through again, put the month in its `reviewed`;
+  `npm run doctor` mentions any left for 18 months. A message a caller leaves
+  with the agent stays with the conversation at Telnyx and is sent to nobody,
+  so give the receptionist a voicemail box under *When it can't help*.
+  After ours come any assistants on the
   platform's Telnyx account a login may start from, under *Your Telnyx
   account*: never one that already answers for a receptionist; the operator
   sees the rest, resellers and customers only those tagged `template`.

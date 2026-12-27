@@ -61,7 +61,7 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     // in their console and should be recreated, not retried.
     err.providerStatus = res.status;
     // How long they asked to be left alone for, on a 429.
-    err.retryAfter = Number(res.headers.get('retry-after')) || 0;
+    err.retryAfter = Number(res.headers?.get('retry-after')) || 0;
     // The carrier's own error codes and words, for a caller that acts on one.
     // The code alone is not always enough: 40300 is both a person who texted
     // STOP and a number that is on no messaging profile (services/texting.js).
