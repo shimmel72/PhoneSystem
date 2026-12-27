@@ -129,7 +129,9 @@ describe('accounts that hold the same numbers and the same names', () => {
     'watched things': /^exten => [^,]+,hint,(\S+)/gm,
     'names in the phone list': /^\[([^\]]+)\]/gm,
   };
-  const SHARED_BY_ALL = new Set(['telnyx-emergency', 'telnyx-emergency-account']);
+  // ai-leg/ is one list for all, with one key for each call, by the switch's own
+  // id for it, and what is kept there begins with whose call it was.
+  const SHARED_BY_ALL = new Set(['telnyx-emergency', 'telnyx-emergency-account', 'ai-leg/']);
 
   test('no two accounts share a queue, room, lamp, key, lock, count, folder or anything else with a name', () => {
     const text = Object.fromEntries(SAME_ACCOUNTS.map((t) => [t, [renderDialplan(t), renderPjsipConf(t)].join('\n').split('\n').filter((l) => !l.trimStart().startsWith(';')).join('\n')]));
@@ -138,6 +140,9 @@ describe('accounts that hold the same numbers and the same names', () => {
       for (const t of SAME_ACCOUNTS) {
         const names = new Set([...text[t].matchAll(pattern)].map((m) => m[1]).filter((n) => !SHARED_BY_ALL.has(n)));
         assert.ok(names.size, `account ${t} has no ${what} here, so they were not checked`);
+        if (what === 'keys in its database') {
+          for (const [, key, value] of text[t].matchAll(/Set\(DB\(ai-leg\/([^)]*)\)=(\d+:)/g)) assert.deepEqual([key, value], ['${UNIQUEID}', `${t}:`]);
+        }
         for (const name of names) {
           assert.ok(!seen.has(name), `accounts ${seen.get(name)} and ${t} share ${what}: ${name}`);
           seen.set(name, t);
