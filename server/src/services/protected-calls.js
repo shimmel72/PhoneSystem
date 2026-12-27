@@ -12,7 +12,8 @@ import { holderOf } from '../lib/numbering.js';
  * the driver keeps what the switch said when each leg was dialled or arrived
  * (AmiDriver.legs), and a call is judged as a whole: every channel that began
  * with the same one, or is in the same conversation, is one call, and what is
- * true of any leg of it holds for all of them.
+ * true of any leg of it holds for all of them. Waiting in the same parking lot
+ * is not a conversation.
  *
  * Where that is not enough to say, the answer is that it may be one. That is
  * kept narrow on purpose, to calls an emergency call could really look like,
@@ -75,7 +76,7 @@ function onEmergencyEntry(leg) {
   return !holderOf(tenantId, number) || Number(leg.priority) >= 1000;
 }
 
-const isDevice = (endpoint) => Boolean(db.prepare('SELECT 1 FROM devices WHERE sip_username = ?').get(endpoint));
+const isDevice = (endpoint) => Boolean(endpoint && db.prepare('SELECT 1 FROM devices WHERE sip_username = ?').get(endpoint));
 
 /** A leg to or from outside: on the switch, and not one of the portal's own phones. */
 const fromOutside = (leg) => {
@@ -122,7 +123,25 @@ function phonesOf(call) {
   return new Set([call.endpoint, ...same.map((d) => d.sip_username)]);
 }
 
-/** Whether this call from outside may be the dispatcher: to that phone, to the number they were given, or nobody can say. */
+const lastTen = (number) => digits(number).slice(-10);
+
+/**
+ * The numbers a dispatcher may ring back: the one they were given, and the
+ * direct numbers of that phone's line and of the line signed in on it. Those
+ * may be forwarded, or on do not disturb, or the phone may be off, and then
+ * nothing on the switch connects the call with that phone.
+ */
+function numbersOf(call) {
+  const direct = db
+    .prepare(
+      `SELECT n.e164 FROM dids n JOIN devices c ON c.tenant_id = n.tenant_id
+        WHERE c.id = ? AND n.destination_type = 'extension' AND n.destination_id IN (c.extension_id, c.hotdesk_extension_id)`,
+    )
+    .all(call.device_id);
+  return new Set([call.callback_number, ...direct.map((n) => n.e164)].map(lastTen));
+}
+
+/** Whether this call from outside may be the dispatcher: to that phone, to one of its numbers, or nobody can say. */
 function mayBeCallBack(call, known, recent, now) {
   // A leg nobody heard begin came in unless the switch says it was dialled.
   const arrived = call.filter((leg) => fromOutside(leg)
@@ -132,7 +151,6 @@ function mayBeCallBack(call, known, recent, now) {
   return recent().some((emergency) => {
     if (accounts.size && !accounts.has(emergency.tenant_id)) return false;
     const onPhone = call.some((leg) => emergency.phones.has(endpointOf(leg.channel)));
-    const given = digits(emergency.callback_number).slice(-10);
     return arrived.some((leg) => {
       // A call that was already up when 911 was dialled is not about it.
       if (!inTime(emergency, now - (Number(leg.duration) || 0) * 1000)) return false;
@@ -140,8 +158,8 @@ function mayBeCallBack(call, known, recent, now) {
       // That phone may have rung for it and be gone: transferred, parked, or
       // picked up by a colleague.
       if (onPhone || heard?.missed || [...(heard?.phones ?? [])].some((phone) => emergency.phones.has(phone))) return true;
-      const rang = digits(heard?.arrived).slice(-10);
-      return rang.length < 10 || given.length < 10 || rang === given;
+      const rang = lastTen(heard?.arrived);
+      return rang.length < 10 || lastTen(emergency.callback_number).length < 10 || emergency.numbers.has(rang);
     });
   });
 }
@@ -152,7 +170,7 @@ function mayBeCallBack(call, known, recent, now) {
  * that began a call was not dialled by anybody, and its id is the call's.
  */
 const unexplained = (leg, call, known) =>
-  fromOutside(leg) && !known.has(leg.uniqueid) && leg.linkedid && leg.linkedid !== leg.uniqueid
+  fromOutside(leg) && !known.has(leg.uniqueid) && leg.called === undefined && leg.linkedid && leg.linkedid !== leg.uniqueid
   && !call.some((other) => ringing(other).some((target) => target.split('@').at(-1).replace(/^[A-Za-z0-9]+\//, '') === endpointOf(leg.channel)));
 
 /** Every channel in the list, sorted into calls. */
@@ -169,6 +187,10 @@ function callsOf(legs) {
   return [...new Set(calls.values())].map((c) => [...c.legs]);
 }
 
+/** The legs whose number has to be asked of the switch, which puts it in `called` (AmiDriver). */
+export const unexplainedLegs = (legs, known) =>
+  callsOf(legs).flatMap((call) => call.filter((leg) => unexplained(leg, call, known)));
+
 /**
  * Why each of these channels may not be ended from the portal, by unique id.
  * One that may be is not in the answer.
@@ -177,15 +199,16 @@ function callsOf(legs) {
  * carrier's leg often belongs to none. `known` is what was heard as each leg
  * began: { emergency } for one that was dialled, { arrived } with the number
  * it rang for one that came in, with the `phones` its call has rung or been
- * on since and `missed` where there may have been others.
+ * on since and `missed` where there may have been others. A leg nobody heard
+ * begin has the number in `called`, where the switch could say.
  */
 export function protectedCalls(legs, known = new Map(), now = Date.now()) {
   let list = null;
-  const recent = () => (list ??= lately911().map((call) => ({ ...call, phones: phonesOf(call) })));
+  const recent = () => (list ??= lately911().map((call) => ({ ...call, phones: phonesOf(call), numbers: numbersOf(call) })));
   const why = new Map();
   for (const call of callsOf(legs)) {
     const emergency = call.some((leg) =>
-      known.get(leg.uniqueid)?.emergency
+      known.get(leg.uniqueid)?.emergency || isEmergencyNumber(leg.called)
       || endpointOf(leg.channel) === EMERGENCY_ENDPOINT || isCompanion(endpointOf(leg.channel))
       || ringing(leg).some(dialsEmergency)
       || onEmergencyEntry(leg));
@@ -201,25 +224,20 @@ export function protectedCalls(legs, known = new Map(), now = Date.now()) {
   return why;
 }
 
-/**
- * The accounts' phones on each call that is not only ringing, by the unique id
- * of every channel in it. A phone still being rung is not on the call yet: it
- * may be one of several, and the caller is not its owner's to cut off.
- */
+/** The legs of the accounts' own phones on each call, by the unique id of every channel in it. */
 function phonesOnCalls(legs) {
   const on = new Map();
   for (const call of callsOf(legs)) {
-    const phones = call.filter((leg) => endpointOf(leg.channel) && isDevice(endpointOf(leg.channel)));
-    const said = phones.some((leg) => ['Ringing', 'Down'].includes(leg.state)) ? [] : phones.map((leg) => leg.channel);
-    for (const leg of call) on.set(leg.uniqueid, said);
+    const phones = call.filter((leg) => isDevice(endpointOf(leg.channel))).map(({ uniqueid, channel }) => ({ uniqueid, channel }));
+    for (const leg of call) on.set(leg.uniqueid, phones);
   }
   return on;
 }
 
 /**
  * The same rows, each with `end_refused`: why nobody may end it from the
- * portal, or null; and `phones`: the channels of the accounts' phones that are
- * on the same call, for judging whose call it is (none while any is ringing).
+ * portal, or null; and `phones`: the legs of the accounts' phones that are on
+ * the same call, for finding a person's own.
  */
 export function withEndRefused(rows, legs, known) {
   let why;

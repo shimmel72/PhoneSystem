@@ -40,6 +40,7 @@ sameNumbers(db, { accounts: [T], trunkHost: () => CARRIER });
 // Open around the clock, and nothing answered by a recording notice first.
 for (const table of ['business_hours', 'holidays', 'spam_settings', 'call_blocks']) db.prepare(`DELETE FROM ${table}`).run();
 db.prepare("UPDATE recording_settings SET mode = 'off'").run();
+db.prepare("UPDATE conference_rooms SET pin = '', host_pin = '', wait_for_host = 0").run();
 const pw = bcrypt.hashSync('demo1234', 4);
 db.prepare('UPDATE users SET password_hash = ?').run(pw);
 db.prepare("INSERT INTO staff (email, name, password_hash, role) VALUES ('owner@example.com', 'Owner', ?, 'super_admin')").run(pw);
@@ -142,6 +143,56 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
   // Not deleted: a call the switch has a record of and the portal has not is listed again, as one found late.
   const forget911 = () => db.prepare("UPDATE emergency_calls SET at = datetime('now', '-3 days')").run();
 
+  /** Where the second number delivers, while `act` runs. */
+  const direct = '+12125552003';
+  const withDirect = async (type, id, act) => {
+    const deliver = db.prepare('UPDATE dids SET destination_type = ?, destination_id = ? WHERE e164 = ?');
+    deliver.run(type, id, direct);
+    sync();
+    try {
+      await act();
+    } finally {
+      deliver.run('extension', line1003, direct);
+      sync();
+    }
+  };
+  /** What an update does to the portal. */
+  const restart = async () => {
+    portal.stop();
+    await startPortal();
+  };
+  /** The suite's own connection. */
+  const connect = async () => {
+    ami = new render.AmiDriver({ host: '127.0.0.1', port: pbx.amiPort, username: 'portal', password: AMI_SECRET, reconnect: false });
+    await ami.ready;
+  };
+  /** Cuts the portal's connection to the switch, and waits until it is back. False where this Asterisk has no way to. */
+  const loseSwitch = async (meanwhile = async () => {}) => {
+    if (/No such command/.test(pbx.cli('core show help manager kick session'))) return false;
+    const reads = () => portal.output.join('').split('switch state read').length;
+    const before = reads();
+    for (const [, fd] of pbx.cli('manager show connected').matchAll(/^\s*portal\s+\S+\s+\d+\s+\d+\s+(\d+)/gm)) pbx.cli(`manager kick session ${fd}`);
+    await meanwhile();
+    await until('it to have read what is up again', () => reads() > before);
+    await connect();
+    return true;
+  };
+  /** A call from outside, and the carrier's leg of it. */
+  const outside = async (number, user = '+13105550100') => {
+    const already = new Set((await listed()).map((c) => c.uniqueid));
+    const { status, call } = await (await pbx.sip({ address: CARRIER, user })).dial(number);
+    assert.equal(status, 200, number);
+    const id = (await until('it to be listed', async () => (await listed()).find((c) => /trunk/.test(c.channel) && !already.has(c.uniqueid)))).uniqueid;
+    return { id, call, row: async (who = 'owner@example.com') => (await listed(who)).find((c) => c.uniqueid === id) };
+  };
+  const parked = () => ami.listParkedCalls([T]);
+  /** The phone puts down the call it took last. */
+  const park = async (set, from) => {
+    const before = (await parked()).length;
+    await set.taken.at(-1).transfer('70');
+    await until('it to be parked', async () => (await parked()).length > before && !names(await legs()).includes(from));
+  };
+
   before(async () => {
     carrier = await sipHandset({ port: 0, address: CARRIER, reply: (m) => carrierSays(m) });
     db.prepare('UPDATE trunks SET port = ?').run(carrier.port);
@@ -160,8 +211,7 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
       },
     });
     await startPortal();
-    ami = new render.AmiDriver({ host: '127.0.0.1', port: pbx.amiPort, username: 'portal', password: AMI_SECRET, reconnect: false });
-    await ami.ready;
+    await connect();
   });
   after(async () => {
     ami?.client.close();
@@ -348,17 +398,11 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     await settle();
     await notTheirs('one given away');
     await clear();
-    // One that is ringing their phone is not theirs to cut off for everybody.
-    await phone('p1002', rings);
+    // One that comes in to their phone.
     const caller = await pbx.sip({ address: CARRIER, user: '+13105550100' });
     db.prepare("UPDATE dids SET destination_id = (SELECT id FROM extensions WHERE number = '1002') WHERE e164 = '+12125552003'").run();
     sync();
     try {
-      const ringing = caller.dial('+12125552003').catch(() => null);
-      await until('it to ring', async () => names(await legs()).includes('p1002'));
-      await notTheirs('ringing');
-      await clear();
-      await ringing;
       await phone('p1002', yes());
       assert.equal((await caller.dial('+12125552003')).status, 200);
       await settle();
@@ -372,6 +416,135 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     await mine.dial('911');
     await settle();
     assert.equal((await end(me, await carriers())).status, 409);
+  });
+
+  test('calls waiting in the same parking lot are not one call', async () => {
+    const me = at('person1002');
+    const p1003 = await phone('p1003', yes());
+    const p1002 = await phone('p1002', yes());
+    const caller = await outside(direct);
+    await park(p1003, 'p1003');
+    const own = await p1002.dial('1003');
+    assert.equal(own.status, 200);
+    await settle();
+    await park(p1003, 'p1003');
+    const lot = (await ami.client.action({ Action: 'CoreShowChannels' })).rows.map((r) => r.BridgeId);
+    assert.ok(lot.length === 2 && lot[0] && lot[0] === lot[1], 'the switch has them in one bridge');
+    const notTheirs = async (what) => {
+      const c = await caller.row(me);
+      assert.deepEqual([c.can_end, c.end_refused], [false, 'You can end only your own calls.'], what);
+      assert.equal((await end(me, c)).status, 404, what);
+      await settle(150);
+      assert.ok(await caller.row(), `${what}: the stranger is gone`);
+    };
+    await notTheirs('parked together');
+    if (await loseSwitch()) await notTheirs('after a break');
+    await restart();
+    await notTheirs('after a restart');
+  });
+
+  test('nor does an emergency call there keep the others from being ended', async () => {
+    const p1003 = await phone('p1003', yes());
+    const emergency = await (await phone('desk')).dial('988');
+    await settle();
+    const lifeline = (await legs()).find((c) => /trunk/.test(c.channel)).uniqueid;
+    await emergency.call.transfer('70');
+    await until('it to be parked', async () => (await parked()).length === 1 && !names(await legs()).includes('desk'));
+    const first = await outside(direct);
+    await park(p1003, 'p1003');
+    const second = await outside(direct);
+    await park(p1003, 'p1003');
+    const check = async (what, caller) => {
+      const up = await legs();
+      await nobodyCanEnd(what, /911, 933, 988 or 711/, up.filter((c) => c.uniqueid === lifeline));
+      const c = up.find((l) => l.uniqueid === caller.id);
+      assert.deepEqual([c.can_end, c.end_refused], [true, null], what);
+      assert.equal((await end(at('boss'), c)).status, 200, what);
+      await until('it to end', async () => !(await caller.row()));
+    };
+    await check('988 parked beside a stranger', first);
+    await restart();
+    await check('and after a restart', second);
+  });
+
+  test('a plain user in a conference leaves it, and cuts nobody else off', async () => {
+    const room = db.prepare("SELECT id FROM conference_rooms WHERE number = '720'").get().id;
+    await withDirect('conference', room, async () => {
+      const callers = [await outside(direct), await outside(direct, '+13105550101')];
+      const me = at('person1002');
+      const mine = await phone('p1002');
+      const { call } = await mine.dial('720');
+      await until('them to be together', async () => {
+        const rows = (await ami.client.action({ Action: 'CoreShowChannels' })).rows.filter((r) => /^PJSIP/.test(r.Channel)).map((r) => r.BridgeId);
+        return rows.length === 3 && rows[0] && new Set(rows).size === 1;
+      });
+      const c = await callers[0].row(me);
+      assert.equal(c.can_end, true, c.end_refused);
+      assert.equal((await end(me, c)).status, 200);
+      await until('them to be out of it', async () => call.ended && !names(await legs()).includes('p1002'));
+      await settle();
+      for (const caller of callers) {
+        assert.ok(await caller.row(), 'a caller was cut off');
+        assert.equal((await caller.row(me)).can_end, false);
+        assert.equal((await end(me, await caller.row(me))).status, 404);
+      }
+    });
+  });
+
+  test('a call that is ringing several phones goes on ringing the others', async () => {
+    const group = db.prepare("SELECT id FROM ring_groups WHERE number = '600'").get().id;
+    await withDirect('ring_group', group, async () => {
+      await phone('p1001', rings);
+      await phone('p1002', rings);
+      const me = at('person1002');
+      const ringing = (await pbx.sip({ address: CARRIER, user: '+13105550100' })).dial(direct).catch(() => null);
+      await until('both to ring', async () => /p1001/.test(names(await legs())) && /p1002/.test(names(await legs())));
+      const c = (await listed(me)).find((l) => /trunk/.test(l.channel));
+      assert.equal(c.can_end, true, c.end_refused);
+      assert.equal((await end(me, c)).status, 200);
+      await until('their phone to stop', async () => !names(await legs()).includes('p1002'));
+      await settle();
+      assert.match(names(await legs()), /p1001/);
+      assert.ok((await legs()).some((l) => l.uniqueid === c.uniqueid), 'the caller was cut off');
+      await clear();
+      await ringing;
+    });
+  });
+
+  test('at a shared desk the call is of the person signed in there, not of the one whose desk it is', async () => {
+    const [home, guest] = [at('person1005'), at('person1002')];
+    const idOf = (who) => db.prepare('SELECT id FROM users WHERE email = ?').get(who).id;
+    const sign = db.prepare("UPDATE devices SET hotdesk_extension_id = (SELECT id FROM extensions WHERE number = ?) WHERE sip_username LIKE '%-desk'");
+    db.prepare("UPDATE extensions SET user_id = ? WHERE number = '1004'").run(idOf(home));
+    try {
+      const desk = await phone('desk');
+      const row = async (who) => (await listed(who)).find((c) => /trunk/.test(c.channel));
+      const isOnly = async (whose, other) => {
+        const { call } = await desk.dial('2125550100');
+        await settle();
+        const no = await row(other);
+        assert.deepEqual([no.can_end, no.end_refused], [false, 'You can end only your own calls.'], other);
+        for (const c of (await listed()).filter((l) => l.tenant_id === T)) assert.equal((await end(other, c)).status, 404, `${other}, ${c.channel}`);
+        assert.ok(!call.ended);
+        const c = await row(whose);
+        assert.equal(c.can_end, true, `${whose}: ${c.end_refused}`);
+        assert.equal((await end(whose, c)).status, 200);
+        await until('it to end', async () => (await legs()).length === 0);
+        assert.ok(call.ended);
+      };
+      sign.run('1002');
+      await isOnly(guest, home);
+      // Their own 911 call from there is one too.
+      await desk.dial('911');
+      await settle();
+      for (const c of (await listed(guest)).filter((l) => /trunk|desk/.test(l.channel))) assert.equal((await end(guest, c)).status, 409, c.channel);
+      await clear();
+      sign.run(null);
+      await isOnly(home, guest);
+    } finally {
+      sign.run(null);
+      db.prepare("UPDATE extensions SET user_id = NULL WHERE number = '1004'").run();
+    }
   });
 
   describe('the dispatcher calling back', () => {
@@ -424,7 +597,6 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     });
 
     describe('on the direct number of the phone that called 911', () => {
-      const direct = '+12125552003';
       const forDesk = (number) => db.prepare('UPDATE dids SET destination_id = (SELECT id FROM extensions WHERE number = ?) WHERE e164 = ?').run(number, direct);
       const why = /dispatcher calling back/;
       before(() => {
@@ -520,8 +692,6 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
       });
 
       test('and where the portal lost the switch for a moment, and cannot say which phones it rang', async (t) => {
-        // How the connection is cut. Asterisk 20 has no such command.
-        if (/No such command/.test(pbx.cli('core show help manager kick session'))) return t.skip('this Asterisk cannot drop a manager connection');
         await call911();
         forDesk('1003');
         sync();
@@ -530,10 +700,8 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
           assert.equal((await ringIn(direct)).status, 200);
           await settle();
           assert.ok((await legs()).every((c) => c.can_end));
-          const reads = () => portal.output.join('').split('switch state read').length;
-          const before = reads();
-          for (const [, fd] of pbx.cli('manager show connected').matchAll(/^\s*portal\s+\S+\s+\d+\s+\d+\s+(\d+)/gm)) pbx.cli(`manager kick session ${fd}`);
-          await until('it to have read what is up again', () => reads() > before);
+          // Asterisk 20 has no command for it.
+          if (!(await loseSwitch())) return t.skip('this Asterisk cannot drop a manager connection');
           await nobodyCanEnd('after a break', why);
           await clear();
           assert.equal((await ringIn(direct)).status, 200);
@@ -544,6 +712,91 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
           sync();
         }
       });
+    });
+
+    test('and to the direct number of that line, whether or not the phone rang', async () => {
+      const line = (n) => db.prepare('SELECT * FROM extensions WHERE number = ?').get(n);
+      const set = (n, more) => db.prepare(`UPDATE extensions SET ${Object.keys(more).map((k) => `${k} = ?`).join(', ')} WHERE number = ?`).run(...Object.values(more), n);
+      await phone('p1003', yes());
+      const why = /dispatcher calling back/;
+      const calledBack = async (n, more, what) => {
+        const was = Object.fromEntries(Object.keys(more).map((k) => [k, line(n)[k]]));
+        set(n, more);
+        try {
+          await withDirect('extension', line(n).id, async () => {
+            // The one phone is on neither end of it, and says so if it is rung.
+            const desk = await phone('desk');
+            const rung = desk.rung.length;
+            const caller = (await pbx.sip({ address: CARRIER, user: '+13105550911' })).dial(direct).catch(() => null);
+            await until(`${what}: the call to be up`, async () => (await legs()).length >= 1);
+            await settle(700);
+            const up = await legs();
+            assert.ok(up.some((c) => /trunk/.test(c.channel)), what);
+            assert.equal(desk.rung.length, rung, `${what}: the phone rang`);
+            await nobodyCanEnd(what, why, up);
+            await clear();
+            await caller;
+          });
+        } finally {
+          set(n, was);
+          sync();
+        }
+      };
+      await call911();
+      await calledBack('1004', { call_forward: '+12125550177' }, 'forwarded to a mobile');
+      await calledBack('1004', { call_forward: '1003' }, 'forwarded to a colleague');
+      await calledBack('1004', { dnd: 1 }, 'do not disturb');
+      // Whoever is signed in on that phone, on a line of their own.
+      db.prepare("UPDATE devices SET hotdesk_extension_id = ? WHERE sip_username LIKE '%-desk'").run(line('1002').id);
+      try {
+        await calledBack('1002', { call_forward: '1003' }, 'the line signed in on it');
+      } finally {
+        db.prepare("UPDATE devices SET hotdesk_extension_id = NULL WHERE sip_username LIKE '%-desk'").run();
+      }
+      // The number of another line is another line's.
+      await outside(direct);
+      await settle();
+      await canEnd('a colleague’s direct number');
+    });
+
+    test('and is not forgotten when another call is parked beside it, nor does it pass to that one', async () => {
+      await call911();
+      const p1003 = await phone('p1003', yes());
+      const first = await outside(direct);
+      await park(p1003, 'p1003');
+      const other = await outside(direct);
+      await park(p1003, 'p1003');
+      assert.equal((await first.row()).can_end, true, 'neither has been near that phone');
+      // The first is sent on to the phone that called 911, and picked up by a colleague.
+      await phone('desk', rings);
+      const sent = await ami.client.action({ Action: 'Redirect', Channel: (await first.row()).channel, Context: `tenant-${T}`, Exten: '1004', Priority: '1' });
+      assert.match(sent.Response, /success/i, sent.Message);
+      await until('it to ring', async () => names(await legs()).includes('desk'));
+      assert.equal((await (await phone('p1002')).dial('**1004')).status, 200);
+      await until('it to move', async () => !names(await legs()).includes('desk') && names(await legs()).includes('p1002'));
+      await settle();
+      const up = (await legs()).filter((c) => c.uniqueid !== other.id);
+      assert.equal(up.length, 2, names(up));
+      await nobodyCanEnd('sent on and picked up', /dispatcher calling back/, up);
+      // And the one still parked has not been near it.
+      const c = await other.row();
+      assert.deepEqual([c.can_end, c.end_refused], [true, null]);
+    });
+
+    test('and that phone parked beside an ordinary call does not make it one', async () => {
+      await call911();
+      const p1003 = await phone('p1003', yes());
+      const caller = await outside(direct);
+      await park(p1003, 'p1003');
+      const { call } = await (await phone('desk')).dial('1003');
+      await settle();
+      await park(p1003, 'p1003');
+      const free = async (what) => assert.deepEqual([(await caller.row()).can_end, (await caller.row()).end_refused], [true, null], what);
+      await free('with that phone in the lot');
+      await call.bye();
+      await until('it to go', async () => (await legs()).length === 1);
+      await free('and gone again');
+      await canEnd('the ordinary call');
     });
 
     test('is not every call that comes in', async () => {
@@ -657,28 +910,43 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     await desk.dial('988');
     await third.dial('2125550100');
     await settle();
-    portal.stop();
-    await startPortal();
+    await restart();
     const up = await legs();
     await nobodyCanEnd('988 across a restart', undefined, up.filter((c) => !c.can_end));
     assert.equal(up.filter((c) => !c.can_end).length, 2, names(up));
     await canEnd1002(up);
     await clear();
-    // And transferred, when nothing on the switch says where it went.
-    const { call } = await desk.dial('988');
-    await settle();
-    await call.transfer('1003');
-    await until('it to move', async () => !names(await legs()).includes('desk'));
-    portal.stop();
-    await startPortal();
-    await nobodyCanEnd('988 transferred, then a restart', /cannot tell whether/);
-    await clear();
+    // And transferred, when only the carrier's own leg says what was dialled.
+    for (const dialled of ['988', '911', '711', '933', '2125550100']) {
+      const { call } = await desk.dial(dialled);
+      await settle();
+      await call.transfer('1003');
+      await until('it to move', async () => !names(await legs()).includes('desk') && names(await legs()).includes('p1003'));
+      await restart();
+      if (dialled === '2125550100') {
+        forget911();
+        await canEnd('an ordinary one, transferred, then a restart');
+      } else await nobodyCanEnd(`${dialled} transferred, then a restart`);
+      await clear();
+    }
+    // Placed and transferred while the connection was down.
+    for (const dialled of ['988', '2125550100']) {
+      const lost = await loseSwitch(async () => {
+        const { call } = await desk.dial(dialled);
+        await settle(200);
+        await call.transfer('1003');
+      });
+      if (!lost) break;
+      await until('it to move', async () => !names(await legs()).includes('desk') && names(await legs()).includes('p1003'));
+      if (dialled === '988') await nobodyCanEnd('988 placed during a break');
+      else await canEnd('an ordinary one placed during a break');
+      await clear();
+    }
     // An ordinary call from outside begins with the carrier's own leg, which says enough.
     const caller = await pbx.sip({ address: CARRIER, user: '+13105550100' });
     assert.equal((await caller.dial('+12125552003')).status, 200);
     await settle();
-    portal.stop();
-    await startPortal();
+    await restart();
     await canEnd('an ordinary call from before the restart');
   });
   const canEnd1002 = async (up) => {

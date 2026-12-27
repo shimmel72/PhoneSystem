@@ -1,4 +1,4 @@
-import { after, before, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -174,6 +174,18 @@ describe('what a switch reports', () => {
     // The phone that called, and the other one on its line.
     for (const device of ['acme-1', 'acme-2']) assert.match(refused(...inbound(device, '+12125552002'))[0], /dispatcher/, device);
     assert.deepEqual(refused(...inbound('acme-3', '+12125552002')), ['may be ended', 'may be ended']);
+    // A direct number of its line, or of the line signed in on it, whatever rang; and only those.
+    const number = (e164, line, type = 'extension', account = 4) => db.prepare('INSERT INTO dids (reseller_id, tenant_id, e164, destination_type, destination_id) VALUES (1, ?, ?, ?, ?)').run(account, e164, type, line);
+    number('+12125552101', 1);
+    number('+12125552102', 2);
+    number('+12125552103', 1, 'queue');
+    number('+12125552104', 1, 'extension', 5);
+    const rings = (e164) => refused(...inbound('acme-3', e164))[0];
+    assert.match(rings('+12125552101'), /dispatcher/);
+    for (const e164 of ['+12125552102', '+12125552103', '+12125552104']) assert.equal(rings(e164), 'may be ended', e164);
+    db.prepare('UPDATE devices SET hotdesk_extension_id = 2 WHERE id = 1').run();
+    assert.match(rings('+12125552102'), /dispatcher/);
+    db.prepare('UPDATE devices SET hotdesk_extension_id = NULL WHERE id = 1').run();
     // Which number it rang is not known.
     assert.match(refused(inbound('acme-3', '')[0])[0], /dispatcher/);
     // Another account's call.
@@ -183,6 +195,84 @@ describe('what a switch reports', () => {
     db.prepare("UPDATE emergency_calls SET at = datetime('now', '-3 hours')").run();
     assert.deepEqual(refused(...inbound('acme-1', '+12125551001')), ['may be ended', 'may be ended']);
     assert.match(refused(...inbound('acme-1', '+12125551001', { duration: 9000 }))[0], /dispatcher/);
+  });
+
+  describe('asked of the switch', () => {
+    let driver;
+    let answers;
+    let asked;
+    before(async () => {
+      const { AmiDriver } = await import('../src/services/asterisk.js');
+      // Nothing listens there. What the switch would say is given below.
+      driver = new AmiDriver({ host: '127.0.0.1', port: 1, username: 'x', password: 'x', reconnect: false });
+      await driver.ready;
+      driver.client.action = async (fields, { timeout = 10_000 } = {}) => {
+        asked.push(fields.Action);
+        const answer = answers[fields.Action];
+        if (answer) return answer(fields);
+        return new Promise((_, reject) => setTimeout(() => reject(new Error(`AMI action ${fields.Action} timed out`)), timeout));
+      };
+    });
+    beforeEach(() => {
+      db.prepare('DELETE FROM emergency_calls').run();
+      driver.legs.clear();
+      driver.live.clear();
+      asked = [];
+      answers = { PJSIPShowContacts: () => ({ rows: [] }), QueueStatus: () => ({ rows: [] }), BridgeList: () => ({ rows: [] }) };
+    });
+    after(() => driver?.client.close());
+    /** A carrier's leg, all that is left of the call that placed it. */
+    const left = (id, more = {}) => ({ Event: 'CoreShowChannel', Uniqueid: id, Linkedid: `gone-${id}`, Channel: `PJSIP/trunk-7-${id}`, Context: 'tenant-4', ChannelStateDesc: 'Up', Duration: '00:01:00', ...more });
+    const count = (action) => asked.filter((a) => a === action).length;
+
+    test('a leg nothing explains is judged by the number it was dialled at, asked for once', async () => {
+      const said = { a: 'sip:+12125550100@carrier.example', b: '<sip:988@carrier.example>', c: '(null)', d: undefined, e: 'sip:carrier.example' };
+      answers.CoreShowChannels = () => ({ rows: Object.keys(said).map((id) => left(id)) });
+      answers.Getvar = ({ Channel, Variable }) => (Variable === 'CHANNEL(pjsip,remote_uri)' ? { Response: 'Success', Value: said[Channel.slice(-1)] } : {});
+      driver.live.set('a', {}).set('b', {});
+      const list = async () => Object.fromEntries((await driver.listChannels([4])).map((c) => [c.uniqueid, c.end_refused]));
+      const first = await list();
+      assert.equal(first.a, null);
+      assert.match(first.b, /988/);
+      for (const id of ['c', 'd', 'e']) assert.match(first[id], /cannot tell/, id);
+      assert.equal(count('Getvar'), 5);
+      assert.deepEqual(await list(), first);
+      assert.equal(count('Getvar'), 8, 'only those it did not say are asked about again');
+      // One that ends is forgotten.
+      driver.client.emit('event', { Event: 'Hangup', Uniqueid: 'a' });
+      assert.equal(driver.live.has('a'), false);
+    });
+
+    test('a switch that does not answer that costs the list two seconds, and is not asked without end', async () => {
+      answers.CoreShowChannels = () => ({ rows: Array.from({ length: 300 }, (_, i) => left(`x${i}`)) });
+      const began = Date.now();
+      const rows = await driver.listChannels();
+      assert.ok(Date.now() - began < 4_000, `${Date.now() - began} ms`);
+      assert.equal(rows.length, 300);
+      assert.ok(rows.every((r) => /cannot tell/.test(r.end_refused)));
+      assert.equal(count('Getvar'), 100);
+    });
+
+    test('nor does one that does not say what sort of bridges there are', async () => {
+      delete answers.BridgeList;
+      answers.CoreShowChannels = () => ({ rows: ['p', 'q'].map((id) => left(id, { Linkedid: id, BridgeId: 'one' })) });
+      const rows = await driver.listChannels();
+      assert.deepEqual(rows.map((r) => r.end_refused), [null, null]);
+    });
+
+    test('a call that begins while the list is being read is not forgotten, and one that ended before is', async () => {
+      const heard = (id) => driver.client.emit('event', { Event: 'DialBegin', DestUniqueid: id, DestLinkedid: 'l', DestChannel: `PJSIP/trunk-7-${id}`, DialString: '988@trunk-7' });
+      heard('ended');
+      heard('still');
+      answers.CoreShowChannels = () => {
+        heard('new');
+        return { rows: [left('still')] };
+      };
+      driver.client.emit('connect');
+      const end = Date.now() + 5_000;
+      while (!driver.primedAt && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual([...driver.legs.keys()].sort(), ['new', 'still']);
+    });
   });
 
   test('when it cannot be worked out at all, nothing is ended', () => {

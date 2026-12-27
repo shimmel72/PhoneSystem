@@ -62,7 +62,7 @@ import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } 
 import { featureCodeUsed } from './feature-code-events.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
-import { dialsEmergency, endpointOf, withEndRefused } from './protected-calls.js';
+import { dialsEmergency, endpointOf, unexplainedLegs, withEndRefused } from './protected-calls.js';
 
 /**
  * Asterisk integration.
@@ -155,6 +155,16 @@ const cid = (value) => {
 /** Why the call a phone is on, or that is ringing it, may not be ended from the portal, or null. */
 const endRefusedOn = (rows, endpoint) =>
   rows.find((c) => c.end_refused && endpointOf(c.channel) === endpoint)?.end_refused ?? null;
+
+/**
+ * Whether a bridge only keeps channels waiting, as a parking lot does. All the
+ * calls in one lot are in one bridge, and have nothing to do with each other.
+ */
+const holds = (bridge) => bridge.BridgeTechnology === 'holding_bridge' || bridge.BridgeType === 'parking';
+
+/** How many legs the switch is asked about for one list, all at once, and how long it has to answer. */
+const LEGS_ASKED = 100;
+const ASK_MS = 2_000;
 
 /** Why a phone was not told to read its file again: most restart to do it, and drop the call they are on. */
 const ON_EMERGENCY_CALL =
@@ -913,9 +923,10 @@ export class AmiDriver {
           if (leg.phones && leg.linkedid === e.DestLinkedid) leg.phones.add(endpointOf(e.DestChannel) || e.DestChannel);
         }
         break;
-      // Two channels put together, by an answer, a transfer, a pickup or a
-      // parking slot. From here on they are one call.
+      // Two channels put together, by an answer, a transfer or a pickup.
+      // From here on they are one call.
       case 'BridgeEnter': {
+        if (holds(e)) break;
         const inside = this.bridges.get(e.BridgeUniqueid) ?? new Map();
         this.bridges.set(e.BridgeUniqueid, inside.set(e.Uniqueid, e.Channel));
         for (const id of inside.keys()) {
@@ -1038,14 +1049,17 @@ export class AmiDriver {
         this.#onContactStatus(row);
       }
     }
+    const holding = await this.#holdingBridges();
+    const before = [...this.legs.keys()];
     const channels = await this.client.action({ Action: 'CoreShowChannels' });
     // What was heard about a call before the connection dropped is still true
-    // of it; only the ones that ended meanwhile go.
+    // of it; only the ones that ended meanwhile go, and not one that began
+    // while the list was on its way.
     const up = new Set((channels.rows || []).map((row) => row.Uniqueid));
-    for (const id of this.legs.keys()) if (!up.has(id)) this.legs.delete(id);
+    for (const id of before) if (!up.has(id)) this.legs.delete(id);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel') continue;
-      if (row.BridgeId) {
+      if (row.BridgeId && !holding.has(row.BridgeId)) {
         this.bridges.set(row.BridgeId, (this.bridges.get(row.BridgeId) ?? new Map()).set(row.Uniqueid, row.Channel));
       }
       this.live.set(row.Uniqueid, {
@@ -2088,16 +2102,49 @@ export class AmiDriver {
     };
   }
 
+  /**
+   * The bridges that only keep channels waiting. The channel list gives a
+   * bridge's id and not its sort. With no answer, being in one bridge counts as
+   * being on one call, which can only refuse to end more.
+   */
+  async #holdingBridges() {
+    const res = await this.client.action({ Action: 'BridgeList' }, { timeout: ASK_MS }).catch(() => ({}));
+    return new Set((res.rows || []).filter(holds).map((b) => b.BridgeUniqueid));
+  }
+
+  /**
+   * Asks the switch what number a carrier's leg was dialled at, for those that
+   * nothing else explains: the portal has restarted, or lost the switch, and
+   * the call has been transferred since. One it does not say stays
+   * unexplained, and is not ended.
+   */
+  async #askNumbers(legs) {
+    const unknown = [];
+    for (const leg of unexplainedLegs(legs, this.legs)) {
+      leg.called = this.live.get(leg.uniqueid)?.called;
+      if (leg.called === undefined) unknown.push(leg);
+    }
+    await Promise.all(unknown.slice(0, LEGS_ASKED).map(async (leg) => {
+      const res = await this.client.action({ Action: 'Getvar', Channel: leg.channel, Variable: 'CHANNEL(pjsip,remote_uri)' }, { timeout: ASK_MS }).catch(() => ({}));
+      leg.called = /^<?sips?:([^@;>]+)@/i.exec(res.Value ?? '')?.[1];
+      // Kept with the call, and gone with it.
+      const live = this.live.get(leg.uniqueid);
+      if (live && leg.called) live.called = leg.called;
+    }));
+  }
+
   async listChannels(tenantIds = null) {
     const res = await this.client.action({ Action: 'CoreShowChannels' });
+    const holding = (res.rows || []).some((r) => r.BridgeId) ? await this.#holdingBridges() : new Set();
     const seconds = (r) => Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0);
     // Judged over the whole switch and before anything is left out: the
     // carrier's leg of a call can belong to no account.
     const legs = (res.rows || []).map((r) => ({
-      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: r.BridgeId, channel: r.Channel, state: r.ChannelStateDesc, context: r.Context, exten: r.Exten,
+      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: holding.has(r.BridgeId) ? '' : r.BridgeId, channel: r.Channel, context: r.Context, exten: r.Exten,
       priority: r.Priority, application: r.Application, data: r.ApplicationData, duration: seconds(r),
       tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
     }));
+    await this.#askNumbers(legs).catch((err) => console.error(`[asterisk] could not ask what calls were dialled at: ${err.message}`));
     const rows = withEndRefused((res.rows || []).map((r) => ({
       uniqueid: r.Uniqueid,
       tenant_id: tenantIdFromContext(r.Context),

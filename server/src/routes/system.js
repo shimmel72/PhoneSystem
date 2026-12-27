@@ -19,6 +19,7 @@ import { applyConfiguration } from '../services/apply-config.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
+import { endpointOf } from '../services/protected-calls.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { orbitView } from '../lib/parking.js';
 import { watchdogView } from '../lib/watchdog-state.js';
@@ -115,7 +116,7 @@ router.get(
       // Ending: the same answer the hangup route below gives, so the page
       // offers no button that would be refused and can say why. `end_refused`
       // is the sentence, or null.
-      const notTheirs = req.user.role === 'customer_user' && !mine && !isTheirCall(req.user, { ...c, phones });
+      const notTheirs = req.user.role === 'customer_user' && !theirLegs(req.user, { ...c, phones }).length;
       const refused = c.end_refused ?? (notTheirs ? 'You can end only your own calls.' : null);
       return { ...c, mine, can_record: allowed, can_pause: canPause, can_end: !refused, end_refused: refused };
     });
@@ -187,37 +188,57 @@ async function assertTakesNoEmergencyCall(tenantId, number) {
   }
 }
 
+/** Whether a phone is this person's now: at a shared desk it is of whoever is signed in, not of the one whose desk it is. */
+const isTheirPhone = (user, endpoint) =>
+  Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM devices d JOIN extensions e ON e.id = coalesce(d.hotdesk_extension_id, d.extension_id)
+          WHERE d.sip_username = ? AND e.user_id = ?`,
+      )
+      .get(endpoint, user.id),
+  );
+
 /**
- * Whether a call is this person's to end from any of its legs: it is on a
- * phone of theirs and on nobody else's. A call they placed to an outside
- * number is listed only as the carrier's leg, which is on no phone at all, so
- * `mine` alone would refuse them their own call. Ending only: what may be
- * recorded or paused is judged by the leg itself.
+ * What a plain user's End hangs up: the leg on their own phone and never
+ * anybody else's, so it can be offered without asking who else is on the
+ * call. Between two people that ends it; out of a conference it takes only
+ * them.
+ *
+ * A call they placed to an outside number is listed only as the carrier's
+ * leg, so on a leg that is on nobody's phone it means their own leg of the
+ * same call. On a colleague's it means nothing.
  */
-const isTheirCall = (user, { tenant_id, phones }) =>
-  phones.length > 0 && phones.every((channel) => extensionForChannel(tenant_id, channel)?.user_id === user.id);
+const theirLegs = (user, { uniqueid, phones }) => {
+  const own = phones.filter((leg) => isTheirPhone(user, endpointOf(leg.channel))).map((leg) => leg.uniqueid);
+  return phones.some((leg) => leg.uniqueid === uniqueid) ? own.filter((id) => id === uniqueid) : own;
+};
 
 /**
  * Ends a call.
  *
  * Nobody, whatever their role, ends a call to 911, 933, 988 or 711 from here,
  * or the dispatcher ringing back: services/protected-calls.js decides which
- * those are and says why. A plain user ends their own calls and nobody
- * else's, judged as recording judges it below, or by isTheirCall above, and
- * answered the same way.
+ * those are and says why. A plain user hangs up their own phone and nobody
+ * else's.
  */
 router.post(
   '/channels/:uniqueid/hangup',
   wrap(async (req, res) => {
     const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
-    const mine = target && (extensionForChannel(target.tenant_id, target.channel)?.user_id === req.user.id || isTheirCall(req.user, target));
-    if (!target || (req.user.role === 'customer_user' && !mine)) {
+    const ends = !target ? [] : req.user.role === 'customer_user' ? theirLegs(req.user, target) : [target.uniqueid];
+    if (!ends.length) {
       throw new HttpError(404, 'That call is not up, or is not on this account');
     }
     if (target.end_refused) throw new HttpError(409, target.end_refused);
-    const result = await asterisk().hangup(req.params.uniqueid);
-    audit(req, { action: 'call.hangup', entity: 'channel', entityId: req.params.uniqueid, tenantId: target.tenant_id });
+    // More than one where a call is ringing several phones of theirs.
+    let result;
+    for (const id of ends) {
+      const done = await asterisk().hangup(id);
+      if (!result?.success) result = done;
+      audit(req, { action: 'call.hangup', entity: 'channel', entityId: id, tenantId: target.tenant_id });
+    }
     res.json({ data: result });
   }),
 );
