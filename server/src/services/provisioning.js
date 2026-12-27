@@ -25,6 +25,7 @@ import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
+import { withPhonebook } from './phonebook.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -461,7 +462,7 @@ export function deviceVariables(deviceId) {
       `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
               t.name AS tenant_name, t.sip_domain, t.timezone AS tenant_timezone,
               e.timezone AS extension_timezone,
-              t.provisioning_token,
+              t.provisioning_token, t.phonebook,
               u.name AS user_name
          FROM devices d
          -- Who a hot desk is signed in to shows on its screen; see services/hotdesk.js.
@@ -867,7 +868,12 @@ export function renderForDevice(deviceId) {
     warning: registrar.problem ?? null,
     filename: fileName(model.file_pattern, vars),
     contentType: model.format === 'xml' ? 'application/xml' : 'text/plain',
-    body: text,
+    // Where to read the company directory, for an account that has turned it
+    // on. For every other account this is the text above, untouched.
+    body: withPhonebook(text, {
+      tenant: { phonebook: device.phonebook, provisioning_token: device.provisioning_token },
+      device,
+    }),
   };
 }
 

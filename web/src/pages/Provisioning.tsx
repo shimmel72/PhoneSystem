@@ -11,6 +11,7 @@ import {
   LoadingBlock, Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { TemplateTest } from '../components/test-phone';
+import { PhoneDirectoryCard } from '../components/phone-directory';
 import { TestPhones } from './TestPhones';
 
 /**
@@ -624,6 +625,8 @@ export function Provisioning() {
 
       {entered && <ServerCard server={server} params={params} />}
 
+      {entered && <PhoneDirectoryCard key={current?.id ?? 'none'} params={params} canChange={canEdit} />}
+
       {/* The vendor account that makes zero-touch possible. Reseller/platform
           only -- it is their relationship with the hardware vendor, and a
           customer never sees it. */}
@@ -1223,7 +1226,7 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
 
   const enable = useAction({
     request: () => post(`/provisioning/server/token${qs(params)}`, {}),
-    invalidate: [['provisioning-status']],
+    invalidate: [['provisioning-status'], ['provisioning-phonebook']],
     success: 'Provisioning URL ready',
   });
 

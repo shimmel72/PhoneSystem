@@ -5,8 +5,10 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { csvRow } from '../lib/csv.js';
-import { lineHasService } from '../lib/service.js';
+import { directory } from '../lib/directory.js';
 import { isPlainUser } from '../lib/own-lines.js';
+import { emergencyNumberIn } from '../lib/service-numbers.js';
+import { MOST_CONTACTS } from '../services/phonebook.js';
 
 /**
  * An account's sites (offices) and departments (teams), and the company
@@ -169,46 +171,149 @@ router.put(
   }),
 );
 
-// ------------------------------------------------------------- directory ---
+// ------------------------------------------------------- shared contacts ---
 
 /**
- * Everybody on the account who has a line or a login, with how to reach
- * them. Readable by everyone on the account: it is the office phone list.
- * Only work details -- no personal numbers, no PINs, nothing about devices.
+ * Names and numbers everybody on the account can see and ring, that belong to
+ * nobody on it. Kept here by an administrator, read by everybody, and sent to
+ * desk phones with the people when the account has that on.
  */
-function directory(tenantId, onlyUserId = null) {
-  const people = db
-    .prepare(
-      `SELECT u.id, u.name, u.email, u.job_title, u.site_id, u.department_id, s.name AS site, d.name AS department
-       FROM users u
-       LEFT JOIN sites s ON s.id = u.site_id AND s.tenant_id = u.tenant_id
-       LEFT JOIN departments d ON d.id = u.department_id AND d.tenant_id = u.tenant_id
-       WHERE u.tenant_id = ? AND u.status = 'active' ${onlyUserId ? 'AND u.id = ?' : ''}
-       ORDER BY u.name COLLATE NOCASE`,
-    )
-    .all(...(onlyUserId ? [tenantId, onlyUserId] : [tenantId]));
-  // The same rule as the app's directory: a line that rings nothing is not
-  // a way to reach anybody.
-  const lines = db
-    .prepare(
-      `SELECT e.id, e.user_id, e.number, e.status, e.assigned_type, u.status AS user_status
-       FROM extensions e LEFT JOIN users u ON u.id = e.user_id
-       WHERE e.tenant_id = ? AND e.user_id IS NOT NULL ORDER BY e.number`,
-    )
-    .all(tenantId)
-    .filter(lineHasService);
-  const direct = db
-    .prepare("SELECT e164, destination_id FROM dids WHERE tenant_id = ? AND status = 'active' AND destination_type = 'extension' AND destination_id IS NOT NULL")
-    .all(tenantId);
-  return people.map((p) => {
-    const mine = lines.filter((l) => l.user_id === p.id);
-    return {
-      ...p,
-      extensions: mine.map((l) => l.number),
-      direct_numbers: direct.filter((n) => mine.some((l) => l.id === n.destination_id)).map((n) => n.e164),
-    };
-  });
+const contactsOf = (tenantId) =>
+  db.prepare('SELECT id, name, number FROM shared_contacts WHERE tenant_id = ? ORDER BY name COLLATE NOCASE, number').all(tenantId);
+
+function contact(tenantId, id) {
+  const row = db.prepare('SELECT id, name, number FROM shared_contacts WHERE id = ? AND tenant_id = ?').get(Number(id), tenantId);
+  if (!row) throw new HttpError(404, 'That contact was not found');
+  return row;
 }
+
+/**
+ * A number as somebody types one, as the characters a phone dials.
+ *
+ * Phones differ about a "+", and some drop it without a word, which would make
+ * a call to London a call to a stranger. So it is written out: nothing for a
+ * number here, 011 for anywhere else.
+ */
+function dialledForm(typed) {
+  const text = String(typed ?? '').trim();
+  if (!/^\+?[\d\s().*#/-]+$/.test(text)) {
+    throw new HttpError(422, `"${text.slice(0, 40)}" is not a number a phone can dial. Use digits; spaces, dots, dashes and brackets are fine.`);
+  }
+  const digits = text.replace(/[^\d*#]/g, '');
+  const number = text.startsWith('+') && !digits.startsWith('1') ? `011${digits}` : digits;
+  if (number.length < 2) throw new HttpError(422, 'That number is too short to dial.');
+  if (number.length > 24) throw new HttpError(422, 'That number is too long to dial.');
+  const emergency = emergencyNumberIn(number);
+  if (emergency) {
+    throw new HttpError(422, `${emergency} is not kept as a contact. It is dialled by hand, on any phone, so that nobody rings it by picking the wrong name.`);
+  }
+  return number;
+}
+
+const contactSchema = z.object({ name: z.string().trim().min(1, 'A name').max(64), number: z.string().trim().min(1, 'A number').max(40) });
+const readContact = (input) => {
+  const body = parse(contactSchema, input ?? {});
+  return { name: body.name.replace(/\s+/g, ' '), number: dialledForm(body.number) };
+};
+
+function room(tenantId, more) {
+  const { n } = db.prepare('SELECT COUNT(*) AS n FROM shared_contacts WHERE tenant_id = ?').get(tenantId);
+  if (n + more > MOST_CONTACTS) throw new HttpError(409, `An account can have ${MOST_CONTACTS} shared contacts, and has ${n}.`);
+}
+const sameContact = (tenantId, c, exceptId = 0) =>
+  db.prepare('SELECT id FROM shared_contacts WHERE tenant_id = ? AND lower(name) = lower(?) AND number = ? AND id != ?').get(tenantId, c.name, c.number, exceptId);
+const addContact = (tenantId, c) =>
+  Number(db.prepare('INSERT INTO shared_contacts (tenant_id, name, number) VALUES (?, ?, ?)').run(tenantId, c.name, c.number).lastInsertRowid);
+
+router.post(
+  '/contacts',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const c = readContact(req.body);
+    if (sameContact(tenant.id, c)) throw new HttpError(409, `${c.name} is already there with that number`);
+    room(tenant.id, 1);
+    const id = addContact(tenant.id, c);
+    audit(req, { action: 'shared_contact.created', entity: 'shared_contact', entityId: id, tenantId: tenant.id, detail: c });
+    res.status(201).json({ data: contact(tenant.id, id) });
+  }),
+);
+
+/**
+ * Many at once, one to a line: a name, a comma or a tab, and a number.
+ *
+ * What copying two columns out of a spreadsheet gives. All of them or none: a
+ * list half added is one nobody can tell the missing half of. A line that is
+ * already there is passed over, so the same list may be pasted again.
+ */
+router.post(
+  '/contacts/import',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const { text } = parse(z.object({ text: z.string().max(100_000) }), req.body ?? {});
+    const lines = text.split(/\r?\n/).map((line, i) => ({ line: line.trim(), at: i + 1 })).filter((l) => l.line);
+    if (!lines.length) throw new HttpError(422, 'There is nothing in the list. Put a name, a comma and a number on each line.');
+    const read = [];
+    const problems = [];
+    for (const { line, at } of lines) {
+      // The number is what follows the last comma or tab, because a name may
+      // have a comma of its own: "Reyes, Dana, 216 555 0142".
+      const cut = Math.max(line.lastIndexOf(','), line.lastIndexOf('\t'));
+      const name = line.slice(0, Math.max(cut, 0)).replace(/^["\s]+|["\s,]+$/g, '');
+      try {
+        if (cut < 0 || !name) throw new HttpError(422, 'needs a name, a comma and a number.');
+        read.push(readContact({ name, number: line.slice(cut + 1).replace(/"/g, '') }));
+      } catch (err) {
+        if (!(err instanceof HttpError)) throw err;
+        problems.push(`Line ${at}: ${err.message}`);
+      }
+    }
+    if (problems.length) {
+      throw new HttpError(422, `Nothing was added. ${problems.slice(0, 5).join(' ')}${problems.length > 5 ? ` And ${problems.length - 5} more lines.` : ''}`);
+    }
+    const added = db.transaction(() => {
+      let n = 0;
+      for (const c of read) {
+        if (sameContact(tenant.id, c)) continue;
+        room(tenant.id, 1);
+        addContact(tenant.id, c);
+        n += 1;
+      }
+      return n;
+    })();
+    audit(req, { action: 'shared_contact.imported', entity: 'shared_contact', tenantId: tenant.id, detail: { added, already_there: read.length - added } });
+    res.status(201).json({ data: { added, already_there: read.length - added } });
+  }),
+);
+
+router.put(
+  '/contacts/:id',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const row = contact(tenant.id, req.params.id);
+    const c = readContact(req.body);
+    if (sameContact(tenant.id, c, row.id)) throw new HttpError(409, `${c.name} is already there with that number`);
+    db.prepare('UPDATE shared_contacts SET name = ?, number = ? WHERE id = ? AND tenant_id = ?').run(c.name, c.number, row.id, tenant.id);
+    audit(req, { action: 'shared_contact.updated', entity: 'shared_contact', entityId: row.id, tenantId: tenant.id, detail: { from: { name: row.name, number: row.number }, to: c } });
+    res.json({ data: contact(tenant.id, row.id) });
+  }),
+);
+
+router.delete(
+  '/contacts/:id',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const row = contact(tenant.id, req.params.id);
+    db.prepare('DELETE FROM shared_contacts WHERE id = ? AND tenant_id = ?').run(row.id, tenant.id);
+    audit(req, { action: 'shared_contact.removed', entity: 'shared_contact', entityId: row.id, tenantId: tenant.id, detail: { name: row.name, number: row.number } });
+    res.json({ data: contactsOf(tenant.id) });
+  }),
+);
+
+// ------------------------------------------------------------- directory ---
 
 const directoryEntry = (tenantId, userId) => directory(tenantId, userId)[0] ?? null;
 
@@ -217,7 +322,7 @@ router.get(
   wrap(async (req, res) => {
     const tenant = tenantOf(req);
     const plain = isPlainUser(req);
-    res.json({ data: { people: directory(tenant.id), sites: list('sites', tenant.id, { plain }), departments: list('departments', tenant.id, { plain }) } });
+    res.json({ data: { people: directory(tenant.id), contacts: contactsOf(tenant.id), sites: list('sites', tenant.id, { plain }), departments: list('departments', tenant.id, { plain }) } });
   }),
 );
 

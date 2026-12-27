@@ -3887,3 +3887,16 @@ CREATE TABLE IF NOT EXISTS setup_codes (
   created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS setup_codes_by_device ON setup_codes(device_id);
+-- Names and numbers everybody on an account may want to ring and that belong
+-- to nobody on it: suppliers, the other branch, the front desk. Kept on the
+-- Directory page, and sent to desk phones with the people when the account has
+-- that on (services/phonebook.js). Not account_contacts, which are who the
+-- operator writes to about the account and are nobody else's business.
+CREATE TABLE IF NOT EXISTS shared_contacts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT    NOT NULL,
+  number      TEXT    NOT NULL,             -- only what a phone can dial: digits, * and #
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS shared_contacts_by_tenant ON shared_contacts(tenant_id);

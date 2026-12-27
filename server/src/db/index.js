@@ -1053,6 +1053,14 @@ export const ADDED_COLUMNS = [
   // browser made up for itself. It alone connects by itself after a reload.
   // Empty until somebody presses Connect, and again after Disconnect.
   ['devices', 'webrtc_browser', "TEXT NOT NULL DEFAULT ''"],
+  // The company directory on desk phones (services/phonebook.js): 0 never
+  // turned on, 1 on, 2 turned off again. Off for every account an update
+  // finds, so no phone's file changes until somebody asks for it. Polycom has
+  // a switch of its own because the list replaces the contacts on the phone.
+  ['tenants', 'phonebook', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'phonebook_poly', 'INTEGER NOT NULL DEFAULT 0'],
+  // When this phone last read the list.
+  ['devices', 'phonebook_at', 'TEXT'],
   // Business texting (services/texting.js). Off until the platform turns it
   // on for an account: every text is billed, and a number that texts before
   // its 10DLC registration is approved is filtered by the carriers anyway.

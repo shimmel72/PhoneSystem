@@ -19,7 +19,7 @@ export const router = Router();
  * An account's administrator asks for their data -- to keep a copy, to move
  * to another provider, to answer a request from one of their own people --
  * and gets a zip of plain files: the account, its people, lines, devices,
- * numbers, call records, invoices, payments and activity log, as CSV a
+ * numbers, shared contacts, call records, invoices, payments and activity log, as CSV a
  * spreadsheet opens and JSON for the account itself. Platform staff and the
  * reseller administrator who looks after the account can produce the same
  * for it.
@@ -58,6 +58,7 @@ const PICK = {
   extensions: ['id', 'number', 'display_name', 'kind', 'status', 'holder_email', 'email', 'outbound_cid', 'voicemail_enabled', 'call_forward', 'dnd', 'call_recording', 'timezone', 'created_at'],
   devices: ['id', 'label', 'kind', 'vendor', 'model', 'mac_address', 'serial_number', 'sip_username', 'transport', 'status', 'extension_number', 'holder_email', 'last_seen_at', 'created_at'],
   numbers: ['id', 'e164', 'label', 'status', 'destination_type', 'destination_id', 'monthly_price_cents', 'cnam', 'sms_enabled', 'created_at'],
+  contacts: ['id', 'name', 'number', 'created_at'],
   calls: ['calldate', 'src', 'dst', 'direction', 'disposition', 'line_extension', 'clid', 'duration', 'billsec', 'cost_cents', 'uniqueid'],
   invoices: ['id', 'number', 'period_start', 'period_end', 'status', 'subtotal_cents', 'tax_cents', 'total_cents', 'issued_at', 'due_date', 'paid_at'],
   invoiceItems: ['invoice_number', 'kind', 'description', 'quantity', 'unit_cents', 'amount_cents'],
@@ -159,6 +160,7 @@ async function sendExport(req, res, tenant) {
     [t],
   );
   const numbers = capped('SELECT * FROM dids WHERE tenant_id = ? ORDER BY e164', [t]);
+  const contacts = capped('SELECT * FROM shared_contacts WHERE tenant_id = ? ORDER BY name COLLATE NOCASE, id', [t]);
   const calls = capped('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC, id DESC', [t]);
   const cost = callCostFor(req);
   if (cost.shown) for (const c of calls.rows) c.cost_cents = cost.cents(c.cost_cents);
@@ -184,6 +186,7 @@ async function sendExport(req, res, tenant) {
     ['extensions.csv', PICK.extensions, extensions, 'The lines, and who holds each one.'],
     ['devices.csv', PICK.devices, devices, 'Phones, apps and adapters, and the line each rings as.'],
     ['numbers.csv', PICK.numbers, numbers, 'The telephone numbers on the account and where each one goes.'],
+    ['shared-contacts.csv', PICK.contacts, contacts, 'The names and numbers the account shares on its Directory page.'],
     [
       'call-records.csv', cost.shown ? PICK.calls : PICK.calls.filter((c) => c !== 'cost_cents'), calls,
       `Every call, newest first. Times are UTC${cost.shown ? '; cost_cents is in cents' : ''}.`,

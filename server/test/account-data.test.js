@@ -148,7 +148,7 @@ describe('an account’s data', () => {
     const files = unzip(res.buf);
     assert.deepEqual(Object.keys(files).sort(), [
       'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
-      'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'users.csv',
+      'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'users.csv',
     ]);
     assert.equal(JSON.parse(files['account.json']).name, 'Acme');
     assert.match(files['users.csv'], /admin@acme\.example/);

@@ -4,11 +4,12 @@ import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction } from '../lib/hooks';
+import { SharedContactsCard, type SharedContact } from '../components/shared-contacts';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select } from '../components/ui';
 
 /**
  * The company directory: everybody on the account, how to reach them, and
- * the sites and departments they are grouped by.
+ * the sites and departments they are grouped by; and the contacts they share.
  *
  * Everyone on the account can read it. Administrators also keep the list of
  * sites and departments here and place people on them. None of it changes
@@ -30,7 +31,7 @@ type Person = {
 };
 type Site = { id: number; name: string; address: string; main_number: string; notes: string; people: number; phones: number };
 type Dept = { id: number; name: string; main_number: string; people: number };
-type Directory = { people: Person[]; sites: Site[]; departments: Dept[] };
+type Directory = { people: Person[]; contacts?: SharedContact[]; sites: Site[]; departments: Dept[] };
 
 export function DirectoryPage() {
   const { params, ready } = useTenantScope();
@@ -120,6 +121,7 @@ export function DirectoryPage() {
               <EmptyState title="Nobody matches" hint="Try a different search or filter." />
             )}
           </Card>
+          <SharedContactsCard contacts={data.contacts ?? []} search={search} canEdit={canEdit} params={params} queryKey={key} />
           {canEdit && (
             <div className="grid gap-6 lg:grid-cols-2">
               <GroupCard kind="sites" title="Sites" subtitle="Your offices. For finding people and phones; a phone's 911 address is set on the phone." rows={data.sites} params={params} queryKey={key} />

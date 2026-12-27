@@ -1607,6 +1607,20 @@ restart at once, over the old transport, before the switch changes. The
 message after saving says whether it went. If it did not, restart the phone
 by hand: until it fetches its new file, the switch cannot reach it.
 
+## The company directory on the phone
+
+An account can have its people and shared contacts put on its desk phones. It is
+a setting on the Phone provisioning page, off until somebody turns it on, and
+it is not part of any template: the few lines a make needs are added to the
+file after the template has been rendered, so your own copies get them too. A
+template that sets the phone's list itself is left alone. What each make does
+with it, and what is different about Polycom, is in
+[directory.md](directory.md#the-directory-on-desk-phones).
+
+Reading the list is counted apart from reading settings, at ten times
+`PROVISIONING_RATE_LIMIT`, so people looking up numbers cannot use up what a
+phone needs to fetch its settings.
+
 ## Keys on the phone
 
 The buttons beside a handset's screen. On every system anybody has used, this

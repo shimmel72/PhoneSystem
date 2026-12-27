@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
-import { decideFetch, macIn, mayCarryPassword } from '../services/provisioning-access.js';
+import { decideFetch, decidePhonebook, macIn, mayCarryPassword } from '../services/provisioning-access.js';
 import { PROGRAM, redeemSetupCode } from '../lib/setup-code.js';
 
 export const router = Router();
@@ -320,6 +320,44 @@ router.get('/app/:code', (req, res) => {
   return res.type('application/xml').send(answer.body);
 });
 
+/**
+ * The company directory, read by a phone that has it in its settings.
+ *
+ * Its own address and not a file name beside the settings, because any name
+ * with a phone's MAC in it has always been answered with that phone's settings.
+ * GET, and POST as well: Snom's own page says its phones ask with a POST, and
+ * the release that changed that is newer than most of the phones.
+ */
+const phonebook = (req, res) => {
+  if (!assertEncrypted(req, res)) return undefined;
+  const { token, mac, key } = req.params;
+  const answer = decidePhonebook({ token, mac, key, query: req.query, visitor: true });
+  if (answer.read) noteRead(answer.read);
+  return send(res, answer);
+};
+router.get('/:token/:mac/:key/phonebook.xml', phonebook);
+router.post('/:token/:mac/:key/phonebook.xml', phonebook);
+
+/** That a phone read the list, for the screen that says how many have. */
+function noteRead(deviceId) {
+  try {
+    db.prepare(`UPDATE devices SET phonebook_at = datetime('now') WHERE id = ?`).run(deviceId);
+  } catch (err) {
+    console.error('[provisioning] could not note a directory read', err.message);
+  }
+}
+
+function send(res, answer) {
+  res.status(answer.status);
+  for (const [name, value] of answer.headers) {
+    // Through Express's own type(), which adds the charset a phone has always
+    // been sent.
+    if (name === 'content-type') res.type(value);
+    else res.set(name, value);
+  }
+  return res.send(answer.body);
+}
+
 router.get('/:token/:file', (req, res) => {
   if (!assertEncrypted(req, res)) return;
 
@@ -349,13 +387,6 @@ router.get('/:token/:file', (req, res) => {
   }
   if (answer.audit) record({ req, ...answer.audit });
   if (answer.refusal) noteRefusal(answer.refusal.deviceId, answer.refusal.reason);
-
-  res.status(answer.status);
-  for (const [name, value] of answer.headers) {
-    // Through Express's own type(), which adds the charset a phone has always
-    // been sent.
-    if (name === 'content-type') res.type(value);
-    else res.set(name, value);
-  }
-  return res.send(answer.body);
+  if (answer.read) noteRead(answer.read);
+  return send(res, answer);
 });

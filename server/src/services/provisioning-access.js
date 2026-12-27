@@ -4,6 +4,8 @@ import { isTestPhone } from '../lib/ring-set.js';
 import { decrypt } from '../lib/secrets.js';
 import { renderForDevice } from './provisioning.js';
 import { canCall911 } from '../lib/emergency-only.js';
+import { dialectOf } from '../lib/phone-dialect.js';
+import { bookFor, phonebookKey, phonebookUrl, polycomBookFor } from './phonebook.js';
 
 /**
  * What a phone asking for a file is given, and why.
@@ -24,6 +26,9 @@ import { canCall911 } from '../lib/emergency-only.js';
  *     -> { outcome, status, headers, body,      the answer, headers in order
  *          audit, refusal, fetched,             what a real visit records
  *          result }                             the render, when there was one
+ *
+ *   decidePhonebook({ token, mac, key, query, visitor })
+ *     -> { status, headers, body, read }      the company directory, for one phone
  *
  *   documentFor({ result, file, mac, label })   which document answers a name
  *   mayCarryPassword(scheme)                    whether the answer may be sent
@@ -400,6 +405,29 @@ export function decideFetch({ token = '', file = '', authorization = '', visitor
     });
   }
 
+  // A Polycom asks for its contacts by this name at every start, and has no
+  // setting to be told anything else. With the directory off, or off for this
+  // make, it goes on being answered as it always was.
+  if (file.toLowerCase() === `${mac}-directory.xml` && isPolycomConfig(result.body)) {
+    const book = polycomBookFor(tenant);
+    if (book) {
+      return {
+        outcome: 'directory_served',
+        status: 200,
+        headers: [['content-type', 'application/xml'], NO_STORE],
+        body: book,
+        audit: {
+          action: 'provisioning.directory_served', tenantId: tenant.id, deviceId: device.id, detail: { file },
+        },
+        refusal: null,
+        // The list, not the settings: "last fetched" is about the settings.
+        fetched: null,
+        read: device.id,
+        result,
+      };
+    }
+  }
+
   const document = documentFor({ result, file, mac, label: device.label });
   const served = { status: 200, headers: document.headers, body: document.body, refusal: null, result };
 
@@ -434,4 +462,31 @@ export function decideFetch({ token = '', file = '', authorization = '', visitor
     },
     fetched: device.id,
   };
+}
+
+/**
+ * The company directory, for the phone whose own address this is.
+ *
+ * The same account, the same phones and the same refusals as decideFetch, with
+ * the key in the address standing where the password does (services/phonebook.js
+ * says why). Every way of being wrong is the one answer, and it says nothing.
+ *
+ * Nothing is written down for either: a Cisco asks each time somebody opens
+ * the list, and a log of that is a log nobody could read anything else in.
+ */
+export function decidePhonebook({ token = '', mac = '', key = '', query = {}, visitor = false }) {
+  const no = { status: 404, headers: [['content-type', 'text/plain']], body: 'Not found\n', read: null };
+  if (!/^[0-9a-f]{32}$/i.test(token) || !/^[0-9a-f]{12}$/i.test(mac)) return no;
+  const tenant = db.prepare(`SELECT * FROM tenants WHERE provisioning_token = ? AND provisioning_token != ''`).get(token);
+  if (!tenant || tenant.status === 'cancelled' || !tenant.phonebook) return no;
+  const device = db.prepare('SELECT * FROM devices WHERE tenant_id = ? AND mac_address = ?').get(tenant.id, mac.toLowerCase());
+  if (!device || !canCall911(device.status) || (visitor && isTestPhone(device))) return no;
+  if (!sameSecret(key, phonebookKey(tenant, device))) return no;
+
+  const model = device.phone_model_id
+    ? db.prepare(`SELECT template FROM phone_models WHERE id = ? AND status = 'active'`).get(device.phone_model_id)
+    : null;
+  const body = bookFor({ tenant, dialect: dialectOf(model?.template), url: phonebookUrl(tenant, device), query });
+  if (!body) return no;
+  return { status: 200, headers: [['content-type', 'application/xml'], NO_STORE], body, read: device.id };
 }

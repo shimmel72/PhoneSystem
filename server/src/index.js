@@ -451,13 +451,15 @@ app.use('/api/status', statusPublicRoutes);
 // precisely when every handset asks at once, and precisely the moment for the
 // portal not to refuse them. A site bigger than about twenty-five desks should
 // raise this; the refusals are 429s in the log and phones that come up blank.
+const provisioningLimit = Math.max(1, Number(process.env.PROVISIONING_RATE_LIMIT || 30));
+const settingsThrottle = throttle({ name: 'provisioning', limit: provisioningLimit, windowMs: 60_000 });
+// The company directory is counted apart from the settings. A phone may read
+// it whenever somebody opens it, and forty people looking up a number must not
+// be what stops the forty-first phone from getting its settings.
+const directoryThrottle = throttle({ name: 'phone-directory', limit: provisioningLimit * 10, windowMs: 60_000 });
 app.use(
   '/prov',
-  throttle({
-    name: 'provisioning',
-    limit: Math.max(1, Number(process.env.PROVISIONING_RATE_LIMIT || 30)),
-    windowMs: 60_000,
-  }),
+  (req, res, next) => (/^\/[^/]+\/[^/]+\/[^/]+\/phonebook\.xml$/i.test(req.path) ? directoryThrottle : settingsThrottle)(req, res, next),
   provisioningPublicRoutes,
 );
 

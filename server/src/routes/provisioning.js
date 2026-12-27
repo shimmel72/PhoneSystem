@@ -36,6 +36,7 @@ import {
 import { withRedirectLock } from '../lib/redirect-lock.js';
 import { dialectOf, withoutPasswords } from '../services/virtual-phone.js';
 import { isTestPhone } from '../lib/ring-set.js';
+import { phonebookStatus } from '../services/phonebook.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
 export const router = Router();
@@ -463,6 +464,46 @@ router.delete('/server/token', permanent('The provisioning URL cannot be switche
 router.patch(
   '/server',
   permanent('Phones on this account always fetch at any time, and that cannot be turned off.'),
+);
+
+// --------------------------------------------------- the company directory --
+
+/**
+ * Whether this account's desk phones are given the company directory.
+ *
+ * Off until somebody here turns it on, and turning it on sends nothing to any
+ * phone: each one finds out when it next reads its settings. What a phone is
+ * told, and why Polycom is asked about by itself, is in services/phonebook.js.
+ */
+router.get(
+  '/phonebook',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: phonebookStatus(tenant) });
+  }),
+);
+
+router.put(
+  '/phonebook',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const body = parse(z.object({ on: z.boolean().optional(), polycom: z.boolean().optional() }), req.body ?? {});
+    const was = phonebookStatus(tenant);
+    if (body.on && !was.on && was.problem) throw new HttpError(409, was.problem);
+    // Never turned on stays that: only a phone that may have been told
+    // something needs a file that takes it back.
+    const phonebook = body.on === undefined ? tenant.phonebook : body.on ? 1 : tenant.phonebook ? 2 : 0;
+    const polycom = body.polycom === undefined ? tenant.phonebook_poly : Number(body.polycom);
+    db.prepare('UPDATE tenants SET phonebook = ?, phonebook_poly = ? WHERE id = ?').run(phonebook, polycom, tenant.id);
+    const now = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
+    audit(req, {
+      action: 'provisioning.directory_changed', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id,
+      detail: { on: phonebook === 1, polycom: polycom === 1 },
+    });
+    res.json({ data: phonebookStatus(now) });
+  }),
 );
 
 // ----------------------------------------------------------------- devices --

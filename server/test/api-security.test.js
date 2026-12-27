@@ -124,6 +124,8 @@ describe('what answers without a session', () => {
     'POST /api/webhooks/payments': "the card processor's signature on the exact bytes; 404 when no processor is connected, which is how the portal ships",
     'GET /prov/_check': "echoes the caller's own request headers, for setting up a proxy",
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
+    'GET /prov/:token/:mac/:key/phonebook.xml': "the company directory for one desk phone: the account's token, a MAC it owns and that phone's own key; names and extension numbers, and 404 until the account turns it on",
+    'POST /prov/:token/:mac/:key/phonebook.xml': 'the same, asked for the way a Snom asks; changes nothing',
     'GET /prov/app/:code': 'a softphone being set up: 192 random bits good for one use within ten minutes, over https, to the one program it is for',
     'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
     'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',

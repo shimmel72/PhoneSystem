@@ -11,6 +11,7 @@ import { deviceCodecs, sdesTransport, srtpRequired } from '../lib/sip.js';
 import {
   deviceVariables, fileName, provisioningCredential, provisioningUrl, render, templateVariables, unknownPlaceholders,
 } from './provisioning.js';
+import { dialectOf } from '../lib/phone-dialect.js';
 import { decideFetch, documentFor, mayCarryPassword } from './provisioning-access.js';
 
 /**
@@ -318,16 +319,7 @@ export function withoutPasswords(dialect, text, { model, also = [] } = {}) {
   return [...new Set(values)].reduce((out, v) => out.replaceAll(v, '********'), lines.join('\n'));
 }
 
-/** Which dialect a template is written in, by its first element or its first line. */
-export function dialectOf(text) {
-  const start = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/<\?xml[^>]*\?>/, '').trim();
-  if (start.startsWith('#') || /^[\w.[\]]+\s*=/.test(start)) return 'yealink';
-  const root = /^<([\w-]+)/.exec(start)?.[1];
-  return {
-    PHONE_CONFIG: 'polycom', polycomConfig: 'polycom', APPLICATION: 'polycom', gs_provision: 'grandstream', sysConf: 'fanvil',
-    VOIP_CONFIG_FILE: 'fanvil-legacy', settings: 'snom', 'phone-settings': 'snom', 'flat-profile': 'cisco', device: 'cisco',
-  }[root] ?? null;
-}
+export { dialectOf };
 
 /**
  * The virtual phone that best stands for a device.
