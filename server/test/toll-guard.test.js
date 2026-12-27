@@ -259,6 +259,37 @@ describe('an account past its limit', () => {
     assert.ok(added.some((l) => /premium,1/.test(l)), 'the premium gate was not rendered');
   });
 
+  test('the account sees that it is blocked, and not what its calls cost the platform', async () => {
+    // One as it was written before, with the figures in it.
+    inDb(`db.prepare("INSERT INTO audit_log (actor_email, actor_role, tenant_id, reseller_id, action, entity, entity_id, detail) VALUES ('system','system',1,1,'international.blocked','tenant','1',?)")
+      .run(JSON.stringify({ usage: { day: '2026-01-02', calls: 3, minutes: 7, cost_cents: 4321 }, limits: { limit_cents: 4322, limit_minutes: 5, auto_block: true } }));
+      db.prepare("INSERT INTO audit_log (actor_email, actor_role, tenant_id, reseller_id, action, entity, entity_id, detail) VALUES ('p@x.com','reseller_admin',1,1,'outside_calls.unblocked','tenant','1',?)")
+      .run(JSON.stringify({ was_reason: 'Past it: $43.21', reason: 'Busy day' }));`);
+    const FIGURES = /toll_blocked_reason|toll_limit|toll_auto|toll_unblocked|cost_cents|limit_cents|\$\d|4321|4322/;
+    for (const p of ['/tenants', '/tenants/1', '/dashboard']) {
+      const said = JSON.stringify((await api(p, { token: tokens.admin })).body.data);
+      assert.match(said, /"toll_blocked_at":"2/, p);
+      assert.doesNotMatch(said.replace(/"recent_calls":\[.*?\]/, ''), /toll_blocked_reason|toll_limit|toll_auto|toll_unblocked/, p);
+    }
+    const log = await api('/system/audit?action=international.&limit=50', { token: tokens.admin });
+    assert.equal(log.body.data.length, 2);
+    assert.doesNotMatch(JSON.stringify(log.body), FIGURES);
+    assert.deepEqual(JSON.parse(log.body.data[0].detail), { usage: { day: '2026-01-02', calls: 3, minutes: 7 }, limits: { limit_minutes: 5, auto_block: true } });
+    assert.deepEqual(Object.keys(JSON.parse(log.body.data[1].detail)), ['day', 'minutes', 'limit_minutes']);
+    const lifted = (await api('/system/audit?action=outside_calls.unblocked', { token: tokens.admin })).body.data;
+    assert.deepEqual(lifted.map((r) => JSON.parse(r.detail)), [{ reason: 'Busy day' }]);
+    // Nor by looking for one: a search that finds the row has said what is in it.
+    assert.equal((await api('/system/audit?q=4321', { token: tokens.admin })).body.total, 0);
+    const csv = await fetch(`${BASE}/system/audit?format=csv`, { headers: { Authorization: `Bearer ${tokens.admin}` } }).then((r) => r.text());
+    assert.match(csv, /international\.blocked/);
+    assert.doesNotMatch(csv, FIGURES);
+    // Its provider goes on seeing all of it.
+    assert.match((await api('/tenants/1', { token: tokens.r1 })).body.data.toll_blocked_reason, /\$/);
+    assert.equal((await api('/system/audit?q=4321', { token: tokens.r1 })).body.total, 1);
+    assert.match(JSON.stringify((await api('/system/audit?q=4321', { token: tokens.r1 })).body.data), /4321/);
+    inDb(`db.prepare("DELETE FROM audit_log WHERE action = 'outside_calls.unblocked' OR detail LIKE '%4321%'").run();`);
+  });
+
   test('a plain account administrator, a technician and another reseller cannot unblock it', async () => {
     assert.equal((await api('/tenants/1/toll-guard/unblock', { method: 'POST', token: tokens.admin })).status, 403);
     assert.equal((await api('/tenants/1/toll-guard', { token: tokens.admin })).status, 403);

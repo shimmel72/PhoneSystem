@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { creditsFor } from '../services/account-billing.js';
 import { callCostFor } from '../lib/call-cost.js';
+import { logRowForCustomer } from '../lib/own-lines.js';
 
 export const router = Router();
 
@@ -175,7 +176,7 @@ async function sendExport(req, res, tenant) {
   const credits = { rows: creditsFor(t), cut: false };
   await breathe();
   const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
-  for (const r of activity.rows) r.detail = scrubDetail(r.detail);
+  for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
   for (const p of payments.rows) p.reference = customerReference(p);
 
   const files = [

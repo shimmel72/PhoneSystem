@@ -1120,7 +1120,7 @@ export function spendAlertEmail({ name, tenantId, usage, limits, over, blocked =
       ? `${name}: past its daily limit on outside calls`
       : `${name}: ${limits.alert_percent}% of its daily limit on outside calls`;
   const what = blocked
-    ? 'Calls to outside numbers from this account are refused until somebody lets them go on. 911, 933, 988, 711, toll-free numbers, extensions and calls coming in are not affected. The account’s administrators have been emailed that calls out are stopped.'
+    ? 'Calls to outside numbers from this account are refused until somebody lets them go on. 911, 933, 988, 711, toll-free numbers and extensions are not affected, and callers still get through, except where a call is sent on to an outside number. The account’s administrators have been emailed that calls out are stopped.'
     : over
       ? 'Nothing has been stopped, and calls to outside numbers continue.'
       : 'Nothing has been stopped. You will be emailed again if it passes the limit today.';
@@ -1179,7 +1179,7 @@ export function spendAlertEmail({ name, tenantId, usage, limits, over, blocked =
 export function callsStoppedEmail({ to, name = '', account = '', support = '', brand = PLATFORM_BRAND }) {
   const subject = 'Your calls to outside numbers have been stopped';
   const what = `More outside calls have been made from ${account || 'your account'} today than its daily limit allows, so calls to outside numbers are stopped until your provider has looked at it.`;
-  const still = '911, 933, 988 and 711 still connect, and so do toll-free numbers and your own extensions. People can ring you as before, and voicemail still answers. An extension that forwards to an outside number, or rings a mobile phone, does not do that until calls are let through again.';
+  const still = '911, 933, 988 and 711 still connect, and so do toll-free numbers and your own extensions. People can still ring you, and voicemail still answers. A call that is sent on to an outside number does not go there until calls are let through again: an extension that forwards, or rings a mobile phone, uses its own phones or its voicemail, and a menu option that leads outside turns the caller away.';
   const act = `If your people were making those calls, tell your provider and they can let them go on${support ? `: ${support}` : ''}. If nobody was, somebody may have the password of one of your phones, and your provider needs to know that too.`;
   const lines = [name ? `Hello ${name},` : 'Hello,', '', what, '', still, '', act];
   return {
@@ -1189,7 +1189,7 @@ export function callsStoppedEmail({ to, name = '', account = '', support = '', b
     html: renderEmail({
       brand,
       subject,
-      preheader: 'Emergency calls and incoming calls still work.',
+      preheader: 'Emergency calls still work, and people can still ring you.',
       eyebrow: 'Calling',
       tone: 'critical',
       title: 'Outside calls are stopped',
@@ -1914,7 +1914,7 @@ export function invoiceReminderEmail(
   const headline = `Invoice ${invoice.number} was due ${day(invoice.due_date)} and ${owed} is still owed on it.`;
   const restrictLine = restrictOn
     ? `If it is not paid by ${day(restrictOn)}, outgoing calls from your phones will be restricted from that day until it is. ` +
-      'Calls to 911 and the other emergency and relay numbers (933, 988, 711) will still connect, and calls to your numbers, and voicemail, keep working.'
+      'Calls to 911 and the other emergency and relay numbers (933, 988, 711) will still connect, and people can still ring you and leave voicemail, but a call that you send on to an outside number will not go there.'
     : '';
   const feeLine = lateFee ? `A late fee of ${dollars(lateFee.amount_cents)} will be added to your next invoice if it is still unpaid on ${day(lateFee.on)}.` : '';
   const lines = [
@@ -1978,13 +1978,13 @@ export function invoiceReminderEmail(
  *
  * Leads with what still works, because the person reading it may be the one
  * who has to reach help today: 911 and the other emergency and relay numbers
- * connect, calls in ring as before, voicemail answers. Then what is owed and
+ * connect, people can ring in, voicemail answers. Then what is owed and
  * that paying it lifts the restriction by itself.
  */
 export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balanceCents = 0, invoices = [], payUrl = '', remittance = '' } = {}) {
   const owed = dollars(balanceCents);
   const stillWorks =
-    'Calls to 911 and the other emergency and relay numbers (933, 988, 711) still connect. Calls to your numbers ring as before, and voicemail still answers.';
+    'Calls to 911 and the other emergency and relay numbers (933, 988, 711) still connect. People can still ring you, and voicemail still answers. A call that you send on to an outside number does not go there until the restriction is lifted.';
   const lift = 'Paying what is overdue lifts the restriction by itself, usually within the hour; there is nothing else to do.';
   const lines = [
     `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
@@ -2019,7 +2019,7 @@ export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balance
     html: renderEmail({
       brand,
       subject,
-      preheader: 'Emergency calls and incoming calls still work.',
+      preheader: 'Emergency calls still work, and people can still ring you.',
       eyebrow: 'Billing',
       title: 'Outgoing calls are restricted',
       context: tenant?.name ?? '',

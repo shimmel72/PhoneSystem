@@ -53,7 +53,10 @@ for (const t of ACCOUNTS) {
   put('devices', { tenant_id: t, extension_id: both, label: 'p1101', kind: 'desk_phone', sip_username: `${slugOf(t)}-p1101`, sip_password: SECRET, transport: 'transport-udp', status: 'active' });
   put('extensions', { tenant_id: t, number: '1103', display_name: 'Outside', assigned_type: 'external', assigned_value: '+12125550113' });
   const id = (table, number) => db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND number = ?`).get(t, number).id;
-  for (const [n, type, to] of [[1, 'extension', id('extensions', '1008')], [2, 'extension', both], [3, 'ivr', id('ivrs', '700')]]) {
+  // The same with nobody to take a message, and a mailbox for the one above.
+  put('extensions', { tenant_id: t, number: '1104', display_name: 'Outside, no mailbox', assigned_type: 'external', assigned_value: '+12125550114' });
+  put('voicemail_boxes', { tenant_id: t, extension_id: id('extensions', '1103'), mailbox: '1103', name: 'Outside', pin: '80515', status: 'active' });
+  for (const [n, type, to] of [[4, 'extension', id('extensions', '1103')], [5, 'extension', id('extensions', '1104')], [1, 'extension', id('extensions', '1008')], [2, 'extension', both], [3, 'ivr', id('ivrs', '700')]]) {
     put('dids', { reseller_id: 1, tenant_id: t, e164: `+1212556${1000 * n + t}`, destination_type: type, destination_id: to });
   }
 }
@@ -229,6 +232,29 @@ describe('the daily limit on outside calls, on a real switch', { skip: NO_SWITCH
     await until('the desk phone to ring', () => phones[`${OURS}-1101`].rung.length > from, 6_000);
     pbx.cli('channel request hangup all');
     await coming;
+    await quiet();
+    assert.deepEqual(got, []);
+  });
+
+  // It was refused with "cannot be completed as dialled": the line has no phone
+  // of its own, and nothing took the call instead.
+  test('somebody who rings a number that is only somebody’s mobile can leave a message', async () => {
+    got = [];
+    const { status, call } = await ringIn(4);
+    assert.equal(status, 200);
+    await until('the mailbox', () => /VoiceMail\S*1103@tenant-1\b/.test(pbx.cli('core show channels concise').replaceAll('!', ' ').replace('VoiceMail ', 'VoiceMail')), 6_000);
+    await call.bye();
+    await quiet();
+    assert.deepEqual(got, []);
+    // The account beside it has the same number, and there it rings the mobile.
+    const other = await ringIn(4, NEXT);
+    await left('+12125550113', NEXT);
+    if (!other.call.ended) await other.call.bye();
+    await quiet();
+    // With no mailbox there is nothing to put them through to.
+    got = [];
+    const refused = await ringIn(5);
+    assert.ok(refused.status >= 400, String(refused.status));
     await quiet();
     assert.deepEqual(got, []);
   });

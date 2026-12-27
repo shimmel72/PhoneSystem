@@ -460,9 +460,16 @@ the account's outbound context. What always works:
 - **911, 933, 988 and 711** (with a `+`, a `+1` or a 9 in front as well), and 211,
   311, 511 and 811. They have entries of their own that do not reach the check;
 - US toll-free numbers;
-- extensions, voicemail, and everybody who rings in. An extension that forwards
-  outside rings its own phone and then its voicemail, as it does on an account on
-  hold for an unpaid bill.
+- extensions, voicemail, and everybody who rings in, **except where the call is
+  sent on outside**. An extension that forwards outside rings its own phone and
+  then its voicemail. An extension that *is* an outside number has no phone, so the
+  caller is put through to its mailbox; without a mailbox, and at a menu option or a
+  fallback that leads outside, the caller hears that the call cannot be completed.
+  An account on hold for an unpaid bill does the same.
+
+If the number a dispatcher would ring back after a 911 call leads to such an
+extension, **Emergency** says so while it lasts. The number that 911 is shown does
+not change: the carrier has the phone's address under it.
 
 The account's administrators are emailed when it happens, without what the calls
 cost, and their home page says it for as long as it lasts. It lasts **until a

@@ -134,17 +134,35 @@ export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
 ]);
 
 /**
- * An account record without the provider's side of its daily limit on outside
- * calls (services/spend-guard.js), which is in what the calls cost the
- * platform. That the account has been stopped, and since when, stays.
+ * An account record without the provider's side of its two daily limits, on
+ * international calls (services/toll-guard.js) and on every outside call
+ * (services/spend-guard.js), which are in what the calls cost the platform.
+ * That the account has been stopped, and since when, stays.
  */
 export function withoutSpendLimit(row) {
   if (!row) return row;
   const {
     spend_blocked_reason: _spent, spend_limit_cents: _cents, spend_limit_minutes: _minutes, spend_auto_block: _block, spend_unblocked_on: _on,
+    toll_blocked_reason: _why, toll_limit_cents: _tollCents, toll_limit_minutes: _tollMinutes, toll_auto_block: _tollBlock, toll_unblocked_on: _tollOn,
     ...rest
   } = row;
   return rest;
+}
+
+/** The activity log's rows about those limits, as SQL on an `audit_log` alias. */
+export const LIMIT_ROWS = "(a.action LIKE 'international.%' OR a.action LIKE 'outside\\_calls.%' ESCAPE '\\')";
+const ABOUT_A_LIMIT = /^(international|outside_calls)\./;
+const IN_CARRIER_PRICES = /^(cost_cents|limit_cents|(total_)?limit_dollars|was_reason)$/;
+
+/** A row of the activity log as the account it is about may read it: the same figures are left out. */
+export function logRowForCustomer(row) {
+  if (!ABOUT_A_LIMIT.test(row.action) || !row.detail) return row;
+  try {
+    return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (IN_CARRIER_PRICES.test(key) ? undefined : value))) };
+  } catch {
+    // Not JSON, so there is no telling what is in it.
+    return { ...row, detail: '' };
+  }
 }
 
 /** A call record without what an outside leg of it cost the platform, which no list shows. */

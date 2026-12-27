@@ -26,7 +26,8 @@ import { TOLL_FREE_AREA_CODES } from '../lib/dial-permissions.js';
  *
  * A block stops calls to outside numbers, and nothing else. 911, 933, 988, 711,
  * the free community lines, toll-free numbers, extensions, voicemail and calls
- * coming in go on as they were. It is one check in the account's own outbound
+ * coming in go on as they were -- unless a call that comes in is sent on
+ * outside, which is a call to an outside number like any other. It is one check in the account's own outbound
  * context, past which every road outside goes, and the never-checked numbers
  * have entries of their own there that do not reach it.
  *

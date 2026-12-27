@@ -27,6 +27,7 @@ const { renderDialplan, renderFromPstn, renderOutbound, renderPjsipConf } = awai
 const { rerateTenant, wholesaleDeck } = await import('../src/services/rating.js');
 const { setPlatformSetting } = await import('../src/lib/platform-settings.js');
 const { dialRefusal } = await import('../src/lib/dial-permissions.js');
+const { callbackState, callbackNumbers } = await import('../src/services/e911.js');
 
 migrate();
 sameNumbers(db, { accounts: [1, 11] });
@@ -205,5 +206,33 @@ describe('the files the switch is given', () => {
       assert.ok(bodies(now[name]).length >= 8, name);
       assert.deepEqual(bodies(now[name]), bodies(before[name]), name);
     }
+  });
+
+  test('a line that is only an outside number takes a message, and the number 911 is shown does not change', () => {
+    const add = (table, row) => Number(db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row)).lastInsertRowid);
+    const line = add('extensions', { tenant_id: 1, number: '1190', display_name: 'Owner', assigned_type: 'external', assigned_value: '+12125550190' });
+    add('voicemail_boxes', { tenant_id: 1, extension_id: line, mailbox: '1190', name: 'Owner', pin: '80515', status: 'active' });
+    add('dids', { reseller_id: 1, tenant_id: 1, e164: '+12165559190', destination_type: 'extension', destination_id: line });
+    db.prepare("UPDATE tenants SET default_outbound_cid = '+12165559190' WHERE id = 1").run();
+    const block = () => /^exten => 1190,1,[\s\S]*?(?=^exten =>)/m.exec(renderDialplan(1))[0];
+    const about911 = () => files()['plan 1'].filter((l) => /e911|933|988|711|CALLERID/i.test(l));
+    const sees = () => callbackState(account(), null, null, { numbers: callbackNumbers(1) });
+    const [was, seen] = [about911(), sees()];
+    assert.match(block(), /Goto\(outbound,\+12125550190,1\)/);
+    assert.equal(seen.calls_back, '+12165559190');
+    assert.doesNotMatch(seen.callback_warning, /stopped/);
+    for (const [field, value] of [['spend_blocked_at', '2026-12-27 00:00:00'], ['calling_restricted', 1]]) {
+      db.prepare(`UPDATE tenants SET ${field} = ? WHERE id = 1`).run(value);
+      assert.match(block(), /VoiceMail\(1190@tenant-1,u\)/, field);
+      assert.doesNotMatch(block(), /Goto\(outbound/, field);
+      assert.equal(sees().calls_back, seen.calls_back, field);
+      assert.match(sees().callback_warning, /outside numbers are stopped/, field);
+      if (field === 'spend_blocked_at') assert.deepEqual(about911(), was);
+      db.prepare(`UPDATE tenants SET ${field} = ? WHERE id = 1`).run(field === 'calling_restricted' ? 0 : null);
+    }
+    // One that leads to a toll-free number goes on as it was.
+    db.prepare("UPDATE extensions SET assigned_value = '+18005550190' WHERE id = ?").run(line);
+    db.prepare("UPDATE tenants SET spend_blocked_at = '2026-12-27 00:00:00' WHERE id = 1").run();
+    assert.match(block(), /Goto\(outbound,\+18005550190,1\)/);
   });
 });

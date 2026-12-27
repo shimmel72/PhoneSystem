@@ -3,6 +3,7 @@ import { noticeState } from '../lib/emergency-notify.js';
 import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
 import { normalizeE164 } from './caller-id.js';
 import { EMERGENCY_ONLY, canCall911 } from '../lib/emergency-only.js';
+import { sendingOnStopped } from '../lib/dial-permissions.js';
 
 /**
  * Emergency calling.
@@ -360,8 +361,26 @@ export function callbackNumbers(tenantId) {
         reach = 'nobody';
         rings = 'rings nothing the portal can confirm';
       }
-      return { id: n.id, e164: n.e164, type, destination_id: n.destination_id, reach, rings };
+      return { id: n.id, e164: n.e164, type, destination_id: n.destination_id, reach, rings, stopped: type === 'extension' && lineStopped(id, n.destination_id) };
     });
+}
+
+/**
+ * Whether a line is only an outside number, on an account whose calls outside
+ * are stopped. Said beside the number and nothing more: which number a 911 call
+ * shows is what the carrier has the phone's address under, and it must not
+ * change because the account passed a limit.
+ */
+function lineStopped(tenantId, extensionId) {
+  try {
+    const line = db
+      .prepare("SELECT assigned_value FROM extensions WHERE id = ? AND tenant_id = ? AND assigned_type = 'external'")
+      .get(Number(extensionId), tenantId);
+    return Boolean(line) && sendingOnStopped(db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId), normalizeE164(line.assigned_value));
+  } catch {
+    // A remark, in the list 911 calls take their number from: it may be left out, and never stop that list.
+    return false;
+  }
 }
 
 /** The line a phone is on, when it is this account's. */
@@ -415,6 +434,8 @@ function describeNumber(e164, line, book) {
     warning = `${found.e164} ${found.rings}: a dispatcher calling back after a dropped 911 call would reach nobody.`;
   } else if (found.reach === 'message') {
     warning = `${found.e164} goes to a voicemail box: a dispatcher calling back could only leave a message.`;
+  } else if (found.stopped) {
+    warning = `${found.e164} ${found.rings}, which sends calls on to an outside number, and this account's calls to outside numbers are stopped: a dispatcher calling back could leave a message at most.`;
   } else if (!own && line) {
     warning = `${found.e164} is not this phone's own number: it ${found.rings}, and a dispatcher calling back reaches whoever answers there.`;
   }

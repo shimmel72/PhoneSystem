@@ -262,8 +262,9 @@ function CallsOutStopped({ support }: { support: string }) {
         className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
       >
         <span className="font-medium">Calls to outside numbers are stopped.</span> This account passed its daily limit.
-        911, 933, 988, 711, toll-free numbers, your own extensions and people calling you all still work. Your provider can
-        let the other calls go on{support ? `: ${support}` : '.'}
+        911, 933, 988, 711, toll-free numbers and your own extensions still work, and people can still call you. A call you
+        send on to an outside number does not go there: the caller reaches the extension’s own phones or its voicemail, or is
+        turned away. Your provider can let the other calls go on{support ? `: ${support}` : '.'}
       </div>
     </div>
   );

@@ -173,8 +173,8 @@ export function CollectionsSettings() {
             <Toggle checked={form.auto_restrict} onChange={(v) => set('auto_restrict', v)} label="Restrict outgoing calls of accounts that do not pay" />
             <p className="text-xs text-slate-500 dark:text-neutral-400">
               {since(data.auto_restrict_since)} A final notice is emailed first; calls out are restricted only if it was delivered, and
-              only after the days given. {STILL_CONNECT} always connect, and calls in and voicemail keep working. Lifted on its own
-              once the account has paid.
+              only after the days given. {STILL_CONNECT} always connect, and calls in and voicemail keep working,
+              except that a call sent on to an outside number does not go there. Lifted on its own once the account has paid.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Final notice, days past due" error={errors.restrict_notice_days}>
@@ -237,7 +237,7 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
         }
         subtitle={
           data.restricted
-            ? `Since ${dateTime(data.restricted_at)}. Calls to outside numbers are refused with a short recording. ${STILL_CONNECT} still connect, and calls in and voicemail work as usual.`
+            ? `Since ${dateTime(data.restricted_at)}. Calls to outside numbers are refused with a short recording. ${STILL_CONNECT} still connect, and calls in and voicemail work as usual, except that a call sent on to an outside number does not go there.`
             : 'Outgoing calls are not restricted.'
         }
       />

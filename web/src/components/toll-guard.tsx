@@ -46,7 +46,9 @@ export function TollGuardSection({ tenantId }: { tenantId: number }) {
   if (!g) return <ErrorNote error={record.error} />;
   const i = g.usage;
   const t = g.total;
-  const starting = !t.limits.chosen.cents || !t.limits.chosen.minutes;
+  // Only a figure somebody chose can stop calls, so it says which one nobody did.
+  const { cents, minutes } = t.limits.chosen;
+  const starting = cents && minutes ? '' : cents ? 'The minutes figure is a starting figure' : minutes ? 'The dollar figure is a starting figure' : 'The limit is a starting figure';
   return (
     <>
       <LimitSection
@@ -64,7 +66,8 @@ export function TollGuardSection({ tenantId }: { tenantId: number }) {
         {g.limits.limit_minutes ? count(g.limits.limit_minutes) : 'unlimited'} minutes, {dollars(i.cost_cents)} of{' '}
         {g.limits.limit_cents ? dollars(g.limits.limit_cents) : 'unlimited'}.
         {i.failed ? ` ${count(i.failed)} more did not go through, and ${i.failed === 1 ? 'is' : 'are'} not counted.` : ''} You are
-        emailed at {g.limits.alert_percent}% and past the limit. Domestic calls and 911, 933, 988 and 711 are never limited.
+        emailed at {g.limits.alert_percent}% and past the limit. This limit does not count domestic
+        calls. 911, 933, 988 and 711 are never limited.
       </LimitSection>
       <LimitSection
         key={`total-${tenantId}`}
@@ -87,9 +90,10 @@ export function TollGuardSection({ tenantId }: { tenantId: number }) {
         {dollars(t.usage.cost_cents)} of {t.limits.limit_cents ? dollars(t.limits.limit_cents) : 'unlimited'}, at the
         platform’s own rates.
         {t.usage.sent_on ? ` ${count(t.usage.sent_on)} came in and ${t.usage.sent_on === 1 ? 'was' : 'were'} sent on outside.` : ''}{' '}
-        {starting && 'The limit is a starting figure worked out from the last 60 days, and only warns. '}
+        {starting && `${starting} worked out from the last 60 days, and only warns. `}
         You are emailed at {t.limits.alert_percent}% and past the limit. A call is counted when it ends. 911, 933, 988, 711,
-        toll-free numbers, extensions and calls coming in are never counted or stopped.
+        toll-free numbers and extensions are never counted or stopped, and neither is a call that comes in, unless it is sent
+        on to an outside number.
       </LimitSection>
     </>
   );
@@ -310,8 +314,8 @@ export function CallingLimitsCard() {
           {form.total.block === 'on' && (
             <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
               An account past the limit cannot call outside numbers until a reseller administrator or the platform lets it
-              go on. 911, 933, 988, 711, toll-free numbers, extensions and calls coming in always work. Its administrators
-              are emailed when it happens.
+              go on. 911, 933, 988, 711, toll-free numbers and extensions always work, and callers still get through, except
+              where a call is sent on to an outside number. Its administrators are emailed when it happens.
             </p>
           )}
         </section>

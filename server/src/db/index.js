@@ -611,6 +611,9 @@ export const ADDED_COLUMNS = [
   // The call a receptionist conversation was part of, so that what the agent's
   // own leg says replaces what the call's record said (services/ai-usage.js).
   ['usage_events', 'call_id', "TEXT NOT NULL DEFAULT ''"],
+  // And the agent's channel in it, which a caller who is put through to a
+  // receptionist by somebody else has in their record too, under another call.
+  ['usage_events', 'channel', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed

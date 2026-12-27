@@ -580,14 +580,14 @@ export function usageFor(tenant, periodStart) {
  * Never throws: a call or a transcript must not fail because its usage could
  * not be written down, and the same record twice is kept once.
  */
-export function recordUsage({ tenantId, kind, seconds, ref, callId = '', at = null }) {
+export function recordUsage({ tenantId, kind, seconds, ref, callId = '', channel = '', at = null }) {
   try {
     if (!tenantId || !USAGE_KINDS[kind] || !(Number(seconds) > 0)) return false;
     const stamp = at ?? new Date().toISOString().replace('T', ' ').slice(0, 19);
     return (
       db
-        .prepare('INSERT OR IGNORE INTO usage_events (tenant_id, kind, seconds, ref, call_id, occurred_at) VALUES (?,?,?,?,?,?)')
-        .run(Number(tenantId), kind, Math.round(Number(seconds)), String(ref), String(callId ?? ''), stamp).changes > 0
+        .prepare('INSERT OR IGNORE INTO usage_events (tenant_id, kind, seconds, ref, call_id, channel, occurred_at) VALUES (?,?,?,?,?,?,?)')
+        .run(Number(tenantId), kind, Math.round(Number(seconds)), String(ref), String(callId ?? ''), String(channel ?? ''), stamp).changes > 0
     );
   } catch (err) {
     console.error(`[billing] could not record ${kind} usage: ${err.message}`);

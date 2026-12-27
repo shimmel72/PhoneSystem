@@ -31,10 +31,11 @@ The same service and the same rules. A voicemail's transcript is encrypted in
 the database, shown to whoever may play the message (your staff, only if the
 account has let its provider listen), and erased within about a minute of the
 message being deleted in the portal, by retention, or after emailing. When a
-message is deleted on the phone, its words stay readable for a week, in case
-the recording is only out of reach, and are then erased. If the text of a
-message was sent to a mobile, the outbox under text messages keeps who rang and
-when, and not the words.
+message is deleted on the phone, its words are kept for a week, in case the
+recording is only out of reach, and are then erased. The Voicemail page does not
+show them while the recording is missing; the API does (`GET /api/voicemail/:id`).
+If the text of a message was sent to a mobile, the outbox under text messages
+keeps who rang and when, and not the words.
 
 Transcripts from before the portal encrypted them are sealed by the portal
 itself, 200 a minute, after the update. `node scripts/asterisk-doctor.mjs`

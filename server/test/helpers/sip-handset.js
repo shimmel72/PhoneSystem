@@ -23,7 +23,8 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
- * other end somewhere else, as a Transfer key does, .press('1001#') types on
+ * other end somewhere else, as a Transfer key does, .handTo(call) puts it on
+ * another call of this handset's and drops out of both, .press('1001#') types on
  * the keypad, .talk(seconds) makes a noise into it, and .bye() hangs up. .ended says the switch hung up first.
  */
 
@@ -113,6 +114,11 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   });
 
   const answered = (dialog) => ({
+    dialog,
+    handTo: async ({ dialog: other }) => {
+      const replaces = `${other.id};to-tag=${/;tag=([^;>\s]+)/.exec(other.to)[1]};from-tag=${other.id.slice(0, 8)}`;
+      return (await ask('REFER', dialog.uri, [['Refer-To', `<${other.uri}?Replaces=${encodeURIComponent(replaces)}>`], ['Referred-By', contact]], '', dialog)).status;
+    },
     transfer: async (number) => (await ask('REFER', dialog.uri, [['Refer-To', `<sip:${number}@${domain}>`]], '', dialog)).status,
     press: async (keys, gap = 60) => {
       for (const key of String(keys)) {

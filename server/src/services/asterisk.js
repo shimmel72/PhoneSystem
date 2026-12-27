@@ -10,6 +10,7 @@ import { SERVICE_NUMBERS } from '../lib/service-numbers.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import {
   internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked, spendBlocked, tollFreeRegex, outsideE164,
+  sendingOnStopped,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
 import {
@@ -1680,6 +1681,7 @@ export class AmiDriver {
           tenantId,
           cdrId: info.lastInsertRowid,
           callId: e.UniqueID || e.Uniqueid || '',
+          channel: e.DestinationChannel,
           answered: (e.Disposition || 'ANSWERED') === 'ANSWERED',
           seconds: billsec,
           at: switchTimeToUtc(e.StartTime),
@@ -9008,6 +9010,21 @@ function assignedTarget(tenant, ext) {
   if (type === 'external') {
     if (!ext.assigned_value) {
       return [` same => n,NoOp(WARNING ${ext.number} forwards outside but has no number set)`];
+    }
+    // While the account's calls outside are stopped this line would tell
+    // somebody ringing in that their call cannot be completed, on an account
+    // whose people were told that callers still get through. It has no phone of
+    // its own to ring, so the caller can leave a message, where it has a mailbox.
+    if (sendingOnStopped(tenant, toE164(ext.assigned_value))) {
+      const box = db
+        .prepare(`SELECT * FROM voicemail_boxes WHERE extension_id = ? AND tenant_id = ? AND status = 'active'`)
+        .get(ext.id, tenant.id);
+      if (box) {
+        return [
+          ` same => n,NoOp(${ext.number} is an outside number, and calls outside are stopped on this account)`,
+          didVoicemail(tenant, box.id, ext.number),
+        ];
+      }
     }
     // Out through [outbound] like any other outside call, so it picks up the
     // account's trunk, its caller id and its recording the same way -- an

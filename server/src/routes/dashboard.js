@@ -308,7 +308,7 @@ async function customerDashboard(tenantId, req) {
 
   return {
     scope: 'customer',
-    tenant: withoutSpendLimit(tenantForPlainUser(req, tenant)),
+    tenant: req.scope.isCustomer ? withoutSpendLimit(tenantForPlainUser(req, tenant)) : tenant,
     usage,
     today,
     calls,

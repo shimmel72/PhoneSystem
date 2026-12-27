@@ -89,7 +89,7 @@ router.get(
     // The listing state travels with the number: what a called party sees is
     // a property of the number, and "CNAM" as a bare badge never said whether
     // anything had actually been published.
-    res.json({ data: rows.map((d) => ({ ...withDestinationLabel(d), ...cnamState(d) })) });
+    res.json({ data: rows.map((d) => ({ ...withDestinationLabel(withoutBuyPrice(req, d)), ...cnamState(d) })) });
   }),
 );
 
@@ -675,7 +675,7 @@ router.patch(
       tenantId: did.tenant_id,
       detail: body,
     });
-    res.json({ data: withDestinationLabel(db.prepare('SELECT * FROM dids WHERE id=?').get(did.id)) });
+    res.json({ data: withDestinationLabel(withoutBuyPrice(req, db.prepare('SELECT * FROM dids WHERE id=?').get(did.id))) });
   }),
 );
 
@@ -748,6 +748,13 @@ function loadDid(req) {
     req.scope.assertReseller(did.reseller_id);
   }
   return did;
+}
+
+/** A number as its account may see it: not what the provider pays for it. */
+function withoutBuyPrice(req, did) {
+  if (!did || !req.scope.isCustomer) return did;
+  const { wholesale_price_cents: _cost, ...rest } = did;
+  return rest;
 }
 
 /**

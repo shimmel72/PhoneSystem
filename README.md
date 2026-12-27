@@ -2113,9 +2113,9 @@ minutes and in cost. It warns by email from the start, at a figure worked out
 from the last 60 days; stopping an account's outside calls is a choice, made for
 the platform under **Traceback & trust** or for one account on its edit screen,
 and never stops 911/933/988/711, toll-free numbers, extensions or calls coming
-in. Ten wrong voicemail PINs in an hour lock a mailbox to
-callers for a while; the portal, the app and `*97` on the person's own phone
-go on working. Details: `docs/outbound-ceiling.md`.
+in, except one that is sent on to an outside number. Ten wrong voicemail PINs in
+an hour lock a mailbox to callers for a while; the portal, the app and `*97` on
+the person's own phone go on working. Details: `docs/outbound-ceiling.md`.
 
 ### Your customers' data: copies, retention and erasure
 
@@ -2429,8 +2429,9 @@ did. On a restricted account:
   and 811, and calls between the account's own extensions;
 - calls in and voicemail keep working. What does **not** go out is any
   other road to an outside number: a line's call forwarding is not followed
-  (the call rings the line and then its voicemail instead), and an
-  extension, menu option, ring group or fallback pointed at an outside
+  (the call rings the line and then its voicemail instead), an extension
+  that is an outside number goes to its voicemail, and one without a
+  mailbox, a menu option, ring group or fallback pointed at an outside
   number plays the same recording — otherwise anybody could dial out by
   ringing their own forwarded extension. 911, 933, 988 and 711 are never
   refused, whichever way a call reaches them. Signing in to the portal and

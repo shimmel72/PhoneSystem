@@ -64,6 +64,7 @@ describe('receptionist minutes, on a real switch', { skip: NO_SWITCH }, () => {
   let portal;
   let agent;
   let phone;
+  let colleague;
   let answering = true;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const quiet = () => until('the calls to end', () => !pbx.cli('core show channels concise').trim());
@@ -101,7 +102,7 @@ describe('receptionist minutes, on a real switch', { skip: NO_SWITCH }, () => {
     agent.serve(pbx.port);
     const reply = () => ({ status: 200, reason: 'OK', body: sdp('127.0.0.1') });
     phone = await pbx.phone({ user: 'same-1-p1002', password: 'scratch-Secret-1', domain: 'same-1.example.com' });
-    await pbx.phone({ user: 'same-1-p1003', password: 'scratch-Secret-1', domain: 'same-1.example.com', reply });
+    colleague = await pbx.phone({ user: 'same-1-p1003', password: 'scratch-Secret-1', domain: 'same-1.example.com', reply });
     await connect();
   });
   afterEach(async () => {
@@ -187,6 +188,27 @@ describe('receptionist minutes, on a real switch', { skip: NO_SWITCH }, () => {
     assert.ok(events()[0].seconds >= 1 && events()[0].seconds <= 4, `${events()[0].seconds} seconds`);
   });
 
+  // The caller's own record names the agent too then, under a call the leg has
+  // never heard of, and everything after the transfer was charged twice.
+  test('a caller a colleague brings to it is charged once, for the whole of its conversation', async () => {
+    const [n, rung] = [agent.invites.length, colleague.invites.length];
+    const { call } = await phone.dial('1003');
+    await until('the colleague to be rung', () => colleague.invites.length > rung);
+    const { status, call: second } = await colleague.dial('740');
+    assert.equal(status, 200);
+    await reached(n);
+    await wait(3_000);
+    assert.equal(await colleague.on(colleague.invites.at(-1)).handTo(second), 202);
+    await wait(5_000);
+    assert.equal(call.ended, false, 'the caller is talking to the receptionist');
+    await call.bye();
+    await quiet();
+    await until('the caller’s record that names the agent', () => fs.existsSync(records) && fs.readFileSync(records, 'utf8').split('\n').some((l) => /"PJSIP\/same-1-p1002-[^"]*","PJSIP\/ai-agent-/.test(l)), 5_000);
+    await wait(800);
+    assert.deepEqual(events().map((e) => e.ref.slice(0, 3)), ['ai:'], JSON.stringify(events()));
+    assert.ok(events()[0].seconds >= 7 && events()[0].seconds <= 10, `${events()[0].seconds} seconds charged for eight`);
+  });
+
   test('a conversation while the portal was down is found when it is back, and counted once', async () => {
     portal.client.close();
     const n = agent.invites.length;
@@ -251,6 +273,34 @@ describe('which of the two figures counts', () => {
     // Told again, by the note as well as the event.
     assert.equal(leg('a.1', 'c.1'), true);
     assert.equal(events().length, 2);
+  });
+
+  test('a record under another call that names the agent’s channel is the same conversation, whichever is told first', () => {
+    const channel = 'PJSIP/ai-agent-00000007';
+    clear();
+    const at = '2027-01-15 08:00:03'; // three seconds into the leg
+    record(5, 'c.caller', { channel, at });
+    leg('a.10', 'c.colleague', { channel });
+    record(6, 'c.other', { channel, at });
+    assert.deepEqual(events().map((e) => e.ref), ['ai:a.10']);
+    // The switch was restarted and counts its channels from the start, or it is somebody else's.
+    record(7, 'c.days', { channel, at: '2027-01-18 08:00:00' });
+    record(8, 'c.next', { channel, at, tenantId: NEXT });
+    assert.deepEqual([...events(), ...events(NEXT)].map((e) => e.ref), ['ai:a.10', 'cdr:7', 'cdr:8']);
+    // Two parts of one conversation on a dialplan from before the leg spoke are both charged, as they were.
+    clear();
+    record(9, 'c.colleague', { channel, at });
+    record(10, 'c.caller', { channel, at });
+    assert.deepEqual(events().map((e) => e.ref), ['cdr:9', 'cdr:10']);
+  });
+
+  test('a note the switch wrote before it named the channel is still read', async () => {
+    clear();
+    const gone = [];
+    const driver = { aiLegs: async () => [{ key: 'a.11', value: `${OURS}:c.11:1800000000:1800000010` }, { key: 'a.12', value: `${OURS}:c.12:1800000000:1800000010:PJSIP/ai-agent-00000009` }], forgetAiLeg: async (key) => gone.push(key) };
+    assert.equal(await usage.collectAiLegs(driver), 2);
+    assert.deepEqual(events().map((e) => [e.ref, e.seconds, e.channel]), [['ai:a.11', 10, ''], ['ai:a.12', 10, 'PJSIP/ai-agent-00000009']]);
+    assert.deepEqual(gone, ['a.11', 'a.12']);
   });
 
   test('the same call number on another account is another call', () => {

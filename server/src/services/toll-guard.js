@@ -224,10 +224,11 @@ export async function checkTollUsage(tenantId, { now = new Date(), env = process
         ).changes;
       if (changed) {
         done.blocked = true;
+        // The account reads its own log, so without what the calls cost.
         db.prepare(
           `INSERT INTO audit_log (actor_email, actor_role, tenant_id, reseller_id, action, entity, entity_id, detail)
            VALUES ('system', 'system', ?, ?, 'international.blocked', 'tenant', ?, ?)`,
-        ).run(tenant.id, tenant.reseller_id, String(tenant.id), JSON.stringify({ usage, limits }));
+        ).run(tenant.id, tenant.reseller_id, String(tenant.id), JSON.stringify({ day: usage.day, minutes: usage.minutes, limit_minutes: limits.limit_minutes }));
         // The gate is in the rendered dialplan: push it now rather than at the
         // next minute's sync.
         configurationTouched();

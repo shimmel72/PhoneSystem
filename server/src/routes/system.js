@@ -11,6 +11,7 @@ import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
 import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
+import { LIMIT_ROWS, logRowForCustomer } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -489,7 +490,8 @@ function auditQuery(req) {
   const q = text(req.query.q);
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
-                 OR a.entity_id LIKE ? ESCAPE '\\' OR a.detail LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\')`);
+                 OR a.entity_id LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\'
+                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${LIMIT_ROWS}` : ''}))`);
     params.push(...Array(6).fill(like(q)));
   }
   const action = text(req.query.action);
@@ -511,13 +513,13 @@ function auditQuery(req) {
     where.push('a.created_at <= ?');
     params.push(`${day(req.query.to)} 23:59:59`);
   }
-  return { where: where.length ? where.join(' AND ') : '1=1', params };
+  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : (row) => row };
 }
 
 router.get(
   '/audit',
   wrap(async (req, res) => {
-    const { where, params } = auditQuery(req);
+    const { where, params, seen } = auditQuery(req);
     if (req.query.format === 'csv') {
       const rows = db
         .prepare(
@@ -528,7 +530,7 @@ router.get(
         .all(...params);
       const head = ['when (UTC)', 'who', 'role', 'action', 'object', 'object id', 'account', 'ip', 'detail'];
       const lines = [head.join(',')].concat(
-        rows.map((r) =>
+        rows.map(seen).map((r) =>
           // The detail is whatever was sent to the route that was audited, and
           // the account's name is its reseller's to choose: see lib/csv.js.
           csvRow([r.created_at, r.actor_email, r.actor_role, r.action, r.entity, r.entity_id, r.tenant_name ?? '', r.ip, r.detail]),
@@ -552,7 +554,7 @@ router.get(
     // screen could only report the rows it happened to be handed, which on a
     // truncated query is a smaller number than the truth.
     const total = db.prepare(`SELECT count(*) AS n FROM audit_log a WHERE ${where}`).get(...params).n;
-    res.json({ data: rows, total, limit, offset });
+    res.json({ data: rows.map(seen), total, limit, offset });
   }),
 );
 

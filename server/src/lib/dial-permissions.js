@@ -191,6 +191,13 @@ export const tollFreeRegex = () => `^[+]1(${TOLL_FREE_AREA_CODES.join('|')})[0-9
 export const stoppedFrom = (tenant, e164) => spendBlocked(tenant) && !new RegExp(tollFreeRegex()).test(String(e164));
 
 /**
+ * Whether calls sent on to this number have been stopped for the whole
+ * account: held for an unpaid bill, or past its daily limit. Not what a number
+ * is refused for by itself, which somebody chose and which does not come and go.
+ */
+export const sendingOnStopped = (tenant, e164) => Boolean(Number(tenant?.calling_restricted)) || stoppedFrom(tenant, e164);
+
+/**
  * An Asterisk REGEX() body matching a +1 number in an area code that *is*
  * allowed. The dialplan refuses what does not match, so a newly assigned area
  * code is refused until somebody adds it.

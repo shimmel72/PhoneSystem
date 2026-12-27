@@ -16,6 +16,12 @@ import { recordUsage } from './account-billing.js';
  * portal was not running to hear the event. Whichever is read first is the one
  * that counts, because a leg is recorded once.
  *
+ * It names the call that dialled it and its own channel, and either says that a
+ * call record is about the same conversation. The call alone does not: when a
+ * colleague rings the receptionist and then puts a caller through to it, that
+ * caller has a record of their own, under a call the leg never heard of, and
+ * everything after the transfer used to be charged twice.
+ *
  * A switch still running a dialplan from before this says neither, and its
  * calls are charged from their record as they always were, except that a
  * receptionist nobody answered for is not charged. That is decided call by
@@ -40,13 +46,21 @@ export const legEndLines = (tenantId) => [
   'exten => s,1,Set(AI_UP=${CUT(CDR(answer,u),.,1)})',
   ' same => n,GotoIf($[0${AI_UP} = 0]?end)',
   ' same => n,Set(AI_END=${EPOCH})',
-  ` same => n,Set(DB(${LEG_FAMILY}/\${UNIQUEID})=${Number(tenantId)}:\${AI_CALL}:\${AI_UP}:\${AI_END})`,
-  ` same => n,UserEvent(AiLeg,FTenant: ${Number(tenantId)},FId: \${UNIQUEID},FCall: \${AI_CALL},FFrom: \${AI_UP},FTo: \${AI_END})`,
+  ' same => n,Set(AI_CHAN=${CHANNEL(name)})',
+  ` same => n,Set(DB(${LEG_FAMILY}/\${UNIQUEID})=${Number(tenantId)}:\${AI_CALL}:\${AI_UP}:\${AI_END}:\${AI_CHAN})`,
+  ` same => n,UserEvent(AiLeg,FTenant: ${Number(tenantId)},FId: \${UNIQUEID},FCall: \${AI_CALL},FFrom: \${AI_UP},FTo: \${AI_END},FChannel: \${AI_CHAN})`,
   ' same => n(end),Return()',
 ];
 
-/** What was charged for a call from its record, before the leg spoke for itself. */
-const FROM_RECORD = `kind = '${KIND}' AND tenant_id = ? AND call_id = ? AND ref LIKE 'cdr:%'`;
+/**
+ * Rows about one conversation: those of the call, and those that name the
+ * agent's channel within a day of it, because the switch counts its channels
+ * from the start again whenever it is restarted.
+ */
+const SAME_TALK = `kind = '${KIND}' AND tenant_id = @tenantId AND ((@call != '' AND call_id = @call)
+  OR (@channel != '' AND channel = @channel AND occurred_at BETWEEN datetime(@at, '-1 day') AND datetime(@at, '+1 day')))`;
+/** What was charged for it from a call's record, before the leg spoke for itself. */
+const FROM_RECORD = `${SAME_TALK} AND ref LIKE 'cdr:%'`;
 const ON_AN_INVOICE = `EXISTS (SELECT 1 FROM invoice_usage u JOIN invoices i ON i.id = u.invoice_id
   WHERE u.kind = '${KIND}' AND u.ref = 'usage:' || usage_events.id AND i.status != 'void')`;
 
@@ -55,7 +69,7 @@ const ON_AN_INVOICE = `EXISTS (SELECT 1 FROM invoice_usage u JOIN invoices i ON 
  * recorded now, recorded before, or nothing to record. False only when the
  * database would not take it, and then the switch's note is kept for later.
  */
-export function recordLeg({ tenantId, id, call = '', from, to }) {
+export function recordLeg({ tenantId, id, call = '', channel = '', from, to }) {
   const seconds = Number(to) - Number(from);
   if (!id || !Number(from) || !(seconds > 0)) return true;
   if (seconds > LONGEST) {
@@ -65,15 +79,15 @@ export function recordLeg({ tenantId, id, call = '', from, to }) {
   try {
     if (!db.prepare('SELECT 1 FROM tenants WHERE id = ?').get(Number(tenantId))) return true;
     return db.transaction(() => {
-      if (call) {
-        // The record of the call can be here first: the caller who hangs up
-        // ends both at once. What it was charged is taken back, unless a
-        // customer has already been sent it.
-        if (db.prepare(`SELECT 1 FROM usage_events WHERE ${FROM_RECORD} AND ${ON_AN_INVOICE}`).get(Number(tenantId), call)) return true;
-        db.prepare(`DELETE FROM usage_events WHERE ${FROM_RECORD}`).run(Number(tenantId), call);
-      }
+      // The record of the call can be here first: the caller who hangs up
+      // ends both at once. What it was charged is taken back, unless a
+      // customer has already been sent it.
+      const at = stamp(Number(from));
+      const talk = { tenantId: Number(tenantId), call: String(call), channel: String(channel), at };
+      if (db.prepare(`SELECT 1 FROM usage_events WHERE ${FROM_RECORD} AND ${ON_AN_INVOICE}`).get(talk)) return true;
+      db.prepare(`DELETE FROM usage_events WHERE ${FROM_RECORD}`).run(talk);
       const ref = `ai:${id}`;
-      recordUsage({ tenantId, kind: KIND, seconds, ref, callId: call, at: stamp(Number(from)) });
+      recordUsage({ tenantId, kind: KIND, seconds, ref, callId: call, channel, at });
       return Boolean(db.prepare('SELECT 1 FROM usage_events WHERE kind = ? AND ref = ?').get(KIND, ref));
     })();
   } catch (err) {
@@ -84,7 +98,7 @@ export function recordLeg({ tenantId, id, call = '', from, to }) {
 
 /** The agent's leg of a call ended. Never throws: it runs where every other event of the switch is read. */
 export function aiLegEnded(e, driver) {
-  const done = recordLeg({ tenantId: e.FTenant, id: e.FId, call: e.FCall, from: e.FFrom, to: e.FTo });
+  const done = recordLeg({ tenantId: e.FTenant, id: e.FId, call: e.FCall, channel: e.FChannel, from: e.FFrom, to: e.FTo });
   if (done && e.FId) forget(driver, e.FId);
 }
 
@@ -98,8 +112,9 @@ export async function collectAiLegs(driver) {
   const notes = (await driver?.aiLegs?.()) ?? [];
   let filed = 0;
   for (const { key, value } of notes) {
-    const m = /^(\d+):([^:]*):(\d+):(\d+)$/.exec(value);
-    if (m && !recordLeg({ tenantId: Number(m[1]), id: key, call: m[2], from: m[3], to: m[4] })) continue;
+    // Without the channel at the end, from a dialplan of before it was said.
+    const m = /^(\d+):([^:]*):(\d+):(\d+)(?::(.*))?$/.exec(value);
+    if (m && !recordLeg({ tenantId: Number(m[1]), id: key, call: m[2], from: m[3], to: m[4], channel: m[5] })) continue;
     if (m) filed += 1;
     await forget(driver, key);
   }
@@ -107,11 +122,17 @@ export async function collectAiLegs(driver) {
   return filed;
 }
 
-/** The charge for a call whose agent leg has said nothing: a dialplan from before it could. */
-export function chargeFromRecord({ tenantId, cdrId, callId, answered, seconds, at }) {
+/**
+ * The charge for a call whose agent leg has said nothing: a dialplan from
+ * before it could. `channel` is the agent's, from the record.
+ */
+export function chargeFromRecord({ tenantId, cdrId, callId, channel = '', answered, seconds, at }) {
   if (!answered) return false;
-  if (callId && db.prepare('SELECT 1 FROM usage_events WHERE kind = ? AND tenant_id = ? AND call_id = ?').get(KIND, Number(tenantId), String(callId))) return false;
-  return recordUsage({ tenantId, kind: KIND, seconds, ref: `cdr:${cdrId}`, callId, at });
+  const talk = { tenantId: Number(tenantId), call: String(callId ?? ''), channel: String(channel), at };
+  // By its call, any row will do; by its channel only what the leg said, or a
+  // caller put through on a dialplan from before that would not be charged.
+  if (db.prepare(`SELECT 1 FROM usage_events WHERE ${SAME_TALK} AND (ref LIKE 'ai:%' OR call_id = @call)`).get(talk)) return false;
+  return recordUsage({ tenantId, kind: KIND, seconds, ref: `cdr:${cdrId}`, callId, channel, at });
 }
 
 /**

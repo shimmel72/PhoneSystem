@@ -975,7 +975,9 @@ the Telnyx console:
   the agent's leg ends and tells the portal when it was answered and when it
   ended, once as an event (`AiLeg`) and once as a note in the switch's own
   database (`database show ai-leg`), which is read when the portal comes back
-  and then deleted. The call's own record is used only for a switch still on a
+  and then deleted. Both carry the agent's channel, so that a caller somebody
+  else puts through, whose record is of another call, is not charged beside
+  it. The call's own record is used only for a switch still on a
   dialplan from before this, and never for a call the agent did not answer.
 - **What can go wrong is on the row.** The *Agent* column shows synced, yours,
   push failed or not pushed, with Telnyx's words on hover; *Push agent*
