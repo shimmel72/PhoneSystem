@@ -1,7 +1,8 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
-import { startSession, touchSession, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
+import { startSession, touchSession, sessionById, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
+import { personalGate } from '../lib/personal-portal.js';
 import { carriesPhi } from '../lib/phi.js';
 import { closedAccountMessage } from '../services/account-closure.js';
 import { keyHolder, looksLikeKey } from '../services/api-keys.js';
@@ -37,11 +38,11 @@ export const ttlFor = (audience) => (HANDSET_AUDIENCES.has(audience) ? APP_TOKEN
  * the two populations are told apart at the door, and a token should say what
  * it was issued for rather than leave that to be reconstructed.
  */
-export function signToken(user, audience = 'portal', { req = null, mfaOk = true } = {}) {
+export function signToken(user, audience = 'portal', { req = null, mfaOk = true, passwordDue = false } = {}) {
   // Every token names a session row, so that signing out, revoking access and
   // the idle timeout are all possible -- none of which a bare signature can
   // do. See lib/sessions.js.
-  const jti = startSession({ user, audience, req, mfaOk });
+  const jti = startSession({ user, audience, req, mfaOk, passwordDue });
   return jwt.sign(
     {
       jti,
@@ -209,6 +210,17 @@ export function authenticate(req, _res, next) {
     return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
   }
 
+  // An ordinary person on the web reaches their own page and nothing else.
+  // Here rather than on the secured router, because the routes that change a
+  // password or a second factor are not under it and are named in the same
+  // list. See lib/personal-portal.js.
+  const session = sessionById(claims.jti);
+  try {
+    personalGate(req, user, { audience: session?.audience ?? claims.aud_kind ?? 'portal', session });
+  } catch (err) {
+    return next(err);
+  }
+
   req.user = user;
   req.sessionId = claims.jti;
   req.tokenAudience = claims.aud_kind ?? 'portal';
@@ -228,11 +240,14 @@ export function authenticate(req, _res, next) {
  * who were not the risk.
  *
  * The support-queue worry was also aimed at the wrong population. Desk-phone
- * users do not sign in here: a phone account is refused at the portal door
- * (isPhoneAccount, above) and uses the app. Everybody who reaches this
- * function is somebody administering a phone system -- their own or somebody
+ * users did not sign in here: a phone account was refused at the portal door
+ * (isPhoneAccount, below) and used the app. Everybody who reached this
+ * function was somebody administering a phone system -- their own or somebody
  * else's -- and a stolen password for one of those is every extension, every
- * recording, every number and the ability to place calls on the account.
+ * recording, every number and the ability to place calls on the account. An
+ * account can now give those people a web page of their own
+ * (lib/personal-portal.js), and they are asked like anybody else: it holds
+ * their voicemail and their calls, and it is on the open internet.
  *
  * ---------------------------------------------------------------------------
  * What this does NOT cover, said plainly

@@ -17,6 +17,7 @@ import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { MediaLibrary } from '../components/media-picker';
 import { SoftphoneSettingsCard } from '../components/softphone';
+import { PersonalPortalCard } from '../components/personal-portal';
 
 /**
  * Settings, in tabs.
@@ -173,6 +174,13 @@ export function Settings() {
                 subtitle="A cap on how many times one call may be handed between menus, groups and queues"
               />
               <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
+            </Card>
+            <Card className="lg:col-span-2">
+              <CardHeader
+                title="A web page for people who only have a phone"
+                subtitle="Their own line, voicemail, calls and recordings in a web browser, and nothing else of the account's"
+              />
+              <PersonalPortalCard tenant={tenant} canEdit={canEdit} />
             </Card>
             <Card className="lg:col-span-2">
               <CardHeader
@@ -506,7 +514,7 @@ function ProfileCard() {
  * technician who set their own zone while travelling needs a way back that is
  * not guessing which city their customer is in.
  */
-function TimeZoneCard() {
+export function TimeZoneCard() {
   const { user, refreshUser } = useAuth();
   const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const accountZone = user?.tenant?.timezone;
@@ -608,7 +616,7 @@ const dateTimeIn = (zone: string) => {
   }
 };
 
-function PasswordCard() {
+export function PasswordCard({ note }: { note?: string } = {}) {
   const [form, setForm] = useState({ current_password: '', new_password: '' });
   const change = useAction({
     request: () => post('/auth/change-password', form),
@@ -625,7 +633,7 @@ function PasswordCard() {
 
   return (
     <Card>
-      <CardHeader title="Change password" />
+      <CardHeader title="Change password" subtitle={note} />
       <div className="space-y-4 p-5">
         <ErrorNote error={change.error} />
         <Field label="Current password">
@@ -661,7 +669,7 @@ function PasswordCard() {
  * reach health information -- the server refuses that, and the button says so
  * rather than letting somebody find out from a 403.
  */
-function SecondFactorCard() {
+export function SecondFactorCard() {
   const { user } = useAuth();
   const [enrolling, setEnrolling] = useState(false);
   const [password, setPassword] = useState('');

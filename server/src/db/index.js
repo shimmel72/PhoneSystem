@@ -1036,6 +1036,14 @@ export const ADDED_COLUMNS = [
   // can come from, so nobody is given one by an upgrade.
   ['tenants', 'softphone_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['users', 'softphone_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  // The web page of their own for ordinary people (lib/personal-portal.js).
+  // Off for every account, and empty on a person is "as the account".
+  // portal_password_at is when they chose the password themselves for use on
+  // the web; empty means the next web sign-in asks them to.
+  ['tenants', 'personal_portal', 'INTEGER NOT NULL DEFAULT 0'],
+  ['users', 'personal_portal', 'INTEGER'],
+  ['users', 'portal_password_at', 'TEXT'],
+  ['sessions', 'password_due', 'INTEGER NOT NULL DEFAULT 0'],
   // When the holder of a browser phone accepted the notice about 911 from a
   // browser, and which wording they accepted. Empty until they have; the
   // phone does not connect before it.

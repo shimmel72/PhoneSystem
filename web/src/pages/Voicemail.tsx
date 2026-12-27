@@ -242,6 +242,22 @@ export function Voicemail() {
         )}
       </Card>
 
+      {/* One's own mailbox, without the table of everybody's. */}
+      {isPlainUser &&
+        boxes.map((b) => (
+          <Card key={b.id} className="mb-6">
+            <CardHeader
+              title={`Mailbox ${b.mailbox}`}
+              subtitle={b.email ? `Messages are emailed to ${b.email}` : 'Messages are not emailed'}
+            />
+            <div className="flex flex-wrap items-center gap-2 p-5">
+              <Button onClick={() => setGreeting(b)}>What callers hear</Button>
+              <Button onClick={() => setEditing(b)}>PIN and email</Button>
+              <LockNote box={b} />
+            </div>
+          </Card>
+        ))}
+
       {!isPlainUser && boxes.length > 0 && (
         <Card className="mb-6">
           <CardHeader

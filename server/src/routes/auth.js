@@ -15,7 +15,7 @@ import {
   driftSteps, STEP_SECONDS,
 } from '../lib/totp.js';
 import {
-  endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor,
+  endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor, sessionById,
 } from '../lib/sessions.js';
 import {
   rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
@@ -35,6 +35,7 @@ import { mailer } from '../services/mailer.js';
 import { passwordResetEmail } from '../services/email-templates.js';
 import { brandForTenant, brandForReseller, portalBrand, providerBrand, signInName } from '../services/branding.js';
 import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
+import { isPersonal, owesPassword, personalPortalOn } from '../lib/personal-portal.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 import { closedAccountMessage } from '../services/account-closure.js';
 
@@ -139,7 +140,11 @@ router.post(
     // "incorrect password": the credentials are right, the door is wrong, and
     // somebody typing their app password into the portal should be told which
     // is which instead of doubting what they typed.
-    if (isPhoneAccount(user)) {
+    //
+    // Unless their administrator has given them the web page of their own,
+    // which is a short list of routes and not the portal: see
+    // lib/personal-portal.js.
+    if (isPersonal(user) && !personalPortalOn(user)) {
       throw new HttpError(
         403,
         'This is a phone account, for the desktop app. It cannot sign in to the portal — ' +
@@ -169,6 +174,11 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
         : `UPDATE users SET last_login_at = datetime('now'), temp_password = '' WHERE id = ?`,
     ).run(user.id);
     req.user = user;
+    // A telephone's password is not a web page's. The session that opens with
+    // one is good for choosing another and nothing else, once the second
+    // factor is in. Not asked of somebody whose company vouched for them.
+    const passwordDue = how === 'password' && owesPassword(user);
+    const shown = () => ({ ...publicUser(user), ...(passwordDue ? { password_due: true } : {}) });
     audit(req, {
       action: 'auth.login',
       entity: user.is_staff ? 'staff' : 'user',
@@ -176,7 +186,7 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
       ...(how === 'password' ? {} : { detail: { via: how } }),
     });
     if (skipSecondFactor) {
-      return res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+      return res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
     }
 
     // The second factor, when this account has one or has to get one.
@@ -195,8 +205,8 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
     const needs = mfaRequirement(user);
     if (needs.required && !user.mfa_enabled) {
       return res.json({
-        token: signToken(user, 'portal', { req, mfaOk: false }),
-        user: publicUser(user),
+        token: signToken(user, 'portal', { req, mfaOk: false, passwordDue }),
+        user: shown(),
         mfa: 'enrol',
         // The reason comes from the rule rather than being written here.
         // Three screens have to explain this, and a sentence hardcoded in
@@ -224,11 +234,11 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
           entity: user.is_staff ? 'staff' : 'user',
           entityId: user.id,
         });
-        return res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+        return res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
       }
       return res.json({
-        token: signToken(user, 'portal', { req, mfaOk: false }),
-        user: publicUser(user),
+        token: signToken(user, 'portal', { req, mfaOk: false, passwordDue }),
+        user: shown(),
         mfa: 'required',
         mfa_reason: '',
         // Which challenges this account can actually answer, so the sign-in
@@ -239,8 +249,18 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
       });
     }
 
-    res.json({ token: signToken(user, 'portal', { req }), user: publicUser(user) });
+    res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
 }
+
+/**
+ * The signed-in person as this session may see them: `password_due` while a
+ * personal web session still has to be given a password of its own. Only then,
+ * and never to an app, so every other answer is what it was.
+ */
+const sessionUser = (req, user = req.user) => ({
+  ...publicUser(user),
+  ...(sessionById(req.sessionId)?.password_due ? { password_due: true } : {}),
+});
 
 /**
  * Whether this login has a second factor at all, and which kinds.
@@ -364,7 +384,7 @@ router.post(
 
     res.json({
       ok: true,
-      user: publicUser(req.user),
+      user: sessionUser(req),
       // Only when one was spent, so an ordinary sign-in does not carry a
       // number that reads as a warning.
       ...(accepted.backup_codes_left !== undefined
@@ -1363,6 +1383,12 @@ router.post(
     db.prepare(
       `UPDATE ${table} SET password_hash = ?, password_changed_at = datetime('now')${table === 'users' ? ", temp_password = ''" : ''} WHERE id = ?`,
     ).run(bcrypt.hashSync(body.password, 10), check.id);
+    // Chosen by them, from a link only their mailbox had, while the web page
+    // is on for them: that is the web's password and is not asked for again.
+    const personal = table === 'users' && personalPortalOn(db.prepare('SELECT * FROM users WHERE id = ?').get(check.id));
+    if (table === 'users') {
+      db.prepare(`UPDATE users SET portal_password_at = ${personal ? "datetime('now')" : 'NULL'} WHERE id = ?`).run(check.id);
+    }
 
     const fresh = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(check.id);
     const actor = check.kind === 'staff' ? asActor(fresh) : fresh;
@@ -1402,6 +1428,8 @@ router.post(
           signin: true,
           email: fresh.email,
           portal: audience === 'portal',
+          // A phone account that may use the web page as well as the apps.
+          ...(personal ? { personal_portal: true } : {}),
         },
       });
     }
@@ -1420,6 +1448,9 @@ router.post(
         // needs to be told to open the app, not sent to the portal that will
         // refuse them.
         portal: audience === 'portal',
+        // And one that may use the web page as well. It is still the app's
+        // session that is handed over: the web asks for a second factor.
+        ...(personal ? { personal_portal: true } : {}),
       },
     });
   }),
@@ -1428,7 +1459,7 @@ router.post(
 router.get(
   '/me',
   authenticate,
-  wrap(async (req, res) => res.json({ user: publicUser(req.user) })),
+  wrap(async (req, res) => res.json({ user: sessionUser(req) })),
 );
 
 /**
@@ -1502,6 +1533,12 @@ router.post(
       throw new HttpError(400, 'Current password is incorrect');
     }
     refusePersonalPassword(new_password, whoIs(req.user), 'new_password');
+    const session = sessionById(req.sessionId);
+    if (session?.password_due && new_password === current_password) {
+      throw new HttpError(422, 'Choose a password that is different from the one you were given', {
+        new_password: 'The same as the one you were given',
+      });
+    }
     // The table the account is actually in. Ids repeat across the two, so
     // updating `users` by a staff id would set an unrelated customer's
     // password and leave the staff member's unchanged -- and both halves of
@@ -1514,6 +1551,10 @@ router.post(
         ? `UPDATE staff SET password_hash = ?, password_changed_at = datetime('now') WHERE id = ?`
         : `UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), temp_password = '' WHERE id = ?`,
     ).run(bcrypt.hashSync(new_password, 10), req.user.id);
+    // Theirs, chosen on the web page. See owesPassword.
+    if (req.tokenAudience === 'portal' && isPersonal(req.user)) {
+      db.prepare(`UPDATE users SET portal_password_at = datetime('now') WHERE id = ?`).run(req.user.id);
+    }
     // And every remembered browser. Somebody changing their password because
     // they were phished expects the other machine to be shut out, and a
     // remembered browser is precisely a machine that will not be asked for a
@@ -1546,7 +1587,13 @@ router.post(
     });
     res.json({
       ok: true,
-      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req }),
+      // As far in as the session it replaces, and no further. This handed back
+      // a whole session whatever it was given, so a password alone could be
+      // traded, by changing it, for a session past the second factor.
+      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', {
+        req,
+        mfaOk: Boolean(session?.mfa_ok ?? 1),
+      }),
       // Reported rather than done quietly. Somebody who had four machines
       // remembered has just made all four ask for a code again, and finding
       // that out at a laptop in another office is worse than being told here.

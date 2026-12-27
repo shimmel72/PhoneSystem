@@ -11,10 +11,14 @@ the people they choose.
 
 ## Who can have one
 
-A **portal login that holds a line** — in practice an account administrator
-who has an extension. A plain "phone account" signs in to the desktop and
-mobile apps and never to the portal, so it cannot have a browser phone; its
-apps are its phone. The Settings page lists only people who could use one.
+Anybody **who signs in to the web and holds a line**: an account administrator
+with an extension, and a person who only has a phone once they have a web page
+of their own (`docs/personal-web-page.md`, a switch just above this one in
+Settings). Without that page a "phone account" signs in to the desktop and mobile
+apps only, and its apps are its phone. The Settings page lists only people who
+could use one.
+
+It adds nothing to the account's bill.
 
 ## Turning it on (account administrator)
 
@@ -68,7 +72,8 @@ phone or the office.
   when, is recorded on the device and in the activity log.
 - **Nothing in the portal hangs up a 911 call.** If the browser phone is
   switched off by an administrator during one, the call carries on and the
-  phone disconnects when it ends.
+  phone disconnects when it ends. The same if the person's session ends during
+  one: the page goes to the sign-in form after the call, not during it.
 
 ## On the server (platform operator, once)
 
@@ -111,7 +116,7 @@ without saying why on the page.
   the app's own phone), and the desktop app never picks it up as its line.
   Signing out empties the portal's cached data, so the next person to sign in
   in the same tab cannot be handed it. Turning somebody into a phone account,
-  disabling their login, or taking away their last line switches their browser
+  switching off the web page of somebody who only has a phone, disabling their login, or taking away their last line switches their browser
   phone off.
 - **Switch:** rendered like any other WebSocket device: `webrtc=yes`
   (DTLS-SRTP, ICE, AVPF, rtcp-mux) and `dtls_auto_generate_cert=yes`. An

@@ -61,7 +61,17 @@ export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
   const tokens = {};
   async function login(email) {
     if (tokens[email]) return tokens[email];
-    const res = await call('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } });
+    let res = await call('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } });
+    // Somebody who only has a phone comes in by the app's door, which is the
+    // one they have unless their account gives them a web page of their own.
+    if (res.status === 403 && /phone account/.test(res.body?.error ?? '')) {
+      // And they are on the account's phone system, as anybody added on the
+      // Users page is: a suite's bare row is not.
+      inDb(`const { ensureEndpointUser } = await import('./src/lib/endpoint-users.js');
+        const u = db.prepare('SELECT id, tenant_id FROM users WHERE lower(email) = lower(?)').get(${JSON.stringify(email)});
+        ensureEndpointUser(u.id, u.tenant_id);`);
+      res = await call('/auth/app/login', { method: 'POST', body: { email, password: 'demo1234' } });
+    }
     if (res.status !== 200) throw new Error(`login failed for ${email}: ${res.text}`);
     tokens[email] = res.body.token;
     return res.body.token;

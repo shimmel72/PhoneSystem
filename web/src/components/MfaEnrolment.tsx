@@ -57,12 +57,27 @@ export function MfaEnrolment({
         body: { secret: setup.secret, code: code.trim() },
       });
       setCodes(res.backup_codes);
-      // The session is now fully signed in, so the rest of the portal answers.
-      const me = await api<{ user: Parameters<typeof completeMfaEnrolment>[0] }>('/auth/me');
-      completeMfaEnrolment(me.user);
     } catch (err) {
       setError(err);
       setCode('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The session is fully signed in from here, so the rest of the portal
+  // answers -- but only once the codes have been read. Telling the app who is
+  // signed in takes the sign-in page away, and it used to be told the moment
+  // the codes arrived: on a first sign-in they were gone before anybody saw
+  // them, and they are shown once.
+  const finish = async () => {
+    setBusy(true);
+    try {
+      const me = await api<{ user: Parameters<typeof completeMfaEnrolment>[0] }>('/auth/me');
+      completeMfaEnrolment(me.user);
+      onDone();
+    } catch (err) {
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -84,7 +99,8 @@ export function MfaEnrolment({
             <li key={c}>{c}</li>
           ))}
         </ul>
-        <Button variant="primary" className="w-full" onClick={() => onDone()}>
+        <ErrorNote error={error} />
+        <Button variant="primary" className="w-full" onClick={finish} disabled={busy}>
           I have saved them
         </Button>
       </div>

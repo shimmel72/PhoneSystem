@@ -11,6 +11,7 @@ import {
 import { websocketUri } from '../lib/sip.js';
 import { switchCodecProblems } from '../lib/switch-codecs.js';
 import { deviceEmergency } from '../services/e911.js';
+import { personalPortalOn, personalPortalSql } from '../lib/personal-portal.js';
 
 /**
  * The browser phone (lib/softphone.js).
@@ -116,11 +117,12 @@ function settingsFor(tenantId) {
               (SELECT e.number FROM extensions e
                 WHERE e.user_id = u.id AND e.tenant_id = u.tenant_id AND e.status = 'active'
                 ORDER BY CAST(e.number AS INTEGER), e.id LIMIT 1) AS extension
-         FROM users u
+         FROM users u JOIN tenants t ON t.id = u.tenant_id
         WHERE u.tenant_id = ? AND u.status = 'active'
-          -- Portal logins only: a phone account never signs in to the portal,
-          -- so a browser phone switched on for it could never be used.
-          AND coalesce(u.account_kind, 'portal') != 'phone'
+          -- People who can sign in to the web: a phone account cannot, unless
+          -- it has a web page of its own, so a browser phone switched on for
+          -- it could never be used.
+          AND (coalesce(u.account_kind, 'portal') != 'phone' OR ${personalPortalSql('u', 't')})
         ORDER BY u.name COLLATE NOCASE, u.id`,
     )
     .all(tenantId)
@@ -195,11 +197,11 @@ router.put(
     requireCustomerAdmin(req);
     const body = parse(z.object({ enabled: z.boolean() }), req.body ?? {});
     const person = db
-      .prepare('SELECT id, name, softphone_enabled, account_kind FROM users WHERE id = ? AND tenant_id = ?')
+      .prepare('SELECT id, name, tenant_id, role, softphone_enabled, account_kind FROM users WHERE id = ? AND tenant_id = ?')
       .get(Number(req.params.userId), tenant.id);
     if (!person) throw new HttpError(404, 'That person is not on this account');
-    if (body.enabled && person.account_kind === 'phone') {
-      throw new HttpError(422, `${person.name} has a phone account, which signs in to the desktop and mobile apps rather than the portal, so a browser phone would never be used. Their apps are their phone.`);
+    if (body.enabled && person.account_kind === 'phone' && !personalPortalOn(person)) {
+      throw new HttpError(422, `${person.name} has a phone account, which signs in to the desktop and mobile apps rather than the portal, so a browser phone would never be used. Their apps are their phone. Switch on their own web page first, under Settings → Calls, to give them one.`);
     }
     db.prepare('UPDATE users SET softphone_enabled = ? WHERE id = ?').run(body.enabled ? 1 : 0, person.id);
     const switchedOff = body.enabled ? 0 : switchOffBrowserPhones(tenant.id, person.id);

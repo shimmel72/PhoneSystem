@@ -10,6 +10,7 @@ import { attachScope } from '../middleware/scope.js';
 import { throttle } from '../middleware/throttle.js';
 import { authorizeUrl, discover, issuerFor, randomToken, redeem, vouchedEmail } from '../lib/oidc.js';
 import { assertAccountOpen, finishSignIn } from './auth.js';
+import { isPersonal, personalPortalOn } from '../lib/personal-portal.js';
 import { requireCustomerAdmin } from './extensions.js';
 
 /**
@@ -179,7 +180,7 @@ router.post(
     if (!user) throw new HttpError(401, 'That sign-in had expired. Try again.');
     if (user.status !== 'active') throw new HttpError(403, 'This account is disabled');
     assertAccountOpen(user);
-    if ((user.account_kind ?? 'portal') === 'phone') {
+    if (isPersonal(user) && !personalPortalOn(user)) {
       throw new HttpError(403, 'This is a phone account, for the desktop app. It cannot sign in to the portal.');
     }
     const config = configFor(row.tenant_id);

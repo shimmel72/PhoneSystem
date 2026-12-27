@@ -4,6 +4,7 @@ import path from 'node:path';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { LEGAL_DIR } from './agreements.js';
+import { personalPortalSql } from '../lib/personal-portal.js';
 
 /**
  * What each customer was told about 911, and which terms they accepted.
@@ -289,8 +290,8 @@ const personallyAccepted = (userId, document, version) =>
  * The 911 notice for every person on a customer account, once per version:
  * the administrator who accepts it for the account and each plain user who
  * asks. Plain users are phone accounts that sign in to the desktop and
- * mobile apps, not the web portal, so today only administrators meet the
- * web step; the apps can ask this same question with their own token
+ * mobile apps, and to the web portal where they were given a page of their own
+ * there (lib/personal-portal.js), so they meet the web step then; the apps can ask this same question with their own token
  * without anything here changing. The terms, once published, for an administrator of an account
  * that has not accepted the published version -- one administrator accepts
  * them for the account, and the others are not asked again.
@@ -549,9 +550,10 @@ const who = (row) =>
  * Per account: whether the current notice and the published terms were
  * accepted, when, by whom, and how many of its people have read the notice.
  *
- * "People" are the account's active portal logins. A phone account signs in
- * only to the apps, which cannot show the notice, so counting it would make
- * every account with desk-phone users look unfinished for ever.
+ * "People" are the account's active portal logins, and those with a web page
+ * of their own. A phone account without one signs in only to the apps, which
+ * cannot show the notice, so counting it would make every account with
+ * desk-phone users look unfinished for ever.
  */
 export function accountsReport(tenants) {
   const notice = currentNotice();
@@ -567,8 +569,9 @@ export function accountsReport(tenants) {
             sum(CASE WHEN EXISTS (SELECT 1 FROM legal_acceptances a
                                    WHERE a.user_id = u.id AND a.document = ? AND a.version = ? AND a.source = 'portal')
                      THEN 1 ELSE 0 END) AS read
-       FROM users u
-      WHERE u.tenant_id = ? AND u.status = 'active' AND coalesce(u.account_kind, 'portal') = 'portal'`,
+       FROM users u JOIN tenants t ON t.id = u.tenant_id
+      WHERE u.tenant_id = ? AND u.status = 'active'
+        AND (coalesce(u.account_kind, 'portal') = 'portal' OR ${personalPortalSql('u', 't')})`,
   );
   return {
     notice: notice ? { version: notice.version, dated: notice.dated, title: notice.title } : null,

@@ -156,7 +156,7 @@ export function Toggle({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="flex items-center gap-2.5 text-sm text-slate-700 disabled:opacity-60 dark:text-neutral-300"
+      className="flex items-center gap-2.5 text-left text-sm text-slate-700 disabled:opacity-60 dark:text-neutral-300"
     >
       <span
         className={cx(

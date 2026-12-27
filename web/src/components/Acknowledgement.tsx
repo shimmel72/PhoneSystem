@@ -93,9 +93,8 @@ export function AcceptBox({
  * it could not reach its own server would be locking them out of their
  * phone system over a page that only asks.
  *
- * Plain users are phone accounts and cannot sign in here, so in practice
- * this is an account administrator. The role check still names both, so a
- * plain user who could one day sign in is asked rather than let through.
+ * An account administrator, and an ordinary person who has been given a web
+ * page of their own: they are asked about 911, not about the service terms.
  */
 export function AcknowledgementGate() {
   const { user } = useAuth();

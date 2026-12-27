@@ -24,7 +24,15 @@ type Check = {
  * the spot; a "forgot password" link does not (`signin`), and sends them to
  * sign in with the new password and their two-step code instead.
  */
-type SetResult = { token: string | null; user?: User; portal: boolean; signin?: boolean; email?: string };
+type SetResult = {
+  token: string | null;
+  user?: User;
+  portal: boolean;
+  /** A phone account that may use its own web page as well as the apps. */
+  personal_portal?: boolean;
+  signin?: boolean;
+  email?: string;
+};
 
 /**
  * Where a welcome link lands.
@@ -75,7 +83,7 @@ export function SetPassword() {
       if (res.signin || !res.token || !res.user) {
         // A reset link proves only that somebody can read the mailbox, so it
         // is not a sign-in: the person signs in as usual, code and all.
-        setReset({ email: res.email ?? check?.email ?? '', portal: res.portal });
+        setReset({ email: res.email ?? check?.email ?? '', portal: res.portal || !!res.personal_portal, apps: !!res.personal_portal });
       } else if (res.portal) {
         // Signed in on the spot. Having just proved they hold the address the
         // link was sent to and chosen a password, sending them to a sign-in
@@ -86,7 +94,7 @@ export function SetPassword() {
         // A phone account cannot use the portal, and a token it can do nothing
         // with is worse than none: it would land them on a screen that refuses
         // them with no explanation.
-        setDone(res.user.email);
+        setDone({ email: res.user.email, web: !!res.personal_portal });
       }
     } catch (err) {
       setError(err);
@@ -95,8 +103,8 @@ export function SetPassword() {
     }
   };
 
-  const [done, setDone] = useState<string | null>(null);
-  const [reset, setReset] = useState<{ email: string; portal: boolean } | null>(null);
+  const [done, setDone] = useState<{ email: string; web: boolean } | null>(null);
+  const [reset, setReset] = useState<{ email: string; portal: boolean; apps: boolean } | null>(null);
 
   return (
     <Shell brand={check?.brand}>
@@ -111,7 +119,7 @@ export function SetPassword() {
         reset.portal ? (
           <Note
             title="Password changed"
-            body={`Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.`}
+            body={`Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.${reset.apps ? ' Your phone apps ask for the new password too.' : ''}`}
             signIn
           />
         ) : (
@@ -123,7 +131,12 @@ export function SetPassword() {
       ) : done ? (
         <Note
           title="Password set"
-          body={`Open the desktop app and sign in as ${done}. This is a phone account, so it does not use the portal.`}
+          body={
+            done.web
+              ? `Open the desktop or mobile app and sign in as ${done.email}, or sign in here to see your voicemail and calls and change your settings.`
+              : `Open the desktop app and sign in as ${done.email}. This is a phone account, so it does not use the portal.`
+          }
+          signIn={done.web}
         />
       ) : !check?.valid ? (
         <Note

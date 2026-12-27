@@ -153,18 +153,24 @@ function readStored(who: string): Stored | null {
 }
 
 export function TenantProvider({ children }: { children: ReactNode }) {
-  const { user, isCustomer } = useAuth();
+  const { user, isCustomer, isPersonal } = useAuth();
   const who = whoOf(user);
   const navigate = useNavigate();
 
   const [tenantId, setTenantIdState] = useState<number | null>(null);
   const [enteredFlag, setEnteredFlag] = useState(false);
 
-  const { data: tenants = [], isLoading } = useQuery({
+  const { data: listed, isLoading } = useQuery({
     queryKey: ['tenants', who],
     queryFn: () => api<TenantSummary[]>('/tenants'),
-    enabled: !!user,
+    // The account's record is not part of an ordinary person's page, and the
+    // server refuses it. Its name came with who they are.
+    enabled: !!user && !isPersonal,
   });
+  const tenants = useMemo<TenantSummary[]>(
+    () => (isPersonal ? (user?.tenant ? [user.tenant] : []) : (listed ?? [])),
+    [isPersonal, user?.tenant, listed],
+  );
 
   // Restore this person's own selection, and only theirs. Runs on a change of
   // who is signed in, which is what makes signing out and back in as somebody

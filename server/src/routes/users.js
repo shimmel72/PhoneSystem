@@ -15,6 +15,8 @@ import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
 import { switchOffBrowserPhones } from '../lib/softphone.js';
 import { assertNotLastAdmin } from '../lib/last-admin.js';
+import { endPersonalSessions, personalPortalOn, personalPortalSql } from '../lib/personal-portal.js';
+import { requireCustomerAdmin } from './extensions.js';
 import { phonesAnswer, restorePerson, suspendPerson } from '../lib/leaver.js';
 
 export const router = Router();
@@ -87,6 +89,109 @@ router.get(
       byUser.get(line.user_id).push(line);
     }
     res.json({ data: users.map((u) => ({ ...u, extensions: byUser.get(u.id) ?? [] })) });
+  }),
+);
+
+/**
+ * A web page of their own for the people who only have a phone: for everybody
+ * on the account, or person by person. See lib/personal-portal.js for what it
+ * lets them reach. Ahead of the routes that take an id.
+ */
+function personalSettings(tenantId) {
+  const people = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.personal_portal, u.portal_password_at, ${personalPortalSql('u', 't')} AS is_on,
+              (SELECT e.number FROM extensions e
+                WHERE e.user_id = u.id AND e.tenant_id = u.tenant_id AND e.status = 'active'
+                ORDER BY CAST(e.number AS INTEGER), e.id LIMIT 1) AS extension
+         FROM users u JOIN tenants t ON t.id = u.tenant_id
+        WHERE u.tenant_id = ? AND u.status = 'active' AND (u.role = 'customer_user' OR u.account_kind = 'phone')
+        ORDER BY u.name COLLATE NOCASE, u.id`,
+    )
+    .all(tenantId);
+  return {
+    enabled: Boolean(db.prepare('SELECT personal_portal FROM tenants WHERE id = ?').get(tenantId).personal_portal),
+    people: people.map((p) => ({
+      id: p.id,
+      name: p.name,
+      email: p.email,
+      extension: p.extension ?? null,
+      setting: p.personal_portal === null ? 'account' : p.personal_portal ? 'on' : 'off',
+      on: Boolean(p.is_on),
+      // Whether they have been in and chosen their own password yet.
+      used: Boolean(p.portal_password_at),
+    })),
+  };
+}
+
+/** What goes with the page when it is switched off: sessions on the web, and the phone that ran in it. */
+function shutPersonal(tenantId, userId = null) {
+  const { people, ended } = endPersonalSessions(tenantId, userId);
+  let phones = 0;
+  for (const id of people) {
+    // Their own switch as well, so that switching the page on again does not
+    // quietly bring back a browser phone nobody decided to give them.
+    db.prepare('UPDATE users SET softphone_enabled = 0 WHERE id = ?').run(id);
+    phones += switchOffBrowserPhones(tenantId, id);
+  }
+  return { sessions_ended: ended, browser_phones_off: phones };
+}
+
+router.get(
+  '/personal-portal',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: personalSettings(tenant.id) });
+  }),
+);
+
+router.put(
+  '/personal-portal',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const { enabled } = parse(z.object({ enabled: z.boolean() }), req.body ?? {});
+    const was = Boolean(db.prepare('SELECT personal_portal FROM tenants WHERE id = ?').get(tenant.id).personal_portal);
+    db.prepare('UPDATE tenants SET personal_portal = ? WHERE id = ?').run(enabled ? 1 : 0, tenant.id);
+    const went = enabled ? {} : shutPersonal(tenant.id);
+    if (was !== enabled) {
+      audit(req, {
+        action: enabled ? 'personal_portal.enabled' : 'personal_portal.disabled',
+        entity: 'tenant',
+        entityId: tenant.id,
+        tenantId: tenant.id,
+        detail: went,
+      });
+    }
+    res.json({ data: personalSettings(tenant.id) });
+  }),
+);
+
+router.put(
+  '/personal-portal/:userId',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const { setting } = parse(z.object({ setting: z.enum(['account', 'on', 'off']) }), req.body ?? {});
+    const person = db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(Number(req.params.userId), tenant.id);
+    if (!person) throw new HttpError(404, 'That person is not on this account');
+    if (person.role !== 'customer_user' && person.account_kind !== 'phone') {
+      throw new HttpError(422, `${person.name} signs in to the portal already.`);
+    }
+    const value = setting === 'account' ? null : setting === 'on' ? 1 : 0;
+    db.prepare('UPDATE users SET personal_portal = ? WHERE id = ?').run(value, person.id);
+    const went = personalPortalOn(person) ? {} : shutPersonal(tenant.id, person.id);
+    if (value !== person.personal_portal) {
+      audit(req, {
+        action: 'personal_portal.person_set',
+        entity: 'user',
+        entityId: person.id,
+        tenantId: tenant.id,
+        detail: { name: person.name, setting, ...went },
+      });
+    }
+    res.json({ data: personalSettings(tenant.id) });
   }),
 );
 
@@ -399,8 +504,13 @@ router.patch(
     // login switched off keeps none either. Switched off rather than left
     // registered in a browser nobody can manage any more, and the person's
     // own switch cleared so turning the role back does not quietly restore it.
-    if (target.tenant_id && (body.role === 'customer_user' || body.status === 'disabled')) {
-      if (body.role === 'customer_user') {
+    //
+    // Somebody with a web page of their own has a place to run one. The form
+    // sends the role back on every save, so without this a corrected spelling
+    // would have taken their browser phone away.
+    const stays = target.role === 'customer_user' && personalPortalOn(target);
+    if (target.tenant_id && ((body.role === 'customer_user' && !stays) || body.status === 'disabled')) {
+      if (body.role === 'customer_user' && !stays) {
         db.prepare('UPDATE users SET softphone_enabled = 0 WHERE id = ?').run(target.id);
       }
       if (switchOffBrowserPhones(target.tenant_id, target.id)) {
@@ -409,7 +519,7 @@ router.patch(
           entity: 'user',
           entityId: target.id,
           tenantId: target.tenant_id,
-          detail: { because: body.role === 'customer_user' ? 'became a phone account' : 'login disabled' },
+          detail: { because: body.role === 'customer_user' && !stays ? 'became a phone account' : 'login disabled' },
         });
       }
     }
@@ -479,7 +589,9 @@ router.post(
       // an administrator resetting somebody's password is usually doing it
       // because that password is no longer theirs alone.
       // A reset is a new temporary password, kept the same way the first was.
-      `UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), temp_password = ? WHERE id = ?`,
+      // And not one for a web page of their own: that asks them for one only
+      // they know. See owesPassword in lib/personal-portal.js.
+      `UPDATE users SET password_hash = ?, password_changed_at = datetime('now'), temp_password = ?, portal_password_at = NULL WHERE id = ?`,
     ).run(
       bcrypt.hashSync(password, 10),
       encrypt(password),

@@ -109,6 +109,24 @@ export function isTransient(err: unknown): boolean {
   return err instanceof TypeError || (err as { name?: string })?.name === 'TypeError';
 }
 
+/**
+ * Keeps the page where it is while a 911 call is up in it.
+ *
+ * A session that is over takes the browser to the sign-in page, and leaving
+ * the page hangs up a call the browser phone is on. An administrator switching
+ * somebody's web page off, or an idle limit running out, must not end a call
+ * to 911: the page stays until the call is over, and goes then.
+ */
+let held = false;
+let leaveAfter = false;
+export function holdPage(on: boolean) {
+  held = on;
+  if (!on && leaveAfter) {
+    leaveAfter = false;
+    location.href = '/login';
+  }
+}
+
 type Options = { method?: string; body?: unknown; raw?: boolean; envelope?: boolean };
 
 /**
@@ -170,7 +188,8 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
 
   if (res.status === 401 && !path.startsWith('/auth/login')) {
     setToken(null);
-    if (!location.pathname.startsWith('/login')) location.href = '/login';
+    if (held) leaveAfter = true;
+    else if (!location.pathname.startsWith('/login')) location.href = '/login';
     throw new ApiError(401, 'Your session has expired. Sign in again to continue.');
   }
 

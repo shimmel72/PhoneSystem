@@ -154,11 +154,11 @@ export const maxLifetimeFor = (audience = 'portal') =>
   HANDSET_AUDIENCES.has(audience) ? APP_MAX_HOURS() : MAX_HOURS();
 
 /** Opens a session and returns its id, which goes on the token as `jti`. */
-export function startSession({ user, audience = 'portal', req, mfaOk = true }) {
+export function startSession({ user, audience = 'portal', req, mfaOk = true, passwordDue = false }) {
   const id = crypto.randomBytes(32).toString('hex');
   db.prepare(
-    `INSERT INTO sessions (id, actor, actor_id, audience, ip, user_agent, mfa_ok)
-     VALUES (?,?,?,?,?,?,?)`,
+    `INSERT INTO sessions (id, actor, actor_id, audience, ip, user_agent, mfa_ok, password_due)
+     VALUES (?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     user.is_staff ? 'staff' : 'user',
@@ -167,6 +167,9 @@ export function startSession({ user, audience = 'portal', req, mfaOk = true }) {
     String(req?.ip ?? '').slice(0, 60),
     String(req?.headers?.['user-agent'] ?? '').slice(0, 200),
     mfaOk ? 1 : 0,
+    // A web page of their own that has yet to be given a password of its own:
+    // see owesPassword in lib/personal-portal.js.
+    passwordDue ? 1 : 0,
   );
   return id;
 }
@@ -254,6 +257,7 @@ export const SESSION_MESSAGES = {
   revoked: 'This session was ended by an administrator. Please sign in again.',
   signed_out: 'You are signed out. Please sign in again.',
   password_changed: 'Your password was changed -- please sign in again.',
+  portal_off: 'The web page was switched off by an administrator. Your desktop and mobile apps are not affected.',
   unknown: 'Your session predates a security change -- please sign in again.',
   ended: 'This session has ended. Please sign in again.',
 };

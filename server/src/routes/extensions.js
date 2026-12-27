@@ -687,7 +687,9 @@ router.patch(
         ? linesChanged(req, about)
         : {};
     res.json({
-      data: now,
+      // The whole row, its mailbox PIN as stored and all, is for the pages
+      // that have always had it. A personal web page asks /api/my again.
+      data: req.personal ? { id: now.id, number: now.number } : now,
       warning: pinWarning,
       ...phonesAnswer(phones),
     });

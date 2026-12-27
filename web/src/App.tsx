@@ -44,6 +44,7 @@ import { Trust } from './pages/Trust';
 import { Signup } from './pages/Signup';
 import { Support } from './pages/Support';
 import { DirectoryPage } from './pages/Directory';
+import { ChoosePassword, MyPhone, MySettings } from './pages/MyPhone';
 import { ConferencesPage } from './pages/Conferences';
 import { StatusPage } from './pages/Status';
 import { EmailTemplates } from './pages/EmailTemplates';
@@ -92,8 +93,33 @@ export function App() {
     );
   }
 
+  // Somebody who only has a phone: a web page of their own, and no other route
+  // even by typing it. The server refuses the rest whatever is asked for here.
+  if (user.role === 'customer_user') {
+    if (user.password_due) return <ChoosePassword />;
+    return (
+      <Routes>
+        <Route path="/q/:token" element={<PublicQuote />} />
+        <Route path="/set-password" element={<SetPassword />} />
+        <Route path="/status" element={<StatusPage />} />
+        <Route element={<AcknowledgementGate />}>
+          <Route element={<Layout />}>
+            <Route index element={<MyPhone />} />
+            <Route path="phone" element={<Phone />} />
+            <Route path="voicemail" element={<Voicemail />} />
+            <Route path="calls" element={<CallHistory />} />
+            <Route path="recordings" element={<Recordings />} />
+            <Route path="texting" element={<Texting />} />
+            <Route path="directory" element={<DirectoryPage />} />
+            <Route path="settings" element={<MySettings />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Route>
+      </Routes>
+    );
+  }
+
   const isAdmin = user.role === 'super_admin' || user.role === 'reseller_admin';
-  const canEdit = user.role !== 'customer_user';
 
   return (
     <Routes>
@@ -149,14 +175,11 @@ export function App() {
         <Route path="emergency" element={<Emergency />} />
         {/* Both reached from Phone numbers, each in its own tab: /porting to
             raise and manage an order, /porting/status to watch one.
-            Porting is not self-service — a plain user gets neither, and a
-            customer administrator watches rather than drives, so /porting
-            sends them to the board instead of a form they cannot submit.
-            The API enforces this too. */}
-        {canEdit && <Route path="porting/status" element={<PortStatus />} />}
-        {canEdit && (
-          <Route path="porting" element={isAdmin ? <Porting /> : <Navigate to="/porting/status" replace />} />
-        )}
+            Porting is not self-service: a customer administrator watches
+            rather than drives, so /porting sends them to the board instead
+            of a form they cannot submit. The API enforces this too. */}
+        <Route path="porting/status" element={<PortStatus />} />
+        <Route path="porting" element={isAdmin ? <Porting /> : <Navigate to="/porting/status" replace />} />
         <Route path="devices" element={<Devices />} />
         {/* The browser phone; the page itself says when it is not switched on. */}
         <Route path="phone" element={<Phone />} />
@@ -164,7 +187,7 @@ export function App() {
         <Route path="hot-desks" element={<HotDesks />} />
         <Route path="opening-hours" element={<OpeningHours />} />
         <Route path="provisioning" element={<Provisioning />} />
-        {canEdit && <Route path="audit" element={<AuditLog />} />}
+        <Route path="audit" element={<AuditLog />} />
         <Route path="settings" element={<Settings />} />
         {/* Customers write in here; staff answer from the same page. */}
         <Route path="support" element={<Support />} />

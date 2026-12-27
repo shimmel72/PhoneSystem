@@ -327,7 +327,10 @@ router.get(
           WHERE d.tenant_id = ? AND d.kind != 'test_phone'
           ORDER BY u.name, d.label`,
       )
-      .all(tenant.id);
+      .all(tenant.id)
+      // A personal web page sets the address of its own browser phone and
+      // nothing else (loadDevice), and is not told what phones colleagues have.
+      .filter((r) => !req.personal || (r.user_id === req.user.id && r.kind === 'webrtc'));
 
     const numbers = callbackNumbers(tenant.id);
     res.json({
@@ -711,6 +714,14 @@ function loadDevice(req, { write }) {
 
   if (req.user.role === 'customer_user' && device.user_id !== req.user.id) {
     throw new HttpError(403, write ? 'You can only change the location of your own devices' : 'That is not your device');
+  }
+  // On a web page of their own, the browser phone's and no other. A changed
+  // address is off the carrier until it is registered again, and for a desk
+  // phone that is an administrator's to do: somebody correcting a suite
+  // number here would have left their desk phone unregistered for 911 with
+  // nobody told. The apps ask about their own phone and are not affected.
+  if (req.personal && device.kind !== 'webrtc') {
+    throw new HttpError(403, 'Only your browser phone’s address can be set here. Ask your administrator to change the address of another phone.');
   }
   // Looked at, it is a device like any other. Changed, it would put an address
   // on file, or register one at the carrier, for a phone that is nowhere.

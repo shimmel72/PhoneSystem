@@ -48,6 +48,8 @@ export type User = {
   timezone?: string;
   /** Their own setting. Empty means they follow the account. */
   timezone_own?: string;
+  /** An ordinary person's first time on the web: nothing answers until they choose a password of their own. */
+  password_due?: boolean;
 };
 
 type AuthValue = {
@@ -86,6 +88,8 @@ type AuthValue = {
   isSuper: boolean;
   isReseller: boolean;
   isCustomer: boolean;
+  /** Somebody who only has a phone, on the web page of their own: see pages/MyPhone.tsx. */
+  isPersonal: boolean;
   /** Administrator of a reseller, as opposed to working inside one. */
   isResellerAdmin: boolean;
   /** Quotes, margin, and what a plan costs. */
@@ -283,6 +287,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user?.role === 'super_admin' ||
         user?.role === 'reseller_admin' ||
         (user?.role === 'reseller_tech' && !!user?.can_price),
+      isPersonal: user?.role === 'customer_user',
       isCustomer: user?.role === 'customer_admin' || user?.role === 'customer_user',
     }),
     [user, loading],

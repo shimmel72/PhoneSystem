@@ -92,6 +92,7 @@ import { router as integrationRoutes } from './routes/integrations.js';
 import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
+import { router as myRoutes } from './routes/my.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
@@ -528,6 +529,9 @@ secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
 // The browser phone: a person's own WebRTC device, for calling from the portal.
 secured.use('/softphone', softphoneRoutes);
+// What an ordinary person's own web page shows about them. See
+// lib/personal-portal.js for everything else that page may reach.
+secured.use('/my', myRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);

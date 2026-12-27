@@ -476,7 +476,7 @@ const isOutside = (typed: unknown) => String(typed ?? '').replace(/\D/g, '').len
  * The server checks every one when it is saved and says why one cannot be
  * used.
  */
-function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
+export function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
   const line = person.line;
   const [form, setForm] = useState<any>({
     call_forward: line.call_forward ?? '',
@@ -499,7 +499,8 @@ function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
       followme_seconds: Number(form.followme_seconds) || 20,
       ...(rings(form) ? { forward_confirm: asks } : {}),
     }),
-    invalidate: [['person'], ['extensions'], ['users']],
+    // The person's page here, and their own (pages/MyPhone.tsx).
+    invalidate: [['person'], ['extensions'], ['users'], ['my']],
     success: 'Forwarding saved',
   });
   const field = (key: string, label: string, hint: string) => (
@@ -524,7 +525,7 @@ function Forwarding({ person, canEdit }: { person: any; canEdit: boolean }) {
           {field('call_forward', 'Forward every call', 'Rings this number first, then the phones if it is not answered')}
           {field('simring_to', 'Ring at the same time', 'A mobile, or a colleague, rung together with these phones')}
           {field('forward_busy', 'When every phone is busy', 'Sent there instead of voicemail')}
-          {field('forward_noanswer', 'When nobody answers', `After the ring time on the General tab (${line.ring_timeout ?? 20} seconds)`)}
+          {field('forward_noanswer', 'When nobody answers', `After the ring time${person.own ? '' : ' on the General tab'} (${line.ring_timeout ?? 20} seconds)`)}
           {field('forward_unavailable', 'When no phone is connected', 'No phone on this line is switched on and registered')}
           {field('followme_to', 'Find me: then try', 'Rung after the phones ring out, before voicemail')}
           <Field label="Find me: ring for" hint="Seconds">

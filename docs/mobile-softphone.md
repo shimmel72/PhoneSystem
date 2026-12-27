@@ -172,8 +172,8 @@ not offer to ask for one is a screen somebody waits at.
 `/auth/mobile/login` does: a second step that leaves the app still needing
 another call is a phone that looks broken.
 
-**Enrolling from the app.** A phone account cannot sign in to the portal at
-all, so `mfa: "enrol"` would be a locked door with no key if the app could not
+**Enrolling from the app.** A phone account cannot sign in to the portal
+unless its administrator gave it a web page of its own, so `mfa: "enrol"` would be a locked door with no key if the app could not
 do it. It can: `POST /auth/mfa/setup` returns a secret and an `otpauth://` URI,
 and `POST /auth/mfa/enable` with `{ secret, code }` turns it on and returns ten
 backup codes — shown once. Both accept the half-signed-in token. Enrolling

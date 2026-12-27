@@ -50,7 +50,7 @@ Taken from the role checks in the code (`server/src/middleware/scope.js`,
 | `super_admin` (platform staff) | Every account on the platform. Can step inside one reseller's book to see only that |
 | `reseller_admin`, `reseller_tech` (a reseller's staff) | Every account whose reseller is theirs: calls, numbers, recordings, voicemail, invoices. A technician without the pricing grant does not see wholesale cost or margin |
 | `customer_admin` (an account's administrator) | Their own account only: all of its calls, numbers, recordings, voicemail, invoices and its audit log |
-| `customer_user` (a person holding a phone) | Cannot sign in to the portal at all. Through the mobile and desktop apps: their own voicemail, their own recordings, and the calls on their own lines only. No invoices, payments or account charges |
+| `customer_user` (a person holding a phone) | Cannot sign in to the portal, unless an account administrator gives them a web page of their own (`docs/personal-web-page.md`; off by default). There, and through the mobile and desktop apps: their own voicemail, their own recordings, and the calls on their own lines only. No invoices, payments or account charges |
 
 **A plain user's call history is their own lines.** `GET /api/cdrs` (and its
 totals, chart, busiest-lines and export endpoints, and the call figures on

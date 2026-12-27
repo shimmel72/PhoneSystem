@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, holdPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
@@ -395,6 +395,11 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   // people on it. The phone stops as soon as that call is over.
   const onEmergency = Boolean(call?.emergency && call.phase !== 'ended');
   useEffect(() => {
+    if (!onEmergency) return;
+    holdPage(true);
+    return () => holdPage(false);
+  }, [onEmergency]);
+  useEffect(() => {
     if (!status?.config && uaRef.current && !onEmergency) disconnect();
   }, [status?.config, disconnect, onEmergency]);
   useEffect(() => () => stop(), [stop]);
@@ -750,7 +755,8 @@ export function SoftphoneSettingsCard({ tenant, canEdit }: { tenant: { id: numbe
         <p className="text-sm text-slate-700 dark:text-neutral-300">
           The browser phone is <strong>{data.enabled ? 'on' : 'off'}</strong> for this account. Once on, switch it on for
           each person who should have one; they then use it from <strong>Browser phone</strong> in the menu. Each one is a
-          device of that person, with its own 911 address.
+          device of that person, with its own 911 address. It adds nothing to the bill. People who only have a phone are
+          listed once their own web page is on, above.
         </p>
         {canEdit && (
           <Button disabled={account.isPending} onClick={() => account.mutate(!data.enabled)}>

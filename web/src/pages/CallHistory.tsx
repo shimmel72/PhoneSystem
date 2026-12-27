@@ -14,7 +14,7 @@ import { CallReports } from '../components/CallReports';
 const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function CallHistory() {
-  const { isCustomer, isSuper, canEdit } = useAuth();
+  const { isCustomer, isPersonal, isSuper, canEdit } = useAuth();
   const [exportError, setExportError] = useState<unknown>(null);
   const { tenantId, switchable } = useTenant();
   const [filters, setFilters] = useState({ q: '', direction: '', disposition: '', from: '', to: '' });
@@ -43,6 +43,9 @@ export function CallHistory() {
   const { data: top = [] } = useQuery({
     queryKey: ['cdr-top', query],
     queryFn: () => api<any[]>(`/cdrs/top-extensions${qs(query)}`),
+    // One's own calls have no busiest extensions, and the page of somebody
+    // who only has a phone may not ask.
+    enabled: !isPersonal,
   });
 
   // Where a plan includes calling there is no cost to show the customer, and
@@ -56,7 +59,7 @@ export function CallHistory() {
     <>
       <PageHeader
         title="Call history"
-        subtitle="Every call detail record you have access to"
+        subtitle={isPersonal ? 'Calls you made and took' : 'Every call detail record you have access to'}
         actions={
           <>
             {switchable && (
@@ -175,24 +178,26 @@ export function CallHistory() {
 
       {canEdit && (isCustomer || (tenantId && !scopeAll)) ? <CallReports tenantId={isCustomer ? null : tenantId} /> : null}
 
-      <Card>
-        <CardHeader title="Busiest extensions" subtitle="Outbound talk time in the selected range" />
-        <DataTable
-          rows={top}
-          rowKey={(r: any, i) => `${r.extension}-${i}`}
-          dense
-          empty="No outbound calls in this range"
-          columns={[
-            { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
-            { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '—' },
-            { key: 'calls', header: 'Calls', align: 'right', render: (r: any) => <span className="tnum">{number(r.calls)}</span> },
-            { key: 'min', header: 'Minutes', align: 'right', render: (r: any) => <span className="tnum">{number(r.minutes)}</span> },
-            ...(priced
-              ? [{ key: 'cost', header: 'Cost', align: 'right' as const, render: (r: any) => <span className="tnum">{money(r.cost_cents)}</span> }]
-              : []),
-          ]}
-        />
-      </Card>
+      {!isPersonal && (
+        <Card>
+          <CardHeader title="Busiest extensions" subtitle="Outbound talk time in the selected range" />
+          <DataTable
+            rows={top}
+            rowKey={(r: any, i) => `${r.extension}-${i}`}
+            dense
+            empty="No outbound calls in this range"
+            columns={[
+              { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
+              { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '—' },
+              { key: 'calls', header: 'Calls', align: 'right', render: (r: any) => <span className="tnum">{number(r.calls)}</span> },
+              { key: 'min', header: 'Minutes', align: 'right', render: (r: any) => <span className="tnum">{number(r.minutes)}</span> },
+              ...(priced
+                ? [{ key: 'cost', header: 'Cost', align: 'right' as const, render: (r: any) => <span className="tnum">{money(r.cost_cents)}</span> }]
+                : []),
+            ]}
+          />
+        </Card>
+      )}
     </>
   );
 }

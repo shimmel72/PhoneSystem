@@ -177,6 +177,31 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
   },
 ];
 
+/**
+ * The menu of somebody who only has a phone, on the web page of their own.
+ *
+ * A list of its own rather than the one above with things taken out: the
+ * server answers a personal page about these and refuses everything else
+ * (server/src/lib/personal-portal.js), so an entry added above must not turn
+ * up here by default.
+ */
+const PERSONAL_NAV: typeof NAV = [
+  {
+    section: 'Your phone',
+    mode: 'both',
+    items: [
+      { to: '/', label: 'My phone', icon: 'user' },
+      { to: '/phone', label: 'Browser phone', icon: 'phone', needs: 'softphone' },
+      { to: '/voicemail', label: 'Voicemail', icon: 'voicemail' },
+      { to: '/calls', label: 'Call history', icon: 'clock' },
+      { to: '/recordings', label: 'Call recordings', icon: 'mic' },
+      { to: '/texting', label: 'Texting', icon: 'message', needs: 'texting' },
+      { to: '/directory', label: 'Directory', icon: 'users' },
+      { to: '/settings', label: 'Password and sign-in', icon: 'cog' },
+    ],
+  },
+];
+
 const ICONS: Record<string, ReactNode> = {
   grid: <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />,
   chart: <path d="M3 3v18h18M7 15l4-4 3 3 5-6" />,
@@ -218,7 +243,7 @@ const Icon = ({ name }: { name: string }) => (
 );
 
 export function Layout() {
-  const { user, logout, canPrice } = useAuth();
+  const { user, logout, canPrice, isPersonal } = useAuth();
   const tenant = useTenant();
   const reseller = useReseller();
   const navigate = useNavigate();
@@ -249,7 +274,7 @@ export function Layout() {
     enabled: Boolean(user && !user.is_staff && user.tenant_id && user.role !== 'customer_admin'),
     staleTime: 60_000,
   });
-  const sections = NAV.filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
+  const sections = (isPersonal ? PERSONAL_NAV : NAV).filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
     .map((s) => ({
       ...s,
       // `roles` is who may see it; `needs` is a capability, which is how a
@@ -462,7 +487,7 @@ export function Layout() {
             {/* The reseller's own identifier, where somebody on a support call
                 can read it out without going looking for it. */}
             {/* Help, with the page somebody was on when they asked. */}
-            {(user.role === 'customer_admin' || user.role === 'customer_user') && location.pathname !== '/support' && (
+            {user.role === 'customer_admin' && location.pathname !== '/support' && (
               <Link
                 to={`/support?from=${encodeURIComponent(location.pathname + location.search)}`}
                 className="hidden shrink-0 text-sm text-brand-600 hover:underline sm:inline dark:text-brand-400"

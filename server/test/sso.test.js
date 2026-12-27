@@ -228,6 +228,22 @@ describe('signing in', () => {
     assert.ok(res.body.token);
   });
 
+  test('somebody who only has a phone is refused, unless they have a web page of their own', async () => {
+    const PHONE = 'user@acme.demo.com';
+    const refused = await signIn(PHONE);
+    assert.equal(refused.exchange.status, 403);
+    assert.match(refused.exchange.body.error, /phone account/);
+    const id = portal.inDb(`return db.prepare("SELECT id FROM users WHERE email = '${PHONE}'").get().id`);
+    assert.equal((await as(ADMIN, `/users/personal-portal/${id}`, { method: 'PUT', body: { setting: 'on' } })).status, 200);
+    const { exchange } = await signIn(PHONE);
+    assert.equal(exchange.status, 200, exchange.text);
+    // Their company vouched for them: nobody asks for a password they did not use.
+    assert.ok(!('password_due' in exchange.body.user));
+    assert.equal((await portal.call('/my', { token: exchange.body.token })).status, 200);
+    assert.equal((await portal.call('/users', { token: exchange.body.token })).status, 403);
+    await as(ADMIN, `/users/personal-portal/${id}`, { method: 'PUT', body: { setting: 'account' } });
+  });
+
   test('a plain user cannot read or change the set-up', async () => {
     portal.inDb(`const b = (await import('bcryptjs')).default;
       db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('plain.sso@acme.demo.com', 'Plain', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4)); return 1;`);

@@ -8,6 +8,7 @@ import { assertHoldsLine } from './endpoint-users.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { deviceEmergency } from '../services/e911.js';
 import { wentOffWith } from './leaver.js';
+import { personalPortalOn } from './personal-portal.js';
 
 /**
  * The browser phone: somebody on an account making and taking calls from the
@@ -90,9 +91,10 @@ export function eligibility(user, tenantId) {
   }
   const row = db.prepare('SELECT softphone_enabled, status, account_kind FROM users WHERE id = ?').get(Number(user.id));
   if (!row || row.status !== 'active') return { allowed: false, reason: 'This login is not active.' };
-  // A phone account signs in to the desktop and mobile apps and never to the
+  // A phone account signs in to the desktop and mobile apps and not to the
   // portal, so it has nowhere to run a browser phone; its apps are its phone.
-  if (row.account_kind === 'phone') {
+  // Unless it has the web page of its own (lib/personal-portal.js).
+  if (row.account_kind === 'phone' && !personalPortalOn(user)) {
     return { allowed: false, reason: 'This is a phone account: use the desktop or mobile app to make calls.' };
   }
   if (!row.softphone_enabled) {
