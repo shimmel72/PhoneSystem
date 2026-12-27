@@ -532,6 +532,17 @@ describe('the settings', () => {
     assert.equal(at(''), 15);
   });
 
+  test('set half way, it is named at boot; not set at all, nothing is said', async () => {
+    // preflight opens the database at import; this keeps it out of server/data.
+    process.env.DB_PATH = path.join(root, 'preflight.db');
+    const { preflight } = await import('../src/lib/preflight.js');
+    const said = (env) => preflight(env).incomplete.filter((l) => /APP_UPDATE/.test(l));
+    assert.deepEqual(said({}), []);
+    assert.deepEqual(said({ APP_UPDATE_GITHUB_REPO: 'acme/app', APP_UPDATE_GITHUB_TOKEN: 't' }), []);
+    const [line] = said({ APP_UPDATE_GITHUB_REPO: 'acme/app' });
+    assert.match(line, /APP_UPDATE_GITHUB_TOKEN is not, so app updates are off\. See "App updates" in docs\/deploy-centos10\.md/);
+  });
+
   test('the route says not_configured, and holds nothing, when updates are off', () => {
     const u = createAppUpdates(appUpdateConfig({}));
     assert.equal(u.status().available, false);

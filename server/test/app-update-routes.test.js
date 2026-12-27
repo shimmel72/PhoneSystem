@@ -248,6 +248,13 @@ describe('a portal that follows the release', () => {
     assert.equal(beyond.status, 416);
   });
 
+  test('says what it offers on the health check, from the server itself', async () => {
+    const health = await (await fetch(`${portals.updates.proc.base}/health`)).json();
+    assert.deepEqual(health.app_updates, { available: true, versionCode: CODE, versionName: '1.2.0', buildId: 'cacd3ad' });
+    const off = await (await fetch(`${portals.off.proc.base}/health`)).json();
+    assert.equal(off.app_updates.reason, 'not_configured');
+  });
+
   test('answers HEAD with the size and no body', async () => {
     const { proc, app } = portals.updates;
     const r = await fetch(`${proc.base}/mobile/app-update/apk?v=${CODE}`, { method: 'HEAD', headers: { authorization: `Bearer ${app}` } });
