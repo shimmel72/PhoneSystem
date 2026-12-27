@@ -188,8 +188,11 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      await verifyMfa(code.trim(), remember);
-      navigate('/');
+      const res = await verifyMfa(code.trim(), remember);
+      if (res.next === 'done') return navigate('/');
+      setReason(res.reason);
+      setCode('');
+      setStep(res.next);
     } catch (err) {
       setError(err);
       setCode('');
@@ -248,8 +251,10 @@ export function Login() {
               <p className="text-sm text-slate-600 dark:text-neutral-300">
                 {methods.includes('totp')
                   ? 'Enter the six-digit code from your authenticator app.'
-                  : 'Enter the six-digit code we text you.'}{' '}
-                If you have lost the phone, one of your backup codes works here instead.
+                  : methods.includes('sms')
+                    ? 'Press “Text me a code”, then enter the six digits.'
+                    : 'Codes cannot be texted from here at the moment. Enter one of your backup codes.'}{' '}
+                {methods.length > 0 && 'If you have lost the phone, one of your backup codes works here instead.'}
               </p>
               <Field label="Code">
                 <Input

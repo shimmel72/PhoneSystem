@@ -21,8 +21,9 @@ type Check = {
 
 /**
  * What setting the password answered. A welcome link signs the person in on
- * the spot; a "forgot password" link does not (`signin`), and sends them to
- * sign in with the new password and their two-step code instead.
+ * the spot where a password is all a sign-in takes. A "forgot password" link
+ * does not, nor does any link where there is a second step (`signin`): they
+ * sign in with the new password, and set up or give their code there.
  */
 type SetResult = { token: string | null; user?: User; portal: boolean; signin?: boolean; email?: string };
 
@@ -73,8 +74,8 @@ export function SetPassword() {
         body: { token, password },
       });
       if (res.signin || !res.token || !res.user) {
-        // A reset link proves only that somebody can read the mailbox, so it
-        // is not a sign-in: the person signs in as usual, code and all.
+        // A link proves only that somebody can read the mailbox, so it is not
+        // a sign-in: the person signs in as usual, code and all.
         setReset({ email: res.email ?? check?.email ?? '', portal: res.portal });
       } else if (res.portal) {
         // Signed in on the spot. Having just proved they hold the address the
@@ -110,13 +111,17 @@ export function SetPassword() {
       ) : reset ? (
         reset.portal ? (
           <Note
-            title="Password changed"
-            body={`Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.`}
+            title={check?.reset ? 'Password changed' : 'Password set'}
+            body={
+              check?.reset
+                ? `Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.`
+                : `Now sign in as ${reset.email} with the password you just chose. You are then asked for your two-step code, or shown how to set it up.`
+            }
             signIn
           />
         ) : (
           <Note
-            title="Password changed"
+            title={check?.reset ? 'Password changed' : 'Password set'}
             body={`Open the mobile or desktop app and sign in as ${reset.email} with your new password.`}
           />
         )
@@ -172,7 +177,7 @@ export function SetPassword() {
               />
             </Field>
             <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready}>
-              {busy ? 'Setting…' : check.reset ? 'Change password' : 'Set password and sign in'}
+              {busy ? 'Setting…' : check.reset ? 'Change password' : 'Set password'}
             </Button>
           </form>
 

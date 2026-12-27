@@ -31,6 +31,7 @@ export function MfaEnrolment({
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
+  const [signedIn, setSignedIn] = useState<Parameters<typeof completeMfaEnrolment>[0] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -58,8 +59,10 @@ export function MfaEnrolment({
       });
       setCodes(res.backup_codes);
       // The session is now fully signed in, so the rest of the portal answers.
+      // The page is told only when the codes have been read: the sign-in page
+      // leaves the moment it has somebody, and it took the codes with it.
       const me = await api<{ user: Parameters<typeof completeMfaEnrolment>[0] }>('/auth/me');
-      completeMfaEnrolment(me.user);
+      setSignedIn(me.user);
     } catch (err) {
       setError(err);
       setCode('');
@@ -70,24 +73,13 @@ export function MfaEnrolment({
 
   if (codes) {
     return (
-      <div className="space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
-          Your backup codes
-        </h2>
-        <p className="text-sm text-slate-600 dark:text-neutral-300">
-          Each one works once, in place of a code from the app, on the day you do not have your
-          phone. <strong>This is the only time they are shown</strong> — only hashes are kept, so a
-          lost set is replaced rather than recovered.
-        </p>
-        <ul className="grid grid-cols-2 gap-1 rounded-lg bg-slate-50 p-3 font-mono text-sm dark:bg-neutral-900">
-          {codes.map((c) => (
-            <li key={c}>{c}</li>
-          ))}
-        </ul>
-        <Button variant="primary" className="w-full" onClick={() => onDone()}>
-          I have saved them
-        </Button>
-      </div>
+      <BackupCodes
+        codes={codes}
+        onDone={() => {
+          if (signedIn) completeMfaEnrolment(signedIn);
+          onDone();
+        }}
+      />
     );
   }
 
@@ -130,5 +122,29 @@ export function MfaEnrolment({
         {busy ? 'Checking…' : 'Turn it on'}
       </Button>
     </form>
+  );
+}
+
+/** The codes themselves, the one time that they can be read. */
+export function BackupCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
+        Your backup codes
+      </h2>
+      <p className="text-sm text-slate-600 dark:text-neutral-300">
+        Each one works once, in place of a code from the app, on the day you do not have your
+        phone. <strong>This is the only time they are shown</strong> — only hashes are kept, so a
+        lost set is replaced rather than recovered.
+      </p>
+      <ul className="grid grid-cols-2 gap-1 rounded-lg bg-slate-50 p-3 font-mono text-sm dark:bg-neutral-900">
+        {codes.map((c) => (
+          <li key={c}>{c}</li>
+        ))}
+      </ul>
+      <Button variant="primary" className="w-full" onClick={onDone}>
+        I have saved them
+      </Button>
+    </div>
   );
 }

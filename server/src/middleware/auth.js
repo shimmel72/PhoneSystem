@@ -36,8 +36,11 @@ export const ttlFor = (audience) => (HANDSET_AUDIENCES.has(audience) ? APP_TOKEN
  * desktop app. It is on the token rather than inferred from the role because
  * the two populations are told apart at the door, and a token should say what
  * it was issued for rather than leave that to be reconstructed.
+ *
+ * `mfaOk` is said by every caller. Left out, the token has only the password
+ * behind it, so one that forgets cannot hand out a way past the second factor.
  */
-export function signToken(user, audience = 'portal', { req = null, mfaOk = true } = {}) {
+export function signToken(user, audience = 'portal', { req = null, mfaOk = false } = {}) {
   // Every token names a session row, so that signing out, revoking access and
   // the idle timeout are all possible -- none of which a bare signature can
   // do. See lib/sessions.js.

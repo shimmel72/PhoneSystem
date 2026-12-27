@@ -168,7 +168,10 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  if (res.status === 401 && !path.startsWith('/auth/login')) {
+  // Nor is a wrong two-step code the end of the session. Read as one, a single
+  // mistyped code threw away what the password had earned, and every right
+  // code after it was refused.
+  if (res.status === 401 && !path.startsWith('/auth/login') && path !== '/auth/mfa/verify') {
     setToken(null);
     if (!location.pathname.startsWith('/login')) location.href = '/login';
     throw new ApiError(401, 'Your session has expired. Sign in again to continue.');

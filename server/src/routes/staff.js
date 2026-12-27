@@ -65,6 +65,14 @@ function loadStaff(req) {
 const companyOf = (resellerId) =>
   resellerId ? db.prepare('SELECT name FROM resellers WHERE id = ?').get(resellerId)?.name : portalName();
 
+/**
+ * A login as a list or an answer shows it. Never the password's hash, not even
+ * to the platform operator, and nothing of the second step either: a
+ * technician reads this list, and the hash of a backup code is short enough
+ * to be worked out by somebody who has it.
+ */
+const shown = ({ password_hash, mfa_secret, mfa_backup_codes, ...s }) => s;
+
 const requireStaff = (req) => {
   if (!req.user.is_staff) throw new HttpError(403, 'This is a platform and reseller area');
 };
@@ -88,8 +96,7 @@ router.get(
                 WHERE s.reseller_id = ? ORDER BY s.name`,
             )
             .all(req.scope.resellerId);
-    // Never the hash, not even to the platform operator.
-    res.json({ data: rows.map(({ password_hash, ...s }) => s) });
+    res.json({ data: rows.map(shown) });
   }),
 );
 
@@ -150,9 +157,7 @@ router.post(
       entityId: info.lastInsertRowid,
       detail: { email: body.email, role: body.role, welcome: welcome.status },
     });
-    const { password_hash, ...created } = db
-      .prepare('SELECT * FROM staff WHERE id=?')
-      .get(info.lastInsertRowid);
+    const created = shown(db.prepare('SELECT * FROM staff WHERE id=?').get(info.lastInsertRowid));
     res.status(201).json({ data: { ...created, welcome } });
   }),
 );
@@ -229,7 +234,7 @@ router.patch(
       spendResetToken('staff', target.id);
       noticeOfChange({ kind: 'staff', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
     }
-    const { password_hash, ...updated } = db.prepare('SELECT * FROM staff WHERE id=?').get(target.id);
+    const updated = shown(db.prepare('SELECT * FROM staff WHERE id=?').get(target.id));
     res.json({ data: updated });
   }),
 );

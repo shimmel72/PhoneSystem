@@ -6,7 +6,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { totp } from '../src/lib/totp.js';
+import { newSecret, totp } from '../src/lib/totp.js';
 
 import { startServer } from './helpers/server.js';
 
@@ -664,20 +664,44 @@ describe('signing in with a texted code', () => {
     out = [];
     await api('/auth/mfa/sms/start', { method: 'POST', token, body: { number: '4155550199' } });
     const code = await lastCode();
-    await api('/auth/mfa/sms/confirm', { method: 'POST', token, body: { code } });
+    const added = await api('/auth/mfa/sms/confirm', { method: 'POST', token, body: { code } });
+    assert.equal(added.status, 200);
+    assert.equal(added.body.mfa, 'enrol');
+    assert.equal((await api('/auth/sessions', { token })).status, 401, 'a number signed it in where an app is asked for');
 
+    // The number is asked for before the app is, so that the password alone
+    // does not get to set one up.
     const again = await login('clinic@example.com');
-    assert.equal(again.body.mfa, 'enrol', 'a texted code satisfied a requirement it must not');
-    assert.match(again.body.mfa_reason, /authenticator app/);
+    assert.equal(again.body.mfa, 'required');
+    assert.deepEqual(again.body.mfa_methods, ['sms']);
+    const early = newSecret();
+    for (const [p, body] of [['enable', { secret: early, code: totp(early) }], ['sms/start', { number: '4155550177' }], ['sms/confirm', { code: '123456' }]]) {
+      assert.equal((await api(`/auth/mfa/${p}`, { method: 'POST', token: again.body.token, body })).status, 401, p);
+    }
+    out = [];
+    await api('/auth/mfa/sms/send', { method: 'POST', token: again.body.token });
+    const verified = await api('/auth/mfa/verify', { method: 'POST', token: again.body.token, body: { code: await lastCode(), remember: true } });
+    assert.equal(verified.status, 200);
+    assert.equal(verified.body.mfa, 'enrol', 'a texted code satisfied a requirement it must not');
+    assert.match(verified.body.mfa_reason, /authenticator app/);
+    assert.equal(verified.body.device_token, undefined);
+    assert.equal((await api('/auth/sessions', { token: again.body.token })).status, 401);
+    // And its only factor is not taken off from here.
+    assert.equal((await api('/auth/mfa/sms/remove', { method: 'POST', token: again.body.token, body: { password: 'test-password-1234' } })).status, 401);
+
+    const mine = newSecret();
+    assert.equal((await api('/auth/mfa/enable', { method: 'POST', token: again.body.token, body: { secret: mine, code: totp(mine) } })).status, 200);
+    assert.equal((await api('/auth/sessions', { token: again.body.token })).status, 200);
+    sql(`const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE users SET mfa_enabled = 0, mfa_secret = '' WHERE id = 2").run()`);
   });
 
   test('and its only factor cannot be removed', async () => {
     const first = await login('clinic@example.com');
     const token = first.body.token;
-    out = [];
-    await api('/auth/mfa/sms/send', { method: 'POST', token });
-    const code = await lastCode();
-    await api('/auth/mfa/verify', { method: 'POST', token, body: { code } });
+    // As it is after the app was taken off: a signed-in session, and a number.
+    sql(`const { db } = await import('./src/db/index.js');
+         db.prepare("UPDATE sessions SET mfa_ok = 1 WHERE actor_id = 2").run()`);
 
     const gone = await api('/auth/mfa/sms/remove', {
       method: 'POST', token, body: { password: 'test-password-1234' },
