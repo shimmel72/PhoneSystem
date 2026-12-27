@@ -159,6 +159,43 @@ and prints whatever Telnyx said back.
 > Telnyx took the message. Check the inbox, and the Telnyx portal under Email
 > for what happened to it afterwards.
 
+### 6. Hear about mail that comes back
+
+Telnyx accepts a message first and finds out afterwards that the address is
+bad, or that somebody marked it as spam. It tells the portal once you ask:
+
+```bash
+sudo node scripts/telnyx-email.mjs --domain yourdomain.com --bounces https://portal.yourdomain.com
+```
+
+That adds one webhook to the domain at Telnyx, for `email.bounced`,
+`email.complained` and `email.delivered`, pointing at
+`/api/mail-webhooks/telnyx`. Running it again changes nothing. To do it by
+hand, it is one request:
+
+```bash
+curl -X POST https://api.telnyx.com/v2/email_domains/DOMAIN_ID/webhooks \
+  -H "Authorization: Bearer $TELNYX_API_KEY" -H "Content-Type: application/json" \
+  -d '{"url":"https://portal.yourdomain.com/api/mail-webhooks/telnyx","events":["email.bounced","email.complained","email.delivered"]}'
+```
+
+`TELNYX_PUBLIC_KEY` must be set in `server/.env` (Telnyx portal → Keys &
+Credentials → Public Key). It is the same key texting and porting use. Without
+it every notice is refused.
+
+Try it by emailing `hard-bounce@test.telnyx.com`, an address Telnyx keeps for
+this. **Settings → System → Mail that came back** lists it.
+
+The list says what each address is used for, and an account whose billing
+address it is shows *billing email is bouncing*. A refusal the other server
+called temporary is left out. A later delivery clears it, or **Clear** does.
+**Nothing is held back**: 911 notices and sign-in codes are always tried.
+
+**Telnyx holds mail back even so.** It puts an address that bounced or
+complained on its own suppression list and refuses the next message to it, a
+911 notice included. The refusal is shown as such. When the address is good
+again, remove it from the suppressions in Telnyx.
+
 ---
 
 ## When it does not work

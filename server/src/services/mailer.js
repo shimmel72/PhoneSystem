@@ -472,16 +472,26 @@ function telnyxDriver() {
       }
 
       if (res.ok) {
-        let id = '';
+        let answer = null;
         try {
-          id = JSON.parse(text)?.data?.id ?? '';
+          answer = JSON.parse(text);
         } catch {
           // Accepted with a body we cannot read is still accepted.
         }
-        return { detail: id ? `accepted as ${id}` : 'accepted' };
+        const id = answer?.data?.id ?? '';
+        // Accepted for the others, and these left out of it.
+        const left = suppressedIn(answer);
+        return { detail: `${id ? `accepted as ${id}` : 'accepted'}${left.length ? `, but not sent to ${left.join(', ')}: on Telnyx's suppression list` : ''}` };
       }
 
+      let left = [];
+      try {
+        left = suppressedIn(JSON.parse(text));
+      } catch {
+        // Not JSON, so not that answer.
+      }
       throw new MailError(`Telnyx refused it (${res.status}): ${telnyxRefusal(res.status, text)}`, {
+        rejected: left,
         // 429 is a rate limit and 5xx is theirs, so both are worth repeating.
         // Every other 4xx is an answer about this message, and asking again
         // gets the same answer.
@@ -497,6 +507,9 @@ function telnyxDriver() {
 // run under sudo must not open that as root. Re-exported here for callers
 // that already have this module.
 export { telnyxFrom, telnyxBody, telnyxAttachment };
+
+/** The recipients Telnyx did not send to, because each has bounced or complained before. */
+const suppressedIn = (answer) => (Array.isArray(answer?.suppressed) ? answer.suppressed.map((s) => s?.to).filter((a) => typeof a === 'string') : []);
 
 /**
  * What a refusal from Telnyx means, in the words that name the fix.
@@ -527,6 +540,10 @@ function telnyxRefusal(status, text) {
   if (/format|invalid|must be|should be/i.test(detail) && /from|to|subject|body|attach/i.test(detail)) {
     return `${detail}. That is the shape of the request, not your account: the fields are built in ` +
       'telnyxBody() in server/src/services/mailer.js and named in the error.';
+  }
+  if (/recipient_suppressed/.test(text)) {
+    return `${detail} The address bounced or complained before, so Telnyx holds it on its suppression ` +
+      'list. Once it takes mail again, remove it under Email in the Telnyx portal.';
   }
   if (/domain|sender|verif/i.test(detail)) {
     return `${detail}. The From address has to be on a sending domain verified in the Telnyx ` +

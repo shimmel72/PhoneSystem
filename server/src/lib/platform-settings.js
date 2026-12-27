@@ -35,6 +35,13 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   unusual_calls_email: '1',
   // The last day (UTC) that was looked at.
   unusual_calls_through: '',
+  // The Amazon SNS topic that says which mail came back, and when Amazon was
+  // told this portal wants it (routes/mail-webhooks.js). With no topic,
+  // everything sent to that address is refused.
+  amazon_mail_topic: '',
+  amazon_mail_confirmed_at: '',
+  amazon_mail_last_at: '',
+  telnyx_mail_last_at: '',
 });
 
 export function platformSetting(key) {

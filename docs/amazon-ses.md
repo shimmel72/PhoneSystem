@@ -238,6 +238,66 @@ is where the first few land until reputation builds.
 
 ---
 
+## Part 3 — Hear about mail that comes back
+
+Amazon accepts every message and finds out afterwards that an address is bad,
+or that somebody marked the message as spam. It tells the portal if you set
+this up; until you do, the portal does not know. The portal must have its
+public address in `PUBLIC_BASE_URL`.
+
+1. **SNS → Topics → Create topic.** Type **Standard** (a FIFO topic cannot be
+   used), in the same region as SES. Name it `mail-bounces`. Copy its ARN.
+2. Let SES write to it. On the topic, **Edit → Access policy**, and add this
+   statement, with your own region, account number and domain:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Service": "ses.amazonaws.com" },
+     "Action": "sns:Publish",
+     "Resource": "arn:aws:sns:us-east-2:123456789012:mail-bounces",
+     "Condition": {
+       "StringEquals": {
+         "AWS:SourceAccount": "123456789012",
+         "AWS:SourceArn": "arn:aws:ses:us-east-2:123456789012:identity/cloudpathway.org"
+       }
+     }
+   }
+   ```
+
+3. In the portal, **Settings → System → Mail that came back**: paste the ARN
+   in **SNS topic** and **Save**. Do this before the next step. The portal
+   answers for that topic and refuses every other.
+4. **SNS → Subscriptions → Create subscription.** Topic ARN: the topic.
+   Protocol: **HTTPS**. Endpoint: the address the portal shows, which ends in
+   `/api/mail-webhooks/amazon`. Leave **raw message delivery** off: without
+   Amazon's envelope there is no signature, and the portal refuses it.
+5. The portal confirms the subscription by itself, within a minute. It says
+   **Connected**. If it still says *Waiting for Amazon*, check that the
+   ARN in step 3 is the topic's, then delete the subscription at Amazon and
+   create it again.
+6. **SES → Identities → your domain → Notifications → Feedback notifications →
+   Edit.** Choose the topic for **Bounce** and **Complaint**. Choose it for
+   **Delivery** too if you want a bounce to clear as soon as a later message
+   is delivered.
+
+Try it: send a message to `bounce@simulator.amazonses.com` (make it an
+account's billing email for a moment and email that account an invoice). It is
+listed within a minute or so.
+
+**What the portal does with it.** Lists the address, says what it is used for,
+and shows *billing email is bouncing* on an account whose billing address it
+is. A mailbox that is only full, and an out-of-office reply, are left out.
+**Nothing is held back**: 911 notices and sign-in codes are always tried.
+
+**Amazon holds mail back even so.** A new SES account puts an address that
+bounced or complained on its own suppression list, and does not deliver to it
+again, a 911 notice included. When an address is good again, take it off:
+**SES → Configuration → Suppression list → Remove email address.** Then press
+**Clear** in the portal.
+
+---
+
 ## What the failures mean
 
 **"Email address is not verified"** — the sandbox. Expected until production

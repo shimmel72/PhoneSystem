@@ -2999,17 +2999,16 @@ CREATE TABLE IF NOT EXISTS billing_notices (
 );
 CREATE INDEX IF NOT EXISTS idx_billing_notices_tenant ON billing_notices(tenant_id);
 
--- An address mail could not be delivered to, as the mail server said at the
--- moment of sending (a 5xx refusal of that recipient). Bounces that arrive
--- later, by mail or by a provider's notification, are not received here yet:
--- docs/payments.md says what that would take. `cleared_at` is set when a
--- later message to the same address is accepted.
+-- An address mail could not be delivered to: as the mail server said at the
+-- moment of sending (a 5xx refusal of that recipient), or as Amazon or Telnyx
+-- said afterwards (routes/mail-webhooks.js). It holds nothing back.
+-- `cleared_at` is set when the address takes mail again, or by hand.
 CREATE TABLE IF NOT EXISTS mail_bounces (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   address     TEXT    NOT NULL,                -- lower case
   tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
   kind        TEXT    NOT NULL DEFAULT 'bounce',   -- bounce | complaint
-  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent
+  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent | amazon | telnyx
   detail      TEXT    NOT NULL DEFAULT '',
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   cleared_at  TEXT

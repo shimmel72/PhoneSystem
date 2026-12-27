@@ -268,7 +268,7 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
           <span className="flex flex-wrap items-center gap-2">
             Calling and collections
             {data.restricted && <Badge tone="critical">outgoing calls restricted</Badge>}
-            {data.bounce && <Badge tone="warning">billing email is bouncing</Badge>}
+            {data.bounce && <Badge tone="warning">{data.bounce.kind === 'complaint' ? 'billing email marked as spam' : 'billing email is bouncing'}</Badge>}
           </span>
         }
         subtitle={
@@ -290,8 +290,10 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
         )}
         {data.bounce && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-            Mail to {data.bounce.address} was refused on {dateTime(data.bounce.since)}: {data.bounce.detail || 'the address does not take mail'}.
-            Invoices and reminders are not reaching the account — {manage ? 'correct its billing email' : 'correct the billing email in your account details'}.
+            {data.bounce.kind === 'complaint'
+              ? `Somebody at ${data.bounce.address} marked an email from here as spam on ${dateTime(data.bounce.since)}. The mail service may stop delivering there — `
+              : `Mail to ${data.bounce.address} was refused on ${dateTime(data.bounce.since)}: ${data.bounce.detail || 'the address does not take mail'}. Invoices and reminders are not reaching the account — `}
+            {manage ? 'correct its billing email' : 'correct the billing email in your account details'}.
           </p>
         )}
         {manage && (

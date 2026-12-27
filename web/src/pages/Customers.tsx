@@ -43,6 +43,7 @@ type Tenant = AccountRecord & {
   calling_restricted?: number;
   /** What the mail server said refusing the billing address, while it still does. */
   billing_bounce?: string | null;
+  billing_bounce_kind?: string | null;
   billing_email: string;
   phone: string;
   address: string;
@@ -177,7 +178,7 @@ export function Customers() {
           {(t.calling_restricted || t.billing_bounce) && (
             <p className="mt-1 flex flex-wrap gap-1">
               {Boolean(t.calling_restricted) && <Badge tone="critical">calls out restricted</Badge>}
-              {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>billing email is bouncing</Badge>}
+              {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>{t.billing_bounce_kind === 'complaint' ? 'billing email marked as spam' : 'billing email is bouncing'}</Badge>}
             </p>
           )}
         </div>

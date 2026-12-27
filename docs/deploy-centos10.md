@@ -2420,16 +2420,15 @@ are waiting and why. Only a message that went, or one refused because the
 address itself does not exist (a bounce), counts as done. Each is sent at
 most once even if two runs overlap.
 
-**Bounces you must watch yourself.** The portal records a refusal the mail
-server gives while a message is being handed over (a 5xx to the recipient),
-which is what an SMTP relay gives for an address that does not exist. It does
-**not** receive bounces that arrive afterwards: a bounce email to `MAIL_FROM`,
-or Amazon SES and Telnyx bounce notifications. With SES or Telnyx as the mail
-driver, most bad addresses show up only that way. Either read the `MAIL_FROM`
-mailbox, or forward SES bounce notifications (SES → *Configuration sets* /
-the identity's *Feedback notifications*) to a mailbox somebody reads, and
-correct the account's billing email when one arrives — the *bouncing* badge
-clears itself the next time a message to the corrected address is accepted.
+**Mail that comes back later.** The portal records a refusal the mail server
+gives while a message is being handed over. Amazon and Telnyx accept the
+message first and find out afterwards. Have them tell the portal: Amazon in
+[amazon-ses.md](amazon-ses.md) part 3, Telnyx in
+[telnyx-email.md](telnyx-email.md) step 6. **Nothing changes until you do.**
+Either way the address is listed under **Settings → System → Mail that came
+back**, and an account whose billing address it is shows *billing email is
+bouncing*. With a plain mail server (SMTP), read the `MAIL_FROM` mailbox for
+those.
 
 ## 9.9 Tax-exempt accounts and the Form 499 worksheet
 

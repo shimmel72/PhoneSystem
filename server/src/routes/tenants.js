@@ -113,7 +113,14 @@ router.get(
                           (SELECT u3.email FROM users u3
                             WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
                             ORDER BY u3.id LIMIT 1)))
-                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce,
+                (SELECT b.kind FROM mail_bounces b
+                  WHERE b.cleared_at IS NULL
+                    AND b.address = lower(coalesce(nullif(t.billing_email, ''),
+                          (SELECT u3.email FROM users u3
+                            WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
+                            ORDER BY u3.id LIMIT 1)))
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce_kind
            FROM tenants t
            JOIN resellers r ON r.id = t.reseller_id
            LEFT JOIN plans p ON p.id = t.plan_id

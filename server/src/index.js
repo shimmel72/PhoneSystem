@@ -88,6 +88,7 @@ import { router as provisioningPublicRoutes } from './routes/provisioning-public
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
+import { router as mailWebhookRoutes } from './routes/mail-webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
@@ -172,6 +173,9 @@ app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 // They are also before the auth middleware: a webhook is unauthenticated by
 // definition, and the signature is what stands in for a session.
 app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRoutes);
+// Mail that came back, from Amazon or Telnyx. A signature too, with a limit
+// and a smaller body of its own inside the router.
+app.use('/api/mail-webhooks', mailWebhookRoutes);
 
 // The two routes that carry a file, before the general parser so their own
 // limit is the one that applies.

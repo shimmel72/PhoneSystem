@@ -47,7 +47,10 @@ steps on the server. In short:
   forwarding or an extension or menu pointed at an outside number; calls in
   and voicemail keep working. A reminder or notice the mail server did not
   take, for any reason but a bad address, is tried again next hour rather
-  than counted as sent. Lifted when the account pays — recording the payment here lifts it
+  than counted as sent. A bad address shows on the account as *billing email
+  is bouncing*; with Amazon or Telnyx sending the mail, set up
+  [Amazon's notices](amazon-ses.md) or [Telnyx's](telnyx-email.md) to hear
+  about the ones that come back later. Lifted when the account pays — recording the payment here lifts it
   straight away.
 
 Recording a payment, voiding an invoice or applying credit checks the

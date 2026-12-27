@@ -2401,9 +2401,12 @@ it had before this feature existed.
 being sent (a 5xx answer to the recipient — "no such user"), the refusal is
 recorded on that address and the account shows *billing email is bouncing*,
 on the Accounts list and with its billing. The next message the address
-accepts clears it. A bounce that arrives later as an email, or through Amazon
-SES or Telnyx notifications, is **not** received by the portal: watch the
-`MAIL_FROM` mailbox for those (docs/deploy-centos10.md §9.8).
+accepts clears it. Mail that comes back later is recorded the same way once
+Amazon SES or Telnyx is set to say so (`/api/mail-webhooks/amazon` and
+`/telnyx`, signed; docs/amazon-ses.md part 3, docs/telnyx-email.md step 6), and
+is listed under **Settings → System → Mail that came back**. Nothing is ever
+held back because of it. With a plain SMTP server, watch the `MAIL_FROM`
+mailbox for those.
 
 API: `GET|PUT /api/billing/collections/settings` (platform only),
 `GET /api/billing/collections/account?tenantId=`,
