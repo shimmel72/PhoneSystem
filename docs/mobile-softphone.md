@@ -394,6 +394,11 @@ No credential, and nothing more detailed than it needs to be — this travels
 through Apple's and Google's infrastructure. `sent_at` lets the app discard a
 push that arrives after the caller gave up, rather than ringing about nothing.
 
+A call nobody took is followed by a `missed_call` notice with `from_number`,
+`from_name` and `at` (UTC, `2026-08-24 00:47:09`). It comes once for a line,
+when the caller has gone: not when the person answered on another of their
+phones, and not when a colleague in the same ring group or queue did.
+
 ---
 
 ## The rest of the routes

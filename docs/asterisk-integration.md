@@ -202,6 +202,26 @@ the dialplan and mapped in `cdr_manager.conf`:
   destination field is the *last* extension the channel reached, so a call
   that ends in a menu is recorded as a call to `s`.
 
+### One call is many records
+
+A record is one phone that was rung, not one call: somebody with two phones who
+picks up on one leaves a record that was answered and one that was not, and a
+ring group of six leaves six. What belongs together shares the switch's
+`Linkedid`, which is kept on each record as `cdrs.linkedid`. It is empty on a
+record read back from the switch's file, of a call the portal did not hear.
+
+Who is ringing and who is on a call at this moment is kept in memory by
+`services/call-watch.js`, from `Newchannel`, `Newstate`, `DialBegin`, `DialEnd`
+and `Hangup`. It writes nothing and sends the switch nothing, forgets everything
+when the connection is lost, and asks the switch again when it is back.
+
+The app's missed-call notice is decided there: a line is told once, when the
+caller has gone, and only if nobody took the call after that line was rung. A
+colleague who answers takes it, and so does an outside number the line forwards
+to; voicemail, a menu and the AI receptionist do not. For a call that rang while
+the portal was not connected, the records decide instead, five seconds after the
+first of them arrives.
+
 ### Row ids are not extension numbers
 
 Everywhere the portal stores "where does this go" it stores a row id:

@@ -599,6 +599,10 @@ export const ADDED_COLUMNS = [
   // stays one, on the customer's history and on their bill.
   ['cdrs', 'sent_out', "TEXT NOT NULL DEFAULT ''"],
   ['cdrs', 'sent_out_cents', 'REAL NOT NULL DEFAULT 0'],
+  // The switch's one number for everything that belongs together: a call that
+  // rings twelve phones and is then passed on is many records and one of these
+  // (services/call-watch.js). Empty where the portal did not hear the call.
+  ['cdrs', 'linkedid', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

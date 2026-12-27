@@ -21,6 +21,7 @@ import { EMERGENCY_ENDPOINT, companionOf } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
+import { callWatch } from './call-watch.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { scheduleTollCheck, tollKind } from './toll-guard.js';
 import { countsAsOutside, scheduleTotalCheck } from './spend-guard.js';
@@ -157,9 +158,10 @@ const cid = (value) => {
 // ------------------------------------------------------------------ mock ---
 
 class MockDriver {
-  constructor() {
+  constructor({ watch = callWatch } = {}) {
     this.name = 'mock';
     this.channels = new Map();
+    this.watch = watch;
     this.startedAt = Date.now();
     this.timer = setInterval(() => this.#tick(), 3000);
     this.timer.unref?.();
@@ -342,6 +344,7 @@ class MockDriver {
       started_at: new Date().toISOString(),
       duration: 0,
     });
+    this.#watched('begins', this.channels.get(id));
     // Everybody picks up on a simulated switch.
     return { success: true, uniqueid: id, ...(timeoutMs ? { outcome: Promise.resolve('answered') } : {}) };
   }
@@ -396,8 +399,9 @@ class MockDriver {
   }
 
   async hangup(uniqueid) {
-    const existed = this.channels.delete(uniqueid);
-    return { success: existed };
+    const ch = this.channels.get(uniqueid);
+    if (ch) this.#watched('ends', ch);
+    return { success: this.channels.delete(uniqueid) };
   }
 
   /**
@@ -480,10 +484,14 @@ class MockDriver {
   #tick() {
     for (const [id, ch] of this.channels) {
       ch.duration += 3;
-      if (ch.state === 'Ring' && ch.duration > 4) ch.state = 'Up';
+      if (ch.state === 'Ring' && ch.duration > 4) {
+        ch.state = 'Up';
+        this.#watched('answered', ch);
+      }
       const maxLife = 40 + ((id.length * 17) % 200);
       if (ch.duration > maxLife) {
         this.channels.delete(id);
+        this.#watched('ends', ch);
         this.#writeCdr(ch);
       }
     }
@@ -520,6 +528,27 @@ class MockDriver {
         started_at: new Date().toISOString(),
         duration: 0,
       });
+      this.#watched('begins', this.channels.get(id));
+    }
+  }
+
+  /** What the real switch would have said as this happened, for whoever follows who is on the phone. */
+  #watched(what, ch) {
+    const phone = `${ch.channel.replace(/-[^-]*$/, '')}-1`;
+    const [first, leg] = [ch.uniqueid, `${ch.uniqueid}.1`];
+    const inbound = ch.direction === 'inbound';
+    const [caller, called] = [{ Channel: inbound ? 'PJSIP/trunk-0-1' : phone, Uniqueid: first, Linkedid: first }, { Channel: phone, Uniqueid: leg, Linkedid: first }];
+    const dial = { ...caller, DestChannel: phone, DestUniqueid: leg, DestLinkedid: first, CallerIDNum: ch.caller };
+    const events = {
+      begins: [{ Event: 'Newchannel', ...caller, Exten: ch.connected }, ...(inbound ? [{ Event: 'Newchannel', ...called }, { Event: 'DialBegin', ...dial }] : [])],
+      answered: [{ Event: 'Newstate', ...(inbound ? called : caller), ChannelStateDesc: 'Up' }, ...(inbound ? [{ Event: 'DialEnd', ...dial, DialStatus: 'ANSWER' }] : [])],
+      ends: [...(inbound ? [{ Event: 'Hangup', ...called }] : []), { Event: 'Hangup', ...caller }],
+    }[what];
+    try {
+      for (const e of events) this.watch.event(e).forEach(pushMissed);
+    } catch (err) {
+      console.error(`[calls] lost track of who is on the phone: ${err.message}`);
+      this.watch.forget();
     }
   }
 
@@ -542,8 +571,8 @@ class MockDriver {
         .prepare(
           `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                              disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                             line_extension)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                             line_extension, linkedid)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           ch.tenant_id,
@@ -561,6 +590,7 @@ class MockDriver {
           r.costCents,
           r.taxCents,
           ch.line ?? '',
+          ch.uniqueid,
         );
       this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
       // A one-touch recording still running when the call ended finishes here.
@@ -792,13 +822,35 @@ const originateOutcome = (e, dialStatus) => {
   return dialStatus === 'NOANSWER' || e.Reason === '3' ? 'no_answer' : 'not_connected';
 };
 
+/** One line missed one call: its phones with the app on them are told. */
+function pushMissed({ tenantId, lineId, fromNumber, fromName, at }) {
+  void notifyInstalls({
+    extensionId: lineId,
+    tenantId,
+    notification: {
+      type: 'missed_call',
+      // `from_number`: Google reserves `from` and refuses the push. See
+      // fcmReservedKey in push-provider.js.
+      from_number: fromNumber,
+      from_name: fromName,
+      // As a call record has it, which is what the app has always been sent.
+      at: at.replace('T', ' ').slice(0, 19),
+    },
+  }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
+}
+
+/** How long after a record of a call the rest of them are given to arrive. */
+const RECORDS_SETTLE_MS = 5_000;
+
 export class AmiDriver {
-  constructor(config) {
+  constructor(config, { watch = callWatch } = {}) {
     this.name = 'ami';
+    this.watch = watch;
     this.client = new AmiClient(config);
     this.live = new Map();
     this.contacts = new Map();
     this.ringingForClick = new Map();
+    this.askingRecords = new Set();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
     this.cdrsSeen = 0;
@@ -838,6 +890,8 @@ export class AmiDriver {
       this.lastError = null;
       // A reconnect can be a different switch, or the same one upgraded.
       this.coreSettings = null;
+      // Whatever was known of its calls is from before.
+      this.watch.forget();
       console.log(`[asterisk] AMI connected to ${this.where}`);
       // Events only tell you about changes from now on. A switch that has
       // been up for a week has every phone registered and will not say so
@@ -859,6 +913,9 @@ export class AmiDriver {
     });
     this.client.on('close', ({ wasConnected }) => {
       if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
+      // Nobody is shown ringing or on a call on the word of a switch that is
+      // no longer being heard. #prime() asks it again when it is back.
+      this.watch.forget();
     });
 
     // Attached before connecting, not after it succeeds: hanging the event
@@ -876,7 +933,25 @@ export class AmiDriver {
     return this.client.connected;
   }
 
+  /**
+   * Who is ringing and who is talking. See services/call-watch.js.
+   *
+   * On its own, before anything else is done with the event: a fault in it
+   * must not cost a call its record, and what it knew then is thrown away
+   * rather than trusted -- the call records take over for the calls it was
+   * following (#tellAboutMissed).
+   */
+  #watched(e) {
+    try {
+      for (const call of this.watch.event(e)) pushMissed(call);
+    } catch (err) {
+      console.error(`[calls] lost track of who is on the phone: ${err.message}`);
+      this.watch.forget();
+    }
+  }
+
   #onEvent(e) {
+    this.#watched(e);
     switch (e.Event) {
       case 'Newchannel':
         this.live.set(e.Uniqueid, {
@@ -1024,6 +1099,12 @@ export class AmiDriver {
         direction: /^from-pstn/.test(row.Context || '') ? 'inbound' : 'outbound',
         duration: Number(row.Duration || 0),
       });
+    }
+    try {
+      this.watch.prime(channels.rows?.filter((row) => row.Event === 'CoreShowChannel'));
+    } catch (err) {
+      console.error(`[calls] could not read who is on the phone: ${err.message}`);
+      this.watch.forget();
     }
     // Who is waiting in a queue right now. Events only describe what happens
     // from here on, so a caller who joined while the connection was down is
@@ -1554,8 +1635,8 @@ export class AmiDriver {
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                            disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                           line_extension, cdr_key, sent_out, sent_out_cents)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                           line_extension, cdr_key, sent_out, sent_out_cents, linkedid)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT DO NOTHING`,
       )
       .run(
@@ -1581,6 +1662,8 @@ export class AmiDriver {
         key,
         sentOut,
         sentOut && deck ? rateCall({ deckId: deck.id, dialed: sentOut, billsec, direction: 'outbound' }).costCents : 0,
+        // Empty on a record read back from the file, of a call nobody here heard.
+        this.watch.linkedidOf(e.UniqueID || e.Uniqueid || ''),
       );
     // Filed by somebody else in the instant between the check and the write
     // (another node on the same database): theirs stands, and nothing below
@@ -1721,26 +1804,61 @@ export class AmiDriver {
    * a busy tone is not something to chase, and a call this switch could not
    * attribute belongs to nobody. Both of those are the same judgements the
    * app already makes when it renders the list.
+   *
+   * And only when nobody took the call, once for a line. One record is one
+   * phone that was rung, not one call: told from those alone, somebody who
+   * picked up at their desk had a missed call on their mobile, and everybody
+   * in a ring group was told of every call a colleague answered. Whether
+   * somebody did is what call-watch heard. This is for a call it did not hear
+   * from the start -- the portal was restarting, or lost the switch for a
+   * moment -- where the records have to say it between them.
    */
   #tellAboutMissed(e, { tenantId, direction, line }) {
     if (direction !== 'inbound') return;
     if (!line?.id) return;
     if ((e.Disposition || 'ANSWERED') === 'ANSWERED') return;
+    const uniqueid = e.UniqueID || e.Uniqueid || '';
+    if (this.watch.heard(uniqueid)) return;
 
-    void notifyInstalls({
-      extensionId: line.id,
-      tenantId,
-      notification: {
-        type: 'missed_call',
-        // `from_number`: Google reserves `from` and refuses the push. See
-        // fcmReservedKey in push-provider.js.
-        from_number: String(e.Source || ''),
+    const once = `${tenantId}|${uniqueid}|${line.id}`;
+    if (this.askingRecords.has(once)) return;
+    this.askingRecords.add(once);
+    // The records of one call arrive one after another, and the one that says
+    // it was answered is as likely as not behind this one.
+    setTimeout(() => {
+      this.askingRecords.delete(once);
+      try {
+        if (this.#answeredByRecords({ tenantId, uniqueid, since: e })) return;
+      } catch (err) {
+        console.warn(`[push] could not look up whether a call was answered: ${err.message}`);
+        return;
+      }
+      pushMissed({
+        tenantId,
+        lineId: line.id,
+        fromNumber: String(e.Source || ''),
         // Out of the CDR's `"Name" <number>`, not e911's callerName -- that
         // one names a *location's* contact and takes an address.
-        from_name: this.#nameFromClid(e.CallerID || ''),
+        fromName: this.#nameFromClid(e.CallerID || ''),
         at: switchTimeToUtc(e.StartTime),
-      },
-    }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
+      });
+    }, RECORDS_SETTLE_MS).unref?.();
+  }
+
+  /**
+   * Whether the call records say somebody took this call after the phone in
+   * `since` was rung. A record's key ends with the phone it reached; one that
+   * reached none is the menu or the voicemail answering, and the AI
+   * receptionist is a robot.
+   */
+  #answeredByRecords({ tenantId, uniqueid, since }) {
+    return db
+      .prepare("SELECT cdr_key FROM cdrs WHERE tenant_id = ? AND uniqueid = ? AND disposition = 'ANSWERED' AND calldate >= datetime(?, '-1 day')")
+      .all(tenantId, uniqueid, switchTimeToUtc(since.StartTime))
+      .some(({ cdr_key }) => {
+        const [, , ended = '', reached = ''] = cdr_key.split('|');
+        return reached && !reached.startsWith(`PJSIP/${AI_ENDPOINT}-`) && ended >= String(since.EndTime || '').trim();
+      });
   }
 
   /**
