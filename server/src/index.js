@@ -40,6 +40,7 @@ import { mailer } from './services/mailer.js';
 import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
 import { drainForgotten, sweepDeviceRedirects } from './services/device-redirect.js';
 import { sweepLeftovers } from './services/e911-leftovers.js';
+import { tellOfMissingAddresses } from './services/e911-missing.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
@@ -1218,6 +1219,24 @@ async function runE911LeftoverSweep() {
 }
 const e911LeftoverTimer = setInterval(leaderOnly('runE911LeftoverSweep', runE911LeftoverSweep), REDIRECT_SWEEP_MS);
 e911LeftoverTimer.unref?.();
+
+/**
+ * Phones in service with no 911 address, and accounts whose on-site alert has
+ * nowhere to go: said by email, once when found and weekly while it lasts
+ * (services/e911-missing.js). Every five minutes, because a new phone is told
+ * about a quarter of an hour after it was made.
+ */
+async function runE911MissingSweep() {
+  try {
+    const { told, errors } = await tellOfMissingAddresses();
+    if (told) console.log(`[e911] emailed ${told} account(s) about phones with no 911 address or an on-site alert that reaches nobody`);
+    for (const e of errors) console.error(`[e911] could not say that 911 is not ready -- ${e}`);
+  } catch (err) {
+    console.error(`[e911] looking for phones with no 911 address failed: ${err.message}`);
+  }
+}
+const e911MissingTimer = setInterval(leaderOnly('runE911MissingSweep', runE911MissingSweep), 5 * 60_000);
+e911MissingTimer.unref?.();
 
 /**
  * Shutting down, in a bounded amount of time.

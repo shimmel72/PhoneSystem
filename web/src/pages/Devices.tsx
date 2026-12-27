@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
@@ -8,12 +8,15 @@ import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { fieldError, toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
-import { E911Badge, LocationModal, e911Summary, type E911Row } from '../components/e911';
+import { E911Badge, E911Gaps, LocationModal, e911Summary, type E911Row } from '../components/e911';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DeviceTest } from '../components/test-phone';
+
+/** A device just added, with what the server says about 911 on it. */
+type NewDevice = Device & { e911?: { registered: boolean; warning: string; notice_warning: string } };
 
 type Device = {
   id: number;
@@ -139,7 +142,7 @@ export function Devices() {
   const [extFilter, setExtFilter] = useState<string | null>(null);
   /** The device whose 911 address is being set, and the one just added without one. */
   const [locating, setLocating] = useState<E911Row | null>(null);
-  const [justAdded, setJustAdded] = useState<Device | null>(null);
+  const [justAdded, setJustAdded] = useState<NewDevice | null>(null);
   /**
    * `?user=<id>` arrives from the Users page's 911 column, which links to a
    * person's devices because that is where their 911 addresses are. Read once
@@ -357,6 +360,13 @@ export function Devices() {
               ? ` · ${d.status === 'disabled' ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
               : ''}
           </p>
+          {/* In words and not only as a badge further along: on a narrow
+              screen the 911 column is off the edge. */}
+          {d.status !== 'disabled' && mayLocate(e911ByDevice.get(d.id)) && !e911ByDevice.get(d.id)?.dispatchable && (
+            <p className="text-xs font-medium text-red-600 dark:text-red-400">
+              No registered 911 address
+            </p>
+          )}
         </div>
       ),
     },
@@ -589,6 +599,8 @@ export function Devices() {
         }
       />
 
+      <E911Gaps params={params} />
+
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Devices" value={String(real.length)} sub="Everything that registers" />
         <StatTile
@@ -719,7 +731,7 @@ function NoAddressYet({
   onSet,
   onClose,
 }: {
-  device: Device;
+  device: NewDevice;
   row: E911Row | undefined;
   onSet: (row: E911Row) => void;
   onClose: () => void;
@@ -747,6 +759,11 @@ function NoAddressYet({
           Each device has its own address — where it is, not where its holder works. You can set it later from the
           911 column on this page, or on the Emergency (E911) page.
         </p>
+        {device.e911?.notice_warning && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+            {device.e911.notice_warning} <Link to="/emergency" className="font-medium underline underline-offset-2">Say who is told</Link>
+          </p>
+        )}
       </div>
     </Modal>
   );
@@ -858,7 +875,7 @@ function DeviceModal({
   /** Opens its 911 address form; absent when the person looking may not set it. */
   onLocate?: () => void;
   /** Called with a device just added, so the page can ask about its 911 address. */
-  onCreated?: (device: Device) => void;
+  onCreated?: (device: NewDevice) => void;
   onClose: () => void;
 }) {
   const { user, canEdit } = useAuth();
@@ -1027,7 +1044,8 @@ function DeviceModal({
       // what the phone was told -- see transport_notice in routes/devices.js.
       return device
         ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true })
-        : post(`/devices${qs(params)}`, payload);
+        : // The envelope here too: what is wrong with 911 on the new phone is beside `data`.
+          api<any>(`/devices${qs(params)}`, { method: 'POST', body: payload, envelope: true }).then((r) => ({ ...r.data, e911: r.e911 }));
     },
     invalidate: [['devices'], ['extensions'], ['provisioning-status'], ['e911'], ['e911-coverage']],
     success: (data: any) =>
@@ -1035,7 +1053,7 @@ function DeviceModal({
     tone: (data: any) => (data?.transport_notice && !data.transport_notice.sent ? 'warning' : 'good'),
     onDone: (data: any) => {
       onClose();
-      if (!device && data?.id) onCreated?.(data as Device);
+      if (!device && data?.id) onCreated?.(data as NewDevice);
     },
   });
 

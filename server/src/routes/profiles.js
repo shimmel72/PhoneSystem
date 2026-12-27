@@ -15,6 +15,7 @@ import { assertPlanUsable } from '../lib/plans.js';
 import { deleteLinesHeldBy } from '../lib/line-teardown.js';
 import { assertNotServiceNumber, assertNumberFree } from '../lib/numbering.js';
 import { ensureBoxForExtension } from '../services/voicemail.js';
+import { newPhoneWarning } from '../services/e911-missing.js';
 
 /**
  * Tells somebody how to use the phone they have just been given.
@@ -461,7 +462,9 @@ router.post(
       tenantId: user.tenant_id,
       detail: { extension: ext?.number ?? null, did_id: body.did_id ?? null },
     });
-    res.status(201).json({ data: { has_service: !!ext, extension_id: ext?.id ?? null } });
+    const phone = ext ? db.prepare('SELECT id FROM devices WHERE extension_id = ? AND tenant_id = ? ORDER BY id DESC').get(ext.id, user.tenant_id) : null;
+    const e911 = phone ? newPhoneWarning(phone.id) : null;
+    res.status(201).json({ data: { has_service: !!ext, extension_id: ext?.id ?? null, ...(e911 ? { e911 } : {}) } });
   }),
 );
 

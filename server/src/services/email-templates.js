@@ -1411,6 +1411,87 @@ export function emergencyCallFailedEmail({
 }
 
 /**
+ * Phones whose 911 call would carry no address, and an account where nobody on
+ * site would be told of one (services/e911-missing.js). To the account's
+ * administrators in their provider's name, and to whoever sells to the account
+ * in the platform's: `audience` is 'account' or 'provider'.
+ *
+ * `fresh` is how many are new since the last message; `weekly` says this is
+ * the reminder that goes out while any are left.
+ */
+export function e911MissingEmail({
+  to, audience = 'account', account = '', tenantId, phones = [], total = 0, fresh = 0, weekly = false, problem = '', brand = PLATFORM_BRAND,
+}) {
+  const base = baseUrl();
+  const provider = audience === 'provider';
+  const n = phones.length;
+  const count = `${n} phone${n === 1 ? '' : 's'}`;
+  const has = n === 1 ? 'has' : 'have';
+  const subject = n
+    ? `${weekly ? 'Reminder: ' : ''}${count} at ${account} ${has} no 911 address`
+    : `${weekly ? 'Reminder: ' : ''}Nobody at ${account} would be told of a 911 call`;
+  const opening = n
+    ? `${count} of the ${total} in service at ${account} ${has} no 911 address registered with the carrier. A 911 call from ${
+        n === 1 ? 'it' : 'any of them'} would connect, and the dispatcher would not be told where it came from.`
+    : `Every phone in service at ${account} has a 911 address, but nobody on site would be told if somebody dialled 911.`;
+  const alert = problem
+    ? `${n ? 'Also: ' : ''}${problem.charAt(0).toUpperCase()}${problem.slice(1)}. The law asks for somebody on site to be told, so that they can meet the responders at the door.`
+    : '';
+  const fix = [
+    n ? 'Open Emergency (E911), choose Register beside each phone, type the address it is used at, and press "Save & register with carrier".' : '',
+    problem ? 'On the same page, fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it.' : '',
+  ].filter(Boolean).join(' ');
+  const shown = phones.slice(0, 25);
+  const more = n > shown.length ? `And ${n - shown.length} more, on the Emergency page.` : '';
+  const whose = (x) => [x.who, x.extension ? `extension ${x.extension}` : ''].filter(Boolean).join(', ');
+  const news = fresh && fresh < n ? `${fresh} of them ${fresh === 1 ? 'is' : 'are'} new since the last message.` : '';
+  const stops = 'You are sent this when a phone is found without an address, and once a week while any is left. It stops by itself when they are all put right.';
+  const link = provider ? `${base}/customers/${tenantId}` : `${base}/emergency`;
+
+  const lines = [opening, ''];
+  for (const x of shown) lines.push(`  - ${x.label}${whose(x) ? ` (${whose(x)})` : ''}: ${x.reason}`);
+  if (shown.length) lines.push('');
+  if (more) lines.push(more, '');
+  if (news) lines.push(news, '');
+  if (alert) lines.push(alert, '');
+  lines.push(`To fix it: ${fix}`);
+  if (base) lines.push('', `${provider ? 'Account' : 'Emergency calling in the portal'}: ${link}`);
+  lines.push('', stops);
+
+  const body = [
+    callout('critical', escapeHtml(opening), { title: n ? 'No 911 address' : 'Nobody on site is told' }),
+    shown.length
+      ? dataTable([{ label: 'Phone' }, { label: 'Whose', pad: '12px' }, { label: 'What is missing', pad: '12px' }], shown.map((x) => [x.label, whose(x), x.reason].map(escapeHtml)))
+      : '',
+    more ? p(escapeHtml(more)) : '',
+    news ? p(escapeHtml(news)) : '',
+    n && alert ? callout('warning', escapeHtml(alert), { title: 'Nobody on site is told' }) : alert ? p(escapeHtml(alert)) : '',
+    callout('neutral', escapeHtml(fix), { title: 'To fix it' }),
+    base ? button(link, provider ? 'Open the account' : 'Open Emergency calling', { color: brand.color }) : '',
+    p(escapeHtml(stops), { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: opening,
+      eyebrow: '911 readiness',
+      tone: 'critical',
+      title: n ? `${count} without a 911 address` : 'Nobody on site is told of a 911 call',
+      context: account,
+      body,
+      footer: provider
+        ? 'Sent to whoever looks after this account, and to its administrators.'
+        : `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
+/**
  * 911 calls the portal was not told about when they were placed, found later
  * in the switch's own records (services/late-emergency.js). To the account's
  * alert address, and with `operator` to the people who run the platform.

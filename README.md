@@ -699,6 +699,17 @@ has to ask where the caller is. An account that holds no number at all has
 nothing to present. `/e911/coverage` lists every device that would send no
 location.
 
+**It is said before anybody has to look.** Adding a phone is never refused,
+and the answer that makes one carries `e911` beside `data` when the phone has
+no registered address, or when nobody on site would be told of a 911 call. The
+Devices page and the account's home page show the same in red, and the
+account's administrators and the reseller are emailed
+(`server/src/services/e911-missing.js`): once a phone has gone fifteen minutes
+without an address, at most every four hours for new ones, and once a week
+while anything is left. It is always one message for the whole account, and it
+stops by itself when the last one is put right. The first look after an update
+finds the phones that never had an address, and sends each account one message.
+
 Unlike plans or extension assignment, **a plain user may change the location
 of their own devices**: they are the one who moves, and making them file a
 ticket to correct the address an ambulance is sent to would be the less safe

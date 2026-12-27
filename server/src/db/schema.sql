@@ -1147,6 +1147,29 @@ CREATE TABLE IF NOT EXISTS e911_carrier_leftovers (
 );
 CREATE INDEX IF NOT EXISTS idx_e911_leftovers_tenant ON e911_carrier_leftovers(tenant_id);
 
+-- The phones in service whose 911 call would carry no address, since when, and
+-- whether anybody has been emailed about each (services/e911-missing.js). A
+-- phone leaves the list when it has an address, so losing it again is news
+-- again. Nothing about a call is decided from this.
+CREATE TABLE IF NOT EXISTS e911_missing (
+  device_id  INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  since      TEXT NOT NULL DEFAULT (datetime('now')),
+  told_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_e911_missing_tenant ON e911_missing(tenant_id);
+
+-- When each account was last emailed about those, and since when its on-site
+-- alert has had nowhere to go.
+CREATE TABLE IF NOT EXISTS e911_missing_mail (
+  tenant_id      INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  sent_at        TEXT,
+  tried_at       TEXT,
+  error          TEXT NOT NULL DEFAULT '',
+  notice_since   TEXT,
+  notice_told_at TEXT
+);
+
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
 CREATE TABLE IF NOT EXISTS dids (

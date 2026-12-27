@@ -552,8 +552,12 @@ function GrantService({
         did_id: didId ? Number(didId) : undefined,
         plan_id: planId ? Number(planId) : undefined,
       }),
-    invalidate: [['users'], ['extensions'], ['dids-free'], ['endpoint-users'], ['dashboard'], ['billing']],
-    success: 'Service enabled',
+    invalidate: [['users'], ['extensions'], ['dids-free'], ['endpoint-users'], ['dashboard'], ['billing'], ['e911'], ['e911-coverage']],
+    // The desk phone that comes with a line goes into service with no 911
+    // address, so that is said along with the good news.
+    success: (d: any) =>
+      d?.e911 ? `Service enabled. ${[d.e911.warning, d.e911.notice_warning].filter(Boolean).join(' ')} Put it right under Emergency (E911).` : 'Service enabled',
+    tone: (d: any) => (d?.e911 ? 'warning' : 'good'),
     onDone: onClose,
   });
 

@@ -81,7 +81,7 @@ export function noticeState(tenant) {
     'somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of ' +
     'its phones to prove the alert arrives.';
   if (!stored) {
-    return { kind: 'none', target: '', problem: 'no on-site alert is set, so a 911 call from it tells nobody at the site', fix };
+    return { kind: 'none', target: '', problem: 'no on-site alert is set, so a 911 call tells nobody at the site', fix };
   }
   const target = notifyTarget(stored);
   if (!target) {

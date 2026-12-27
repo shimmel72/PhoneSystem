@@ -6,6 +6,7 @@ import { number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
 import { TileGrid, type Tile } from '../components/Tiles';
 import { SetupChecklist } from '../components/onboarding';
+import { E911Gaps } from '../components/e911';
 
 /**
  * Where everybody who is inside a phone system lands after signing in.
@@ -236,6 +237,11 @@ export function CustomerHome() {
       ) : (
         <>
           {/* For whoever sets the account up; a plain user has nothing to do with it. */}
+          {!plain && (
+            <div className="mx-auto max-w-4xl">
+              <E911Gaps params={params} />
+            </div>
+          )}
           {!plain && <SetupChecklist params={params} />}
           <div className="mx-auto max-w-4xl">
             <TileGrid tiles={tiles} />

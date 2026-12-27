@@ -25,6 +25,7 @@ import {
   describeAssignment,
   resolveAssignment,
 } from '../lib/assignment.js';
+import { newPhoneWarning } from '../services/e911-missing.js';
 
 export const router = Router();
 
@@ -379,7 +380,10 @@ router.post(
       tenantId: tenant.id,
       detail: { number: body.number, name: body.display_name, ...assigned },
     });
-    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id) });
+    // A line for a person comes with their desk phone, which has no 911 address yet.
+    const phone = db.prepare('SELECT id FROM devices WHERE extension_id = ? AND tenant_id = ? ORDER BY id DESC').get(id, tenant.id);
+    const e911 = phone ? newPhoneWarning(phone.id) : null;
+    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id), ...(e911 ? { e911 } : {}) });
   }),
 );
 

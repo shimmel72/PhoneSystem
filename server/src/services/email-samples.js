@@ -17,6 +17,7 @@ import {
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
   lateEmergencyEmail,
+  e911MissingEmail,
   invoiceEmail,
   paymentFailedEmail,
   invoiceReminderEmail,
@@ -175,6 +176,12 @@ export const SAMPLE_TEMPLATES = [
     title: '911 dialled, nobody on site told',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'A 911 call (or a 933 test) on an account with no alert target, or whose notice could not be delivered.',
+  },
+  {
+    slug: 'e911-missing',
+    title: 'Phones with no 911 address',
+    audience: 'The account’s administrators, and in the platform’s name the reseller’s support address',
+    when: 'A phone in service has gone 15 minutes with no 911 address registered, or the on-site alert has nowhere to go. One message for the whole account, then once a week while anything is left.',
   },
   {
     slug: 'e911-late',
@@ -497,11 +504,25 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
           when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
           path: 'none',
-          reason: 'No on-site alert is set, so a 911 call from it tells nobody at the site.',
+          reason: 'No on-site alert is set, so a 911 call tells nobody at the site.',
           fix: 'Open Emergency (E911) for the account and fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of its phones to prove the alert arrives.',
           cooldownMinutes: 60,
         }),
       };
+    case 'e911-missing':
+      return e911MissingEmail({
+        to: 'owner@acme.example',
+        account: tenant.name,
+        tenantId: tenant.id,
+        total: 14,
+        fresh: 1,
+        phones: [
+          { label: 'Loading dock phone', who: '', extension: '1009', reason: 'shared device -- no holder to keep its location current' },
+          { label: 'Dana Reeves softphone', who: 'Dana Reeves', extension: '1001', reason: 'address is not registered with the carrier yet' },
+        ],
+        problem: 'no on-site alert is set, so a 911 call tells nobody at the site',
+        brand: customerBrand,
+      });
     case 'e911-late':
       return {
         to: 'frontdesk@acme.example',

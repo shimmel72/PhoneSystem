@@ -27,6 +27,7 @@ import { rebootEvent } from '../lib/reboot-event.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { removeTestPhone } from '../services/test-phones.js';
 import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
+import { newPhoneWarning } from '../services/e911-missing.js';
 
 export const router = Router();
 
@@ -390,7 +391,9 @@ router.post(
     // this portal's own record, and a supplier being down must not stop it
     // being written. Whatever happened is on the row and in the response.
     const redirect = await syncDeviceRedirect(info.lastInsertRowid, { reason: 'created' });
-    res.status(201).json({ data: publicDevice(info.lastInsertRowid), redirect });
+    // Said and never refused: the phone is in service either way.
+    const e911 = newPhoneWarning(info.lastInsertRowid);
+    res.status(201).json({ data: publicDevice(info.lastInsertRowid), redirect, ...(e911 ? { e911 } : {}) });
   }),
 );
 
