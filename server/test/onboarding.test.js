@@ -483,8 +483,10 @@ describe('self-service sign-up', () => {
     }
     assert.equal(held.trunk, true, 'a confirmed sign-up was given no trunk');
     assert.equal(held.found, true);
-    assert.deepEqual(held.out.filter((e) => !/^\d11$|^933$|^988$/.test(e)), [], 'an unchecked account can dial out');
-    assert.ok(held.out.includes('911'));
+    // The four that must always connect may be dialled with a 1 or a + as well.
+    const alwaysOpen = /^\d11$|^(\+1?|1)?(911|933|988|711)$/;
+    assert.deepEqual(held.out.filter((e) => !alwaysOpen.test(e)), [], 'an unchecked account can dial out');
+    assert.ok(held.out.includes('911') && held.out.includes('+911'));
     // The login works and is the account's administrator.
     const login = await portal.call('/auth/login', { method: 'POST', body: { email: form.email, password: form.password } });
     assert.equal(login.status, 200, login.text);
