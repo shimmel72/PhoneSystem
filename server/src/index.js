@@ -31,6 +31,7 @@ import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
 import { sweepTranscripts } from './services/voicemail-transcribe.js';
+import { tidyWords } from './services/private-words.js';
 import { sweepSms as sweepVoicemailSms } from './services/voicemail-sms.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
@@ -822,6 +823,15 @@ async function runVoicemailSweep() {
     }
   } catch (err) {
     console.error('[voicemail] sweep failed:', err.message);
+  }
+  // On its own, so that trouble here never holds up somebody's email.
+  try {
+    const words = tidyWords();
+    if (words.sealed || words.erased) {
+      console.log(`[voicemail] transcripts: ${words.sealed} sealed, ${words.erased} erased with their message`);
+    }
+  } catch (err) {
+    console.error('[voicemail] could not tidy the transcripts:', err.message);
   }
 }
 

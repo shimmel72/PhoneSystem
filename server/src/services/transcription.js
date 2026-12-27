@@ -232,6 +232,21 @@ export function resetTranscriptionProvider() {
 /** Whether this deployment can transcribe at all, for the UI and preflight. */
 export const transcriptionAvailable = () => transcriptionProvider().configured;
 
+/**
+ * Models that write everything down as English, whatever was spoken. A
+ * message left in Spanish comes back as fluent English that was never said,
+ * and nothing in the text shows it, so wherever transcripts are offered it
+ * says so.
+ */
+const ENGLISH_ONLY = /distil-whisper|distil-(large|medium|small)|\.en$|nova-[23]-medical|omi-med/i;
+
+export const speechLanguageNote = () => {
+  const { model } = transcriptionProvider();
+  return model && ENGLISH_ONLY.test(model)
+    ? 'The transcription service in use understands English only: speech in another language comes out as English words that were never said.'
+    : '';
+};
+
 /** Guard for a route that offers it. */
 export function assertTranscriptionConfigured() {
   if (!transcriptionAvailable()) {

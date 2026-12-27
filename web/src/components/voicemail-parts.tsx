@@ -355,6 +355,9 @@ export function MailboxSettingsFields({
                 single message can be read out on demand without this.
               </p>
             )}
+            {summary.transcribe_note && (
+              <p className="text-xs text-slate-500 dark:text-neutral-400">{summary.transcribe_note}</p>
+            )}
           </div>
         )}
 
@@ -758,6 +761,8 @@ export function Transcript({ message: opened, invalidate }: { message: Message; 
     pending: message.transcript_attempts ? 'Reading it out — retrying' : 'Reading it out…',
     failed: message.transcript_error || 'It could not be read out',
     skipped: message.transcript_error || 'Not transcribed',
+    // Made, and not given to somebody who may not hear the message.
+    done: message.playable ? 'No words could be made out' : `There is one, for whoever may play this message. ${message.denial_reason ?? ''}`,
   };
 
   return (
@@ -792,6 +797,9 @@ export function Transcript({ message: opened, invalidate }: { message: Message; 
           Machine-written from a phone recording, so names and numbers are often wrong. Play the message
           before acting on anything that matters.
         </p>
+      )}
+      {summary?.can_transcribe && message.playable && summary.transcribe_note && (
+        <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">{summary.transcribe_note}</p>
       )}
       <ErrorNote error={ask.error} />
     </div>

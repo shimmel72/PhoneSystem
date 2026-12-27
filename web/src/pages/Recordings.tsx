@@ -61,6 +61,7 @@ type Settings = {
   allow_provider_playback: 0 | 1;
   pause_allowed?: 0 | 1;
   transcription_allowed?: 0 | 1;
+  transcribe_note?: string;
   consent: {
     recording: boolean;
     announcing: boolean;
@@ -611,6 +612,9 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
                 {transcribe.error && <ErrorNote error={transcribe.error} />}
               </>
             )}
+            {detail.data?.transcribe_note && (
+              <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">{detail.data.transcribe_note}</p>
+            )}
           </div>
         )}
 
@@ -888,6 +892,9 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
             the audio to the platform's transcription service. Not available on an account holding health information
             unless the platform has an agreement with that service.
           </p>
+          {settings.transcribe_note && (
+            <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">{settings.transcribe_note}</p>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">

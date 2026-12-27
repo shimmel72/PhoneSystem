@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
-import { ownCallsFilter, withoutLegCost } from '../lib/own-lines.js';
+import { ownCallsFilter } from '../lib/own-lines.js';
+import { callCostFor } from '../lib/call-cost.js';
 import { csvRow } from '../lib/csv.js';
 import { audit } from '../lib/audit.js';
 import { requireRole } from '../middleware/auth.js';
@@ -31,7 +32,7 @@ router.get(
       )
       .all(...params, limit, offset);
     const total = db.prepare(`SELECT count(*) AS n FROM cdrs c WHERE ${where}`).get(...params).n;
-    res.json({ data: rows.map(withoutLegCost), total, limit, offset });
+    res.json({ data: rows.map(callCostFor(req).row), total, limit, offset });
   }),
 );
 
@@ -56,7 +57,7 @@ router.get(
           GROUP BY day ORDER BY day`,
       )
       .all(...params, `-${days} days`);
-    res.json({ data: rows });
+    res.json({ data: rows.map(callCostFor(req).total) });
   }),
 );
 
@@ -77,7 +78,7 @@ router.get(
            FROM cdrs c WHERE ${where}`,
       )
       .get(...params);
-    res.json({ data: row });
+    res.json({ data: callCostFor(req).total(row) });
   }),
 );
 
@@ -98,7 +99,7 @@ router.get(
           ORDER BY minutes DESC LIMIT 10`,
       )
       .all(...params);
-    res.json({ data: rows });
+    res.json({ data: rows.map(callCostFor(req).total) });
   }),
 );
 
@@ -119,8 +120,9 @@ router.get(
   wrap(async (req, res) => {
     const { where, params } = cdrFilter(req);
     const withAccount = !req.scope.isCustomer;
+    const cost = callCostFor(req);
     const head = ['when (UTC)', ...(withAccount ? ['account'] : []), 'from', 'to', 'direction', 'result', 'line',
-      'caller id', 'duration (s)', 'talk time (s)', 'cost ($)', 'call id'];
+      'caller id', 'duration (s)', 'talk time (s)', ...(cost.shown ? ['cost ($)'] : []), 'call id'];
     // A page at a time, newest first, each page starting where the last one
     // stopped. Between pages the server answers everybody else, and waits for
     // the connection to take what it has been given -- a hundred thousand rows
@@ -148,7 +150,7 @@ router.get(
       for (const r of rows) {
         chunk += `${csvRow([
           r.calldate, ...(withAccount ? [r.tenant_name] : []), r.src, r.dst, r.direction, r.disposition, r.line_extension,
-          r.clid, r.duration, r.billsec, (Number(r.cost_cents || 0) / 100).toFixed(4), r.uniqueid,
+          r.clid, r.duration, r.billsec, ...(cost.shown ? [(cost.cents(r.cost_cents || 0) / 100).toFixed(4)] : []), r.uniqueid,
         ])}\r\n`;
       }
       count += rows.length;

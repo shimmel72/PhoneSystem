@@ -26,7 +26,7 @@ forget: laptops, exported files, a support mailbox, an old server in a cupboard.
 | # | What | Where | Protected at rest by | Leaves the server to |
 |---|---|---|---|---|
 | 1 | Call recordings | Asterisk's spool, then the recordings directory; the archive if you set one | AES-256-GCM on accounts marked as carrying health information, shortly after the call | the archive |
-| 2 | Voicemail and its transcripts | Asterisk's voicemail spool; transcripts in the database | audio as above; **transcripts are not encrypted by the software** | a transcription provider, only if listed in `BAA_PROVIDERS` |
+| 2 | Voicemail and its transcripts | Asterisk's voicemail spool; transcripts in the database | audio as above; transcripts are encrypted in the database, on every account | a transcription provider, only if listed in `BAA_PROVIDERS` |
 | 3 | Faxes | the fax directory | as recordings | the fax carrier |
 | 4 | Call detail: who called whom, when | the database, Asterisk's logs | **not encrypted by the software** | the carrier |
 | 5 | Text messages and pictures | the database, the texting directory | **not encrypted by the software** | the carrier, and every carrier after it |
@@ -70,7 +70,7 @@ own server before you rely on it, and write how. Leave no rating blank.
 | 1 | A stolen or guessed password | Authenticator required for the portal, sign-in throttled, sessions end when idle | People share codes when asked nicely | | | | |
 | 2 | Somebody who has left can still sign in | Disabling a login ends its sessions | Nobody is told that they left | | | | |
 | 3 | One of our own people looks without a reason | Plays and downloads are recorded | Recorded is not prevented. Who reads the log, how often? | | | | |
-| 4 | The server's disk, or a copy, is taken | Media encrypted on these accounts | Transcripts, texts and call detail are not. Seconds between the end of a call and encryption. Full-disk encryption is yours to set up | | | | |
+| 4 | The server's disk, or a copy, is taken | Media encrypted on these accounts | Texts and call detail are not. Database backups from before transcripts were encrypted still hold them. Seconds between the end of a call and encryption. Full-disk encryption is yours to set up | | | | |
 | 5 | A backup is taken | Data and key are separate bundles | They are together if kept in the same place | | | | |
 | 6 | The encryption key is lost | The backup makes a key bundle; the doctor warns | Never restored means not known to work | | | | |
 | 7 | The encryption key is seen | `scripts/rotate-key.mjs` replaces it | Copies made before then still open with the old key | | | | |

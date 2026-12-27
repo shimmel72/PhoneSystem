@@ -704,6 +704,9 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
             appears on the bill. */}
         <Toggle checked={form.transcribe} onChange={(v) => set({ transcribe: v })}
           label="Transcribe messages to text (charged per message by the carrier)" />
+        {summary?.can_transcribe && summary.transcribe_note && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">{summary.transcribe_note}</p>
+        )}
         {canEdit && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
             Save

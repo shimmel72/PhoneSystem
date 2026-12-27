@@ -2820,6 +2820,12 @@ what an update changes in the database is only ever added to, and the older
 code starts on a database the newer one has opened — so nobody loses what
 they entered since the update.
 
+One thing to know: transcripts of voicemail and recordings are encrypted in the
+database since December 2026. Code from before that shows them as a line of
+nonsense beginning `enc:v1:`, on the page and in the email of a message that
+arrives just then. Nothing is lost: they read normally again after the next
+update.
+
 It refuses, having changed nothing, when there is nothing to go back to:
 no update written down yet, the last thing done was already a rollback, or
 the checkout has been moved since the last update (it then gives the

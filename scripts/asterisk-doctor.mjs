@@ -166,9 +166,10 @@ const { providerReport, doctorFindings, e911Unsent } = await import('../server/s
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { misfiledVoicemail } = await import('../server/src/services/misfiled-voicemail.js');
 const { newlyRefused, sayRefused, REFUSED_ADVICE } = await import('../server/src/services/newly-refused.js');
-const { transcriptionAvailable, transcriptionProvider } = await import(
+const { speechLanguageNote, transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
+const { wordsInTheClear } = await import('../server/src/services/private-words.js');
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -2940,6 +2941,26 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+  // Recordings are transcribed by the same service, whether or not a mailbox is.
+  const speaksOnlyEnglish = speechLanguageNote();
+  const asked = db
+    .prepare(
+      `SELECT count(*) AS n FROM recording_settings r JOIN tenants t ON t.id = r.tenant_id
+        WHERE r.transcription_allowed = 1 AND t.status != 'cancelled'`,
+    )
+    .get().n;
+  if (speaksOnlyEnglish && (wanting || asked)) {
+    warn('Transcription language', `${speaksOnlyEnglish} In use: ${transcriptionProvider().model}`,
+      `If callers speak other languages, set TRANSCRIPTION_MODEL in ${ENV_FILE} to a model that understands them ` +
+        '(with telnyx, openai/whisper-large-v3-turbo) and restart the portal. Otherwise there is nothing to do.');
+  }
+  const clear = wordsInTheClear();
+  if (clear) {
+    warn('Transcripts at rest', `${clear} transcript(s) from before the portal encrypted them are not encrypted yet`,
+      'The portal encrypts them itself, 200 a minute, while it is running. Run this again in a few minutes.');
+  } else {
+    ok('Transcripts at rest', 'every stored transcript is encrypted');
   }
 }
 

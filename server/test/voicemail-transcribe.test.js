@@ -6,6 +6,8 @@ import path from 'node:path';
 import http from 'node:http';
 import { lastMail } from './helpers/mail.js';
 
+let openWords;
+
 /**
  * Reading a voicemail out into text.
  *
@@ -41,6 +43,7 @@ const leave = (box, over = {}) =>
     tenantId: box.tenant_id, box, callerName: 'Dana Whitfield', callerNumber: '2165550123',
     duration: 27, ...over,
   });
+const words = (id) => openWords(rowFor(id).transcript);
 const rowFor = (id) => db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(id);
 
 /** Set to make the stand-in provider answer with something other than text. */
@@ -86,6 +89,7 @@ describe('transcribing a voicemail', () => {
     store = await import('../src/services/voicemail-store.js');
     delivery = await import('../src/services/voicemail-delivery.js');
     transcribe = await import('../src/services/voicemail-transcribe.js');
+    ({ openWords } = await import('../src/services/private-words.js'));
     provider = await import('../src/services/transcription.js');
 
     db.prepare("INSERT INTO resellers (id,name,slug) VALUES (1,'R','r')").run();
@@ -194,7 +198,7 @@ describe('transcribing a voicemail', () => {
     // other half of the same weakness -- a short one happens to survive the
     // encoding, so it passed while the assertion beside it failed.
     assert.ok(
-      mail.text.includes(rowFor(msg.id).transcript),
+      mail.text.includes(words(msg.id)),
       'the transcript is not in the email in full',
     );
   });

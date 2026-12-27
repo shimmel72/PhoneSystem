@@ -1171,6 +1171,9 @@ the same OpenAI-shaped `POST /audio/transcriptions`. Pointing the portal at
 something on the same host is three settings, which is the answer for anybody
 who does not want customer voicemail leaving the building.
 
+The text is encrypted in the database, and some models understand English only:
+see [recording-transcripts.md](recording-transcripts.md).
+
 The notification email waits up to `VOICEMAIL_TRANSCRIPT_HOLD_MINUTES` for the
 text, because a transcript is most of what makes that email worth reading —
 but only that long, so a service that is down cannot sit on somebody's

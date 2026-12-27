@@ -20,7 +20,8 @@ import {
 import { clearLocks, locksOn } from '../services/mailbox-lock.js';
 import { asterisk } from '../services/asterisk.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
-import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
+import { assertTranscriptionConfigured, speechLanguageNote, transcriptionAvailable } from '../services/transcription.js';
+import { withWords, withoutWords } from '../services/private-words.js';
 import { smsAvailable } from '../services/sms-provider.js';
 import { retranscribe, transcribeMessage } from '../services/voicemail-transcribe.js';
 import { FOLDERS, copyToMailbox, moveToFolder, scanSpool } from '../services/voicemail-store.js';
@@ -561,7 +562,8 @@ router.get(
         }
         const denial = playbackDenial(req, m, m, settingsCache.get(m.tenant_id));
         return {
-          ...m,
+          // Read by whoever may hear it, and nobody else.
+          ...(mayRead(req, m, m, settingsCache.get(m.tenant_id)) ? withWords(m) : withoutWords(m)),
           unheard: m.listened_at === null,
           is_mine: m.user_id === req.user.id,
           playable: !denial,
@@ -598,7 +600,7 @@ router.get(
     // deployment with no provider is offering a 503 -- and the mailbox
     // setting is worse, because it would sit switched on doing nothing.
     res.json({
-      data: { ...row, can_transcribe: transcriptionAvailable(), can_sms: smsAvailable() },
+      data: { ...row, can_transcribe: transcriptionAvailable(), transcribe_note: speechLanguageNote(), can_sms: smsAvailable() },
     });
   }),
 );
@@ -607,8 +609,11 @@ router.get(
   '/:id',
   wrap(async (req, res) => {
     const { message, box } = loadMessage(req);
-    const denial = playbackDenial(req, box, message, recordingSettingsFor(message.tenant_id));
-    res.json({ data: { ...message, unheard: message.listened_at === null, playable: !denial, denial_reason: denial } });
+    const settings = recordingSettingsFor(message.tenant_id);
+    const denial = playbackDenial(req, box, message, settings);
+    res.json({
+      data: { ...(mayRead(req, box, message, settings) ? message : withoutWords(message)), unheard: message.listened_at === null, playable: !denial, denial_reason: denial },
+    });
   }),
 );
 
@@ -674,7 +679,7 @@ audioRouter.get(
 
     const full = resolveFile(message.path);
     if (!full || !mediaExists(full)) {
-      db.prepare(`UPDATE voicemail_messages SET status='missing' WHERE id=?`).run(message.id);
+      db.prepare(`UPDATE voicemail_messages SET status='missing', missing_at=datetime('now') WHERE id=?`).run(message.id);
       throw new HttpError(410, 'The audio for this message is no longer on disk');
     }
 
@@ -889,7 +894,7 @@ router.post(
       db.prepare('UPDATE voicemail_messages SET listened_at = datetime(\'now\'), listened_by = ? WHERE id = ?')
         .run(req.user.id, after.id);
     }
-    res.json({ data: db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(after.id) });
+    res.json({ data: withWords(db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(after.id)) });
   }),
 );
 
@@ -1066,6 +1071,15 @@ function listFilter(req) {
 
 
 /**
+ * Whether the caller may read a message's words: whoever may hear it, for as
+ * long as it is not deleted. One whose recording has gone from the switch
+ * keeps its words a week longer (services/private-words.js), and they are
+ * then all there is of it.
+ */
+const mayRead = (req, box, message, settings) =>
+  message.status !== 'deleted' && !playbackDenial(req, box, { ...message, status: 'stored' }, settings);
+
+/**
  * A mailbox the caller may act on. 404 rather than 403 across a boundary, as
  * everywhere else -- and a plain user asking about a colleague's mailbox gets
  * the same 404, because the id is not theirs to probe.
@@ -1149,7 +1163,7 @@ function loadBox(req, { write } = {}) {
 const ACCOUNT_ONLY_FIELDS = ['email', 'delete_after_email'];
 
 function loadMessage(req) {
-  const message = db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(Number(req.params.id));
+  const message = withWords(db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(Number(req.params.id)));
   const missing = new HttpError(404, 'Message not found');
   if (!message) throw missing;
   req.scope.assertTenant(message.tenant_id);

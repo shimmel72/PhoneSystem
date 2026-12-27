@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
-import { ownCallsFilter, isPlainUser, tenantForPlainUser, withoutLegCost, withoutSpendLimit } from '../lib/own-lines.js';
+import { ownCallsFilter, isPlainUser, tenantForPlainUser, withoutSpendLimit } from '../lib/own-lines.js';
+import { callCostFor } from '../lib/call-cost.js';
 import { realDevices } from '../lib/ring-set.js';
 import { asterisk } from '../services/asterisk.js';
 import {
-  usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
+  usageFor, usageSummary, resellerEarnings, monthStart, addMonths, OUTSTANDING_SQL,
 } from '../services/billing.js';
 
 export const router = Router();
@@ -271,7 +272,7 @@ async function customerDashboard(tenantId, req) {
     .get(tenantId);
 
   const start = monthStart();
-  const usage = plain ? null : usageSummary(tenantId, start, addMonths(start, 1));
+  const usage = plain ? null : usageFor(req, usageSummary(tenantId, start, addMonths(start, 1)));
 
   const today = db
     .prepare(
@@ -344,6 +345,6 @@ async function customerDashboard(tenantId, req) {
     recent_calls: db
       .prepare(`SELECT * FROM cdrs WHERE tenant_id = ? AND ${own.sql} ORDER BY calldate DESC LIMIT 8`)
       .all(tenantId, ...own.params)
-      .map(withoutLegCost),
+      .map(callCostFor(req).row),
   };
 }

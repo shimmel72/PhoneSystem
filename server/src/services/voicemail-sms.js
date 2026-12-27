@@ -4,6 +4,7 @@ import { smsProvider } from './sms-provider.js';
 import { sendSms } from './sms.js';
 import { callerLabel, duration, receivedIn } from './voicemail-delivery.js';
 import { minutesSince } from './voicemail.js';
+import { withWords } from './private-words.js';
 import { carriesPhi, PHI_REFUSALS } from '../lib/phi.js';
 
 /**
@@ -33,14 +34,16 @@ const MAX_ATTEMPTS = () => Math.max(1, Number(process.env.VOICEMAIL_SMS_ATTEMPTS
 const staleAfterMinutes = () => Math.max(1, Number(process.env.VOICEMAIL_SMS_STALE_MINUTES || 60));
 
 const messageFor = (id) =>
-  db
-    .prepare(
-      `SELECT m.*, b.sms_notify, b.mailbox, b.name AS box_name, b.timezone AS box_timezone
-         FROM voicemail_messages m
-         JOIN voicemail_boxes b ON b.id = m.box_id
-        WHERE m.id = ?`,
-    )
-    .get(Number(id));
+  withWords(
+    db
+      .prepare(
+        `SELECT m.*, b.sms_notify, b.mailbox, b.name AS box_name, b.timezone AS box_timezone
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+          WHERE m.id = ?`,
+      )
+      .get(Number(id)),
+  );
 
 export function settleSms(id, { status, error = '', attempts, to = null }) {
   db.prepare(
@@ -131,6 +134,8 @@ export async function notifyBySms(id) {
       tenantId: msg.tenant_id,
       to: msg.sms_notify,
       text: composeSms(msg),
+      // The outbox keeps who rang and when, not the words of the message.
+      redactAs: msg.transcript ? `${composeSms({ ...msg, transcript: '' })}. (The words of the message were sent and are not kept here.)` : '',
       purpose: 'voicemail',
     });
     return settleSms(msg.id, { status: 'sent', error: '', attempts, to: msg.sms_notify });

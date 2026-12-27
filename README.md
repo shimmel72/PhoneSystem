@@ -2141,6 +2141,11 @@ them, not just the page on screen, up to 100,000 rows. A plain user's export,
 like their list, holds only the calls on their own lines. Each download is
 recorded in the activity log as `cdrs.exported`.
 
+What a call costs the platform to carry is shown to the platform and the
+reseller, never to the customer. A customer whose plan includes calling sees no
+cost at all, on the page, in the export or through the API; one whose plan
+bills calls sees the price that will be on the invoice, markup included.
+
 **Scheduled reports** (same page, for account administrators and the staff
 who look after the account) email a call summary — calls in, out and missed,
 answer rate, talk time and the busiest lines — daily, weekly or monthly, to

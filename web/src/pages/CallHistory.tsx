@@ -45,6 +45,10 @@ export function CallHistory() {
     queryFn: () => api<any[]>(`/cdrs/top-extensions${qs(query)}`),
   });
 
+  // Where a plan includes calling there is no cost to show the customer, and
+  // the server sends none.
+  const priced = !summary || summary.cost_cents !== undefined;
+
   const rows = data?.data ?? [];
   const total = data?.total ?? 0;
 
@@ -78,7 +82,7 @@ export function CallHistory() {
       />
       <ErrorNote error={exportError} />
 
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+      <div className={`mb-6 grid grid-cols-2 gap-3 sm:gap-4 ${priced ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
         <StatTile label="Calls" value={number(summary?.calls)} sub={`${number(summary?.inbound)} in · ${number(summary?.outbound)} out`} />
         <StatTile label="Talk time" value={duration(summary?.billsec)} sub={`Avg ${duration(summary?.avg_billsec)} per answered call`} />
         <StatTile
@@ -86,7 +90,7 @@ export function CallHistory() {
           value={percent(summary?.answered ?? 0, summary?.calls ?? 0)}
           sub={`${number((summary?.calls ?? 0) - (summary?.answered ?? 0))} unanswered`}
         />
-        <StatTile label="Usage cost" value={money(summary?.cost_cents)} sub="Metered outbound calling" />
+        {priced && <StatTile label="Usage cost" value={money(summary?.cost_cents)} sub="Metered outbound calling" />}
       </div>
 
       <Card className="mb-6">
@@ -157,10 +161,12 @@ export function CallHistory() {
                 render: (c: any) => <Badge tone={statusTone(c.disposition)}>{c.disposition.toLowerCase()}</Badge>,
               },
               { key: 'dur', header: 'Talk time', align: 'right', render: (c: any) => <span className="tnum">{duration(c.billsec)}</span> },
-              {
-                key: 'cost', header: 'Cost', align: 'right',
-                render: (c: any) => <span className="tnum">{c.cost_cents ? money(c.cost_cents) : '—'}</span>,
-              },
+              ...(priced
+                ? [{
+                    key: 'cost', header: 'Cost', align: 'right' as const,
+                    render: (c: any) => <span className="tnum">{c.cost_cents ? money(c.cost_cents) : '—'}</span>,
+                  }]
+                : []),
             ]}
             paginate={{ ...paging, total }}
           />
@@ -181,7 +187,9 @@ export function CallHistory() {
             { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '—' },
             { key: 'calls', header: 'Calls', align: 'right', render: (r: any) => <span className="tnum">{number(r.calls)}</span> },
             { key: 'min', header: 'Minutes', align: 'right', render: (r: any) => <span className="tnum">{number(r.minutes)}</span> },
-            { key: 'cost', header: 'Cost', align: 'right', render: (r: any) => <span className="tnum">{money(r.cost_cents)}</span> },
+            ...(priced
+              ? [{ key: 'cost', header: 'Cost', align: 'right' as const, render: (r: any) => <span className="tnum">{money(r.cost_cents)}</span> }]
+              : []),
           ]}
         />
       </Card>

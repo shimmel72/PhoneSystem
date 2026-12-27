@@ -2011,7 +2011,9 @@ describe('business rules', () => {
   });
 
   test('call rating uses longest-prefix match and billing increments', async () => {
-    const cdrs = (await api('/cdrs?direction=outbound&limit=200', { token: tokens.acme })).body.data;
+    // As the provider: a customer whose plan includes calling is not given the cost.
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const cdrs = (await api(`/cdrs?direction=outbound&limit=200&tenantId=${acme.id}`, { token: tokens.northwind })).body.data;
     const billed = cdrs.filter((c) => c.billsec > 0 && c.cost_cents > 0);
     assert.ok(billed.length > 0, 'expected some rated outbound calls');
     // International prefixes must cost more per minute than domestic.

@@ -450,6 +450,9 @@ export const ADDED_COLUMNS = [
   ['voicemail_messages', 'transcript_error', "TEXT NOT NULL DEFAULT ''"],
   ['voicemail_messages', 'transcript_attempts', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_messages', 'transcript_provider', "TEXT NOT NULL DEFAULT ''"],
+  // When the recording was found gone from the switch. Its words go a week
+  // after that (services/private-words.js).
+  ['voicemail_messages', 'missing_at', 'TEXT'],
   // What zone this person reads times in.
   //
   // Every timestamp the API returns is UTC, and the portal was rendering all
