@@ -73,7 +73,7 @@ const ACCOUNT_FIELDS = [
   'id', 'name', 'slug', 'sip_domain', 'billing_email', 'phone', 'address', 'timezone', 'status', 'created_at',
   'emergency_notify', 'default_outbound_cid', 'international_enabled', 'premium_enabled', 'max_channels',
   'phi_mode', 'fax_retention_days', 'voicemail_retention_days', 'billing_state', 'billing_county', 'billing_city',
-  'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'trial_ends',
+  'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'contract_renew_months', 'trial_ends',
 ];
 
 /**

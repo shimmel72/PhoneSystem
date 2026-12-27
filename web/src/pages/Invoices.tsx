@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { post, useAction } from '../lib/hooks';
 import { date, dateTime, money, number, ordinal } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, Field, Input, LoadingBlock, Modal, PageHeader, Select,
-  StatusDot, statusTone,
+  StatusDot, statusTone, useToast,
 } from '../components/ui';
 import { InvoiceDetail, type CardPayments } from './Billing';
 import { AccountCharges } from '../components/account-charges';
@@ -54,6 +54,7 @@ export function Invoices() {
   const [running, setRunning] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const { isSuper, user, canPrice } = useAuth();
+  const toast = useToast();
   // Under Co-Op the platform bills this reseller's customers. They read the
   // invoices here and are paid from Payouts; the buttons that change an
   // invoice are the platform's, and are not offered.
@@ -173,6 +174,16 @@ export function Invoices() {
               <option value="paid">Paid</option>
               <option value="void">Void</option>
             </Select>
+            {/* Every invoice the filter matches, not only the ones listed. */}
+            <Button
+              onClick={() =>
+                download(`/billing/invoices.csv${qs({ status })}`, 'invoices.csv').catch((err) =>
+                  toast(err?.message ?? 'Could not download the invoices', 'critical'),
+                )
+              }
+            >
+              Export CSV
+            </Button>
             {bills && (
               <Button variant="primary" onClick={() => setRunning(true)}>
                 Run billing now

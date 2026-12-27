@@ -931,6 +931,10 @@ export const ADDED_COLUMNS = [
   // when a trial ends, which is shown and acts on nothing by itself.
   ['tenants', 'contract_start', 'TEXT'],
   ['tenants', 'contract_term_months', 'INTEGER'],
+  // How many months the contract renews for by itself when its term is up.
+  // NULL, on every account until somebody ticks it: nothing renews, and the
+  // account is shown as out of term. See services/contracts.js.
+  ['tenants', 'contract_renew_months', 'INTEGER'],
   ['tenants', 'trial_ends', 'TEXT'],
   // One-time charges, credits, proration and usage on an invoice (see
   // services/account-billing.js). Which account credit an invoice line or a

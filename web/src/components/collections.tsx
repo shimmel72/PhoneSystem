@@ -22,6 +22,9 @@ export type CollectionSettings = {
   auto_restrict_since: string | null;
   restrict_notice_days: number;
   restrict_grace_days: number;
+  contract_reminders: boolean;
+  contract_customer_emails: boolean;
+  contract_words: string;
   mail: { configured: boolean; driver: string; describe: string };
   invoice_emails_env: '' | 'on' | 'off';
   invoice_emails_effective: boolean;
@@ -87,6 +90,9 @@ export function CollectionsSettings() {
         auto_restrict: f.auto_restrict,
         restrict_notice_days: f.restrict_notice_days,
         restrict_grace_days: f.restrict_grace_days,
+        contract_reminders: f.contract_reminders,
+        contract_customer_emails: f.contract_customer_emails,
+        contract_words: f.contract_words,
       });
     },
     invalidate: [['collections-settings']],
@@ -96,7 +102,7 @@ export function CollectionsSettings() {
 
   if (!data || !form) return null;
   const set = <K extends keyof CollectionSettings>(key: K, value: CollectionSettings[K]) => setForm((f) => ({ ...f!, [key]: value }));
-  const on = [data.invoice_emails_effective && 'invoice emails', data.reminders && 'reminders', data.late_fee && 'late fee', data.auto_restrict && 'restricting calls'].filter(Boolean);
+  const on = [data.invoice_emails_effective && 'invoice emails', data.reminders && 'reminders', data.late_fee && 'late fee', data.auto_restrict && 'restricting calls', data.contract_customer_emails && 'telling customers about contract terms'].filter(Boolean);
   const since = (d: string | null) => (d ? `On since ${date(d)}: invoices issued from that day.` : 'Applies to invoices issued from the day it is turned on.');
 
   return (
@@ -184,6 +190,36 @@ export function CollectionsSettings() {
                 <Input type="number" min={1} value={form.restrict_grace_days} onChange={(e) => set('restrict_grace_days', Number(e.target.value))} />
               </Field>
             </div>
+          </section>
+
+          <section className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <Toggle checked={form.contract_reminders} onChange={(v) => set('contract_reminders', v)} label="Remind us when a contract term is nearly up" />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              90, 60 and 30 days before, to the reseller's support address, and to ALERT_EMAIL for accounts the platform
+              provides. The start and term are on each account under Settings, Status and contract.
+            </p>
+            <Toggle
+              checked={form.contract_customer_emails}
+              onChange={(v) => set('contract_customer_emails', v)}
+              label="Tell the customer too"
+            />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">
+              To the account's billing contact on the same days, starting with every contract that has 90 days or less to
+              run when you turn this on. Never to a wholesale reseller's customers: their contract is with the reseller.
+            </p>
+            <Field
+              label="What the customer is told"
+              error={errors.contract_words}
+              hint="Follows the date, and whether the contract renews by itself. The law often says what must be said about a contract that renews: have your lawyer write this."
+            >
+              <textarea
+                className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-950"
+                rows={3}
+                maxLength={2000}
+                value={form.contract_words}
+                onChange={(e) => set('contract_words', e.target.value)}
+              />
+            </Field>
           </section>
 
           <ErrorNote error={save.error} />

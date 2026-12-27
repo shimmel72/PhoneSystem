@@ -11,9 +11,10 @@ import { db } from '../db/index.js';
  * are, by the person who decides it -- not by whoever can edit a file on the
  * server and restart it.
  *
- * Every one of them is off, or empty, until somebody changes it. A server
- * updated to this emails nobody, charges nobody a fee and restricts nobody's
- * calling, and an untouched account is billed exactly as it was.
+ * Every one of them that reaches a customer is off, or empty, until somebody
+ * changes it. A server updated to this emails no customer, charges nobody a
+ * fee and restricts nobody's calling, and an untouched account is billed
+ * exactly as it was.
  *
  * Each switch also remembers the day it was last turned on (`*_since`), and
  * acts only on invoices issued from that day. Turning reminders on does not
@@ -50,6 +51,14 @@ export const DEFAULTS = Object.freeze({
   auto_restrict: false,
   restrict_notice_days: 30,
   restrict_grace_days: 7,
+  // Contract terms nearly up (services/contracts.js). The provider's own
+  // reminder is the one thing here that starts on: it goes to the people
+  // running this platform, about contracts they wrote down themselves. The
+  // customer is told only when this is turned on, in the owner's own words --
+  // what may be said about a contract that renews is a lawyer's question.
+  contract_reminders: true,
+  contract_customer_emails: false,
+  contract_words: '',
 });
 
 /** The switches that carry a "since" date. */
@@ -71,7 +80,11 @@ function clean(key, value) {
     case 'reminders':
     case 'late_fee':
     case 'auto_restrict':
+    case 'contract_customer_emails':
       return bool(value);
+    case 'contract_reminders':
+      return value !== false;
+    case 'contract_words':
     case 'remittance':
       // Lines, because it is an address: a payee, a street, a town. One kind
       // of line break, whatever the browser or a paste brought with it, so the

@@ -430,6 +430,33 @@ put on) does; a reseller's version of a plan bills usage as the platform plan
 does. The first
 invoice after turning it on bills what was used since the previous invoice.
 
+**Spreadsheets.** *Export CSV* on **Invoices** (and on a customer's own
+**Billing** page) downloads every invoice the status filter matches, not only
+the ones listed: period, due date, tax, total, paid and balance. It has no
+wholesale figure in it for anybody. Queue figures download from **Call routing
+→ Queues**: one row per queue for the last day, 7, 30 or 90 days, and from a
+queue's *Performance* tab a row per day, per agent or per hour, or every call.
+A person who is not an administrator gets only their own lines' rows, as on
+the screen. Each download is in the activity log.
+
+**Contract terms.** An account's start and term are under **Settings →
+Account → Status and contract**. When the term is up nothing happens by
+itself: the phones work, the billing carries on, and the account is marked
+*out of term* on **Customers**, where a filter lists those and the ones up
+within 90 days. If the signed contract renews by itself, tick *The contract
+renews by itself* and say for how many months; the date then moves on by that
+much each time. No price changes either way.
+
+90, 60 and 30 days before a term is up, a reminder is emailed to the
+reseller's support address, and, for accounts the platform provides, to
+`ALERT_EMAIL` as well (a wholesale reseller's contracts are the reseller's, so
+only they are told). Each goes once. A month-to-month account has no term and
+gets none, and a contract of a month or two only gets the reminders shorter
+than itself. *Invoices → Collections → Settings* turns this off, and can tell
+the customer's billing contact too. That is off, and cannot be turned on until
+you have written what they are told: what must be said about a contract that
+renews is a question for your lawyer.
+
 **Settings**, in `server/.env`:
 
 | Setting | Default | What it does |

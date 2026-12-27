@@ -1826,6 +1826,86 @@ export function taxCertificateExpiringEmail({
   };
 }
 
+/** What happens when a term is up, in one sentence. */
+const termAfter = (renews) =>
+  renews ? `renews by itself for ${renews} month${renews === 1 ? '' : 's'}` : 'does not renew by itself';
+
+/**
+ * Contract terms nearly up, to whoever provides the accounts: everything one
+ * address is due, in one message.
+ */
+export function contractsEndingEmail({ contracts, link = '', brand = PLATFORM_BRAND }) {
+  const one = contracts.length === 1 ? contracts[0] : null;
+  const inDays = (n) => `${n} day${n === 1 ? '' : 's'}`;
+  const headline = one
+    ? `The contract term for ${one.account} is up on ${day(one.endsOn)}, in ${inDays(one.daysLeft)}. It ${termAfter(one.renews)}.`
+    : `${contracts.length} accounts have a contract term that is up within ${inDays(Math.max(...contracts.map((c) => c.daysLeft)))}.`;
+  const after =
+    'Nothing changes by itself on the day: the phones keep working and the account is billed as it is now. ' +
+    'If the customer signs again, write down the new start and term on the account (Settings, Status and contract).';
+  const lines = [
+    headline,
+    '',
+    ...contracts.map((c) => `${c.account}: up on ${day(c.endsOn)}, in ${inDays(c.daysLeft)}. It ${termAfter(c.renews)}.`),
+    '',
+    after,
+    ...(link ? ['', link] : []),
+  ];
+  const body = [
+    p(escapeHtml(headline)),
+    dataTable(
+      [{ label: 'Account' }, { label: 'Term up on' }, { label: 'Days left', align: 'right' }, { label: 'Then' }],
+      contracts.map((c) => [escapeHtml(c.account), day(c.endsOn), `${c.daysLeft}`, c.renews ? `Renews, ${c.renews} mo.` : 'Does not renew']),
+    ),
+    p(escapeHtml(after), { size: 14 }),
+    link ? button(link, 'Open customer accounts') : '',
+  ].join('');
+  const subject = one
+    ? `Contract term for ${one.account} is up on ${day(one.endsOn)}`
+    : `${contracts.length} contract terms are nearly up`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Contracts',
+      title: one ? 'A contract term is nearly up' : 'Contract terms are nearly up',
+      context: one?.account ?? '',
+      body,
+      tone: 'info',
+      footer: 'Sent to whoever provides the account, 90, 60 and 30 days before its term is up.',
+    }),
+  };
+}
+
+/** The same to the customer: the date, and the provider's own words. Only sent when the owner turned it on. */
+export function contractCustomerEmail({ tenant, endsOn, renews = null, words = '', brand = PLATFORM_BRAND }) {
+  const headline = `The current term of your phone service contract is up on ${day(endsOn)}. It ${termAfter(renews)}.`;
+  const lines = [`Hello ${tenant?.name ?? ''},`.replace(' ,', ','), '', headline, '', words];
+  const body = [
+    greeting(tenant?.name),
+    p(escapeHtml(headline)),
+    callout('neutral', escapeMultiline(words)),
+  ].join('');
+  const subject = `Your phone service contract: term up on ${day(endsOn)}`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Your contract',
+      title: `Your term is up on ${day(endsOn)}`,
+      context: tenant?.name ?? '',
+      body,
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
 /** The message behind the "send a test" button. */
 export function testEmail({ describe, sentAt, driver = '' }) {
   const text =

@@ -2816,6 +2816,23 @@ CREATE TABLE IF NOT EXISTS billing_settings (
   updated_by  TEXT NOT NULL DEFAULT ''
 );
 
+-- Reminders that an account's contract term is nearly up, once each
+-- (services/contracts.js): `step` is how many days before `ends_on` it was
+-- for, `audience` whether the provider or the customer was told. The UNIQUE
+-- is what sends each once; a changed contract has a new end, and starts again.
+CREATE TABLE IF NOT EXISTS contract_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  ends_on     TEXT    NOT NULL,
+  step        INTEGER NOT NULL,
+  audience    TEXT    NOT NULL,
+  sent        INTEGER NOT NULL DEFAULT 0,
+  sent_to     TEXT    NOT NULL DEFAULT '',
+  detail      TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, ends_on, step, audience)
+);
+
 -- What collections did about one invoice, once each: a reminder sent N days
 -- after it fell due (`step` is N), the late fee put on the account, the
 -- notice that calling would be restricted, and the restriction itself.

@@ -25,6 +25,7 @@ import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js'
 import { runCollections } from './services/payments.js';
 import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
+import { runContractReminders } from './services/contracts.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
@@ -1114,6 +1115,15 @@ function runBillingSweep() {
       for (const e of errors) console.log(`[billing] tax exemption warning for account ${e.tenant_id} not sent: ${e.error}`);
     })
     .catch((err) => console.error(`[billing] tax exemption warnings failed: ${err.message}`));
+  // Contract terms with 90, 60 or 30 days left: whoever provides the account
+  // is told, once for each. A chain of its own, for the same reason.
+  runContractReminders()
+    .then(({ told, customers, errors }) => {
+      for (const t of told) console.log(`[billing] told ${t.to} that the contract term is nearly up for ${t.accounts.join(', ')}`);
+      if (customers.length) console.log(`[billing] told ${customers.length} customer(s) that their contract term is nearly up`);
+      for (const e of errors) console.log(`[billing] contract reminders: ${e.tenant_id ? `account ${e.tenant_id}: ` : ''}${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] contract reminders failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"

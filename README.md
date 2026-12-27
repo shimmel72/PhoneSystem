@@ -2139,9 +2139,11 @@ date a purge becomes allowed.
 **Contract dates.** Each account carries a contract start, a term in months
 (0 is month to month) and a trial end date, editable by its reseller and the
 platform on the account's Settings page and read-only to the account's own
-administrator. The renewal date is **worked out, not stored**: the first end of
-a term after today, so it can never go stale or disagree with the start and
-term it comes from. The trial end date is shown and nothing acts on it. Turning
+administrator. The day the term is up is **worked out, not stored**, so it can
+never go stale or disagree with the start and term it comes from. Nothing
+renews unless *The contract renews by itself* is ticked; after that day the
+account is marked out of term and carries on as it was. Reminders go 90, 60
+and 30 days before ([docs/pricing.md](docs/pricing.md)). The trial end date is shown and nothing acts on it. Turning
 an accepted quote into an account sets the contract start to the day the quote
 was accepted and the term to the quote's term.
 

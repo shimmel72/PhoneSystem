@@ -72,7 +72,7 @@ if (FORCE) {
   }
 
   const tables = [
-    'audit_log', 'billing_notices', 'mail_bounces', 'billing_settings',
+    'audit_log', 'billing_notices', 'contract_notices', 'mail_bounces', 'billing_settings',
     'tax_exemption_certificates', 'tax_exemptions',
     'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
     'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',

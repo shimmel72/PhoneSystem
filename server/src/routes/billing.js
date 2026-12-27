@@ -531,18 +531,75 @@ router.get(
 
 // --------------------------------------------------------------- invoices ---
 
+/** Which invoices a caller may read, narrowed by what the page asks for: the list's rule, and the spreadsheet's. */
+function invoiceFilter(req) {
+  const { sql, params } = req.scope.tenantFilter('i.tenant_id');
+  const extra = [];
+  const extraParams = [];
+  if (req.query.tenantId) {
+    req.scope.assertTenant(req.query.tenantId);
+    extra.push('i.tenant_id = ?');
+    extraParams.push(Number(req.query.tenantId));
+  }
+  if (req.query.status) (extra.push('i.status = ?'), extraParams.push(req.query.status));
+  return { sql, params, extra, extraParams };
+}
+
+/**
+ * The invoices the list shows, as a spreadsheet: the same filters and the
+ * same rule about whose, and all of them rather than the newest 200. What an
+ * account may read is its own bill -- nothing here says what a line costs
+ * the platform or the reseller, for anybody.
+ */
+router.get(
+  '/invoices.csv',
+  wrap(async (req, res) => {
+    const { sql, params, extra, extraParams } = invoiceFilter(req);
+    const staff = !req.scope.isCustomer;
+    const rows = db
+      .prepare(
+        `SELECT i.*, t.name AS tenant_name, r.name AS reseller_name,
+                (SELECT coalesce(sum(p.amount_cents),0) FROM payments p
+                  WHERE p.invoice_id = i.id AND p.status='succeeded') AS paid_cents
+           FROM invoices i
+           JOIN tenants t   ON t.id = i.tenant_id
+           JOIN resellers r ON r.id = i.reseller_id
+          WHERE ${sql} ${extra.length ? 'AND ' + extra.join(' AND ') : ''}
+          ORDER BY i.period_start DESC, i.id DESC`,
+      )
+      .all(...params, ...extraParams);
+    const usd = (cents) => (cents / 100).toFixed(2);
+    const lines = [csvRow([
+      'Invoice', ...(staff ? ['Account', 'Reseller'] : []), 'Period from', 'Period to', 'Issued', 'Due', 'Status', 'Paid on',
+      'Before tax (USD)', 'Tax (USD)', 'Total (USD)', 'Paid (USD)', 'Balance (USD)',
+    ])];
+    for (const i of rows) {
+      lines.push(csvRow([
+        i.number, ...(staff ? [i.tenant_name, i.reseller_name] : []), i.period_start, i.period_end, i.issued_at, i.due_date,
+        i.status, String(i.paid_at ?? '').slice(0, 10),
+        usd(i.subtotal_cents), usd(i.tax_cents), usd(i.total_cents), usd(i.paid_cents),
+        // Nothing is owed on a void invoice, whatever it came to.
+        usd(i.status === 'void' ? 0 : Math.max(0, i.total_cents - i.paid_cents)),
+      ]));
+    }
+    audit(req, {
+      action: 'invoices.exported',
+      entity: 'invoice',
+      tenantId: req.query.tenantId ? Number(req.query.tenantId) : req.scope.tenantId,
+      detail: { rows: rows.length, status: String(req.query.status ?? '').slice(0, 20) },
+    });
+    res
+      .type('text/csv; charset=utf-8')
+      .set('content-disposition', `attachment; filename="invoices-${new Date().toISOString().slice(0, 10)}.csv"`)
+      .set('cache-control', 'no-store')
+      .send(`${lines.join('\r\n')}\r\n`);
+  }),
+);
+
 router.get(
   '/invoices',
   wrap(async (req, res) => {
-    const { sql, params } = req.scope.tenantFilter('i.tenant_id');
-    const extra = [];
-    const extraParams = [];
-    if (req.query.tenantId) {
-      req.scope.assertTenant(req.query.tenantId);
-      extra.push('i.tenant_id = ?');
-      extraParams.push(Number(req.query.tenantId));
-    }
-    if (req.query.status) (extra.push('i.status = ?'), extraParams.push(req.query.status));
+    const { sql, params, extra, extraParams } = invoiceFilter(req);
 
     const rows = db
       .prepare(
@@ -1471,6 +1528,9 @@ const settingsSchema = z
     auto_restrict: z.boolean(),
     restrict_notice_days: z.coerce.number().int().min(1).max(365),
     restrict_grace_days: z.coerce.number().int().min(1).max(90),
+    contract_reminders: z.boolean(),
+    contract_customer_emails: z.boolean(),
+    contract_words: z.string().trim().max(2000, 'Keep the words under 2,000 characters'),
   })
   .partial();
 
@@ -1487,6 +1547,12 @@ router.put(
         next.late_fee_kind === 'fixed' ? 'Enter the late fee, or turn it off' : 'Enter the late fee percentage, or turn it off',
         next.late_fee_kind === 'fixed' ? { late_fee_cents: 'More than $0.00' } : { late_fee_pct: 'More than 0%' },
       );
+    }
+    // Customers are told in the owner's words or not at all.
+    if (next.contract_customer_emails && !next.contract_words) {
+      throw new HttpError(422, 'Write what customers are told when their contract term is nearly up, or turn that email off', {
+        contract_words: 'Needed before customers are emailed',
+      });
     }
     const { changed, settings } = saveBillingSettings(body, { by: String(req.user.email ?? '') });
     audit(req, { action: 'billing.collections_settings_changed', entity: 'billing_settings', detail: { changed } });

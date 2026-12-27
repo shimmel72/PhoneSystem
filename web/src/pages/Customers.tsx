@@ -10,7 +10,7 @@ import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
 import { TaxExemptionPanel } from '../components/tax-exemption';
 import {
-  AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
+  AccountStatus, CancelAccountModal, ContractBadge, contractEndingSoon, outOfTerm, ReactivateAccountModal, type AccountRecord,
 } from '../components/account-closure';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { KycSection } from '../components/kyc';
@@ -118,6 +118,7 @@ export function Customers() {
   // slowly outnumber the customers somebody is actually working on. Hidden
   // unless asked for; a search still finds one by name.
   const [showCancelled, setShowCancelled] = useState(false);
+  const [contracts, setContracts] = useState<'' | 'ending' | 'out'>('');
   // Arriving from a reseller: their book, not the whole platform. Held in the
   // URL rather than in state so the link is shareable and the back button
   // does what it looks like it does.
@@ -146,8 +147,13 @@ export function Customers() {
     (t) =>
       (!search || t.name.toLowerCase().includes(search.toLowerCase())) &&
       (resellerFilter === null || t.reseller_id === resellerFilter) &&
+      (contracts !== 'ending' || contractEndingSoon(t)) &&
+      (contracts !== 'out' || outOfTerm(t)) &&
       (showCancelled || search || t.status !== 'cancelled'),
   );
+  const book = tenants.filter((t) => resellerFilter === null || t.reseller_id === resellerFilter);
+  const endingCount = book.filter(contractEndingSoon).length;
+  const outCount = book.filter(outOfTerm).length;
   const cancelledCount = tenants.filter(
     (t) => t.status === 'cancelled' && (resellerFilter === null || t.reseller_id === resellerFilter),
   ).length;
@@ -180,7 +186,12 @@ export function Customers() {
     {
       key: 'status',
       header: 'Status',
-      render: (t) => <AccountStatus tenant={t} />,
+      render: (t) => (
+        <div className="space-y-1">
+          <AccountStatus tenant={t} />
+          <ContractBadge tenant={t} />
+        </div>
+      ),
     },
     {
       key: 'plan', header: 'Default plan',
@@ -325,6 +336,16 @@ export function Customers() {
               </Link>
             )}
             <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+            {/* Only when some account has a term to look at. */}
+            {(endingCount > 0 || outCount > 0 || contracts) && (
+              <div className="w-56">
+                <Select value={contracts} onChange={(e) => setContracts(e.target.value as '' | 'ending' | 'out')} aria-label="Contracts">
+                  <option value="">Every contract</option>
+                  <option value="ending">Term up within 90 days ({endingCount})</option>
+                  <option value="out">Out of term ({outCount})</option>
+                </Select>
+              </div>
+            )}
             {cancelledCount > 0 && (
               <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-neutral-400">
                 <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} />

@@ -22,6 +22,8 @@ import {
   invoiceReminderEmail,
   callingRestrictedEmail,
   taxCertificateExpiringEmail,
+  contractsEndingEmail,
+  contractCustomerEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -235,6 +237,18 @@ export const SAMPLE_TEMPLATES = [
     title: 'Tax exemption certificate expiring',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account’s tax exemption certificate expires within 30 days. Sent once per certificate; recording a renewed one with a new expiry date starts it again.',
+  },
+  {
+    slug: 'contracts-ending',
+    title: 'Contract term nearly up',
+    audience: 'The reseller’s support address, and the platform alert address where the platform provides the account',
+    when: 'An account’s contract term is up in 90, 60 or 30 days. Each once; what one address is due is in one message.',
+  },
+  {
+    slug: 'contract-customer',
+    title: 'Contract term nearly up, to the customer',
+    audience: 'The account’s billing contact',
+    when: 'The same days, only when telling customers is turned on in the collection settings, in the words written there. Never to a wholesale reseller’s customers.',
   },
   {
     slug: 'mail-test',
@@ -610,6 +624,28 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           daysLeft: 30,
           covers: ['sales and communications tax'],
           link: `${base()}/customers`,
+        }),
+      };
+    case 'contracts-ending':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...contractsEndingEmail({
+          contracts: [
+            { account: tenant.name, endsOn: '2027-03-15', daysLeft: 60, renews: 12 },
+            { account: 'Lakeside Dental', endsOn: '2027-02-01', daysLeft: 18, renews: null },
+          ],
+          link: `${base()}/customers`,
+        }),
+      };
+    case 'contract-customer':
+      return {
+        to: 'billing@acme.example',
+        ...contractCustomerEmail({
+          tenant,
+          endsOn: '2027-03-15',
+          renews: 12,
+          words: 'The words you write in the collection settings appear here.',
+          brand: customerBrand,
         }),
       };
     case 'mail-test':

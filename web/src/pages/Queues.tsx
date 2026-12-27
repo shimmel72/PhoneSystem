@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ScheduleLine } from './OpeningHours';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
@@ -12,7 +12,7 @@ import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber'
 import { MediaPicker, MediaProblems } from '../components/media-picker';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
-  LoadingBlock, Modal, Select, StatusDot, Toggle,
+  LoadingBlock, Modal, Select, StatusDot, Toggle, useToast,
 } from '../components/ui';
 
 type Member = {
@@ -212,12 +212,45 @@ export function QueuesPanel({
             }
           />
         ) : (
-          <DataTable columns={columns} rows={queues} rowKey={(q) => q.id} paginate="queues" />
+          <>
+            <QueueFiguresExport />
+            <DataTable columns={columns} rows={queues} rowKey={(q) => q.id} paginate="queues" />
+          </>
         )}
 
       {open !== null && <QueueModal id={open} onClose={() => setOpen(null)} />}
       {creating && <NewQueueModal onClose={() => setCreating(false)} onCreated={(id) => setOpen(id)} />}
     </>
+  );
+}
+
+/** Every queue's figures over a period, one row each, as a spreadsheet. */
+function QueueFiguresExport() {
+  const { params } = useTenantScope();
+  const toast = useToast();
+  const [days, setDays] = useState('30');
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-2 border-b border-slate-200 px-4 py-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">
+      <span>Figures for every queue</span>
+      <div className="w-40">
+        <Select value={days} onChange={(e) => setDays(e.target.value)} aria-label="Period">
+          <option value="1">Last day</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </Select>
+      </div>
+      <Button
+        size="sm"
+        onClick={() =>
+          download(`/queues/export.csv${qs({ ...params, days })}`, 'queues.csv').catch((err) =>
+            toast(err?.message ?? 'Could not download the figures', 'critical'),
+          )
+        }
+      >
+        Export CSV
+      </Button>
+    </div>
   );
 }
 
@@ -841,7 +874,9 @@ function LimitsTab({ values, set, options, queue }: any) {
 }
 
 function PerformanceTab({ id }: { id: number }) {
+  const toast = useToast();
   const [days, setDays] = useState('7');
+  const [what, setWhat] = useState('days');
   const { data: stats, isLoading } = useQuery({
     queryKey: ['queue-stats', id, days],
     queryFn: () => api<any>(`/queues/${id}/stats${qs({ days })}`),
@@ -851,13 +886,36 @@ function PerformanceTab({ id }: { id: number }) {
 
   return (
     <div className="space-y-4">
-      <Field label="Over the last" className="w-40">
-        <Select value={days} onChange={(e) => setDays(e.target.value)}>
-          <option value="1">Day</option>
-          <option value="7">7 days</option>
-          <option value="30">30 days</option>
-        </Select>
-      </Field>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <Field label="Over the last" className="w-40">
+          <Select value={days} onChange={(e) => setDays(e.target.value)}>
+            <option value="1">Day</option>
+            <option value="7">7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </Select>
+        </Field>
+        {/* The same period, and no more than this person may see here. */}
+        <div className="flex items-end gap-2">
+          <Field label="As a spreadsheet" className="w-52">
+            <Select value={what} onChange={(e) => setWhat(e.target.value)}>
+              <option value="days">A row for each day</option>
+              <option value="agents">A row for each agent</option>
+              <option value="hours">A row for each hour</option>
+              <option value="calls">Every call</option>
+            </Select>
+          </Field>
+          <Button
+            onClick={() =>
+              download(`/queues/${id}/export.csv${qs({ days, what })}`, 'queue.csv').catch((err) =>
+                toast(err?.message ?? 'Could not download the figures', 'critical'),
+              )
+            }
+          >
+            Export CSV
+          </Button>
+        </div>
+      </div>
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <StatTile

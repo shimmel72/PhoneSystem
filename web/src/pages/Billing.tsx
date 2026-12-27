@@ -281,7 +281,24 @@ export function Billing() {
         </Card>
 
         <Card>
-          <CardHeader title="Invoices" subtitle="Statements for the last twelve periods" />
+          <CardHeader
+            title="Invoices"
+            subtitle="Statements for the last twelve periods"
+            action={
+              invoices.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    download('/billing/invoices.csv', 'invoices.csv').catch((err) =>
+                      toast(err?.message ?? 'Could not download the invoices', 'critical'),
+                    )
+                  }
+                >
+                  Export CSV
+                </Button>
+              )
+            }
+          />
           <DataTable
             rows={invoices}
             rowKey={(i: any) => i.id}
