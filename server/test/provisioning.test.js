@@ -255,7 +255,7 @@ describe('provisioning a phone', () => {
   });
 
   test('a make with no redirection service is refused rather than answered emptily', async () => {
-    const res = await api('/provisioning/vendor-console?vendor=polycom', { token: superToken });
+    const res = await api('/provisioning/vendor-console?vendor=snom', { token: superToken });
     assert.equal(res.status, 422);
   });
 

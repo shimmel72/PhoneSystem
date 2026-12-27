@@ -374,6 +374,16 @@ export const ADDED_COLUMNS = [
   // the same one. NULL on every account that predates this, which is right:
   // only a credential a call minted itself is ever given back.
   ['tenants', 'provisioning_sent_at', 'TEXT'],
+  // The Poly ZTP profile that points at this customer, by the name a person
+  // gave it in Poly's console, and the provisioning login it was made with.
+  // Poly's API can neither make a profile nor show one, so this is somebody's
+  // word that it exists. Empty on every account until then, and no Poly phone
+  // is registered while it is.
+  ['tenants', 'poly_profile', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'poly_profile_login', "TEXT NOT NULL DEFAULT ''"],
+  // What Poly and Grandstream ask for beyond an ID and a secret. See schema.sql.
+  ['redirect_accounts', 'login_name', "TEXT NOT NULL DEFAULT ''"],
+  ['redirect_accounts', 'login_secret', "TEXT NOT NULL DEFAULT ''"],
   // Whether this handset's MAC has been registered with the vendor's
   // redirection service, so a phone shipped to a site nobody can reach still
   // finds its way here. '' means never attempted; the error is kept because
@@ -1854,6 +1864,7 @@ function encryptStoredSecrets() {
     // forgets is caught rather than stored in the clear.
     ['tenants', 'provisioning_password'],
     ['redirect_accounts', 'access_key'],
+    ['redirect_accounts', 'login_secret'],
     // Where to knock to wake a mobile app. Presented to Apple or Google on
     // every call, never verified here, so encrypted rather than hashed --
     // and worth encrypting: anyone holding it can make that handset ring.

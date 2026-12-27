@@ -18,6 +18,8 @@
     "carrier-numbers": "node scripts/carrier-numbers.mjs",
     "yealink-rps": "node scripts/yealink-rps.mjs",
     "fanvil-fdps": "node scripts/fanvil-fdps.mjs",
+    "poly-ztp": "node scripts/poly-ztp.mjs",
+    "grandstream-gdms": "node scripts/grandstream-gdms.mjs",
     "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "telnyx-email": "node scripts/telnyx-email.mjs",
     "email-preview": "node scripts/email-preview.mjs",

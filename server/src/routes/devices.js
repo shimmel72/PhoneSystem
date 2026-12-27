@@ -672,7 +672,10 @@ router.patch(
       // Not `explicit`: an edit is the portal keeping the cloud in step, not
       // somebody asking for this phone to be registered, so it does not undo
       // a removal. The response says so when that is why nothing was sent.
-      redirect = await syncDeviceRedirect(device.id, { reason: 'changed' });
+      redirect = await syncDeviceRedirect(device.id, {
+        reason: 'changed',
+        follow: macChanged && Boolean(before.mac) && device.redirect_status === 'registered',
+      });
     }
 
     // A transport change has to reach the phone over the transport it is on

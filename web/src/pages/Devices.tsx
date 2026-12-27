@@ -1013,6 +1013,8 @@ function DeviceModal({
   const chosenModel = phoneModels.find((m: any) => String(m.id) === String(form.phone_model_id));
   const needsSerial = Boolean(chosenModel?.needs_serial);
   const serialVendor = chosenModel?.vendor ?? 'This vendor';
+  // Not refused without it, but the phone then has to be set up by hand.
+  const serialHelps = Boolean(chosenModel?.zero_touch_serial);
   const exactModels: string[] = chosenModel?.exact_models ?? [];
 
   /**
@@ -1413,6 +1415,9 @@ function DeviceModal({
                     ? `${serialVendor} registers a phone by MAC and serial number both. It is on the same `
                       + "sticker underneath, and in the handset's own status menu, where it is called the "
                       + 'Machine ID.'
+                    : serialHelps
+                      ? `Needed for a new phone to set itself up: ${serialVendor} takes it by MAC and serial number both. `
+                        + 'On the same sticker underneath as the MAC.'
                     : 'On the same sticker underneath as the MAC, and in the handset’s own status menu.'
                 }
               >

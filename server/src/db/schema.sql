@@ -1034,6 +1034,11 @@ CREATE TABLE IF NOT EXISTS redirect_accounts (
   -- The API base, because the vendor runs regional clouds and a key issued in
   -- one is refused in another. Blank means "use the driver's default".
   base_url       TEXT    NOT NULL DEFAULT '',
+  -- What two makers ask for beyond that pair. Poly: the company ID it gives
+  -- with the API account. Grandstream: the GDMS user name, and what its API
+  -- takes in place of that user's password (encrypted).
+  login_name     TEXT    NOT NULL DEFAULT '',
+  login_secret   TEXT    NOT NULL DEFAULT '',          -- encrypted
   -- What the last Test connection found, so the screen can say whether these
   -- credentials actually work rather than only that they are filled in.
   status         TEXT    NOT NULL DEFAULT 'unchecked', -- unchecked | ok | error

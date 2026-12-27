@@ -91,8 +91,8 @@ phone in your hand nor access to the network it will live on. DHCP option 66 is
 excellent where you *do* control the network (your own office, a site you
 install), but it is off the table when someone else runs the LAN.
 
-**Yealink and Fanvil redirection are both wired into the portal** (see the next
-two sections). For the others you register the MAC in the vendor's own console
+**Yealink, Fanvil, Poly and Grandstream redirection are wired into the portal**
+(see the next four sections). For the others you register the MAC in the vendor's own console
 by hand, pointing it at this account's provisioning URL.
 
 **Re-read** in the portal is the fourth row. For a phone that is registered and
@@ -353,10 +353,9 @@ the MAC, delete its record, add it again with the serial.
 
 The field appears only for models where it goes somewhere:
 
-- **A make with no redirection service here** (Polycom, Grandstream) is never
-  asked. Those phones provision themselves from the template and have no cloud
-  record for a serial to sit on, so demanding one would block an add for a field
-  nothing reads.
+- **Any other make** is never refused for want of one. Grandstream's cloud does
+  want the serial, but its phones can be set up by hand without it, so the form
+  only says what it is good for. See *Zero-touch with Poly and Grandstream*.
 - **A model whose template is empty or disabled** is never asked. It provisions
   nothing, so the phone is set up by hand and there is no zero-touch flow.
 
@@ -882,6 +881,129 @@ in Fanvil's own words; and the sweep retries whatever did not take.
 
 ---
 
+## Zero-touch with Poly and Grandstream
+
+Poly's service is **ZTP** (Zero Touch Provisioning) and Grandstream's is
+**GDMS** (Grandstream Device Management System). Either way a phone goes from
+the box to the customer's desk and sets itself up when it is plugged in.
+
+They work as the two above do, with four differences:
+
+- **One account of each covers every customer.** Only a full administrator sees
+  the two cards under **Phone provisioning**, or can fill them in. Resellers and
+  customers never handle these keys; their phones use them.
+- **Nothing changes until an account is saved.** With none, Poly and
+  Grandstream phones are set up exactly as before, and nothing says otherwise.
+- **Phones that are already here are left alone.** Saving the account registers
+  no phone that was in the portal before it, and none that already gets its
+  settings here. Those rows say **press Register**. Phones added afterwards are
+  registered as they are added. **Register all** takes in the ones from before,
+  except those that already work.
+- **No phone is given a password of its own.** A Yealink or Fanvil gets one with
+  its registration, and is refused its file without it. These two makes are also
+  set up by hand from the same screen, and would be locked out, so only the
+  account's login is used.
+
+Registering a phone that already works is worth doing only for the day somebody
+resets it to factory settings. Grandstream's cloud may hand it the address at
+once, and it may restart, so the page asks first.
+
+### Poly: one-time setup
+
+1. Ask Poly for a **ZTP API account**, at ztpinfo@polycom.com. It is separate
+   from your sign-in to the ZTP console. They give you a user name, a password
+   and a **company ID** (they may call it the ISP name; capitals matter).
+2. Enter the three under **Phone provisioning → Poly zero-touch (ZTP)**, save,
+   and press **Test connection**.
+
+### Poly: once per customer
+
+Poly's API can put a phone under a *profile*, which holds the address and login
+the phone is given. **It cannot make a profile**: Poly's guide says so. So this
+one step is yours, for each customer with Poly phones:
+
+1. Open the customer. **Phone provisioning** shows **Poly profile for** that
+   customer: server type, server address, server user and server password.
+2. In the ZTP console, make a profile with exactly those.
+3. Back in the portal, check the profile's name and press **The profile is
+   made**.
+
+Until step 3, that customer's new Poly phones say **not set up**, with the
+reason. Poly's API has no way to look at a profile either, so the portal takes
+your word for it. If the customer's provisioning login is ever replaced, the
+card says the profile has the old one, and no more phones are registered until
+it is put right.
+
+`sudo node scripts/poly-ztp.mjs --profiles` lists what each customer's profile
+has to hold, without the password.
+
+### Grandstream: one-time setup
+
+1. In GDMS, apply for **API Developer** access. It gives a **client ID** and a
+   **client secret**.
+2. Enter those two, and your GDMS user name and password, under **Phone
+   provisioning → Grandstream zero-touch (GDMS)**. Grandstream's API asks for
+   all four. The password is not kept: Grandstream takes a value worked out from
+   it, and only that is stored, encrypted. A separate GDMS user for the portal is
+   a good idea.
+3. Leave the address blank for the US cloud, or enter `https://eu.gdms.cloud`.
+   `sudo node scripts/grandstream-gdms.mjs --probe` tries both.
+4. Press **Test connection**. It names the organization and site phones will be
+   added to, which are the ones GDMS marks as default.
+
+There is nothing to make per customer. Each phone needs its **serial number**,
+from the label under it: GDMS checks it against the MAC and refuses a wrong one.
+A phone added without it says **not set up** and registers by itself once the
+number is filled in.
+
+### What the portal writes there, and what it will not touch
+
+At Poly, phones go under a reference such as `skyway-acme-425cebb752`, one per
+customer. In GDMS each phone's device name is the same sort of thing. The end of
+it belongs to the customer's provisioning address, which never changes, so
+renaming a customer loses nothing.
+
+Before changing or deleting anything, the portal reads that name. A phone that
+is there under any other name, because you added it yourself or because it is
+another customer's, is left as it is and the row says so. A phone that is
+already in your GDMS under a name of yours is taken over only if the serial
+number here is the one GDMS holds; it is then renamed.
+
+In GDMS a phone is sent four settings, by the numbers Grandstream's own
+configuration templates give them: P212 (HTTPS), P237 (the address), P1360 and
+P1361 (the login).
+
+### What has not been tried
+
+There was no Poly or Grandstream account and no phone to build this with. It
+follows the makers' own documents, and was tried against stand-ins built from
+them:
+
+- Poly: [ZTP API Developer Guide](https://kaas.hpcloud.hp.com/PROD/v2/renderbinary/9684482/11723551/poly-zero-touch-ztp-product-information/ztp-api-developer-guide)
+- Grandstream: [GDMS API reference](https://doc.grandstream.dev/GDMS-API/EN/) and
+  [GDMS API guide](https://documentation.grandstream.com/knowledge-base/gdms-api-guide/)
+
+So register **one** phone of each make first, reset it to factory settings and
+watch it come up. What the documents leave open:
+
+- **Poly** prints no list of its error codes, only the one for success. The
+  portal goes by the words, and an answer it does not recognise is shown as it
+  came and never taken for a yes. The guide also spells the reference two ways
+  (`account-id`, `accountid`); the first is sent, and the second if that is
+  refused.
+- **Grandstream** does not say whether settings sent to a phone that has never
+  been switched on are waiting for it when it is. If the phone comes up blank
+  though GDMS lists it, that is the thing to look at, in GDMS under the phone's
+  own settings.
+- Which phone models each service accepts is the maker's to say.
+
+If something is refused, the row has the maker's words.
+`sudo node scripts/poly-ztp.mjs --mac <mac>` and
+`sudo node scripts/grandstream-gdms.mjs --mac <mac>` show what this portal and the
+maker each hold for one phone.
+
+---
+
 ## The vendor console
 
 **Phone provisioning → Vendor console**, platform operator only. It reads every
@@ -918,6 +1040,15 @@ is one nobody opens twice:
   simply be in the account that could not be asked. The tile then reads
   **not checked**, with how many phones it cannot speak for.
 - **"Orphans at the vendor"** needs the account to be *listable*. See below.
+
+### Poly and Grandstream
+
+GDMS lists its phones, so both counts work. Only the ones this portal put there
+are shown: a GDMS account may manage others that have nothing to do with it.
+
+Poly has no list. It is asked about each phone the portal says is registered, up
+to two hundred, which finds the ones Poly does not have. Phones Poly holds that
+this portal does not know about cannot be found, and the screen says so.
 
 ### Yealink RPS accounts, and the one inferred path
 
