@@ -109,6 +109,7 @@ import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
 import { trimAuditLog, expireAuditLog } from './lib/audit.js';
 import { startKnownAddressesFile } from './lib/known-addresses-file.js';
+import { startAppUpdates, stopAppUpdates } from './services/app-update.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
@@ -928,6 +929,13 @@ setInterval(trimAudit, 60 * 60_000).unref?.();
 // each host and reads its own copy. See lib/known-addresses-file.js.
 const knownAddressesTimer = startKnownAddressesFile();
 
+// New builds of the Android app, fetched from its release now and every
+// APP_UPDATE_POLL_MINUTES, on every node rather than the leader: each node
+// serves the APK from its own disk, so each keeps its own copy. Nothing at
+// all when APP_UPDATE_GITHUB_REPO and _TOKEN are unset. See
+// services/app-update.js.
+startAppUpdates();
+
 // Faster than retention on purpose: a listing going live is a state somebody
 // is actively waiting on, and an hour of the screen saying otherwise is an
 // hour of them thinking it did not work.
@@ -1249,6 +1257,8 @@ function shutdown(signal) {
   clearInterval(cnamTimer);
   clearInterval(faxTimer);
   clearInterval(knownAddressesTimer);
+  // A download in flight is abandoned, and its partial file removed.
+  stopAppUpdates();
 
   // Virtual phones hang up and unregister, so the switch does not go on
   // ringing one that is not there. Bounded, well inside the grace period.
