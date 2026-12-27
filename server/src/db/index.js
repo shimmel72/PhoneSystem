@@ -581,6 +581,11 @@ export const ADDED_COLUMNS = [
   ['tenants', 'toll_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
   // The account's day somebody unblocked it: not blocked again that day.
   ['tenants', 'toll_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
+  // Whether the carrier's caller verification may refuse a call, or only label
+  // it. The switch could not read the result until December 2026, so every
+  // account with the spam filter on had a setting that did nothing, and it must
+  // not start refusing their callers by itself: 0 until the settings are saved.
+  ['spam_settings', 'verification_acts', 'INTEGER NOT NULL DEFAULT 0'],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed

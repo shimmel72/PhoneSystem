@@ -49,6 +49,22 @@ describe('the demo loader and real data', () => {
     }
   });
 
+  test('nor does one put in the folder of the real database, or above it', () => {
+    // The layout server/.env.example ships: the folders beside the database.
+    for (const [name, inside] of [['side-by-side', ''], ['above', 'data']]) {
+      const r = rig(name, path.join(dir, name, inside));
+      const live = new Database(path.join(dir, name, inside, 'phonesystem.db'));
+      live.exec('CREATE TABLE t (x)');
+      live.close();
+      for (const run of ['first', 'second']) {
+        const out = r.seed('--force');
+        assert.equal(out.status, 0, out.stderr);
+        for (const f of r.kept) assert.equal(fs.existsSync(f), true, `${f} is gone after the ${run} run`);
+      }
+      assert.match(r.seed('--force').stdout, /left the voicemail in .* alone: they may belong to .*phonesystem\.db/);
+    }
+  });
+
   test('a demo rebuilt in place still clears the audio kept beside it, and refuses once a real person is in it', () => {
     const r = rig('own');
     assert.equal(r.seed('--force').status, 0);
@@ -63,6 +79,7 @@ describe('the demo loader and real data', () => {
     const refused = r.seed('--force');
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /Nothing was changed/);
+    assert.match(refused.stderr, /new, empty folder.*VOICEMAIL_DIR/s);
     const check = new Database(r.env.DB_PATH, { readonly: true });
     assert.equal(check.prepare("SELECT count(*) AS n FROM staff WHERE email = 'owner@example.com'").get().n, 1);
     assert.ok(check.prepare('SELECT count(*) AS n FROM users').get().n > 0, 'the accounts are still there');

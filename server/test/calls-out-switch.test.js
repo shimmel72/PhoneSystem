@@ -37,6 +37,11 @@ sameNumbers(db, { accounts: ACCOUNTS, trunkHost: (t) => `127.0.0.${70 + t}` });
 db.prepare('UPDATE tenants SET international_enabled = 0, premium_enabled = 0 WHERE id = ?').run(CLOSED);
 db.prepare('UPDATE tenants SET calling_restricted = 1 WHERE id = ?').run(HELD);
 db.prepare("INSERT INTO extensions (tenant_id, number, display_name) VALUES (?, '1911', 'Nineteen eleven')").run(OPEN);
+// Numbers that 1911 is the start of, or one key more than.
+const longLine = db.prepare("INSERT INTO extensions (tenant_id, number, display_name) VALUES (?, '19115', 'Longer')").run(CLOSED).lastInsertRowid;
+db.prepare("INSERT INTO devices (tenant_id, extension_id, label, kind, sip_username, sip_password, transport, status) VALUES (?, ?, 'long', 'desk_phone', ?, 'scratch-Secret-1', 'transport-udp', 'active')").run(CLOSED, longLine, `${slugOf(CLOSED)}-long`);
+db.prepare("INSERT INTO ring_groups (tenant_id, name, number, members) VALUES (?, 'Longer', '19881', '[\"1002\"]')").run(CLOSED);
+db.prepare("INSERT INTO extensions (tenant_id, number, display_name) VALUES (?, '191', 'Shorter')").run(HELD);
 // Open around the clock, or who a call from outside rings depends on the day this is run.
 for (const table of ['business_hours', 'holidays']) db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(CLOSED);
 const phoneOf = (t, name) => `${slugOf(t)}-${name}`;
@@ -52,21 +57,9 @@ describe('the files the switch is given', () => {
       for (const n of ['911', '933', '988', '711']) {
         for (const prefix of ['+', '+1']) assert.ok(own.includes(`\nexten => ${prefix}${n},1,Goto(${n},1)\n`), `account ${t} has no ${prefix}${n}`);
       }
-      // 1911 could be a person, and on one of these accounts it is.
-      assert.equal(own.includes('\nexten => 1911,1,Goto(911,1)\n'), t !== OPEN);
-      assert.ok(own.includes('\nexten => 1988,1,Goto(988,1)\n'));
+      // 1911 is how an extension begins, or is one, or was one until yesterday.
+      assert.doesNotMatch(own, /^exten => 1(911|933|988|711),1,(?!NoOp\(Nineteen)/m, `account ${t}`);
     }
-  });
-
-  test('1911 is left alone where a wrong key would ring it, or it was somebody’s', () => {
-    const has = () => /^exten => 1911,1,Goto\(911,1\)$/m.test(render.renderDialplan(CLOSED));
-    const add = db.prepare('INSERT INTO extensions (tenant_id, number, display_name, status) VALUES (?, ?, ?, ?)');
-    for (const [number, status] of [['1911', 'disabled'], ['1912', 'active']]) {
-      add.run(CLOSED, number, 'Somebody', status);
-      assert.ok(!has(), `${number} (${status}) and 1911 still rings 911`);
-      db.prepare('DELETE FROM extensions WHERE tenant_id = ? AND number = ?').run(CLOSED, number);
-    }
-    assert.ok(has());
   });
 
   test('no line is cut short by a semicolon nobody escaped', () => {
@@ -123,6 +116,7 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
   const carriers = {};
   let got = [];
   let answers;
+  let writePlan;
   const yes = (address) => ({ status: 200, reason: 'OK', body: sdp(address) });
   const busy = { status: 486, reason: 'Busy Here' };
   const uri = (m) => decodeURIComponent(m.uri.replace(/^sip:/, '').replace(/@.*/, ''));
@@ -143,6 +137,7 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
       db.prepare("UPDATE trunks SET port = ? WHERE owner_type = 'tenant' AND owner_id = ?").run(carriers[t].port, t);
     }
     await carrier('emergency', '127.0.0.70');
+    writePlan = (put) => put('extensions.conf', [...ACCOUNTS.map((t) => render.renderDialplan(t)), render.renderOutbound(), render.renderFromPstn()].join('\n').replaceAll('TrySystem(', 'NoOp('));
     pbx = await startSwitch({
       dir,
       write: (put, { transport }) => {
@@ -150,7 +145,7 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
           transport, ...ACCOUNTS.map((t) => render.renderPjsipConf(t)), render.renderTrunks(),
           `[telnyx-emergency]\ntype=aor\ncontact=sip:127.0.0.70:${carriers.emergency.port}\n[telnyx-emergency]\ntype=endpoint\naors=telnyx-emergency\ndisallow=all\nallow=ulaw\nsend_pai=yes\ncontext=nowhere\n`,
         ].join('\n').replaceAll('transport-wss', 'transport-udp'));
-        put('extensions.conf', [...ACCOUNTS.map((t) => render.renderDialplan(t)), render.renderOutbound(), render.renderFromPstn()].join('\n').replaceAll('TrySystem(', 'NoOp('));
+        writePlan(put);
         put('queues.conf', renderQueuesConf());
         put('voicemail.conf', render.renderVoicemailConf());
         for (const name of ['cdr.conf', 'cdr_manager.conf']) put(name, fs.readFileSync(path.join(import.meta.dirname, '../../deploy/asterisk', name), 'utf8'));
@@ -172,7 +167,7 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
   test('+911 is 911: the emergency route, the registered address, and the Emergency page', async () => {
     for (const t of ACCOUNTS) {
       const desk = await phone(t, 'desk');
-      for (const [dialled, number] of [['911', '911'], ['+911', '911'], ['+1911', '911'], ['+933', '933'], ['+1933', '933'], ...(t === OPEN ? [] : [['1911', '911']])]) {
+      for (const [dialled, number] of [['911', '911'], ['+911', '911'], ['+1911', '911'], ['+933', '933'], ['+1933', '933']]) {
         await quiet();
         got = [];
         const seen = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM emergency_calls').get().id;
@@ -185,7 +180,7 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
         const row = await until(`${dialled} to be listed`, () => db.prepare('SELECT * FROM emergency_calls WHERE tenant_id = ? AND id > ?').get(t, seen));
         assert.equal(row.kind, number);
       }
-      for (const [dialled, number] of [['+988', '988'], ['+1988', '988'], ['+711', '711'], ['1711', '711']]) {
+      for (const [dialled, number] of [['+988', '988'], ['+1988', '988'], ['+711', '711'], ['+1711', '711']]) {
         await quiet();
         got = [];
         await desk.dial(dialled);
@@ -193,10 +188,32 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
         assert.equal(sent()[0], `${t} ${number}`, `${dialled} on account ${t}`);
       }
     }
-    // Somebody's extension is still theirs.
-    got = [];
-    await (await phone(OPEN, 'desk')).dial('1911');
-    assert.deepEqual(sent(), []);
+  });
+
+  test('1911 and the like, without the plus, call nobody who was not meant', async () => {
+    const seen = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM emergency_calls').get().id;
+    for (const t of ACCOUNTS) {
+      const desk = await phone(t, 'desk');
+      for (const dialled of ['1911', '1933', '1988', '1711']) {
+        await quiet();
+        got = [];
+        const { status, call } = await desk.dial(dialled);
+        // On one of these accounts 1911 is somebody, and answers.
+        if (t !== OPEN || dialled !== '1911') assert.ok(status >= 400, `${dialled} on account ${t}: ${status}`);
+        if (call && !call.ended) await call.bye();
+        await quiet();
+        assert.deepEqual(sent(), [], `${dialled} on account ${t}`);
+        // A phone sending one digit at a time is told to go on.
+        if (t === CLOSED && ['1911', '1988'].includes(dialled)) assert.equal(status, 484, dialled);
+      }
+    }
+    // And when it has, the extension rings.
+    const long = await phone(CLOSED, 'long');
+    const { call } = await (await phone(CLOSED, 'desk')).dial('19115');
+    await until('19115 to ring', () => long.rung.length);
+    if (call && !call.ended) await call.bye();
+    await quiet();
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM emergency_calls WHERE id > ?').get(seen).n, 0);
   });
 
   test('a call to +911 while the portal was away is still known for one in the switch’s record', async () => {
@@ -304,11 +321,44 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     assert.deepEqual(sent(), []);
   });
 
-  test('the carrier’s word that a number is false is heard', async () => {
+  /** Rings the account from outside with these headers, as Bob or as `user`: what became of it. */
+  const ringIn = async (h, headers, user = '+13105550100') => {
+    const caller = await pbx.sip({ address: `127.0.0.${70 + CLOSED}`, user, shows: 'Bob' });
+    const before = h.invites.length;
+    const { status, call } = await caller.dial(`+1212555${1000 + CLOSED}`, headers);
+    if (status !== 200) return { status, rang: h.invites.length > before };
+    await until('the phone to ring', () => h.invites.length > before);
+    const label = h.invites.at(-1).headers.find(([n]) => n.toLowerCase() === 'from')[1];
+    await call.bye();
+    return { status, rang: true, label };
+  };
+
+  test('a filter from before the update refuses nobody for what the carrier says of them', async () => {
+    // Set to refuse everything, by somebody who never saw it refuse anything.
+    db.prepare("UPDATE spam_settings SET fraud_action = 'reject', spam_action = 'reject', possible_action = 'reject' WHERE tenant_id = ?").run(CLOSED);
+    writePlan(pbx.put);
+    pbx.cli('dialplan reload');
+    const h = await phone(CLOSED, 'p1001', { reply: () => yes('127.0.0.1') });
+    const telnyx = (verdict, from = '+13105550100') => [['P-Asserted-Identity', `"John Doe" <sip:${from}@sip.telnyx.com;verstat=${verdict}>`]];
+    for (const [verdict, shown] of [['TN-Validation-Failed', 'FRAUD Bob'], ['No-TN-Validation', 'Bob'], ['TN-Validation-Passed', 'Bob'], ['TN-Validation-Passed-C', 'Bob']]) {
+      const { status, label } = await ringIn(h, telnyx(verdict));
+      assert.equal(status, 200, verdict);
+      assert.match(label, new RegExp(`^"?${shown}"? <`), verdict);
+    }
+    // The account's own list acts as it always did, whatever the carrier adds.
+    for (const headers of [[], telnyx('TN-Validation-Failed', '+12125558888'), telnyx('No-TN-Validation', '+12125558888')]) {
+      const { status, rang } = await ringIn(h, headers, '+12125558888');
+      assert.ok(status >= 400 && !rang, `a listed number rang: ${status}`);
+    }
+  });
+
+  test('the carrier’s word that a number is false is heard, once the filter has been saved', async () => {
+    db.prepare("UPDATE spam_settings SET fraud_action = 'reject', possible_action = 'ring', verification_acts = 1 WHERE tenant_id = ?").run(CLOSED);
+    writePlan(pbx.put);
+    pbx.cli('dialplan reload');
     // Attached to the address where the standard puts it, among other things there, or in a header of its own.
     const pai = (more, name = '') => [['P-Asserted-Identity', `${name}<sip:+13105550100@carrier.example.com${more}>`]];
     const h = await phone(CLOSED, 'p1001', { reply: () => yes('127.0.0.1') });
-    const label = () => h.invites.at(-1).headers.find(([n]) => n.toLowerCase() === 'from')[1];
     const calls = [
       [pai(';verstat=TN-Validation-Failed'), 'fraud'],
       [pai(';user=phone;verstat=TN-Validation-Failed-C'), 'fraud'],
@@ -322,18 +372,14 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
       [pai(';verstat=")?spam,1:fraud,1)'), 'clean'],
     ];
     for (const [headers, verdict] of calls) {
-      const caller = await pbx.sip({ address: `127.0.0.${70 + CLOSED}`, user: '+13105550100', shows: 'Bob' });
-      const before = h.rung.length;
-      const { status, call } = await caller.dial(`+1212555${1000 + CLOSED}`, headers);
+      const { status, rang, label } = await ringIn(h, headers);
       const what = headers.map((x) => x.join(': ')).join() || 'nothing said';
       if (verdict === 'fraud') {
         assert.ok(status >= 400, `${what}: ${status}`);
-        assert.equal(h.rung.length, before, `${what}: rang`);
+        assert.equal(rang, false, `${what}: rang`);
       } else {
         assert.equal(status, 200, what);
-        await until(`${what}: the phone to ring`, () => h.invites.length > before);
-        assert.equal(/MAYBE SPAM/.test(label()), verdict === 'possible', `${what}: shown as ${label()}`);
-        await call.bye();
+        assert.equal(/MAYBE SPAM/.test(label), verdict === 'possible', `${what}: shown as ${label}`);
       }
     }
   });

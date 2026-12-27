@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 
 import { startServer } from './helpers/server.js';
 
@@ -12,7 +13,7 @@ import { startServer } from './helpers/server.js';
  *
  * The distinction the whole design rests on is between a verification that
  * *failed* and one that never happened. Failed means somebody signed the call
- * and the signature did not check out -- the caller ID is provably not theirs.
+ * and the signature did not check out -- usually a caller ID that is not theirs.
  * Absent means nobody vouched for it, which describes a great many legitimate
  * calls. Collapsing the two is how a spam filter starts refusing customers.
  *
@@ -106,6 +107,34 @@ describe('the spam filter', () => {
     assert.doesNotMatch(dp, /Gosub\(spam-1/);
   });
 
+  test('a filter that was on before the switch could read the result refuses nobody by it until it is saved', async () => {
+    // As an update finds it: a row saved when "refuse" did nothing here.
+    const live = new Database(path.join(dir, 'test.db'));
+    live.prepare(`INSERT INTO spam_settings (tenant_id, enabled, fraud_action, possible_action, spam_action) VALUES (1, 1, 'reject', 'reject', 'reject')`).run();
+    live.close();
+    assert.equal((await api('/spam?tenantId=1')).body.data.settings.verification_acts, 0);
+    const before = await plan();
+    const body = (dp) => dp.split('[spam-1]')[1].split('\n[')[0];
+    assert.doesNotMatch(body(before), /VERSTAT.*\?(fraud|possible),1/);
+    assert.match(body(before), /ailed" \$\{VERSTAT\}\)\} = 1\]\?labelled,1\)/);
+    const labelled = body(before).split('exten => labelled,1,')[1].split('\nexten =>')[0];
+    assert.match(labelled, /CDR\(userfield\)=spam:fraud[\s\S]*CALLERID\(name\)=FRAUD [\s\S]*Return\(\)/);
+    assert.doesNotMatch(labelled, /Hangup|VoiceMail/);
+
+    // Saved, whatever was changed: somebody has read what it does.
+    const saved = await api('/spam/settings?tenantId=1', { method: 'PUT', body: { spam_label: 'JUNK' } });
+    assert.equal(saved.body.data.verification_acts, 1);
+    assert.equal(saved.body.data.fraud_action, 'reject');
+    const now = body(await plan());
+    assert.match(now, /VERSTAT.*\?fraud,1/);
+    assert.match(now, /VERSTAT.*\?possible,1/);
+    assert.doesNotMatch(now, /labelled/);
+
+    const again = new Database(path.join(dir, 'test.db'));
+    again.prepare('DELETE FROM spam_settings').run();
+    again.close();
+  });
+
   test('a failed verification is not the same as an absent one', async () => {
     await api('/spam/settings?tenantId=1', { method: 'PUT', body: { enabled: true } });
     const dp = await plan();
@@ -148,15 +177,18 @@ describe('the spam filter', () => {
     }
   });
 
-  test('the defaults get progressively softer', async () => {
-    // Refusing a call on the weakest evidence is how a filter eats a customer.
+  test('switching the filter on refuses nobody until somebody chooses that', async () => {
+    // Refusing a call on the weakest evidence is how a filter eats a customer,
+    // and a genuine caller whose phone company has a certificate fault fails
+    // verification as surely as a false number does.
     const dp = await plan();
-    const fraud = dp.split('exten => fraud,1,')[1]?.split('\nexten =>')[0] ?? '';
-    const possible = dp.split('exten => possible,1,')[1]?.split('\nexten =>')[0] ?? '';
-
-    assert.match(fraud, /Hangup\(21\)/, 'a provably spoofed caller ID should be refused');
-    assert.match(possible, /Return\(\)/, 'an unattested call should still ring');
-    assert.doesNotMatch(possible, /Hangup/, 'an unattested call must not be refused by default');
+    const of = (text, level) => text.split(`exten => ${level},1,`)[1]?.split('\nexten =>')[0] ?? '';
+    for (const level of ['fraud', 'spam', 'possible']) {
+      assert.match(of(dp, level), /Return\(\)/, `a ${level} call should still ring`);
+      assert.doesNotMatch(of(dp, level), /Hangup/, `a ${level} call must not be refused by default`);
+    }
+    await api('/spam/settings?tenantId=1', { method: 'PUT', body: { fraud_action: 'reject' } });
+    assert.match(of(await plan(), 'fraud'), /Hangup\(21\)/);
   });
 
   test('enabling the filter takes one decision, not three', async () => {

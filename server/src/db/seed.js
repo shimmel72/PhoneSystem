@@ -64,8 +64,9 @@ if (FORCE) {
     console.error(
       `[seed] Nothing was changed. ${DB_PATH} holds ${real} sign-in(s) that are not demo accounts, `
       + 'so rebuilding the demo would delete a real system: its accounts, numbers, invoices and call history.\n'
-      + '[seed] To build a demo beside it, set DB_PATH to a new file. If every account in this one really '
-      + 'should be deleted, add --delete-real-accounts.',
+      + '[seed] To build a demo beside it, make a new, empty folder, set DB_PATH to a new file in it, and set '
+      + 'RECORDINGS_DIR, VOICEMAIL_DIR and FAX_DIR to new folders inside it. If every account in this one '
+      + 'really should be deleted, add --delete-real-accounts.',
     );
     process.exit(1);
   }
@@ -110,6 +111,31 @@ if (FORCE) {
     const inside = path.relative(path.dirname(DB_PATH), dir);
     return inside !== '' && !inside.startsWith('..') && !path.isAbsolute(inside);
   };
+  // Beside it is not enough either. A practice file put in the folder of the
+  // real database is beside the real recordings too, in the layout
+  // server/.env.example gives, and rebuilding it a second time emptied them.
+  // So a folder that another database is kept with is that database's.
+  const isDatabase = (file) => {
+    try {
+      const head = Buffer.alloc(15);
+      const fd = fs.openSync(file, 'r');
+      fs.readSync(fd, head, 0, 15, 0);
+      fs.closeSync(fd);
+      return head.toString('latin1') === 'SQLite format 3';
+    } catch {
+      return true; // It could not be looked at, so it may be one.
+    }
+  };
+  const sharedWith = (dir) => {
+    const home = path.dirname(DB_PATH);
+    for (let at = path.dirname(dir); ; at = path.dirname(at)) {
+      const other = fs.readdirSync(at, { withFileTypes: true })
+        .filter((f) => f.isFile() || f.isSymbolicLink())
+        .map((f) => path.join(at, f.name))
+        .find((f) => ![DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`].includes(f) && isDatabase(f));
+      if (other || at === home) return other;
+    }
+  };
   for (const [label, dir] of [
     ['recordings', storageRoot()],
     ['voicemail', voicemailRoot()],
@@ -118,6 +144,11 @@ if (FORCE) {
     if (!existing || !fs.existsSync(dir)) continue;
     if (!besideDatabase(dir)) {
       console.log(`[seed] left the ${label} in ${dir} alone: that folder is not kept with this database`);
+      continue;
+    }
+    const other = sharedWith(dir);
+    if (other) {
+      console.log(`[seed] left the ${label} in ${dir} alone: they may belong to ${other}`);
       continue;
     }
     fs.rmSync(dir, { recursive: true, force: true });

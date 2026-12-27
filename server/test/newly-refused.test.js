@@ -84,6 +84,41 @@ describe('accounts whose calls the switches now stop', () => {
     db.prepare('UPDATE tenants SET international_enabled = 0 WHERE id = 1').run();
   });
 
+  test('a menu, a group, a receptionist or an extension that sends callers there is listed, though nobody has rung', () => {
+    account(6, { name: 'Pointed' });
+    const out = (value, more = {}) => ({ dest_type: 'external', dest_value: value, ...more });
+    const row = (table, more) => {
+      const all = { tenant_id: 6, name: `Front ${table}`, ...more };
+      db.prepare(`INSERT INTO ${table} (${Object.keys(all).join(', ')}) VALUES (${Object.keys(all).map(() => '?').join(', ')})`).run(...Object.values(all));
+    };
+    row('ivrs', {
+      number: '700',
+      options: JSON.stringify([out('+1 (416) 555-0101', { digit: '1', label: 'Toronto' }), out('+12125550100', { digit: '2' }), { digit: '3', dest_type: 'directory' }, null]),
+      timeout_dest: JSON.stringify(out('+14165550103')), invalid_dest: JSON.stringify(out('+442071234567')),
+    });
+    row('ivrs', { number: '701', options: 'not a list', timeout_dest: '' });
+    row('ring_groups', { number: '600', options: JSON.stringify([out('9005550100', { digit: '4' })]) });
+    row('ai_receptionists', { number: '740', options: JSON.stringify([out('8765550100', { intent: 'island' })]), fallback_dest: JSON.stringify(out('8005550100')) });
+    row('ai_receptionists', { number: '741', status: 'disabled', fallback_dest: JSON.stringify(out('+14165550103')) });
+    const line = db.prepare("INSERT INTO extensions (tenant_id, number, display_name, assigned_type, assigned_value) VALUES (6, ?, ?, ?, ?)");
+    line.run('150', 'Lab', 'external', '+14165550107');
+    line.run('151', 'Person', 'user', '+14165550107');
+    // Turned round here, or its callers were refused already.
+    account(7, { international_enabled: 1, premium_enabled: 1 });
+    db.prepare("INSERT INTO ivrs (tenant_id, name, number, timeout_dest) VALUES (7, 'M', '700', ?)").run(JSON.stringify(out('+14165550103')));
+
+    const all = newlyRefused();
+    assert.equal(all.some((a) => a.id === 7), false);
+    assert.deepEqual(sayRefused(all.filter((a) => a.id === 6)), [
+      'Pointed (account 6): menu 700 (Front ivrs) sends callers who choose 1 Toronto to 14165550101, area code 416 (Canada) - international calling is off',
+      'Pointed (account 6): menu 700 (Front ivrs) sends callers who press nothing to 14165550103, area code 416 (Canada) - international calling is off',
+      'Pointed (account 6): menu 700 (Front ivrs) sends callers who press a wrong key to 442071234567, numbers starting +442 - international calling is off',
+      'Pointed (account 6): ring group 600 (Front ring_groups) sends callers who choose 4 to 9005550100, area code 900 - premium-rate calling is off',
+      'Pointed (account 6): receptionist 740 (Front ai_receptionists) sends callers who choose island to 8765550100, area code 876 (Bermuda or the Caribbean) - international calling is off',
+      'Pointed (account 6): extension 150 (Lab) sends everybody who rings it to +14165550107, area code 416 (Canada) - international calling is off',
+    ]);
+  });
+
   test('the script says the same as the doctor, and a name cannot move the cursor', () => {
     db.prepare("UPDATE tenants SET name = ? WHERE id = 1").run('Acme\u001b[2J Dental');
     const out = run('--if-any');
@@ -113,8 +148,48 @@ describe('accounts whose calls the switches now stop', () => {
   test('a database from before the update can be asked', () => {
     db.exec('ALTER TABLE tenants DROP COLUMN toll_blocked_at');
     db.exec('DROP TABLE fax_messages');
+    db.exec('ALTER TABLE ivrs DROP COLUMN timeout_dest');
     const out = run();
     assert.equal(out.status, 0, out.stderr);
     assert.match(out.stdout, /area code 416 \(Canada\) x4/);
+  });
+});
+
+/**
+ * The commands the guide gives for reading the list before the update, as they
+ * are written there, on an install made the way the deploy guide makes one:
+ * the code belongs to a service account and git answers nobody else.
+ */
+describe('the commands in the guide', { skip: process.getuid?.() !== 0 ? 'needs root, to have files of another account' : false }, () => {
+  const block = /\n\n((?: {4}.*\n)+ {4}sudo rm -r \/tmp\/ps-look\n)/.exec(fs.readFileSync(path.join(ROOT, 'docs/outbound-ceiling.md'), 'utf8'))[1].replace(/^ {4}/gm, '');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'look-'));
+  after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sh = (script, env = {}) => spawnSync('bash', ['-c', script], { env: { PATH: process.env.PATH, HOME: home, ...env }, encoding: 'utf8' });
+  const app = path.join(home, 'app');
+
+  // Stands in for sudo, which may not be here and may ask for a password.
+  fs.mkdirSync(path.join(home, 'bin'));
+  fs.writeFileSync(path.join(home, 'bin/sudo'), '#!/bin/sh\nif [ "$1" = -u ]; then u=$2; shift 3; exec setpriv --reuid "$u" --regid 65534 --clear-groups env HOME=/ "$@"; fi\nexec "$@"\n', { mode: 0o755 });
+  fs.chmodSync(home, 0o755);
+  const made = sh(`set -e
+    git() { command git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main "$@"; }
+    mkdir -p new/server && cd new && cp -r ${ROOT}/scripts . && cp -r ${ROOT}/server/src ${ROOT}/server/package.json server/
+    git init -q . && git add -A && git commit -qm new && cd ..
+    git clone -q new app
+    for m in node_modules server/node_modules; do [ ! -e ${ROOT}/$m ] || ln -s ${ROOT}/$m app/$m; done
+    mkdir -p app/server/data && chown -R nobody new app`.replace('mkdir', `cd ${home} && mkdir`));
+
+  test('find the database, wherever server/.env says it is', () => {
+    assert.equal(made.status, 0, made.stderr);
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    for (const [setting, file] of [['', 'server/data/phonesystem.db'], ['DB_PATH=./data/other.db', 'server/data/other.db'], ['DB_PATH="data/quoted.db"', 'server/data/quoted.db'], [`DB_PATH=${home}/away.db`, '../away.db']]) {
+      fs.copyFileSync(process.env.DB_PATH, path.join(app, file));
+      fs.writeFileSync(path.join(app, 'server/.env'), `PORT=4000\n${setting}\n`);
+      const out = sh(block.replaceAll('/opt/phonesystem/app', app).replaceAll('/tmp/ps-look', path.join(home, 'ps-look')), { PATH: `${home}/bin:${process.env.PATH}` });
+      assert.match(out.stdout, /area code 416 \(Canada\) x4/, `${setting || 'nothing set'}: ${out.stderr}`);
+      assert.equal(out.stderr.includes('dubious'), false);
+      assert.equal(fs.existsSync(path.join(home, 'ps-look')), false);
+      fs.rmSync(path.join(app, file));
+    }
   });
 });

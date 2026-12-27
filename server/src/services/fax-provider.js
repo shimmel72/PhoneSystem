@@ -178,8 +178,13 @@ export function resetFaxProvider() {
  * while every other request waits, so one built to unpack without end, or
  * from millions of scraps, is given up on. A real 500-page document stays far
  * inside all of these.
+ *
+ * `read` is what is gone through to find where each stream ends and to unpack
+ * it. A real file's streams follow one another, so together they are no longer
+ * than the file; thousands that all run on to one far end are the same twelve
+ * megabytes over and over, and held everything up for half a minute.
  */
-const PDF_LIMITS = { streams: 5000, unreadable: 20, perStream: 8 * 1024 * 1024, unpacked: 16 * 1024 * 1024, marks: 500_000 };
+const PDF_LIMITS = { streams: 5000, unreadable: 20, read: 64 * 1024 * 1024, perStream: 8 * 1024 * 1024, unpacked: 16 * 1024 * 1024, marks: 500_000 };
 
 /**
  * How many pages a PDF says it has.
@@ -195,6 +200,7 @@ export function pdfPages(buf) {
   let room = PDF_LIMITS.unpacked;
   let streams = 0;
   let unreadable = 0;
+  let read = 0;
   for (const m of raw.matchAll(/\/Type\s*\/ObjStm\b/g)) {
     if (++streams > PDF_LIMITS.streams || unreadable >= PDF_LIMITS.unreadable || room <= 0) break;
     const head = m.index + m[0].length;
@@ -203,6 +209,8 @@ export function pdfPages(buf) {
     const from = head + start.index + start[0].length;
     const to = raw.indexOf('endstream', from);
     if (to < 0) break;
+    read += to - from;
+    if (read > PDF_LIMITS.read) break;
     try {
       const inside = zlib.inflateSync(buf.subarray(from, to), { maxOutputLength: Math.min(PDF_LIMITS.perStream, room) });
       room -= inside.length;

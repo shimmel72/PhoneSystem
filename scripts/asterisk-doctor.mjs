@@ -2010,9 +2010,21 @@ function isKnownWebProxy(address) {
   const refused = sayRefused(newlyRefused());
   if (refused.length) {
     warn('Calls now refused',
-      `these accounts have been ringing places their settings do not allow, and those calls no longer go through: ${refused.slice(0, 10).join('; ')}` +
+      `these accounts have been ringing places their settings do not allow, or send callers there, and those calls no longer go through: ${refused.slice(0, 10).join('; ')}` +
         (refused.length > 10 ? `; and ${refused.length - 10} more (scripts/newly-refused.mjs lists them all)` : ''),
       REFUSED_ADVICE);
+  }
+}
+
+// Accounts whose spam filter was on before the switch could read the carrier's
+// caller verification. Nobody of theirs is refused by it; their phones do now
+// show a label on some calls that had none, which is what they will ask about.
+{
+  const labelling = db.prepare('SELECT s.*, t.name FROM spam_settings s JOIN tenants t ON t.id = s.tenant_id WHERE s.enabled = 1 ORDER BY t.id').all()
+    .filter((s) => !s.verification_acts);
+  if (labelling.length) {
+    ok('Spam filter', `caller verification only labels calls, and refuses none, until these accounts save their spam settings again (Call blocking): ${labelling.slice(0, 10).map((s) => s.name).join(', ')}` +
+      (labelling.length > 10 ? ` and ${labelling.length - 10} more` : ''));
   }
 }
 

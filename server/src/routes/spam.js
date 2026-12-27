@@ -85,18 +85,20 @@ router.put(
     // cannot turn off and cannot fix in one step.
     if (next.enabled) assertActions(tenant.id, next);
 
+    // Somebody has now chosen what a failed verification does, on a page that
+    // says so, and from here it does it: see spamSettingsFor().
     db.prepare(
       `INSERT INTO spam_settings (tenant_id, enabled, fraud_action, fraud_action_id,
                                   spam_action, spam_action_id, possible_action, possible_action_id,
-                                  fraud_label, spam_label, possible_label, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,datetime('now'))
+                                  fraud_label, spam_label, possible_label, verification_acts, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,1,datetime('now'))
        ON CONFLICT(tenant_id) DO UPDATE SET
          enabled=excluded.enabled,
          fraud_action=excluded.fraud_action, fraud_action_id=excluded.fraud_action_id,
          spam_action=excluded.spam_action, spam_action_id=excluded.spam_action_id,
          possible_action=excluded.possible_action, possible_action_id=excluded.possible_action_id,
          fraud_label=excluded.fraud_label, spam_label=excluded.spam_label,
-         possible_label=excluded.possible_label, updated_at=datetime('now')`,
+         possible_label=excluded.possible_label, verification_acts=1, updated_at=datetime('now')`,
     ).run(
       tenant.id,
       next.enabled ? 1 : 0,

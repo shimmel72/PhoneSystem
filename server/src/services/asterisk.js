@@ -3079,9 +3079,9 @@ function renderPjsipConfUnguarded(tenantId) {
  * match wins and the levels mean different things:
  *
  *   fraud     STIR/SHAKEN validation *failed*. Somebody signed this call and
- *             the signature did not check out, so the caller ID is provably
- *             not theirs. The only thing here that is evidence rather than
- *             opinion.
+ *             the signature did not check out. Usually a caller ID that is not
+ *             theirs; sometimes a real caller whose phone company has a fault
+ *             with its certificate.
  *   spam      on a known-bad list, or the carrier said so.
  *   possible  nothing is provably wrong and nothing vouches for it either --
  *             no attestation at all, or gateway attestation, which says only
@@ -3092,10 +3092,19 @@ function renderPjsipConfUnguarded(tenantId) {
  * choose whether to be told. A filter that silently drops calls is one nobody
  * trusts, and a business that loses a real customer to it switches the whole
  * thing off.
+ *
+ * Until December 2026 the first and last of these never matched a call. An
+ * account that had the filter on before then chose "refuse" for something that
+ * did nothing, so for it the verification refuses nobody, and sends nobody to
+ * voicemail, until its settings are saved again (verification_acts): a failed
+ * one rings, labelled, and an absent one rings as it always has. The list and
+ * the carrier's own verdict did work, and are asked first, as they were.
  */
 function renderSpam(tenant) {
   const s = spamSettingsFor(tenant.id);
   if (!s.enabled) return [];
+  const failed = '$[${REGEX("[Vv]alidation-[Ff]ailed" ${VERSTAT})} = 1]';
+  const acts = Boolean(s.verification_acts);
 
   const list = spamListFor(tenant.id);
   const L = ['; ---- spam filter ----', `[spam-${tenant.id}]`];
@@ -3124,13 +3133,11 @@ function renderSpam(tenant) {
     ` same => n,ExecIf($["\${VERSTAT}" = ""]?Set(VERSTAT=${keep('name', '${CUT(PAI,\\;,2-)}')}))`,
   );
 
-  L.push(
-    // Failed verification. Not "unverified" -- failed. The distinction is the
-    // whole reason this level exists. Not `*Validation-Failed*`, which is how a
-    // file name is matched and is no expression at all: the switch said so in
-    // its log and answered "no match".
-    ' same => n,GotoIf($[${REGEX("[Vv]alidation-[Ff]ailed" ${VERSTAT})} = 1]?fraud,1)',
-  );
+  // Failed verification. Not "unverified" -- failed. The distinction is the
+  // whole reason this level exists. Not `*Validation-Failed*`, which is how a
+  // file name is matched and is no expression at all: the switch said so in
+  // its log and answered "no match".
+  if (acts) L.push(` same => n,GotoIf(${failed}?fraud,1)`);
 
   // The carrier's own verdict, where one is sent. Read and never depended on:
   // most carriers send nothing.
@@ -3158,28 +3165,32 @@ function renderSpam(tenant) {
     'exten => s,n(unattested),NoOp(no verdict -- checking attestation)',
     // Nothing vouches for the caller ID. Not evidence of anything, which is
     // why this is the softest level and rings by default.
-    ' same => n,GotoIf($[${REGEX("[Nn]o-TN-[Vv]alidation" ${VERSTAT})} = 1]?possible,1)',
+    acts
+      ? ' same => n,GotoIf($[${REGEX("[Nn]o-TN-[Vv]alidation" ${VERSTAT})} = 1]?possible,1)'
+      : ` same => n,GotoIf(${failed}?labelled,1)`,
     ' same => n,Goto(clean,1)',
     '',
     'exten => clean,1,Return()',
     '',
   );
 
+  const mark = (exten, level) => [
+    `exten => ${exten},1,NoOp(${level}: \${CALLERID(num)})`,
+    ` same => n,Set(__SPAM=${level})`,
+    // Recorded where the call history can read it. A CDR variable, because
+    // channel variables do not reach cdr_manager.
+    ` same => n,Set(CDR(userfield)=spam:${level})`,
+    // The label, on the handset. Always -- the account chooses the handling,
+    // not whether to be told.
+    ` same => n,Set(CALLERID(name)=${sanitize(s[`${level}_label`] || level.toUpperCase())} \${CALLERID(name)})`,
+  ];
+  if (!acts) L.push(...mark('labelled', 'fraud'), ' same => n,Return()', '');
+
   for (const level of ['fraud', 'spam', 'possible']) {
     const action = s[`${level}_action`] ?? 'ring';
     const actionId = s[`${level}_action_id`] ?? null;
-    const label = s[`${level}_label`] || level.toUpperCase();
 
-    L.push(
-      `exten => ${level},1,NoOp(${level}: \${CALLERID(num)})`,
-      ` same => n,Set(__SPAM=${level})`,
-      // Recorded where the call history can read it. A CDR variable, because
-      // channel variables do not reach cdr_manager.
-      ` same => n,Set(CDR(userfield)=spam:${level})`,
-      // The label, on the handset. Always -- the account chooses the handling,
-      // not whether to be told.
-      ` same => n,Set(CALLERID(name)=${sanitize(label)} \${CALLERID(name)})`,
-    );
+    L.push(...mark(level, level));
 
     if (action === 'reject') {
       // 607 Unwanted is the code the standard defines for exactly this, and
@@ -10706,15 +10717,13 @@ function renderDialplanUnguarded(tenantId) {
   // 911 call went to the carrier like any other, with no address and nobody on
   // site told -- or, on an account on hold, was refused.
   //
-  // 1911 has no plus and four digits, so an account may well have an extension
-  // there, and that keeps it -- one out of service too, or whoever still dials
-  // it would ring 911. Nor on an account that numbers its lines 1910, 1912 and
-  // so on, where 1911 is one wrong key from a colleague.
-  const nearby = (number) => [...answered].some((n) => n.length === 4 && n.startsWith(number.slice(0, 3)));
+  // Not 1911 without the plus, which was here once and rang 911 for people who
+  // meant something else: four digits are the start of extension 19115 on a
+  // phone that sends them one at a time, one key too many after 191, and an
+  // extension somebody still dials the week after it was deleted. A plus is
+  // in nobody's extension.
   for (const number of NEVER_CHECKED.filter((n) => answered.has(n))) {
-    const long = `1${number}`;
-    L.push(`exten => +${number},1,Goto(${number},1)`, `exten => +${long},1,Goto(${number},1)`);
-    if (unclaimed({ number: long }) && !nearby(long) && !holderOf(tenant.id, long)) L.push(`exten => ${long},1,Goto(${number},1)`);
+    L.push(`exten => +${number},1,Goto(${number},1)`, `exten => +1${number},1,Goto(${number},1)`);
   }
   L.push('');
 

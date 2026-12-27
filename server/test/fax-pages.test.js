@@ -45,6 +45,13 @@ test('a PDF that cannot be read is one page, not none and not an error', () => {
   assert.equal(pdfPages(Buffer.from('%PDF-1.7\n<< /Type /ObjStm >>\nstream\n')), 1);
 });
 
+test('a big PDF is still counted to its last stream', () => {
+  // Three thousand streams, each with its own end, and the total in the last.
+  const filler = zlib.deflateSync(Buffer.from('1 0 << /A 1 >>'));
+  const one = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n', 'latin1'), filler, Buffer.from('\nendstream\n', 'latin1'), Buffer.alloc(3000, 'x')]);
+  assert.equal(pdfPages(Buffer.concat([...Array(3000).fill(one), packed(500)])), 500);
+});
+
 test('a PDF made to be slow to count does not hold the portal up', () => {
   // Small in the file, and each opens out to megabytes of nothing: every
   // other request waits while they are read.
@@ -52,7 +59,11 @@ test('a PDF made to be slow to count does not hold the portal up', () => {
   const stream = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n', 'latin1'), bomb, Buffer.from('\nendstream\n', 'latin1')]);
   // Streams that open out to nothing much, but tens of thousands of them.
   const crumb = Buffer.from('<< /Type /ObjStm >>\nstream\nx\nendstream\n', 'latin1');
+  // Thousands of streams and one end, at the far side of the file: each reads
+  // the rest of it.
+  const tiny = Buffer.concat([Buffer.from('<< /Type /ObjStm >>\nstream\n', 'latin1'), zlib.deflateSync(Buffer.from('1 0'))]);
   for (const hostile of [
+    Buffer.concat([Buffer.from('%PDF-1.7\n'), ...Array(5000).fill(tiny), Buffer.alloc(11 * 1024 * 1024, 'x'), Buffer.from('\nendstream\n')]),
     Buffer.concat([Buffer.from('%PDF-1.7\n'), ...Array(40).fill(stream)]),
     Buffer.concat([Buffer.from('%PDF-1.7\n'), ...Array(200_000).fill(crumb)]),
     Buffer.from('%PDF-1.7\n' + '<<'.repeat(5_000_000), 'latin1'),

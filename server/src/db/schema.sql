@@ -1546,9 +1546,9 @@ CREATE INDEX IF NOT EXISTS idx_account_contacts_tenant ON account_contacts(tenan
 -- Three levels, because they are three different claims and deserve three
 -- different answers:
 --
---   fraud     the caller ID is provably not theirs. STIR/SHAKEN validation
---             failed, which means somebody signed this call and the signature
---             did not check out -- that is not a judgement call.
+--   fraud     STIR/SHAKEN validation failed, which means somebody signed this
+--             call and the signature did not check out: a false number, or a
+--             genuine caller whose phone company has a certificate fault.
 --   spam      a number known to be a nuisance: on the platform's list, on the
 --             account's own, or the carrier said so.
 --   possible  nothing is provably wrong, but nothing vouches for it either --
@@ -1564,7 +1564,7 @@ CREATE TABLE IF NOT EXISTS spam_settings (
   tenant_id       INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
   enabled         INTEGER NOT NULL DEFAULT 0,
   -- ring | voicemail | reject
-  fraud_action    TEXT    NOT NULL DEFAULT 'reject',
+  fraud_action    TEXT    NOT NULL DEFAULT 'ring',
   fraud_action_id INTEGER,
   -- `ring` and not `voicemail`, though voicemail is what most accounts end up
   -- choosing. A default that needs a second decision cannot be a default:

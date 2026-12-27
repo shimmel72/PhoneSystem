@@ -372,7 +372,7 @@ const LEVELS = [
     id: 'fraud',
     title: 'Failed verification',
     blurb:
-      'Somebody signed this call and the signature did not check out, so the caller ID is provably not theirs. The only level here that is evidence rather than opinion.',
+      'Somebody signed this call and the signature did not check out. Often a false number, but a genuine caller whose phone company has a certificate fault lands here too, and is refused if you choose that.',
   },
   {
     id: 'spam',
@@ -470,6 +470,15 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
               </span>
             </span>
           </label>
+
+          {!!data.settings.enabled && !data.settings.verification_acts && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+              Caller verification — “Failed verification” and “Nobody vouched for it” below — did not work
+              before December 2026. It does now, but until these settings are saved again it refuses nobody and
+              sends nobody to voicemail: a call that fails it rings, labelled. Saving puts every choice below
+              into effect, so check them first.
+            </p>
+          )}
 
           {!!s.enabled && (
             <div className="space-y-4">

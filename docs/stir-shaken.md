@@ -99,4 +99,10 @@ Limits worth knowing:
   registrations are the operator's own filings.
 - Analytics-based blocking of *inbound* calls is the spam filter
   (`services/spam.js`), which relies on the verification result Telnyx passes
-  in; it is a separate feature.
+  in; it is a separate feature. The switch could not read that result until
+  December 2026, so an account that already had the filter on keeps every
+  caller it had: a call that fails verification rings, labelled, until somebody
+  saves the filter's settings again, and only then is it refused or sent to
+  voicemail if that is what they say. A failed verification is not proof of a
+  false number: a phone company with a certificate fault gives it to all its
+  customers' calls. For the same reason a new filter lets them ring, labelled.

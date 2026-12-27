@@ -12,8 +12,9 @@ import { db } from '../db/index.js';
  * (B), or the call merely entered their network somewhere and nobody is
  * vouching for the number at all (C). A *failed* verification is different in
  * kind from all three -- somebody signed the call and the signature did not
- * check out, which means the caller ID is provably not theirs. That is the
- * only thing here that can honestly be called fraud.
+ * check out. That is the strongest sign here of a false number, and it is not
+ * proof: a phone company whose certificate has lapsed gives it to every call
+ * its genuine customers make.
  *
  * *A known-bad list.* The platform's, and the account's own on top of it.
  * Opinion, but useful opinion, and the account can always overrule it.
@@ -57,13 +58,21 @@ export const spamHeaders = () => {
   return [...new Set([...extra, 'X-Spam', 'X-Spam-Flag', 'X-Telnyx-Spam'])];
 };
 
-/** The account's settings, with the defaults filled in for one that has none. */
+/**
+ * The account's settings, with the defaults filled in for one that has none.
+ *
+ * verification_acts is 0 on an account whose settings were last saved before
+ * the switch could read a verification result at all: it only labels there,
+ * whatever the actions say. See renderSpam().
+ */
 export function spamSettingsFor(tenantId) {
   return (
     db.prepare('SELECT * FROM spam_settings WHERE tenant_id = ?').get(tenantId) ?? {
       tenant_id: tenantId,
       enabled: 0,
-      fraud_action: 'reject',
+      // Not 'reject': a genuine caller whose phone company has a certificate
+      // fault fails verification too. Refusing them is a choice to be made.
+      fraud_action: 'ring',
       fraud_action_id: null,
       // Not 'voicemail', though that is what most accounts end up choosing.
       // A default that needs a second decision cannot be a default: enabling
@@ -76,6 +85,7 @@ export function spamSettingsFor(tenantId) {
       fraud_label: 'FRAUD',
       spam_label: 'SPAM',
       possible_label: 'MAYBE SPAM',
+      verification_acts: 0,
     }
   );
 }

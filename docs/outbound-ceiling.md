@@ -240,26 +240,34 @@ find those calls refused. The call records already say which accounts those are:
 
 `update.sh` prints the same list before it pushes the configuration, and the
 doctor shows it as *Calls now refused* for as long as there are such calls in
-the last 60 days and the account is still not allowed to make them. For each
-account: turn international on (*Switching it on later*, below), add the area
-code to `NANP_ALLOWED` for everybody, or leave it and tell the customer.
+the last 60 days and the account is still not allowed to make them. Menus, ring
+groups, receptionists and extensions that send callers to such a number are on
+the list as well, whether or not anybody has rung lately: there it is the
+customer's own callers who would find out. For each account: turn international
+on (*Switching it on later*, below), add the area code to `NANP_ALLOWED` for
+everybody, or leave it and tell the customer.
 
 To see it **before** updating, run the new script from a copy beside the live
-code. It reads the live database and changes nothing:
+code. It reads the live database and changes nothing. The two git commands run
+as the account that owns the code, because git refuses anybody else, and the
+database is worked out from `server/.env` as the portal does it. One line after
+the other, in one terminal:
 
     cd /opt/phonesystem/app
-    sudo git fetch origin main
+    OWNER="$(stat -c %U .)"
+    sudo -u "$OWNER" -H git fetch origin main
     sudo mkdir -p /tmp/ps-look
-    sudo git archive origin/main server/src server/package.json scripts | sudo tar -x -C /tmp/ps-look
+    sudo -u "$OWNER" -H git archive origin/main server/src server/package.json scripts | sudo tar -x -C /tmp/ps-look
     sudo ln -sfn /opt/phonesystem/app/server/node_modules /tmp/ps-look/server/node_modules
     sudo ln -sfn /opt/phonesystem/app/node_modules /tmp/ps-look/node_modules
     sudo ln -sfn /opt/phonesystem/app/server/.env /tmp/ps-look/server/.env
-    sudo node /tmp/ps-look/scripts/newly-refused.mjs
+    DB="$(sudo node --input-type=module -e 'await import("/tmp/ps-look/server/src/lib/env.js"); const { databasePath } = await import("/tmp/ps-look/server/src/lib/db-path.js"); console.log(databasePath(process.env, "/opt/phonesystem/app/server"))' | tail -n 1)"
+    sudo env DB_PATH="$DB" node /tmp/ps-look/scripts/newly-refused.mjs
     sudo rm -r /tmp/ps-look
 
 If it says there is no database, `DB_PATH` is set by the service rather than in
-`server/.env`, or not at all: put `DB_PATH=/the/path/phonesystem.db` before
-`node` in that line.
+`server/.env`: `systemctl cat phonesystem` shows it. Put that path in place of
+`$DB` in the line before the last.
 
 Also refused now is a `+` followed by ten digits: `+2125550123` is a number in
 Morocco, not New York. The `+` belongs in front of the `1`.
@@ -276,9 +284,10 @@ with the `+` or `+1` some phones add, on accounts whose calling is on hold as
 well. `+911` and `+1911` jump to the entry for `911`, so they take the emergency
 route with the phone's registered address and the on-site notice, exactly as
 `911` does. (Until December 2026 `+911` left like an ordinary call, with
-neither.) So does `1911`, unless the account has something on that number or
-numbers its lines around it (1910, 1912), where it would be one wrong key from
-a colleague. No check, ceiling or block is in their way.
+neither.) `1911` without the plus is not one of them and calls nobody unless the
+account has that extension: it is how 19115 begins on a phone that sends one
+digit at a time, and one key too many after 191. No check, ceiling or block is
+in the way of the others.
 
 What follows a semicolon is not part of a number: `+12125550123;ext=123`, which
 some softphones make out of a link, rings `+12125550123`.
