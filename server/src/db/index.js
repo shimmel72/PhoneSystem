@@ -601,6 +601,9 @@ export const ADDED_COLUMNS = [
   // account with the spam filter on had a setting that did nothing, and it must
   // not start refusing their callers by itself: 0 until the settings are saved.
   ['spam_settings', 'verification_acts', 'INTEGER NOT NULL DEFAULT 0'],
+  // The call a receptionist conversation was part of, so that what the agent's
+  // own leg says replaces what the call's record said (services/ai-usage.js).
+  ['usage_events', 'call_id', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed
@@ -2288,6 +2291,22 @@ export function migrate() {
   // is refused here rather than counted (and billed) twice. Partial, because
   // rows from before the key existed all have it empty.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_cdrs_key ON cdrs(cdr_key) WHERE cdr_key != ''");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_events_call ON usage_events(call_id) WHERE call_id != ''");
+  // Once, as the column arrives: receptionist minutes noted for a call the
+  // receptionist never answered. They are not charged any more, and these had
+  // not been put on a bill yet. A bill already made keeps its line.
+  if (added.has('usage_events.call_id')) {
+    const { changes } = db
+      .prepare(
+        `DELETE FROM usage_events
+          WHERE kind = 'ai_receptionist'
+            AND EXISTS (SELECT 1 FROM cdrs c WHERE usage_events.ref = 'cdr:' || c.id AND c.id = CAST(substr(usage_events.ref, 5) AS INTEGER) AND c.disposition != 'ANSWERED')
+            AND NOT EXISTS (SELECT 1 FROM invoice_usage u JOIN invoices i ON i.id = u.invoice_id
+                             WHERE u.kind = 'ai_receptionist' AND u.ref = 'usage:' || usage_events.id AND i.status != 'void')`,
+      )
+      .run();
+    if (changes) console.log(`[db] ${changes} call(s) an AI receptionist never answered will not be charged as its minutes`);
+  }
   // Every provisioning request resolves an account by this, and it is the one
   // lookup on an unauthenticated route -- so it must not degrade to a scan.
   db.exec(

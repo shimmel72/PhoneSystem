@@ -951,6 +951,12 @@ the Telnyx console:
   that wording which discourages tool calls stops transitions — and
   switching back to a single prompt clears the workflow at Telnyx
   (`conversation_flow: null`), or the row says it could not.
+- **Its minutes are measured on its own leg.** `[ai-done-<account>]` runs when
+  the agent's leg ends and tells the portal when it was answered and when it
+  ended, once as an event (`AiLeg`) and once as a note in the switch's own
+  database (`database show ai-leg`), which is read when the portal comes back
+  and then deleted. The call's own record is used only for a switch still on a
+  dialplan from before this, and never for a call the agent did not answer.
 - **What can go wrong is on the row.** The *Agent* column shows synced, yours,
   push failed or not pushed, with Telnyx's words on hover; *Push agent*
   retries. A receptionist with no address sends callers to its fallback and

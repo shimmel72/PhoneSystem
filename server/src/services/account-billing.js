@@ -498,7 +498,8 @@ const notBilled = (kind, refSql) => `NOT EXISTS (
  *   Calls: each call's rated cost (the wholesale deck), plus the plan's
  *   markup, rounded once on the line.
  *   AI receptionist and transcription minutes: rounded up to the minute
- *   over the period, at the plan's price a minute.
+ *   over the period, at the plan's price a minute. The receptionist's are
+ *   its own conversation alone (ai-usage.js), not the call around it.
  *
  * Usage is the platform's own: it is billed at the platform's prices, so
  * each line's wholesale value is the whole of it and a Co-Op reseller earns
@@ -579,14 +580,14 @@ export function usageFor(tenant, periodStart) {
  * Never throws: a call or a transcript must not fail because its usage could
  * not be written down, and the same record twice is kept once.
  */
-export function recordUsage({ tenantId, kind, seconds, ref, at = null }) {
+export function recordUsage({ tenantId, kind, seconds, ref, callId = '', at = null }) {
   try {
     if (!tenantId || !USAGE_KINDS[kind] || !(Number(seconds) > 0)) return false;
     const stamp = at ?? new Date().toISOString().replace('T', ' ').slice(0, 19);
     return (
       db
-        .prepare('INSERT OR IGNORE INTO usage_events (tenant_id, kind, seconds, ref, occurred_at) VALUES (?,?,?,?,?)')
-        .run(Number(tenantId), kind, Math.round(Number(seconds)), String(ref), stamp).changes > 0
+        .prepare('INSERT OR IGNORE INTO usage_events (tenant_id, kind, seconds, ref, call_id, occurred_at) VALUES (?,?,?,?,?,?)')
+        .run(Number(tenantId), kind, Math.round(Number(seconds)), String(ref), String(callId ?? ''), stamp).changes > 0
     );
   } catch (err) {
     console.error(`[billing] could not record ${kind} usage: ${err.message}`);

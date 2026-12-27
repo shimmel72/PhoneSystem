@@ -2326,7 +2326,9 @@ left off, is billed exactly as before.
   one of its plans and ticks *Bill usage on top of the seat price*: calls at
   their rated cost plus a markup you choose, and AI receptionist and voicemail
   transcription minutes at a price per minute (0 leaves that one included).
-  Each invoice then carries one line per kind, with the count, minutes and
+  A receptionist's minutes are the time callers talk to it: the menu or queue
+  before it, the person it puts them through to and a call it never answered
+  are not in them (`server/src/services/ai-usage.js`). Each invoice then carries one line per kind, with the count, minutes and
   amount, and **Download the detail (CSV)** on the invoice lists every call and
   minute behind them. Whether an account bills usage follows the plan set on
   the account (the one new users are put on), and a reseller's priced version

@@ -420,7 +420,7 @@ function PlanModal({ plan, onClose }: { plan: Plan | null; onClose: () => void }
                   onChange={(e) => set({ call_markup_pct: Math.max(0, Number(e.target.value) || 0) })}
                 />
               </Field>
-              <Field label="AI receptionist ($/minute)" hint="0 leaves it included">
+              <Field label="AI receptionist ($/minute)" hint="The time callers talk to it. 0 leaves it included">
                 <Input type="number" step="0.01" min="0" value={dollars(form.ai_minute_cents)} onChange={setDollars('ai_minute_cents')} />
               </Field>
               <Field label="Transcription ($/minute)" hint="0 leaves it included">

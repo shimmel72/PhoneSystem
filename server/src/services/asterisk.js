@@ -50,7 +50,7 @@ import {
 import { offeredCodecs } from '../lib/switch-codecs.js';
 import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
-import { recordUsage } from './account-billing.js';
+import { LEG_FAMILY, aiLegEnded, chargeFromRecord, collectAiLegs, legEndLines } from './ai-usage.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { audit } from '../lib/audit.js';
@@ -850,6 +850,12 @@ export class AmiDriver {
       // record (deploy/asterisk/cdr_custom.conf) is read back here, at start
       // and after every reconnect, and anything not already filed is filed.
       this.#reconcile();
+      // And the receptionists' conversations. In either order: what a record
+      // was charged is taken back when its conversation turns up.
+      this.#aiLegs();
+      clearInterval(this.aiLegTimer);
+      this.aiLegTimer = setInterval(() => this.#aiLegs(), 10 * 60_000);
+      this.aiLegTimer.unref?.();
     });
     this.client.on('close', ({ wasConnected }) => {
       if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
@@ -954,6 +960,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
         // A voicemail PIN is being asked for, or was right or wrong. See mailbox-lock.js.
         else if (e.UserEvent === 'MailboxPin') mailboxPinEvent(e, this);
+        // An AI receptionist's leg has ended: how long it talked. See ai-usage.js.
+        else if (e.UserEvent === 'AiLeg') aiLegEnded(e, this);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -1581,17 +1589,21 @@ export class AmiDriver {
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
     // A conversation with an AI receptionist is minutes the platform pays its
-    // provider for, whoever's plan they fall under. Noted from the channel
-    // that answered, for an account whose plan bills usage; recordUsage
-    // never throws, so filing the call cannot fail on it.
+    // provider for. The agent's own leg says how long it was (ai-usage.js);
+    // this is for a switch whose dialplan is from before it could.
     if (billsec > 0 && String(e.DestinationChannel || '').startsWith(`PJSIP/${AI_ENDPOINT}-`)) {
-      recordUsage({
-        tenantId,
-        kind: 'ai_receptionist',
-        seconds: billsec,
-        ref: `cdr:${info.lastInsertRowid}`,
-        at: switchTimeToUtc(e.StartTime),
-      });
+      try {
+        chargeFromRecord({
+          tenantId,
+          cdrId: info.lastInsertRowid,
+          callId: e.UniqueID || e.Uniqueid || '',
+          answered: (e.Disposition || 'ANSWERED') === 'ANSWERED',
+          seconds: billsec,
+          at: switchTimeToUtc(e.StartTime),
+        });
+      } catch (err) {
+        console.error(`[ai] a receptionist conversation could not be recorded: ${err.message}`);
+      }
     }
     this.#indexFax(e, { tenantId });
     // A record read back is days old as often as not, and a missed-call push
@@ -1607,6 +1619,29 @@ export class AmiDriver {
     // And any outside call to the account's whole day (services/spend-guard.js).
     if (billsec > 0 && (sentOut || (direction === 'outbound' && countsAsOutside(e.Destination)))) scheduleTotalCheck(tenantId);
     return 'filed';
+  }
+
+  /** The receptionist conversations the switch noted while nobody was listening. Never rejects. */
+  async #aiLegs() {
+    if (!this.connected) return;
+    try {
+      await collectAiLegs(this);
+    } catch (err) {
+      console.warn(`[ai] could not read the switch's notes of receptionist conversations: ${err.message}`);
+    }
+  }
+
+  /** Those notes: [{ key, value }]. None is an ordinary answer, which the switch words as an error. */
+  async aiLegs() {
+    const res = await this.client.action({ Action: 'DBGetTree', Family: LEG_FAMILY });
+    return (res.rows ?? []).flatMap((row) => {
+      const key = String(row.Key ?? '').replace(new RegExp(`^/?${LEG_FAMILY}/`), '');
+      return key ? [{ key, value: String(row.Val ?? '') }] : [];
+    });
+  }
+
+  async forgetAiLeg(key) {
+    if (/^[A-Za-z0-9._-]+$/.test(String(key))) await this.client.action({ Action: 'DBDel', Family: LEG_FAMILY, Key: String(key) });
   }
 
   /**
@@ -8358,6 +8393,9 @@ function renderAiReceptionists(tenant, bots) {
         // Which receptionist this is, on the channel, so the agent leg and
         // the CDR can both be traced back to a row.
         ` same => n,Set(__AI_RECEPTIONIST=${bot.id})`,
+        // And which call, so that the leg and the call's record are known for
+        // one conversation when it is charged for (ai-usage.js).
+        ' same => n,Set(__AI_CALL=${UNIQUEID})',
         // Where the agent's transfer is resolved. A REFER arrives on the
         // *agent's* leg, and Asterisk looks its target up in that channel's
         // TRANSFER_CONTEXT, else in the agent endpoint's own context -- which
@@ -8475,7 +8513,10 @@ function renderAiReceptionists(tenant, bots) {
       'exten => s,1,Set(PJSIP_HEADER(add,X-Caller-Number)=${CALLERID(num)})',
       ` same => n,Set(PJSIP_HEADER(add,X-Caller-Name)=${keep('caller', '${CALLERID(name)}')})`,
       ` same => n,Set(PJSIP_HEADER(add,X-Account-Name)=${sanitize(tenant.name)})`,
+      // And when this leg ends, how long it was answered for.
+      ` same => n,Set(CHANNEL(hangup_handler_push)=ai-done-${tenant.id},s,1)`,
       ' same => n,Return()',
+      ...legEndLines(tenant.id),
     );
   }
 
