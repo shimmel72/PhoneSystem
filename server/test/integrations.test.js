@@ -313,7 +313,7 @@ describe('webhooks', () => {
     try {
       const { urlProblem } = await import('../src/services/webhooks.js');
       const { publicLookup } = await import('../src/lib/public-address.js');
-      for (const u of ['https://[::ffff:7f00:1]/', 'https://[::ffff:a9fe:a9fe]/', 'https://[64:ff9b::7f00:1]/', 'https://[2002:7f00:1::]/', 'https://2130706433/', 'https://0x7f.1/', 'http://example.com/x', 'https://127.0.0.1/x', 'https://10.0.0.5/', 'https://[::1]/', 'https://localhost/', 'https://a:b@example.com/', 'ftp://example.com', 'not a url']) {
+      for (const u of ['https://[::ffff:7f00:1]/', 'https://[::ffff:a9fe:a9fe]/', 'https://[64:ff9b::7f00:1]/', 'https://[2002:7f00:1::]/', 'https://2130706433/', 'https://0x7f.1/', 'http://example.com/x', 'https://127.0.0.1/x', 'https://10.0.0.5/', 'https://[::1]/', 'https://localhost/', 'https://localhost./', 'https://db.internal./', 'https://127.0.0.1./', 'https://a:b@example.com/', 'ftp://example.com', 'not a url']) {
         assert.ok(urlProblem(u), u);
       }
       assert.equal(urlProblem('https://hooks.example.com/phone'), '');

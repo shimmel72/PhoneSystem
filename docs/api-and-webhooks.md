@@ -44,7 +44,7 @@ What a key can and cannot do:
   `/api/users` (people).
 - It never reaches: signing in or passwords, sessions, billing, single
   sign-on, these Integrations settings, a phone's SIP password (reading it or
-  making a new one), or buying or claiming numbers.
+  making a new one), buying or claiming numbers, or placing a call.
 - A "Read and change" key can change anything an administrator can in those
   areas. That includes where calls forward (an outside number costs the
   account per minute), voicemail PINs, queues and call monitoring. Give a
@@ -53,6 +53,34 @@ What a key can and cannot do:
 - Every change made with a key is in the activity log under the person's
   name, with the key's first characters (`psk_xxxxxxxx`) beside it.
 - An account can have 20 working keys at once (expired ones do not count).
+
+## Placing a call from the portal
+
+`POST /api/system/originate` rings a person's own phone and, when they pick it
+up, calls the number from it. It needs a signed-in person, not an API key.
+
+```json
+{ "from": "1001", "to": "(216) 555-0143", "device_id": 12 }
+```
+
+`device_id` is optional; without it the first phone on the line that is
+connected right now is rung. What it will and will not do:
+
+- An ordinary user can only use their own lines. An administrator can use any
+  line on the account.
+- 911, 933, 988, 711, 112 and 999 are refused in every form, for everybody.
+  The phone that rings might not be the one the person is at, and it would
+  send its own address.
+- A phone that is not connected is refused (409) instead of being reported as
+  called. So is a second call while the line is still being rung for the first.
+- A person can place 10 calls a minute and 200 a day.
+
+The answer comes back while the phone is still ringing: `state` is `ringing`
+and `call_id` names the call. `GET /api/system/originate/<call_id>` then says
+how it went, for ten minutes and only to whoever placed it: `ringing`,
+`answered`, `busy`, `no_answer` (25 seconds without being picked up),
+`not_connected` or `unknown`. `answered` means the person picked up their own
+phone; what the other side did is in Call history.
 
 ## Webhooks
 

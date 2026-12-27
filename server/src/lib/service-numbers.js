@@ -59,3 +59,23 @@ export const serviceNumberRefusal = (number) => {
     'for a public service cannot also ring something on the account. Pick another number.'
   );
 };
+
+/**
+ * The numbers nobody may have placed for them, and that nothing may be
+ * forwarded to: whoever is calling has to be the person at the phone. 112 and
+ * 999 are here because phones and people from abroad treat them as 911.
+ */
+export const EMERGENCY_NUMBERS = Object.freeze(new Set(['911', '933', '988', '711', '112', '999']));
+
+const EMERGENCY_FORM = new RegExp(`^9?(?:011|00)?1?(${[...EMERGENCY_NUMBERS].join('|')})$`);
+
+/**
+ * The emergency number somebody typed, however it is written -- 911, 9911,
+ * 1911, +1911, 9-1-1#, 011911 -- or null.
+ *
+ * Wider than what the switch answers as one, on purpose: this is asked by
+ * something that is about to place a call for a person, where refusing one
+ * call too many costs them pressing the keys on their own phone. It is not
+ * asked by the dialplan, which has to go on ringing extension 1911.
+ */
+export const emergencyNumberIn = (typed) => EMERGENCY_FORM.exec(String(typed ?? '').replace(/\D/g, ''))?.[1] ?? null;

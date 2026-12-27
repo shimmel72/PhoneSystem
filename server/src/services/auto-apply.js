@@ -120,6 +120,8 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export const SKIP_PATHS = [
   '/auth',
   '/system/reload',
+  // Rings a phone; what the switch is set up to do stays as it is.
+  '/system/originate',
   '/billing',
   '/invoices',
   '/audit',

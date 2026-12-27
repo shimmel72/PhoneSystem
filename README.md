@@ -2942,7 +2942,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}`, `GET /platform/providers` (which carrier features are simulated; platform staff only) |
 | Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes), `GET /platform/form-499{,.csv}` (platform only), `GET/PUT /tenants/:id/tax-exemption`, `GET/POST /tenants/:id/tax-exemption/certificate` |
-| Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
+| Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `GET /system/originate/:id` (did they pick up), `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---
 

@@ -323,7 +323,7 @@ class MockDriver {
     return [];
   }
 
-  async originate({ tenantId, from, to }) {
+  async originate({ tenantId, from, to, device, timeoutMs }) {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const id = `mock-${Date.now().toString(36)}`;
     this.channels.set(id, {
@@ -331,7 +331,7 @@ class MockDriver {
       tenant_id: tenantId,
       tenant: tenant?.name ?? '',
       // The device that would ring, named as the AMI driver names it.
-      channel: `PJSIP/${lineDevices(tenantId, from)[0] ?? endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
+      channel: `PJSIP/${device ?? lineDevices(tenantId, from)[0] ?? endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
       caller: from,
       connected: to,
       direction: 'outbound',
@@ -339,7 +339,8 @@ class MockDriver {
       started_at: new Date().toISOString(),
       duration: 0,
     });
-    return { success: true, uniqueid: id };
+    // Everybody picks up on a simulated switch.
+    return { success: true, uniqueid: id, ...(timeoutMs ? { outcome: Promise.resolve('answered') } : {}) };
   }
 
   /**
@@ -772,12 +773,25 @@ export function notifyFailure(message) {
   return message || 'Asterisk refused the NOTIFY without saying why';
 }
 
+/**
+ * What became of a phone the portal rang: the switch's OriginateResponse, and
+ * how the ringing itself ended. The response alone tells answered from not,
+ * and rang out (3) from everything else; busy is only in the other.
+ */
+const originateOutcome = (e, dialStatus) => {
+  if (!e) return 'unknown';
+  if (/success/i.test(e.Response || '')) return 'answered';
+  if (dialStatus === 'BUSY') return 'busy';
+  return dialStatus === 'NOANSWER' || e.Reason === '3' ? 'no_answer' : 'not_connected';
+};
+
 export class AmiDriver {
   constructor(config) {
     this.name = 'ami';
     this.client = new AmiClient(config);
     this.live = new Map();
     this.contacts = new Map();
+    this.ringingForClick = new Map();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
     this.cdrsSeen = 0;
@@ -886,6 +900,15 @@ export class AmiDriver {
       case 'Hangup':
         this.live.delete(e.Uniqueid);
         break;
+      // A phone this portal is ringing by itself has stopped ringing. Nobody
+      // is calling it yet, which is what tells this from an ordinary call: no
+      // Channel. It comes just before the OriginateResponse, which gives a
+      // busy phone and one that is not there the same reason.
+      case 'DialEnd': {
+        const device = e.Channel ? '' : String(e.DestChannel ?? '').replace(/^PJSIP\//, '').replace(/-[0-9a-f]+$/i, '');
+        if (this.ringingForClick.has(device)) this.ringingForClick.set(device, e.DialStatus ?? '');
+        break;
+      }
       case 'Cdr':
         this.#storeCdr(e);
         break;
@@ -2394,26 +2417,54 @@ export class AmiDriver {
     };
   }
 
-  async originate({ tenantId, from, to }) {
+  /**
+   * `device` names the phone to ring, by its SIP user name, instead of the
+   * first on the line. `timeoutMs` is how long it may ring, and asks for
+   * `outcome` as well: a promise of 'answered', 'busy', 'no_answer',
+   * 'not_connected' or, when the switch never said, 'unknown'. Without the
+   * two, the action sent is the one it has always been.
+   */
+  async originate({ tenantId, from, to, device: chosen, timeoutMs }) {
     // The person's handset, by device name -- see lineDevices. Click-to-call
     // used to originate on `PJSIP/<slug>-<extension>`, an endpoint no real
     // account has, and the switch refused every call with a channel it had
     // never heard of. The first device on the line is the desk phone in
     // every fixture this project has; a person with several picks up
     // whichever rings.
-    const [device] = lineDevices(tenantId, from);
+    const device = chosen ?? lineDevices(tenantId, from)[0];
     if (!device) return { success: false, message: `No handset is registered on ${from}` };
-    const res = await this.client.action({
+    const fields = {
       Action: 'Originate',
       Channel: `PJSIP/${device}`,
       Context: `tenant-${tenantId}`,
       Exten: to,
       Priority: 1,
       CallerID: from,
+      ...(timeoutMs ? { Timeout: timeoutMs } : {}),
       Variable: REDIRECT_WATCH_VARIABLE(tenantId),
       Async: 'true',
-    });
-    return { success: /success/i.test(res.Response || ''), message: res.Message };
+    };
+    if (!timeoutMs) {
+      const res = await this.client.action(fields);
+      return { success: /success/i.test(res.Response || ''), message: res.Message };
+    }
+    this.ringingForClick.set(device, '');
+    const over = () => {
+      const status = this.ringingForClick.get(device);
+      this.ringingForClick.delete(device);
+      return status;
+    };
+    try {
+      const res = await this.client.originate(fields, { waitMs: timeoutMs + 2000 });
+      return {
+        success: /success/i.test(res.Response || ''),
+        message: res.Message,
+        outcome: res.outcome.then((e) => originateOutcome(e, over())),
+      };
+    } catch (err) {
+      over();
+      throw err;
+    }
   }
 
   /**

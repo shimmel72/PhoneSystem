@@ -7,7 +7,8 @@ import { requireRole } from '../middleware/auth.js';
 import { fail2banStatus, unban } from '../services/fail2ban.js';
 import { mailer, mailAdvice } from '../services/mailer.js';
 import { testEmail } from '../services/email-templates.js';
-import { wrap, parse, HttpError } from '../lib/http.js';
+import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
+import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
 import { throttle } from '../middleware/throttle.js';
@@ -130,37 +131,38 @@ router.get(
   }),
 );
 
-/** Click-to-call. */
+/**
+ * Click-to-call. The rules -- whose phone, which numbers, how often -- are in
+ * lib/click-call.js. `from` and `to` are held to what a keypad can dial,
+ * because they become headers of a request on the switch's manager
+ * connection, where a line break in one is a header of the caller's choosing;
+ * see AmiClient.action, which refuses those as well.
+ */
 router.post(
   '/originate',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    // `to` becomes the Exten of an AMI Originate, so it is held to what a
-    // keypad can dial. It used to be any string, and a line break in it was a
-    // header of the attacker's choosing on the switch's manager connection --
-    // see AmiClient.action, which refuses those as well.
     const body = parse(
       z.object({
         from: z.string().regex(/^[0-9]{2,10}$/, 'Pick one of your extensions'),
-        to: z.string().trim().regex(/^\+?[0-9*#]{2,32}$/, 'Enter a number to call'),
+        to: z.string().max(64, 'Enter a number to call'),
+        device_id: optionalId().optional(),
         tenant_id: z.coerce.number().optional(),
       }),
       req.body,
     );
-    const ext = db
-      .prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?')
-      .get(tenant.id, body.from);
-    if (!ext) throw new HttpError(404, `Extension ${body.from} is not on this account`);
+    res.json({ data: await placeCall({ req, tenant, line: body.from, to: body.to, deviceId: body.device_id }) });
+  }),
+);
 
-    const result = await asterisk().originate({ tenantId: tenant.id, from: body.from, to: body.to });
-    audit(req, {
-      action: 'call.originated',
-      entity: 'extension',
-      entityId: ext.id,
-      tenantId: tenant.id,
-      detail: body,
-    });
-    res.json({ data: result });
+/**
+ * How a click-to-call went. The answer to placing one comes back while the
+ * phone is still ringing, so it cannot say whether anybody picked it up.
+ */
+router.get(
+  '/originate/:id',
+  wrap((req, res) => {
+    res.json({ data: placedCall({ req, id: req.params.id }) });
   }),
 );
 
