@@ -450,6 +450,15 @@ export function taxReport(year) {
         'It is in "collected" once, when it arrived, and counts towards a reseller\'s payout on the invoice that used it.',
     );
   }
+  const returned = db
+    .prepare(`SELECT coalesce(sum(amount_cents), 0) AS n FROM credit_returns WHERE kind = 'returned' AND substr(returned_on, 1, 4) = ?`)
+    .get(String(y)).n;
+  if (returned) {
+    notes.push(
+      `$${dollars(returned)} that customers had paid beyond their bills was recorded as returned to them during the year. ` +
+        'It is not taken out of "collected", which is what arrived.',
+    );
+  }
   if (summary.estimated) {
     notes.push(
       `${summary.estimated} invoice${summary.estimated === 1 ? ' was' : 's were'} issued before the tax split was kept on the invoice. ` +

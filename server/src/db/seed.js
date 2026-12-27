@@ -74,7 +74,7 @@ if (FORCE) {
   const tables = [
     'audit_log', 'billing_notices', 'contract_notices', 'mail_bounces', 'billing_settings',
     'tax_exemption_certificates', 'tax_exemptions',
-    'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
+    'invoice_usage', 'usage_events', 'billing_charges', 'credit_returns', 'account_credits',
     'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',

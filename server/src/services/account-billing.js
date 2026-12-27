@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
+import { platformSetting } from '../lib/platform-settings.js';
 import { addMonths, invoiceCovering, localDate, outstandingOnInvoice, payInvoice } from './billing.js';
 
 /**
@@ -9,7 +10,7 @@ import { addMonths, invoiceCovering, localDate, outstandingOnInvoice, payInvoice
  * generateInvoice builds the monthly lines -- seats, numbers, the archive --
  * and asks this module for the rest. Every part of it is something a person
  * has to switch on or add for an account: a charge somebody added, a credit
- * somebody issued, BILLING_PRORATION set on the server, a plan that bills
+ * somebody issued, proration turned on, a plan that bills
  * usage. An account nobody has done any of that to gets exactly the invoice
  * it got before this existed, which is the promise the live server is held
  * to.
@@ -45,6 +46,9 @@ const localDay = (stamp, timezone) => {
   return Number.isNaN(at.getTime()) ? String(stamp).slice(0, 10) : localDate(timezone, at);
 };
 
+/** A stored UTC timestamp as a number, for telling which of two came first. */
+const momentOf = (stamp) => Date.parse(`${String(stamp).replace(' ', 'T')}${/Z|[+-]\d\d:?\d\d$/.test(stamp) ? '' : 'Z'}`);
+
 const money = (cents) => `$${(cents / 100).toFixed(2)}`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -67,10 +71,23 @@ const WAITING = `(invoice_id IS NULL OR invoice_id IN (SELECT id FROM invoices W
  * next bill, one removed on the 20th had been paid for in full -- and an
  * update that started prorating would change what every account is billed
  * without anybody having decided it should.
+ *
+ * BILLING_PRORATION in the server's settings file decides when it is there,
+ * either way, exactly as it did when it was the only switch: a server that
+ * has it prorates what it always did. Without it the portal's switch decides
+ * (services/proration.js), and that one counts from the moment it was turned
+ * on: `since` is that moment, and null means every waiting change counts.
  */
-export function prorationOn() {
-  return /^(true|on|yes|1)$/i.test(String(process.env.BILLING_PRORATION ?? '').trim());
+export function prorationMode() {
+  const env = String(process.env.BILLING_PRORATION ?? '').trim();
+  if (env) return { on: /^(true|on|yes|1)$/i.test(env), by: 'server', since: null };
+  const since = platformSetting('billing_proration_since');
+  // On with no moment recorded is off: there would be no telling which
+  // changes it was turned on for.
+  return { on: platformSetting('billing_proration') === '1' && Boolean(since), by: 'portal', since: since || null };
 }
+
+export const prorationOn = () => prorationMode().on;
 
 // ------------------------------------------------------ one-time charges ---
 
@@ -156,7 +173,11 @@ export function creditsFor(tenantId) {
                          WHERE x.credit_id = c.id AND i.status != 'void'), 0) AS used_on_invoices_cents,
               coalesce((SELECT sum(p.amount_cents) FROM payments p LEFT JOIN invoices i ON i.id = p.invoice_id
                          WHERE p.credit_id = c.id AND p.status = 'succeeded'
-                           AND coalesce(i.status, '') != 'void'), 0) AS applied_cents
+                           AND coalesce(i.status, '') != 'void'), 0) AS applied_cents,
+              coalesce((SELECT sum(r.amount_cents) FROM credit_returns r
+                         WHERE r.credit_id = c.id AND r.kind = 'returned'), 0) AS returned_cents,
+              coalesce((SELECT sum(r.amount_cents) FROM credit_returns r
+                         WHERE r.credit_id = c.id AND r.kind = 'payment_undone'), 0) AS undone_cents
          FROM account_credits c
         WHERE c.tenant_id = ?
           AND (c.from_invoice_id IS NULL OR EXISTS (SELECT 1 FROM invoices i WHERE i.id = c.from_invoice_id AND i.status != 'void'))
@@ -165,7 +186,10 @@ export function creditsFor(tenantId) {
     .all(Number(tenantId))
     .map((c) => {
       const used = Math.round(c.used_on_invoices_cents) + Math.round(c.applied_cents);
-      return { ...c, used_cents: used, remaining_cents: Math.max(0, c.amount_cents - used) };
+      // Money given back to the customer, or that turned out never to have
+      // arrived, is no longer there to use.
+      const gone = c.returned_cents + c.undone_cents;
+      return { ...c, used_cents: used, remaining_cents: Math.max(0, c.amount_cents - used - gone) };
     });
 }
 
@@ -412,13 +436,19 @@ export function giveBackAppliedCredit(invoiceId) {
  * billed for has nothing to even up. Changes since this invoice's own period
  * began are already in its count.
  *
+ * Turned on part way through a period, a change from before that moment is
+ * neither charged nor credited, and neither is a later one that only takes it
+ * back. Somebody removed on the 5th was paid for to the end of the month, so
+ * filling that seat on the 12th costs nothing more; somebody added on the 5th
+ * was never charged for, so taking them off on the 12th gives nothing back.
+ *
  * Returns the waiting changes it looked at, whether or not proration is on,
  * so the invoice can mark them seen: each change is considered once.
  */
-export function prorationFor(tenant, periodStart) {
+export function prorationFor(tenant, periodStart, mode = prorationMode()) {
   const waiting = db.prepare(`SELECT * FROM seat_events WHERE tenant_id = ? AND ${WAITING} ORDER BY id`).all(tenant.id);
   const eventIds = waiting.map((e) => e.id);
-  if (!waiting.length || !prorationOn()) return { lines: [], eventIds };
+  if (!waiting.length || !mode.on) return { lines: [], eventIds };
 
   const before = invoiceCovering(tenant.id, dayBefore(periodStart));
   if (!before) return { lines: [], eventIds };
@@ -427,10 +457,19 @@ export function prorationFor(tenant, periodStart) {
   const total = daysBetween(from, to);
   if (total <= 0) return { lines: [], eventIds };
 
+  const since = mode.since ? momentOf(mode.since) : null;
+  const uncounted = new Map(); // plan -> seats added (+) or removed (-) before it was turned on
   const groups = new Map();
   for (const e of waiting) {
     const day = localDay(e.occurred_at, tenant.timezone);
     if (day < from || day >= to || day >= periodStart) continue;
+    if (since !== null) {
+      const open = uncounted.get(e.plan_id) ?? 0;
+      if (momentOf(e.occurred_at) < since || open * e.change < 0) {
+        uncounted.set(e.plan_id, open + e.change);
+        continue;
+      }
+    }
     if (!e.unit_cents && !e.wholesale_unit_cents) continue;
     const key = `${e.plan_id}|${e.change}|${day}|${e.unit_cents}|${e.wholesale_unit_cents}`;
     if (!groups.has(key)) groups.set(key, { ...e, day, count: 0 });
@@ -603,8 +642,8 @@ export function recordUsage({ tenantId, kind, seconds, ref, at = null }) {
  * (which it does not, as on a quote), and the account credits that can come
  * off it.
  */
-export function invoiceExtras(tenant, periodStart) {
-  const proration = prorationFor(tenant, periodStart);
+export function invoiceExtras(tenant, periodStart, { proration: mode } = {}) {
+  const proration = prorationFor(tenant, periodStart, mode);
   const charges = pendingCharges(tenant.id);
   const usage = usageFor(tenant, periodStart);
   return {

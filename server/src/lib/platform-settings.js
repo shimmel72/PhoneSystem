@@ -21,6 +21,12 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // account it was holding. Accounts older than that are never held.
   kyc_hold_international: '',
   kyc_hold_international_since: '',
+  // '1' while seats added or removed part way through a month are charged or
+  // credited by the day, for changes made at or after billing_proration_since
+  // (UTC). Turning it on again starts from that moment. BILLING_PRORATION in
+  // the settings file decides instead whenever it is there.
+  billing_proration: '',
+  billing_proration_since: '',
 });
 
 export function platformSetting(key) {

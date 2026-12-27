@@ -11,6 +11,7 @@ import {
 import { InvoiceDetail, type CardPayments } from './Billing';
 import { AccountCharges } from '../components/account-charges';
 import { AccountCollections, CollectionsSettings } from '../components/collections';
+import { PartMonths } from '../components/proration';
 
 type Invoice = {
   id: number;
@@ -227,6 +228,7 @@ export function Invoices() {
       )}
       <CardPaymentStatus />
       {isSuper && <CollectionsSettings />}
+      {isSuper && <PartMonths />}
       <BillingSchedule onOpen={setOpen} />
       <ChargesAndCredit manage={bills && canPrice} />
 

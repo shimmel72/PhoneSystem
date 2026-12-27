@@ -2247,12 +2247,14 @@ left off, is billed exactly as before.
   invoice and on the customer's Billing page. API: `POST /api/billing/credits`
   `{tenant_id, amount_cents, reason}`, `POST
   /api/billing/invoices/:id/apply-credit`.
-- **Part months (proration)** — **off by default.** Set
+- **Part months (proration)** — **off by default.** Turn it on under
+  **Invoices → Part months**, which first shows what it would have done to each
+  account's next invoice and then counts changes from that moment; or set
   `BILLING_PRORATION=true` in `server/.env` and restart. Then a person put on a
   plan, or taken off one, part way through a billed month adds a line to the
   next invoice for the days left in the month already billed: a charge for an
   addition, a credit for a removal, with the dates and the number of days on
-  the line. Turning it on also counts the changes made since each account's
+  the line. Turning it on in the file also counts the changes made since each account's
   last invoice, which show on that account's next one; nothing from before
   the last invoice is ever charged. A removal worth more than the whole next
   bill leaves a $0.00 invoice, settled as it is issued, and the rest as credit.

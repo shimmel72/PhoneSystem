@@ -948,6 +948,9 @@ export const ADDED_COLUMNS = [
   // the credit is the customer's own money: what they paid beyond a bill, or
   // had paid on one that was voided. NULL for every other credit.
   ['account_credits', 'from_payment_id', 'INTEGER'],
+  // The payment this row takes back: one recorded by hand that should not
+  // have been (services/payment-corrections.js). The row it takes back stays.
+  ['payments', 'undoes_payment_id', 'INTEGER'],
   ['plans', 'usage_billed', 'INTEGER NOT NULL DEFAULT 0'],
   ['plans', 'call_markup_pct', 'REAL NOT NULL DEFAULT 0'],
   ['plans', 'ai_minute_cents', 'INTEGER NOT NULL DEFAULT 0'],

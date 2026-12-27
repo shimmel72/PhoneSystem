@@ -160,8 +160,30 @@ in the API and `payments.csv` its method is `to_credit` and its amount is
 negative. The tax report lists the payment once, whole, as it arrived. A
 revenue-share or Co-Op reseller earns on it when an invoice uses it.
 
-To send it back instead, add a one-time charge for the amount ("Overpayment
-returned, cheque 204", not taxable): the credit pays that.
+To send it back instead, send it, then record it: **Invoices → Charges, credit
+and calling**, choose the account, and press **Money returned** beside the
+credit. It takes the amount, the day, how it went and a reference, and that
+much of the credit is gone. The portal sends nothing. If it was recorded by
+mistake, *Undo* beside it makes it credit again, and it pays whatever is owed.
+
+## A payment recorded by mistake
+
+**Undo** is beside each payment on the invoice that a person recorded. It asks
+what was wrong and adds a second line of minus the amount; the first stays. The
+invoice is owed again. If the payment was more than the invoice needed, the
+credit it made is taken back too, and so is whatever that credit paid on other
+invoices: the message says which are owed again. Then record it correctly.
+
+Calling that was let back on when the mistaken payment was recorded stays on;
+restrict it again by hand if it should not be. What a revenue-share or Co-Op
+reseller earned on the payment is taken back, from their next payout if they
+have already been paid it.
+
+It is refused for a card payment (refund that), and while some of the money is
+recorded as returned to the customer (undo that first). API: `POST
+/api/billing/payments/:id/undo` `{reason}`, `POST
+/api/billing/credits/:id/return` `{amount_cents, returned_on, method,
+reference}`.
 
 Payments recorded before the portal did this are not changed by the update.
 Open the invoice: if money on it was never used, it says how much, with

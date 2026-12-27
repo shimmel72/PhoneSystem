@@ -40,6 +40,8 @@ import {
   addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, keepStranded, removeCharge,
   strandedOn, usageDetailFor, voidInvoice,
 } from '../services/account-billing.js';
+import { RETURN_METHODS, returnCredit, returnsFor, undoPayment, undoReturn } from '../services/payment-corrections.js';
+import { prorationPreview, prorationStatus, setProration } from '../services/proration.js';
 import { csvRow } from '../lib/csv.js';
 import { billingSettings, saveBillingSettings } from '../services/billing-settings.js';
 import { invoicePdf } from '../services/invoice-pdf.js';
@@ -1362,8 +1364,13 @@ router.delete(
  */
 function creditFor(req, credit) {
   if (req.scope.isCustomer) {
-    const { id, reason, amount_cents, used_cents, remaining_cents, created_at } = credit;
-    return { id, reason, amount_cents, used_cents, remaining_cents, created_at };
+    const { id, reason, amount_cents, used_cents, remaining_cents, returned_cents, undone_cents, created_at } = credit;
+    return {
+      id, reason, amount_cents, used_cents, remaining_cents, created_at,
+      // Only where there is some: every other credit reads as it always did.
+      ...(returned_cents ? { returned_cents } : {}),
+      ...(undone_cents ? { undone_cents } : {}),
+    };
   }
   const { buy_cents, ...rest } = credit;
   return rest;
@@ -1375,7 +1382,14 @@ router.get(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const credits = creditsFor(tenant.id);
-    res.json({ data: { credits: credits.map((c) => creditFor(req, c)), balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0) } });
+    res.json({
+      data: {
+        credits: credits.map((c) => creditFor(req, c)),
+        balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0),
+        // What was sent back to them, for whoever records it.
+        ...(req.scope.isCustomer ? {} : { returns: returnsFor(tenant.id) }),
+      },
+    });
   }),
 );
 
@@ -1412,6 +1426,116 @@ router.post(
       detail: { amount_cents: credit.amount_cents, reason: credit.reason, funded_by: credit.funded_by },
     });
     res.status(201).json({ data: creditFor(req, credit) });
+  }),
+);
+
+/** A day the calendar has: 2026-02-30 is not one, and JavaScript would make it March 2nd. */
+const isRealDate = (v) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
+/** The credit, if it is on an account this caller bills. Somebody else's is not there. */
+function loadCredit(req) {
+  const credit = db.prepare('SELECT * FROM account_credits WHERE id = ?').get(Number(req.params.id));
+  if (!credit) throw new HttpError(404, 'Credit not found');
+  try {
+    req.scope.assertTenant(credit.tenant_id);
+  } catch {
+    throw new HttpError(404, 'Credit not found');
+  }
+  assertMayBill(req, credit.tenant_id);
+  return credit;
+}
+
+/**
+ * Records money sent back to a customer who had paid more than their bills.
+ *
+ * It sends nothing. Somebody posted a cheque or made a transfer, and this is
+ * where they write it down, so the same money is not also taken off the next
+ * bill. Open to a cancelled account, which is when it is mostly needed.
+ */
+router.post(
+  '/credits/:id/return',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const credit = loadCredit(req);
+    const body = parse(
+      z.object({
+        amount_cents: z.coerce.number().int('Enter the amount in whole cents').min(1, 'Enter an amount').max(10_000_000),
+        returned_on: z.string().refine(isRealDate, 'Choose the day it was sent'),
+        method: z.enum(RETURN_METHODS),
+        reference: z.string().trim().max(200, 'Keep the reference under 200 characters').default(''),
+      }),
+      req.body,
+    );
+    const done = returnCredit(credit.id, {
+      amountCents: body.amount_cents, on: body.returned_on, method: body.method, reference: body.reference, by: req.user.email,
+    });
+    audit(req, {
+      action: 'credit.returned',
+      entity: 'account_credit',
+      entityId: credit.id,
+      tenantId: credit.tenant_id,
+      detail: { amount_cents: done.amount_cents, returned_on: done.returned_on, method: done.method, reference: done.reference },
+    });
+    res.status(201).json({ data: returnsFor(credit.tenant_id).find((r) => r.id === done.id) });
+  }),
+);
+
+/** Takes back a record of money returned that was not. A second entry, so both stay on record. */
+router.post(
+  '/credits/:id/returns/:returnId/undo',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const credit = loadCredit(req);
+    const row = db.prepare('SELECT 1 FROM credit_returns WHERE id = ? AND credit_id = ?').get(Number(req.params.returnId), credit.id);
+    if (!row) throw new HttpError(404, 'There is no record of that money being returned');
+    const done = undoReturn(req.params.returnId, { by: req.user.email });
+    audit(req, {
+      action: 'credit.return_undone',
+      entity: 'account_credit',
+      entityId: credit.id,
+      tenantId: credit.tenant_id,
+      detail: { amount_cents: done.returned.amount_cents, returned_on: done.returned.returned_on, used: done.used },
+    });
+    liftIfPaid(credit.tenant_id, { req });
+    res.json({ data: { used: done.used, returns: returnsFor(credit.tenant_id) } });
+  }),
+);
+
+/**
+ * Takes back a payment somebody recorded by mistake, by writing a second one
+ * of minus the amount. Never a card payment: that is refunded.
+ */
+router.post(
+  '/payments/:id/undo',
+  // Whoever may record a payment may take one back.
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(Number(req.params.id));
+    if (!payment) throw new HttpError(404, 'Payment not found');
+    try {
+      req.scope.assertTenant(payment.tenant_id);
+    } catch {
+      throw new HttpError(404, 'Payment not found');
+    }
+    assertMayBill(req, payment.tenant_id);
+    const { reason } = parse(
+      z.object({ reason: z.string().trim().min(2, 'Say what was wrong with it').max(200, 'Keep this under 200 characters') }),
+      req.body ?? {},
+    );
+    const done = undoPayment(payment.id, { reason, by: req.user.email });
+    audit(req, {
+      action: 'payment.undone',
+      entity: 'payment',
+      entityId: payment.id,
+      tenantId: payment.tenant_id,
+      detail: {
+        amount_cents: done.amount_cents, invoice_id: payment.invoice_id, reason,
+        ...(done.credit_taken_back_cents ? { credit_taken_back_cents: done.credit_taken_back_cents } : {}),
+        ...(done.owed.length ? { owed_again: done.owed.map((i) => i.number) } : {}),
+      },
+    });
+    res.json({ data: done });
   }),
 );
 
@@ -1490,6 +1614,38 @@ function loadInvoice(req) {
  * a late fee and restricting calling for non-payment. The platform's own, so
  * the platform's alone to read and change. All of them start off.
  */
+/**
+ * Part months: whether a seat added or removed mid-month is billed by the
+ * day. The platform's to decide, for every account at once.
+ */
+router.get(
+  '/proration',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: prorationStatus() });
+  }),
+);
+
+/** Each account's next invoice with and without it, worked out and not kept. */
+router.get(
+  '/proration/preview',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: await prorationPreview() });
+  }),
+);
+
+router.put(
+  '/proration',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { on } = parse(z.object({ on: z.boolean() }), req.body);
+    const { changed, ...status } = setProration(on, { by: req.user.email });
+    if (changed) audit(req, { action: on ? 'billing.proration_on' : 'billing.proration_off', entity: 'billing_settings', detail: status });
+    res.json({ data: status });
+  }),
+);
+
 router.get(
   '/collections/settings',
   requireRole('super_admin'),

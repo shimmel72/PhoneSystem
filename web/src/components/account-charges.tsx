@@ -4,7 +4,7 @@ import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, fieldErrors, post, useAction } from '../lib/hooks';
 import { date, money, number } from '../lib/format';
-import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal } from './ui';
+import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Modal, Select } from './ui';
 
 type Charge = {
   id: number;
@@ -25,10 +25,34 @@ type Credit = {
   amount_cents: number;
   remaining_cents: number;
   used_cents: number;
+  returned_cents?: number;
+  undone_cents?: number;
   reason: string;
   funded_by?: 'platform' | 'reseller' | 'customer'; // not shown to the account
   created_at: string;
 };
+
+/** Money sent back to a customer, as whoever bills them wrote it down. */
+type Returned = {
+  id: number;
+  credit_id: number;
+  amount_cents: number; // minus when it takes an earlier one back
+  returned_on: string;
+  method: string;
+  reference: string;
+  undoes_id: number | null;
+  undone: boolean;
+};
+
+const HOW: [string, string][] = [
+  ['check', 'Cheque'],
+  ['transfer', 'Bank transfer'],
+  ['ach', 'ACH'],
+  ['card', 'Card, refunded elsewhere'],
+  ['cash', 'Cash'],
+  ['other', 'Other'],
+];
+const how = (method: string) => HOW.find(([k]) => k === method)?.[1] ?? method;
 
 /** Everything that shows a bill, so a change here is seen everywhere it matters. */
 const FRESH = [['charges'], ['credits'], ['usage'], ['invoices'], ['invoice']];
@@ -51,6 +75,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
   const key = tenantId ?? 'own';
   const query = tenantId ? qs({ tenantId }) : '';
   const [adding, setAdding] = useState<'charge' | 'credit' | null>(null);
+  const [returning, setReturning] = useState<Credit | null>(null);
 
   const { data: charges = [] } = useQuery({
     queryKey: ['charges', key],
@@ -58,7 +83,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
   });
   const { data: credit } = useQuery({
     queryKey: ['credits', key],
-    queryFn: () => api<{ credits: Credit[]; balance_cents: number }>(`/billing/credits${query}`),
+    queryFn: () => api<{ credits: Credit[]; balance_cents: number; returns?: Returned[] }>(`/billing/credits${query}`),
   });
   const credits = credit?.credits ?? [];
 
@@ -66,6 +91,13 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
     request: (c: Charge) => del(`/billing/charges/${c.id}`),
     invalidate: FRESH,
     success: 'Charge removed',
+  });
+
+  const returns = credit?.returns ?? [];
+  const undoReturn = useAction({
+    request: (r: Returned) => post(`/billing/credits/${r.credit_id}/returns/${r.id}/undo`, {}),
+    invalidate: FRESH,
+    success: 'Undone. The money is held as their credit again',
   });
 
   const waiting = charges.filter((c) => c.pending);
@@ -160,27 +192,128 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
                     <span className="text-xs text-slate-500 dark:text-neutral-400">
                       {money(c.amount_cents)} {c.funded_by === 'customer' ? 'paid by them, kept' : 'given'} {date(c.created_at)}
                       {c.used_cents > 0 && ` · ${money(c.used_cents)} used`}
+                      {!!c.returned_cents && ` · ${money(c.returned_cents)} returned`}
+                      {!!c.undone_cents && ` · ${money(c.undone_cents)} was a payment since undone`}
                     </span>
                   </span>
-                  {c.remaining_cents > 0 ? (
-                    <span className="tnum shrink-0">{money(c.remaining_cents)}</span>
-                  ) : (
-                    <Badge tone="neutral">used</Badge>
-                  )}
+                  <span className="flex shrink-0 items-center gap-2">
+                    {manage && c.funded_by === 'customer' && c.remaining_cents > 0 && (
+                      <Button size="sm" variant="ghost" onClick={() => setReturning(c)}>
+                        Money returned
+                      </Button>
+                    )}
+                    {c.remaining_cents > 0 ? (
+                      <span className="tnum">{money(c.remaining_cents)}</span>
+                    ) : (
+                      <Badge tone="neutral">{c.used_cents > 0 ? 'used' : c.returned_cents ? 'returned' : c.undone_cents ? 'undone' : 'used'}</Badge>
+                    )}
+                  </span>
                 </li>
               ))}
             </ul>
           ) : (
             <p className="text-xs text-slate-500 dark:text-neutral-400">No credit has been given.</p>
           )}
+          {manage && returns.length > 0 && (
+            <>
+              <h4 className="mt-4 mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">
+                Money returned to them
+              </h4>
+              <ul className="space-y-1 text-xs text-slate-600 dark:text-neutral-400">
+                {returns.slice(0, 20).map((r) => (
+                  <li key={r.id} className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 truncate">
+                      {r.undoes_id ? 'Taken back: ' : ''}
+                      {date(r.returned_on)} · {how(r.method)}
+                      {r.reference ? ` · ${r.reference}` : ''}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {!r.undoes_id && !r.undone && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={undoReturn.isPending}
+                          onClick={() =>
+                            confirm(`Undo this record of ${money(r.amount_cents)} returned? The money becomes their credit again and pays what they owe.`) &&
+                            undoReturn.mutate(r)
+                          }
+                        >
+                          Undo
+                        </Button>
+                      )}
+                      <span className="tnum">{money(r.amount_cents)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </section>
       </div>
       <div className="px-5 pb-4">
-        <ErrorNote error={remove.error} />
+        <ErrorNote error={remove.error ?? undoReturn.error} />
       </div>
       {adding === 'charge' && tenantId && <AddCharge tenantId={tenantId} onClose={() => setAdding(null)} />}
       {adding === 'credit' && tenantId && <GiveCredit tenantId={tenantId} onClose={() => setAdding(null)} />}
+      {returning && <MoneyReturned credit={returning} onClose={() => setReturning(null)} />}
     </Card>
+  );
+}
+
+/** Writes down money sent back to a customer who had paid too much. It sends nothing. */
+function MoneyReturned({ credit, onClose }: { credit: Credit; onClose: () => void }) {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const [form, setForm] = useState({ amount: (credit.remaining_cents / 100).toFixed(2), on: today, method: 'check', reference: '' });
+  const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
+  const cents = toCents(form.amount);
+  const save = useAction({
+    request: () =>
+      post(`/billing/credits/${credit.id}/return`, {
+        amount_cents: cents ?? 0, returned_on: form.on, method: form.method, reference: form.reference.trim(),
+      }),
+    invalidate: FRESH,
+    success: 'Recorded',
+    onDone: onClose,
+  });
+  const errors = fieldErrors(save.error);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Money returned to the customer"
+      description="Records a refund you have already sent, so the same money is not also taken off their next bill. The portal does not send it."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={save.isPending || !cents || cents <= 0 || !form.on} onClick={() => save.mutate(undefined)}>
+            {save.isPending ? 'Recording…' : cents ? `Record ${money(cents)} returned` : 'Record it'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <ErrorNote error={save.error} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Amount ($)" error={errors.amount_cents} hint={`Up to ${money(credit.remaining_cents)}`}>
+            <Input inputMode="decimal" value={form.amount} onChange={(e) => set({ amount: e.target.value })} />
+          </Field>
+          <Field label="Sent on" error={errors.returned_on}>
+            <Input type="date" value={form.on} max={today} onChange={(e) => set({ on: e.target.value })} />
+          </Field>
+          <Field label="How" error={errors.method}>
+            <Select value={form.method} onChange={(e) => set({ method: e.target.value })}>
+              {HOW.map(([k, label]) => (
+                <option key={k} value={k}>{label}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Reference" error={errors.reference} hint="The cheque number or the transfer's id">
+            <Input value={form.reference} maxLength={200} onChange={(e) => set({ reference: e.target.value })} />
+          </Field>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

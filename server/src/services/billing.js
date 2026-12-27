@@ -397,7 +397,7 @@ const addDays = (isoDate, n) => {
 export function generateInvoice(
   tenantId,
   periodStart,
-  { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual', now = new Date() } = {},
+  { status = 'open', periodEnd = addMonths(periodStart, 1), origin = 'manual', now = new Date(), proration } = {},
 ) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');
@@ -443,11 +443,11 @@ export function generateInvoice(
   if (archive) items.push(archive);
 
   // What the account carries besides the month's service: seats prorated for
-  // changes in the period before (only with BILLING_PRORATION on), one-time
+  // changes in the period before (only with proration on), one-time
   // charges waiting for this invoice, usage (only where the plan bills it)
   // and account credit. Each is empty for an account nobody has added any of
   // these to, and the invoice is then exactly what it always was.
-  const extras = invoiceExtras(tenant, periodStart);
+  const extras = invoiceExtras(tenant, periodStart, { proration });
   // A seat whose calls are billed beside it is not "all inclusive", and the
   // invoice should not say so. Only where the plan bills usage; otherwise the
   // words are what they always were.

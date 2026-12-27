@@ -2694,11 +2694,33 @@ CREATE TABLE IF NOT EXISTS account_credits (
 );
 CREATE INDEX IF NOT EXISTS idx_account_credits_tenant ON account_credits(tenant_id);
 
+-- What leaves a customer's credit other than by paying a bill: money given
+-- back to them ('returned'), or money that never arrived, because the payment
+-- it came from was recorded by mistake ('payment_undone'). It records what a
+-- person did; nothing here moves money. A mistake in it is taken back by a
+-- second row of minus the amount, naming the first, and never by deleting.
+CREATE TABLE IF NOT EXISTS credit_returns (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  credit_id     INTEGER NOT NULL,
+  kind          TEXT    NOT NULL DEFAULT 'returned',
+  amount_cents  INTEGER NOT NULL,
+  returned_on   TEXT    NOT NULL DEFAULT '',
+  method        TEXT    NOT NULL DEFAULT '',
+  reference     TEXT    NOT NULL DEFAULT '',
+  -- The payments row that took the payment back, for 'payment_undone'.
+  payment_id    INTEGER,
+  undoes_id     INTEGER UNIQUE,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_credit_returns_credit ON credit_returns(credit_id);
+
 -- Every time a person starts or stops being a paid seat on an account, with
 -- the plan's price at that moment. Written by triggers on `users` (see
 -- migrate() in db/index.js), so no path that adds, moves, suspends or
 -- removes somebody can be missed. Read only for proration, which is off
--- unless BILLING_PRORATION is set; `invoice_id` is the invoice whose snapshot
+-- until somebody turns it on; `invoice_id` is the invoice whose snapshot
 -- had already counted the change, so each change is looked at once.
 -- tenant_id is not a foreign key: a row is written while an account's people
 -- are being deleted with it.

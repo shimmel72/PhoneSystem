@@ -411,13 +411,23 @@ out of their margin however it is used, and one the platform gave leaves the
 margin whole, even when it takes the bill to $0.00. Every charge and credit is in
 the activity log, and both show on the customer's Billing page.
 
-**Part months (proration), off by default.** With `BILLING_PRORATION=true`, a
-person put on a plan or taken off one part way through a billed month adds a
-line to the next invoice for the rest of that month, by the day: "Business - 1
-user added Mar 10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal
-is the same, as a credit. Turning it on also counts the changes made since
-each account's last invoice: they show on that account's next one. Nothing
-from before the last invoice is ever charged.
+**Part months (proration), off by default.** With it on, a person put on a
+plan or taken off one part way through a billed month adds a line to the next
+invoice for the rest of that month, by the day: "Business - 1 user added Mar
+10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal is the same, as
+a credit. Phone numbers are never billed by the day.
+
+Turn it on under **Invoices → Part months**. *See what it would do* lists each
+account's next invoice as it stands, and as it would have been had every change
+since the last one been billed by the day. *Turn on from now* counts only
+changes made from that moment. An earlier one is never charged or credited,
+and neither is a later one that only undoes it: filling a seat that was paid
+for and left empty costs nothing, and removing somebody who was never charged
+for gives nothing back.
+
+`BILLING_PRORATION` in `server/.env` still decides when it is there, either
+way, and the page says so. Turned on there, it also counts the changes already
+made since each account's last invoice, as it always has.
 
 **Usage, off by default.** On *Plans*, edit one of the platform's plans and
 tick *Bill usage on top of the seat price*. Calls are billed at their rated
@@ -464,7 +474,7 @@ renews is a question for your lawyer.
 | `BILLING_AUTO` | `true` | `false` turns the automatic run off; overdue marking keeps running |
 | `BILLING_AUTO_STATUS` | `open` | `draft` makes drafts for a person to issue from the Invoices page |
 | `BILLING_SWEEP_MINUTES` | `60` | how often the run looks |
-| `BILLING_PRORATION` | `false` | `true` charges, or credits, part months when people are added or removed mid-month |
+| `BILLING_PRORATION` | — | `true` or `false` decides part months for the whole server; unset, the switch on the Invoices page does |
 
 **Coming from the calendar month.** Accounts that were already in service are
 given the day their first subscriber was added. The month they were last
