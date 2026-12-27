@@ -91,7 +91,7 @@ What it needs, in short:
 | Port 8089/tcp open | `firewall-cmd` |
 | Asterisk's opus converter (optional, for the best sound on a poor connection) | `sudo node scripts/opus-check.mjs` says whether it is there and how to install it |
 | Asterisk allowed to listen on 8089 under SELinux | `semanage port` (only if Asterisk runs confined) |
-| A TURN relay (recommended) | `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in `server/.env` |
+| A media relay, also called TURN (recommended) | `TURN_URL` and `TURN_SECRET` in `server/.env`; see *A media relay* below |
 
 Without the opus converter, which Asterisk does not come with, browser phones use
 G.722 or G.711 instead. Calls work the same, 911 included; Settings says that it
@@ -100,6 +100,74 @@ is missing. Opus is offered by itself once the converter is loaded.
 The certificate must be one browsers trust (Let's Encrypt is fine). A
 self-signed certificate does not work: the browser refuses the WebSocket
 without saying why on the page.
+
+## A media relay
+
+A browser sends its sound straight to the phone system. Some networks do not
+allow that: many mobile networks, guest Wi-Fi, offices with a strict firewall.
+A call from there connects and is silent, in one direction or both. A relay is
+a small program with a public address that passes the sound on. The mobile app
+uses the same one, and so will meetings.
+
+**Without one nothing changes**: calls that work today go on working. You need
+one when somebody reports silent calls from a browser or the app on one network
+and not on others.
+
+**Where to put it.** A small machine of its own is best. It can run on the phone server, with
+one thing to know: what it passes on arrives from the server's own address, so
+your firewall's rules for outside traffic do not apply to it. It is told to
+send to the phone system's own address and nowhere else, but there it can reach
+any UDP port, and only somebody signed in to a browser phone or an app has a
+password.
+
+**Set it up.** Give the relay a name in DNS that points at the machine, copy
+`deploy/turn/` to it, and then:
+
+```bash
+sudo ./install-turn.sh --check
+sudo certbot certonly --standalone -d turn.example.com   # --nginx where nginx runs
+sudo ./install-turn.sh --name turn.example.com --media 203.0.113.10
+```
+
+`--media` is the public address of your **phone system**. Behind a cloud
+provider's address translation add `--public` with the relay's own outside
+address. The script installs coturn from your distribution, writes its settings
+to `/etc/phonesystem-turn/`, runs it as `phonesystem-turn.service` under a user
+of its own, and prints what is left: two firewall commands, and two lines to
+copy into `server/.env` on the phone server. Restart the portal afterwards
+(`sudo systemctl restart phonesystem`). Running the script again keeps the
+secret. `--remove` takes all of it away.
+
+**Ask it whether it works**, on the phone server:
+
+```bash
+cd /opt/phonesystem && npm run turn-check
+```
+
+That asks as a phone would, and also asks for what must be refused: an address
+without a password, and private networks. `node scripts/asterisk-doctor.mjs`
+asks the same.
+
+**Port 443.** A few networks allow web pages and nothing else. `--port-443`
+makes the relay answer there. It needs an address on which no web server
+listens, so on the phone server it takes a second address or, better, a second
+machine; the script stops and says so when 443 is taken, and never changes the
+web server.
+
+**Passwords.** With `TURN_SECRET` every phone gets its own password, which runs
+out: after a day for a browser phone, which fetches a new one every hour, and
+after 30 days for the app, which fetches one whenever it is opened. A call that
+is up when the password ends goes on. Somebody whose login you close can use
+the relay until the last one runs out, and all it reaches is your phone system.
+To end every password at once, delete `/etc/phonesystem-turn/turnserver.conf`,
+run the script again and copy the new secret. `TURN_USERNAME` and
+`TURN_PASSWORD`, one fixed pair for everybody, work as they did and are ignored
+once `TURN_SECRET` is set. `TURN_URL` may list several addresses, with commas.
+
+**Keep it updated.** Several faults have been found in coturn, most of them ways
+round the list of refused addresses. The settings here switch off the parts
+those used (relaying over TCP and IPv6), and `dnf upgrade` or
+`apt-get upgrade` does the rest.
 
 ## How it is built
 
@@ -156,6 +224,12 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   third phone, hang-up; the call carried on another page; a second tab refused;
   and a 911 call with no address going down the unregistered emergency route.
 
-Not tested from here: a call through a real carrier, and a TURN relay across
-a real NAT. Once it is on, call your own mobile from a browser phone and have
+- The media relay: `server/test/turn-installer.test.js`, and calls from a browser
+  that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
+  password the portal made: sound both ways through coturn 4.19.2 over UDP, over
+  TCP, and encrypted on port 443. Private addresses, other public addresses, an
+  old password and no password were all refused.
+
+Not tested from here: a call through a real carrier, a relay across a real NAT,
+and the installer on a whole machine of its own. Once it is on, call your own mobile from a browser phone and have
 somebody call the browser phone from outside.

@@ -225,7 +225,7 @@ export function browserPhoneConfig(user, device) {
       // URI; the WebSocket is where packets go. Both, as for the app.
       domain: tenant.sip_domain || registrar.host || '',
       ws_uri: ws,
-      ice_servers: iceServers(),
+      ice_servers: iceServers({ who: device.id }),
       extension: ext?.number ?? '',
       display_name: ext?.display_name || user.name || '',
     },

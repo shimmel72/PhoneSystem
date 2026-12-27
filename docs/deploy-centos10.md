@@ -2634,9 +2634,10 @@ open **Browser phone**, press **Connect**: the badge says *ready for calls*.
 browser phones. If it stays on *connecting*, `sudo ausearch -m AVC -ts recent`
 shows whether SELinux refused the port.
 
-**Recommended:** a TURN relay (`TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in
-`server/.env`, port 3478 open), as for the mobile app. Without one, browser
+**Recommended:** a media relay (TURN), as for the mobile app. Without one, browser
 phones on some home and hotel networks connect calls with no audio.
+`deploy/turn/install-turn.sh` sets one up, best on a small machine of its own:
+see *A media relay* in [browser-phone.md](browser-phone.md#a-media-relay).
 
 ---
 

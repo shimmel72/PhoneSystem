@@ -1229,7 +1229,8 @@ app's equivalent of the provisioning file a desk phone fetches by MAC address.
 
 **TURN is not optional**
 
-`STUN_URL`, and then `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD`. STUN alone
+`STUN_URL`, and then `TURN_URL` with `TURN_SECRET`
+([how to set one up](browser-phone.md#a-media-relay)). STUN alone
 does not traverse carrier-grade NAT, which is what every mobile network puts a
 handset behind, so without a relay a real share of calls connect and then carry
 no audio in one or both directions. It reads as a codec fault or a firewall

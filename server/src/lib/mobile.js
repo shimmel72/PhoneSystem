@@ -5,7 +5,7 @@ import { encrypt, decrypt } from './secrets.js';
 import { sipSecret, randomText } from './slug.js';
 import {
   sipPort, registrarHost, isEncrypted, sdesTransport, srtpRequired, switchHasTls,
-  isWebSocket, websocketUri, iceServers, switchKnowsEndpoint, mobileCodecs,
+  isWebSocket, websocketUri, iceServers, APP_RELAY_DAYS, switchKnowsEndpoint, mobileCodecs,
   appQualifySeconds,
   appRegisterSeconds,
   transportProtocol,
@@ -577,7 +577,7 @@ export function appConfig(user, device) {
       // and without a relay a share of its calls answer and carry no audio --
       // which reads as a codec fault and is neither.
       ...(isWebSocket(device.transport)
-        ? { ws_uri: websocketUri(), ice_servers: iceServers() }
+        ? { ws_uri: websocketUri(), ice_servers: iceServers({ who: device.id, days: APP_RELAY_DAYS }) }
         : {}),
       // What people dial to reach this person. Not a credential, and every
       // client has a field that invites you to put one of them in the other.

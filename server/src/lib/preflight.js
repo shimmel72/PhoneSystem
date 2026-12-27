@@ -7,6 +7,7 @@ import { parseRegistrarHost, isEncrypted, switchHasTls } from './sip.js';
 import { ENV_FILE, envFileProblems } from './env.js';
 import { sharedStorageProblems } from './shared-storage.js';
 import { baseAddress, processorConfig } from '../services/payment-processor.js';
+import { turnSettingProblems } from './turn-check.js';
 
 /**
  * What is wrong with this deployment, checked at boot.
@@ -468,6 +469,10 @@ export function preflight(env = process.env) {
   // when there is more than one node -- see lib/shared-storage.js for why this
   // is a check rather than a storage driver.
   for (const problem of sharedStorageProblems(env).problems) incomplete.push(problem);
+
+  // A relay nobody can use, which is otherwise found out as calls with no
+  // sound on some networks and not on others.
+  for (const problem of turnSettingProblems(env)) incomplete.push(problem);
 
   return { unsafe, incomplete, production: isProduction(env) };
 }

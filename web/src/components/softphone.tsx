@@ -103,6 +103,10 @@ export function useSoftphoneStatus(enabled = true) {
     enabled,
     // The credential is in it; it is never written anywhere but memory.
     staleTime: 60_000,
+    // The media relay's password in it lasts a day, and this page can stay
+    // open for a week without anybody coming back to it.
+    refetchInterval: 60 * 60_000,
+    refetchIntervalInBackground: true,
   });
 }
 

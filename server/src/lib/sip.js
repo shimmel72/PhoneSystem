@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -718,27 +719,56 @@ const escapeRegExp = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * share of calls connect and then carry no audio in one or both directions.
  * That reads as a codec or firewall fault and is neither.
  *
- * TURN_URL / TURN_USERNAME / TURN_PASSWORD configure it; long-term credentials
- * are what coturn's `lt-cred-mech` expects.
+ * TURN_URL says where the relay is, and may name several (one that answers on
+ * port 443 as well, say), separated by commas. With TURN_SECRET each phone is
+ * given a password of its own that runs out, which is what
+ * deploy/turn/install-turn.sh sets a relay up for; TURN_USERNAME and
+ * TURN_PASSWORD are one fixed pair for everybody, for a relay that works that
+ * way.
  *
  * Here rather than in a route because two endpoints now hand a softphone its
  * settings -- /api/app/sip-credentials and /api/mobile/config -- and two copies
  * of "where do you relay media" is one of them silently pointing half a fleet
  * at a relay that does not exist.
  */
-export function iceServers() {
+export function iceServers({ who = 'phone', days = 1 } = {}) {
   const { host } = registrarHost();
   const servers = [];
 
   const stun = process.env.STUN_URL || (host ? `stun:${host}:3478` : '');
   if (stun) servers.push({ urls: stun });
 
-  if (process.env.TURN_URL) {
-    servers.push({
-      urls: process.env.TURN_URL,
-      username: process.env.TURN_USERNAME || '',
-      credential: process.env.TURN_PASSWORD || '',
-    });
+  // One entry an address, each with a single string: that is the shape the
+  // apps already read.
+  const relays = turnUrls();
+  if (relays.length) {
+    const pass = process.env.TURN_SECRET
+      ? turnPassword(process.env.TURN_SECRET, { who, days })
+      : { username: process.env.TURN_USERNAME || '', credential: process.env.TURN_PASSWORD || '' };
+    for (const urls of relays) servers.push({ urls, ...pass });
   }
   return servers;
+}
+
+/**
+ * How long a phone app's relay password lasts, in days. The app asks for its
+ * settings when it is opened, and one that is never closed must not lose its
+ * sound; the browser phone asks every hour and gets a day.
+ */
+export const APP_RELAY_DAYS = 30;
+
+/** The relay's addresses, as TURN_URL lists them. */
+export const turnUrls = (value = process.env.TURN_URL) => String(value || '').split(/[\s,]+/).filter(Boolean);
+
+/**
+ * A name and password the relay can check without being told about them: the
+ * name says when they end, and the password is that name signed with the
+ * secret both sides hold (coturn's `use-auth-secret`).
+ *
+ * A call that is up when they end goes on: the relay looks at the time when a
+ * phone asks for an address, not while it uses one.
+ */
+export function turnPassword(secret, { who = 'phone', days = 1, now = Date.now() } = {}) {
+  const username = `${Math.floor(now / 1000) + Math.round(days * 86400)}:${who}`;
+  return { username, credential: createHmac('sha1', secret).update(username).digest('base64') };
 }

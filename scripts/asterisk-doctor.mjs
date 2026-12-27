@@ -41,7 +41,9 @@ import dns from 'node:dns/promises';
 // from the empty one: "needs schema this database does not have yet", on a
 // deployment whose database had it all along.
 import '../server/src/lib/env.js';
-import { switchHasTls } from '../server/src/lib/sip.js';
+import { iceServers, switchHasTls, turnUrls } from '../server/src/lib/sip.js';
+import { checkRelays } from '../server/src/lib/turn-check.js';
+import { mediaAddresses } from './lib/media-addresses.mjs';
 import { weakenedSettings } from '../server/src/lib/weakened-settings.js';
 import { repeatMinutes } from '../server/src/lib/auto-provision.js';
 import { pageVerdict } from '../server/src/services/call-quality.js';
@@ -2134,6 +2136,18 @@ function isKnownWebProxy(address) {
         'docs/deploy-centos10.md 7.9 covers moving handsets to TLS on 5061.');
     } else if (encrypted) {
       ok('Media encryption', `all ${encrypted} device(s) on an encrypted line (${how})`);
+    }
+  }
+
+  // The relay, asked the way a phone asks it. One that refuses the portal's
+  // passwords is calls with no sound on some networks only; one that sends
+  // anywhere is a way into the network it stands in, and looks healthy.
+  const relays = turnUrls();
+  if (relays.length) {
+    const { username, credential } = iceServers({ who: 'check' }).find((s) => relays.includes(s.urls));
+    for (const r of await checkRelays({ relays, username, credential, media: mediaAddresses() })) {
+      if (r.level === 'ok') ok('Media relay', r.detail);
+      else bad('Media relay', r.detail, r.fix);
     }
   }
 

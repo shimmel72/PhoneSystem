@@ -23,6 +23,7 @@
     "email-preview": "node scripts/email-preview.mjs",
     "ohio-tax-rates": "node scripts/ohio-tax-rates.mjs",
     "opus-check": "node scripts/opus-check.mjs",
+    "turn-check": "node scripts/turn-check.mjs",
     "compliance": "node scripts/compliance-report.mjs",
     "trace-outbound": "node scripts/trace-outbound.mjs",
     "parked": "node scripts/parked.mjs",
