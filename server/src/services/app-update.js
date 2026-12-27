@@ -240,7 +240,7 @@ export function createAppUpdates(config, { fetch: fetchImpl = globalThis.fetch, 
   let failure = null; // UpdateError of the last pass, if it failed
   let loggedFailure = null; // the message last logged, so it is said once
   let releaseCache = null; // { etag, release } from the last lookup that answered
-  let manifestCache = null; // { key, manifest }
+  let manifestCache = null; // { key, raw }: the update.json last read, as parsed
   let running = null;
   let timer = null;
   let stopping = null; // AbortController for whatever is in flight
@@ -397,15 +397,22 @@ export function createAppUpdates(config, { fetch: fetchImpl = globalThis.fetch, 
     const file = apkFileName(manifest);
     await download(apkAsset, manifest, file, signal);
     const verifiedAt = isoOrNull(new Date().toISOString());
-    await commit({
-      ...manifest,
-      // When the APK was put on the release; the release's own date, or the
-      // build's, for an asset that does not say.
-      publishedAt: manifest.publishedAt ?? isoOrNull(release.published_at) ?? manifest.builtAt ?? verifiedAt,
-      file,
-      source: { repo: config.repo, tag: config.tag },
-      verifiedAt,
-    });
+    try {
+      await commit({
+        ...manifest,
+        // When the APK was put on the release; the release's own date, or the
+        // build's, for an asset that does not say.
+        publishedAt: manifest.publishedAt ?? isoOrNull(release.published_at) ?? manifest.builtAt ?? verifiedAt,
+        file,
+        source: { repo: config.repo, tag: config.tag },
+        verifiedAt,
+      });
+    } catch (err) {
+      // Not recorded, so not kept: a file current.json does not name is one
+      // nothing would ever serve or remove until the next build.
+      if (file !== held?.file && file !== previous?.file) await fsp.rm(path.join(config.dir, file), { force: true });
+      throw err;
+    }
     log.log(
       `[app-update] ${where}: now offering ${held.versionName} (${held.versionCode}, build ${held.buildId}), ` +
         `${held.size} bytes, SHA-256 checked`,

@@ -325,6 +325,21 @@ describe('what is refused', () => {
     assert.match(limited.status().detail, /rate limit/);
   });
 
+  test('a build that cannot be recorded is not kept either', async () => {
+    const dir = freshDir();
+    // current.json cannot be replaced while a directory stands at its name.
+    fs.mkdirSync(path.join(dir, 'current.json'), { recursive: true });
+    gh.publish({ versionCode: 1000000034, apk: fakeApk('unrecorded') });
+    const u = updater(dir);
+    await u.refresh();
+
+    assert.equal(u.status().reason, 'fetch_failed');
+    assert.match(u.status().detail, /^The build could not be kept on the portal's disk \(E[A-Z]+\)\.$/);
+    assert.doesNotMatch(u.status().detail, new RegExp(dir), 'a phone is told where the portal keeps its files');
+    assert.deepEqual(apks(dir), []);
+    assert.deepEqual(leftovers(dir), []);
+  });
+
   test('GitHub out of reach is a failure like any other', async () => {
     // A port nothing listens on: drawn, then closed.
     const port = await new Promise((resolve) => {

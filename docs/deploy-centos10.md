@@ -2820,9 +2820,10 @@ release costs one request that GitHub does not count against the token's
 limit. The portal reaches `api.github.com`, and the GitHub storage address a
 download is redirected to, on port 443; the token is sent to the first only.
 If outbound traffic from this host is filtered, allow both. On more than one
-node, each fetches and keeps its own copy. `APP_UPDATE_DIR` anywhere other than
-under `/opt/phonesystem/data` needs its own `ReadWritePaths=` line in the unit
-(§4).
+node, each fetches and keeps its own copy. `APP_UPDATE_DIR`, if you set it,
+must be a directory of its own (any other `.apk` in it is removed), and
+anywhere outside `/opt/phonesystem/data` needs its own `ReadWritePaths=` line
+in the unit (§4).
 
 **Check it.**
 
