@@ -2073,9 +2073,9 @@ alert address are emailed. Automatic blocking of international calling past
 the limit is **off** unless you turn it on (`TOLL_AUTO_BLOCK=on`, or per
 account on its edit screen); domestic calling and 911/933/988/711 are never
 blocked. A reseller administrator or the platform unblocks it from the
-account's edit screen. Asterisk's voicemail cannot lock a mailbox after
-repeated wrong PINs across calls; it allows three per call. Details:
-`docs/outbound-ceiling.md`.
+account's edit screen. Ten wrong voicemail PINs in an hour lock a mailbox to
+callers for a while; the portal, the app and `*97` on the person's own phone
+go on working. Details: `docs/outbound-ceiling.md`.
 
 ### Your customers' data: copies, retention and erasure
 

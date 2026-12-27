@@ -17,6 +17,8 @@ import {
   GREETINGS, greetingPath, greetingsFor, greetingKindsFor, saveGreeting, clearGreeting, expireTempGreetings,
   greetingToken, verifyGreetingToken, applyMailboxPin, mailboxUse, removeMailbox,
 } from '../services/voicemail.js';
+import { clearLocks, locksOn } from '../services/mailbox-lock.js';
+import { asterisk } from '../services/asterisk.js';
 import { AudioError, hasFfmpeg, secondsOf, toAsteriskWav } from '../services/audio.js';
 import { assertTranscriptionConfigured, transcriptionAvailable } from '../services/transcription.js';
 import { smsAvailable } from '../services/sms-provider.js';
@@ -90,6 +92,9 @@ router.get(
           // caller hears, and it can move without the database -- somebody
           // records a greeting from the handset, or a backup is restored.
           greetings: greetingsFor(b, greetingKindsFor(b)),
+          // Too many wrong PINs from a telephone: which way in is shut, and
+          // until when. Empty nearly always.
+          locks: locksOn(b.tenant_id, b.mailbox),
           ...counts(b.id),
         })),
     });
@@ -236,6 +241,8 @@ router.delete(
     if (refusal) throw new HttpError(refusal.status, refusal.message);
 
     const removed = removeMailbox(box);
+    // Or the next mailbox to be given the number would start out locked.
+    await clearLocks({ tenantId: box.tenant_id, mailbox: box.mailbox, driver: asterisk() });
     audit(req, {
       action: 'voicemail.box_deleted',
       entity: 'voicemail_box',
@@ -264,6 +271,21 @@ router.delete(
         voicemail_turned_off: removed.kind === 'line' ? removed.owner?.number ?? null : null,
       },
     });
+  }),
+);
+
+/**
+ * Lets the telephone in again after too many wrong PINs, before the lock runs
+ * out (services/mailbox-lock.js). An administrator's, and a reseller's: they
+ * can give the mailbox a new PIN, which lifts the lock as well.
+ */
+router.post(
+  '/boxes/:id/unlock',
+  wrap(async (req, res) => {
+    const box = loadBox(req, { write: true });
+    requireCustomerAdmin(req);
+    const lifted = await clearLocks({ tenantId: box.tenant_id, mailbox: box.mailbox, boxId: box.id, by: req, driver: asterisk() });
+    res.json({ data: { mailbox: box.mailbox, lifted, locks: [] } });
   }),
 );
 

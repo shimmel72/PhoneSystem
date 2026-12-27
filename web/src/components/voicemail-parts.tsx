@@ -85,6 +85,8 @@ export type Box = {
   total: number;
   seconds: number;
   greetings: Greeting[];
+  /** Ways in by telephone that are shut after too many wrong PINs, and until when. Usually none. */
+  locks?: { door: 'own' | 'phone'; until: string }[];
 };
 
 export type Greeting = {

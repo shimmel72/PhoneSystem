@@ -438,6 +438,46 @@ export function accountChangeEmail({ to, name = '', change, when, by, support = 
 // -------------------------------------------------------------- voicemail ---
 
 /**
+ * Too many wrong voicemail PINs, and one way in is locked for a while
+ * (services/mailbox-lock.js). To whoever's mailbox it is, or to the account's
+ * administrators for one that is nobody's: `owner` says which. `door` is 'own'
+ * for *97 on the mailbox's own phone, 'phone' for every other telephone.
+ */
+export function mailboxLockedEmail({ to, name = '', mailbox, boxName = '', account = '', owner = true, door, minutes, wrong, brand = PLATFORM_BRAND }) {
+  const length = minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hour${minutes === 60 ? '' : 's'}`;
+  const which = owner ? `your voicemail (mailbox ${mailbox})` : `the voicemail of mailbox ${mailbox}${boxName ? ` (${boxName})` : ''}`;
+  const subject = owner ? `Wrong PINs: your voicemail is locked for ${length}` : `Wrong PINs: mailbox ${mailbox} is locked for ${length}`;
+  const own = door === 'own';
+  const what = own
+    ? `A wrong PIN was entered ${wrong} times in the last hour for ${which}, on ${owner ? 'your own phone' : 'its own phone'}. *97 on that phone is locked for ${length}.`
+    : `A wrong PIN was entered ${wrong} times in the last hour for ${which}, from another telephone. Calling in for the messages from other telephones is locked for ${length}.`;
+  const still = own
+    ? 'No message is lost, and new ones are still taken.'
+    : `*97 on ${owner ? 'your own phone' : 'the phone this mailbox belongs to'} still works. No message is lost, and new ones are still taken.`;
+  const mine = owner
+    ? 'If it was you, wait until it is over. An administrator of your account can lift it sooner, and can give the mailbox a new PIN.'
+    : 'To lift it sooner, open Voicemail in the portal and choose "Let in again" beside the mailbox. Giving the mailbox a new PIN lifts it too.';
+  const notMine = `If ${owner ? 'it was not you' : 'nobody at the account did it'}, somebody is guessing. A longer PIN, of six digits or more, stops them. If it goes on, each lock is longer, up to four hours, and you are not written to about every one.`;
+  const lines = [name ? `Hello ${name},` : 'Hello,', '', what, '', still, '', mine, '', notMine];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: what,
+      eyebrow: 'Security notice',
+      tone: 'warning',
+      title: subject,
+      context: account,
+      body: [greeting(name), p(escapeHtml(what)), p(escapeHtml(still)), p(escapeHtml(mine), { size: 14 }), callout('warning', escapeHtml(notMine))].join(''),
+      footer: owner ? 'Sent because this is your mailbox.' : `Sent to the administrators of ${escapeHtml(account || 'your account')}, because this mailbox is nobody’s own.`,
+    }),
+  };
+}
+
+/**
  * A voicemail was left. `who`, `length` and `received` arrive already
  * worded (services/voicemail-delivery.js knows the mailbox's timezone and
  * how to name a caller); `phi` strips everything but the mailbox.

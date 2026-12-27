@@ -80,8 +80,13 @@ describe('the files the switch is given', () => {
     const dials = [...its.matchAll(/Dial\((.*)\)/g)].map((m) => m[1]);
     assert.equal(dials.length, 2);
     for (const d of dials) assert.match(d, /,30,ri$/);
-    // The only way out of it is to itself.
-    assert.deepEqual([...its.matchAll(/Goto(?:If)?\((.*)\)/g)].map((m) => m[1]), ['refused,1', 'refused,1', 'refused,1', 'refused,1']);
+    // The only ways out of it are to itself, and to the voicemail login, which
+    // has none.
+    const jumps = (text) => [...text.matchAll(/Goto(?:If)?\((.*)\)/g)].map((m) => m[1]);
+    assert.deepEqual(jumps(its), ['$["${VMP_BOX}" = ""]?vm-login-4,ask,1:vm-login-4,pin,1', 'refused,1', 'refused,1', 'refused,1', 'refused,1']);
+    const login = section(withOne.dialplan, 'vm-login-4');
+    for (const jump of jumps(login)) assert.match(jump, /^(?:ask,1|.*\?(?:(?:pin|locked|ask),1|none|again|wrong))$/, jump);
+    assert.doesNotMatch(login, /Dial\(|outbound|[^@]tenant-4,|Queue|MixMonitor/);
     assert.doesNotMatch(its, /outbound|tenant-4,|Gosub|Queue|MixMonitor/);
   });
 

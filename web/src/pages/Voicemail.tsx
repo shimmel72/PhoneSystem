@@ -280,6 +280,7 @@ export function Voicemail() {
                       {b.user_name ?? b.name ?? '—'}
                       {b.shared && ' · shared'}
                     </p>
+                    <LockNote box={b} />
                   </div>
                 ),
               },
@@ -353,12 +354,45 @@ export function Voicemail() {
         coming back to an empty mailbox. Every message played or downloaded is written to the activity
         log with who did it.
       </p>
+      <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+        Ten wrong PINs in an hour lock a mailbox to callers for 15 minutes, and longer each time it happens
+        again, up to four hours. Somebody guessing from another phone does not lock *97 on the person’s own
+        phone, and this page and the mobile app are never locked.
+      </p>
 
       {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
       {editing && <BoxModal box={editing} onClose={() => setEditing(null)} />}
       {greeting && <GreetingModal box={greeting} onClose={() => setGreeting(null)} />}
       {removing && <RemoveMailboxModal box={removing} onClose={() => setRemoving(null)} />}
     </>
+  );
+}
+
+/**
+ * A mailbox whose telephone way in is shut after too many wrong PINs, and the
+ * button that opens it again. Nothing at all on the ones that are not, which
+ * is nearly all of them.
+ */
+function LockNote({ box }: { box: Box }) {
+  const unlock = useAction({
+    request: () => post(`/voicemail/boxes/${box.id}/unlock`),
+    invalidate: [['voicemail-boxes']],
+    success: `Mailbox ${box.mailbox} can be called into again`,
+  });
+  const locks = box.locks ?? [];
+  if (!locks.length) return null;
+  return (
+    <div className="mt-1 max-w-xs space-y-1 text-xs whitespace-normal">
+      {locks.map((l) => (
+        <p key={l.door} className="text-red-700 dark:text-red-400">
+          Too many wrong PINs: {l.door === 'own' ? '*97 on its own phone is' : 'calling in from other phones is'} locked
+          until {dateTime(l.until)}.
+        </p>
+      ))}
+      <Button size="sm" disabled={unlock.isPending} onClick={() => unlock.mutate(undefined)}>
+        Let in again
+      </Button>
+    </div>
   );
 }
 

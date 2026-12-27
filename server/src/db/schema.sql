@@ -3752,6 +3752,30 @@ CREATE TABLE IF NOT EXISTS hotdesk_attempts (
   PRIMARY KEY (tenant_id, number)
 );
 
+-- Voicemail PINs tried from a telephone in the last hour, by call, and the
+-- locks that follow too many wrong ones (services/mailbox-lock.js). door is
+-- 'own' (*97 on the mailbox's own line) or 'phone' (any other way in). By the
+-- mailbox's number and not its row, because the number is what the switch has.
+CREATE TABLE IF NOT EXISTS voicemail_pin_tries (
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  mailbox   TEXT    NOT NULL,
+  door      TEXT    NOT NULL,
+  call_id   TEXT    NOT NULL,
+  tries     INTEGER NOT NULL DEFAULT 1,
+  at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, mailbox, door, call_id)
+);
+-- locks counts them in a row, which is what makes the next one longer.
+CREATE TABLE IF NOT EXISTS voicemail_pin_locks (
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  mailbox      TEXT    NOT NULL,
+  door         TEXT    NOT NULL,
+  locks        INTEGER NOT NULL DEFAULT 1,
+  locked_until TEXT    NOT NULL,
+  told_at      TEXT,
+  PRIMARY KEY (tenant_id, mailbox, door)
+);
+
 -- Named opening-hours schedules (services/schedules.js): "Boston office",
 -- "Support line". Each has its own week, holidays and special days, time
 -- zone ('' = the account's), open/closed button (written to the switch's

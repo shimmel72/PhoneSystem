@@ -4,6 +4,7 @@ import {
   phoneReadyEmail,
   passwordResetEmail,
   accountChangeEmail,
+  mailboxLockedEmail,
   voicemailEmail,
   voicemailForwardEmail,
   faxEmail,
@@ -146,6 +147,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outbound ceiling hit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
+  },
+  {
+    slug: 'voicemail-locked',
+    title: 'Voicemail locked after wrong PINs',
+    audience: 'Whoever’s mailbox it is, or the account’s administrators for a shared one',
+    when: 'Ten wrong voicemail PINs in an hour lock one way in for a while. Once for a run of locks, not for each.',
   },
   {
     slug: 'toll-alert',
@@ -444,6 +451,10 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           cooldownMinutes: 60,
         }),
       };
+    case 'voicemail-locked':
+      return mailboxLockedEmail({
+        to: 'dana@acme.example', name: 'Dana Reeves', mailbox: '1001', account: tenant.name, door: 'phone', minutes: 15, wrong: 11, brand: customerBrand,
+      });
     case 'toll-alert':
       return {
         to: `${seller.email}, alerts@skyway.example`,

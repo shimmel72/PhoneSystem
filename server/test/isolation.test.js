@@ -4516,7 +4516,8 @@ describe('voicemail', () => {
     const dangling = [...new Set(jumps)].filter((j) => !contexts.includes(j));
     assert.deepEqual(dangling, [], 'every Goto target must be a context that exists');
 
-    assert.match(conf, /VoiceMailMain\(\$\{CALLERID\(num\)\}@tenant-1\)/, '*97 should retrieve');
+    assert.match(conf, /exten => \*97,1,[^\n]*\n same => n,Answer\(\)\n same => n,Set\(VMP_BOX=\$\{FILTER\(0-9,\$\{CALLERID\(num\)\}\)\}\)/, '*97 should retrieve');
+    assert.match(conf, /VoiceMailMain\(\$\{VMP_BOX\}@tenant-1,s\)/);
     assert.match(conf, /exten => \*98,1/, '*98 should retrieve any mailbox');
   });
 

@@ -58,6 +58,7 @@ import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
 import { keep, phoneNamed } from '../lib/dialplan-filter.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
+import { askForPin, askWhichMailbox, mailboxPinEvent, renderMailboxLogins } from './mailbox-lock.js';
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { recordDialRefusal } from './dial-refusals.js';
@@ -451,6 +452,10 @@ class MockDriver {
 
   async setHotDeskLock(tenantId, number, until) {
     return { success: true, simulated: true, message: `hot desk lock ${tenantId}/${number} until ${until} (simulated)` };
+  }
+
+  async setMailboxLock(tenantId, mailbox, door, until) {
+    return { success: true, simulated: true, message: `mailbox lock ${tenantId}/${mailbox} (${door}) until ${until} (simulated)` };
   }
 
   async setHotDeskResult(tenantId, endpoint, verdict) {
@@ -945,6 +950,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e, this);
         // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
+        // A voicemail PIN is being asked for, or was right or wrong. See mailbox-lock.js.
+        else if (e.UserEvent === 'MailboxPin') mailboxPinEvent(e, this);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -2553,8 +2560,15 @@ export class AmiDriver {
    * waited for a config sync would let the guessing go on meanwhile.
    */
   async setHotDeskLock(tenantId, number, until) {
-    const family = `hotdesk/${Number(tenantId)}`;
-    const key = `lock-${String(number).replace(/\D/g, '')}`;
+    return this.#lockUntil(`hotdesk/${Number(tenantId)}`, `lock-${String(number).replace(/\D/g, '')}`, until);
+  }
+
+  /** The same for a mailbox after too many wrong voicemail PINs (services/mailbox-lock.js). */
+  async setMailboxLock(tenantId, mailbox, door, until) {
+    return this.#lockUntil(`vmlock/${Number(tenantId)}`, `${String(mailbox).replace(/\D/g, '')}-${door === 'own' ? 'own' : 'phone'}`, until);
+  }
+
+  async #lockUntil(family, key, until) {
     const res = Number(until) > 0
       ? await this.client.action({ Action: 'DBPut', Family: family, Key: key, Val: String(Math.floor(until)) })
       : await this.client.action({ Action: 'DBDel', Family: family, Key: key });
@@ -2827,8 +2841,9 @@ function renderTestPhones(tenant, lines) {
   L.push(
     'exten => *97,1,NoOp(test call to voicemail)',
     ' same => n,Answer()',
-    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    // Counted with the strangers: a program holding a test phone's password is
+    // not the person's own phone.
+    ...askForPin(tenant, '${CALLERID(num)}', 'phone'),
     '',
     ...['_X!', '_*!', '_#!', '_+!'].map((pattern) => `exten => ${pattern},1,Goto(refused,1)`),
     'exten => refused,1,NoOp(a test phone only calls extensions on its own account)',
@@ -6014,12 +6029,14 @@ function renderVoicemailConfUnguarded() {
  * app_voicemail wants digits. Anything else here is not a weaker PIN, it is a
  * mailbox that cannot be entered at all -- and a comma would end the field
  * and shift every option along by one. An empty or unusable PIN becomes a
- * refusal to log in rather than a mailbox anyone can open: `-` is not
- * enterable on a keypad, which is the safe direction to fail.
+ * refusal to log in rather than a mailbox anyone can open: a letter, which no
+ * keypad sends. It was `-`, and that is the one word that does the opposite:
+ * app_voicemail reads it as "this mailbox has no PIN" and lets every caller in
+ * without asking.
  */
 function vmPin(box) {
   const digits = String(decrypt(box.pin) ?? '').replace(/\D/g, '');
-  return digits || '-';
+  return digits || 'none';
 }
 
 /**
@@ -7547,8 +7564,8 @@ function renderVoicemail(tenant) {
    * and a door that opened only the box behind the current greeting would
    * send them ringing round the system looking for the right one. One
    * question, any box on the account -- the same as *98 from a handset. The
-   * PIN is the whole of the access control, and three wrong ones hang up
-   * (app_voicemail's maxlogins).
+   * PIN is the whole of the access control: three wrong ones hang up, and
+   * ten in an hour lock this way in for a while (services/mailbox-lock.js).
    */
   L.push(`[vm-operator-${tenant.id}]`);
   L.push(
@@ -7570,8 +7587,8 @@ function renderVoicemail(tenant) {
     'exten => a,1,NoOp(caller pressed * at a greeting -- mailbox login)',
     // No mailbox given, so it is asked for, and the PIN with it.
     ...renderMailboxLogin(tenant),
-    ' same => n,Hangup()',
     '',
+    ...renderMailboxLogins(tenant, mailboxLoginPrompt()),
   );
 
   // One context per line, because DND jumps straight to it by number. `u`
@@ -7949,7 +7966,6 @@ function renderIvrs(tenant, ivrs, exts) {
         'exten => *,1,NoOp(caller pressed * -- mailbox login)',
         event('login', '*'),
         ...renderMailboxLogin(tenant),
-        ' same => n,Hangup()',
         '',
       );
     }
@@ -8685,20 +8701,20 @@ function assignedTarget(tenant, ext) {
  * resolved within the account that dialled.
  */
 /**
- * Logging in to a mailbox when the caller has not said which.
+ * Logging in to a mailbox from a telephone, for every way in: *97, *98, *98
+ * with the number after it, and `*` at a greeting or a menu. They all end up in
+ * one context, [vm-login-<account>], because the wrong PINs are counted there:
+ * see services/mailbox-lock.js.
  *
  * app_voicemail's own login prompt is "Comedian Mail. Mailbox?" -- the name
  * of a 1990s product, spoken to every customer of this platform who dials
  * *98 or presses * at a greeting. There is no setting to change it: the
- * prompt is a sound file the application names itself. What there is, is
- * VMAuthenticate, which does the same login without the prompt when told
- * to be silent (`s`), and hands the mailbox and context it verified to the
- * dialplan. So: play a prompt of this platform's choosing, let
- * VMAuthenticate ask for the mailbox number and the PIN, and open the
- * mailbox it verified with VoiceMailMain's `s` -- which skips the PIN here
- * and only here, because it was asked for a moment ago. Everywhere else `s`
- * stays forbidden: with a mailbox pre-filled and no authentication before
- * it, `s` is a door into somebody's messages.
+ * prompt is a sound file the application names itself. So: play a prompt of
+ * this platform's choosing and read the mailbox number here, let
+ * VMAuthenticate ask for that mailbox's PIN, and open it with VoiceMailMain's
+ * `s` -- which skips the PIN there and only there, because it was asked for a
+ * moment ago. Everywhere else `s` stays forbidden: with a mailbox pre-filled
+ * and no authentication before it, `s` is a door into somebody's messages.
  *
  * The prompt is the operator's own recording when there is one --
  * custom/vm-welcome under the switch's sounds directory, recorded however
@@ -8709,13 +8725,7 @@ function assignedTarget(tenant, ext) {
  * Looked for at render time, so recording one and re-applying the
  * configuration is all it takes to use it.
  */
-function renderMailboxLogin(tenant) {
-  return [
-    ` same => n,Playback(${mailboxLoginPrompt()})`,
-    ` same => n,VMAuthenticate(@tenant-${tenant.id},s)`,
-    ' same => n,VoiceMailMain(${AUTH_MAILBOX}@${AUTH_CONTEXT},s)',
-  ];
-}
+const renderMailboxLogin = askWhichMailbox;
 
 /** The operator's own welcome, or the stock words. */
 export const STOCK_LOGIN_PROMPT = 'vm-extension&vm-then-pound';
@@ -8780,30 +8790,28 @@ function renderVoicemailAccess(tenant) {
     '; ---- voicemail retrieval',
     'exten => *97,1,NoOp(Voicemail for ${CALLERID(num)})',
     ' same => n,Answer()',
-    // s skips the mailbox prompt: the handset already says who it is. The
-    // PIN is still asked for -- a phone left on a desk is not proof of
-    // identity, and the messages are the private part.
-    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    // No mailbox prompt: the handset already says who it is. The PIN is
+    // still asked for -- a phone left on a desk is not proof of identity, and
+    // the messages are the private part. Wrong ones are counted apart from
+    // everybody else's, so a stranger guessing at this mailbox from outside
+    // cannot lock the person out of it here.
+    ...askForPin(tenant, '${CALLERID(num)}', 'own'),
     '',
     'exten => *98,1,NoOp(Voicemail -- any mailbox)',
     ' same => n,Answer()',
     ...renderMailboxLogin(tenant),
-    ' same => n,Hangup()',
     '',
     // *98 with the mailbox already on the end, for a key that watches a
     // colleague's mailbox: the phone sends *981002 and lands in 1002 without
     // anybody keying a number they would have to be told.
     //
     // The PIN is still asked for, and that is the whole of the access control
-    // here. VoiceMailMain has an `s` option that skips it -- used above it
-    // would turn every one of these keys into a button that reads somebody
-    // else's messages, which on a medical account is a disclosure. So the
-    // mailbox is pre-filled and the PIN is not, deliberately.
+    // here: without it every one of these keys would be a button that reads
+    // somebody else's messages, which on a medical account is a disclosure.
+    // So the mailbox is pre-filled and the PIN is not, deliberately.
     `exten => _${FEATURE_CODES.voicemail_any}X.,1,NoOp(Voicemail -- mailbox \${EXTEN:${FEATURE_CODES.voicemail_any.length}})`,
     ' same => n,Answer()',
-    ` same => n,VoiceMailMain(\${EXTEN:${FEATURE_CODES.voicemail_any.length}}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    ...askForPin(tenant, `\${EXTEN:${FEATURE_CODES.voicemail_any.length}}`, 'phone'),
     '',
     ...renderDirectory(tenant),
   ];

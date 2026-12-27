@@ -418,14 +418,46 @@ when international calling was off.)
 
 ### Voicemail PIN guessing
 
-There is no lockout after repeated wrong voicemail PINs, and the portal
-cannot add one without changing every account's dialplan. Asterisk's
-voicemail allows **3 wrong PINs per call** (`maxlogins=3`, set here) and then
-hangs up; it keeps no count across calls, and tells nothing outside itself
-when a PIN is wrong (no manager event, no security event — only a line in the
-switch's verbose console log). What protects mailboxes today: that per-call
-limit, PINs set in the portal, fail2ban on the SIP side, and the call records
-— many short calls to `*98` or a mailbox number from one caller is the sign.
+A mailbox can be opened from any telephone: `*` at a greeting or a menu asks
+which one and for its PIN. Three wrong PINs end the call, and the wrong ones are
+**counted from one call to the next** (`server/src/services/mailbox-lock.js`):
+
+- **Ten wrong PINs in an hour lock that way in for 15 minutes.** The next lock is
+  30, then an hour, two, and four at the most. A day without one starts again at
+  15 minutes. While it is locked a caller hears "We're sorry. Please try your call
+  again later", before any PIN is asked for, and the right PIN is no use either.
+- **Two counts for each mailbox.** `*97` from the mailbox's own line has one to
+  itself. Everything else, which is `*98`, `*98` with a number after it and `*`
+  at a greeting or a menu, shares the other. So somebody guessing from outside
+  cannot lock a person out of their messages on their own phone.
+- **The portal and the mobile app are never locked**, messages are still taken,
+  and nothing else about the mailbox changes.
+- The person is emailed once for a run of locks (and again if it is still going on
+  after a week), at the address they sign in with, or the one the mailbox sends
+  to. A mailbox that is nobody's goes to the account's administrators. Each lock
+  is in the activity log as `voicemail.locked`.
+- To lift one: **Voicemail**, *Mailboxes*, **Let in again**
+  (`POST /voicemail/boxes/:id/unlock`, an administrator of the account or whoever
+  sells to it). Giving the mailbox a new PIN lifts it as well.
+
+The switch does not say how many PINs a caller keyed who hung up before the third,
+so that is taken from how long they were at the prompt: as many as there was time
+for, or on the person's own line one or two. No more than three calls can be at
+one mailbox's PIN prompt at a time.
+
+The lock is a time in the switch's own database (`database show vmlock`), so it
+holds while the portal is being restarted. The counting is done by the portal:
+while it is down, a caller has three tries a call and no more is remembered.
+Signing in to a hot desk with a voicemail PIN has its own count and its own lock,
+as before.
+
+It is a count for each mailbox, not each caller. Somebody trying the same few
+PINs on every mailbox in turn is not slowed by it; what stops that is that the
+portal refuses the PINs people guess first.
+
+A mailbox with no PIN at all cannot be opened by telephone. Until December 2026 it
+could, by anybody and without being asked: the file said `-`, which Asterisk reads
+as "no PIN needed" and not as a PIN nobody can key.
 
 ---
 
