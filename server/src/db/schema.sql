@@ -2429,6 +2429,34 @@ CREATE TABLE IF NOT EXISTS recordings (
   -- after a restart updates rather than duplicating.
   UNIQUE (tenant_id, path)
 );
+
+-- When a recording was silent, and who made it so: the button on Live calls, or
+-- the key on a phone (services/recording-key.js). Kept here and not in memory,
+-- so that a second press of the key means "start again" after a restart of the
+-- portal too, and so the recording can say afterwards which part is missing.
+CREATE TABLE IF NOT EXISTS recording_pauses (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  -- The channel the recording runs on, which can be the other end of the call.
+  uniqueid     TEXT    NOT NULL,
+  -- The file, as recordings.path has it. Empty where the switch did not say.
+  path         TEXT    NOT NULL DEFAULT '',
+  paused_at    TEXT    NOT NULL,
+  paused_by    TEXT    NOT NULL DEFAULT '',
+  resumed_at   TEXT,
+  resumed_by   TEXT    NOT NULL DEFAULT '',
+  -- When it starts again by itself. Empty: it does not.
+  resume_due   TEXT,
+  -- When the recording was over. What the place in the file is counted back from.
+  ended_at     TEXT,
+  -- Over, and nobody was listening when: the place cannot be told.
+  end_unheard  INTEGER NOT NULL DEFAULT 0,
+  -- Seconds of audio in the finished file.
+  file_seconds INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_recording_pauses_now ON recording_pauses(uniqueid) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_recording_pauses_file ON recording_pauses(tenant_id, path);
+
 -- ---------------------------------------------------------------- fax lines
 --
 -- A fax number, with or without a fax machine behind it.

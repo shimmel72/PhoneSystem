@@ -64,7 +64,7 @@ const ALLOWED_SYSTEM_LINES = [
 const ALLOWED_MIXMONITOR = /^MixMonitor\(\$\{[A-Z_]+\},[A-Za-z]*(?:\(\d+\))?[A-Za-z]*\)/;
 
 /**
- * The one applicationmap feature the generator writes: an AI receptionist's
+ * One of the two applicationmap features the generator writes: an AI receptionist's
  * keypad option (aiKeyFeatures in services/asterisk.js). It moves the caller
  * who pressed the key to that option in that receptionist's own context and
  * runs nothing else. Matched in full, and the parts must agree -- the key in
@@ -101,6 +101,12 @@ const REFUSED = [
   [/^\s*application\s*=/im, 'music on hold runs this program'],
 ];
 
+/**
+ * The key that pauses a recording (renderFeatures in services/asterisk.js): it
+ * runs one subroutine, the platform's own, and names nothing else.
+ */
+const PAUSE_FEATURE = /^recpause\d{1,9} => \*[0-9]{1,3},self,Gosub\(recpause,s,1\)$/;
+
 const APPLICATIONMAP = 'an applicationmap feature can run any application';
 
 /**
@@ -116,9 +122,9 @@ export function shellEscapes(text) {
     const header = /^\s*\[([^\]]*)\]/.exec(line);
     if (header) section = header[1].trim().toLowerCase();
     // An applicationmap feature runs whatever application it names, so its
-    // section may hold the receptionist keys the generator writes and
-    // nothing else. A feature-group section can only rebind those.
-    else if (section === 'applicationmap' && line.trim() && !allowedKeyFeature(line)) {
+    // section may hold the receptionist and pause keys the generator writes
+    // and nothing else. A feature-group section can only rebind those.
+    else if (section === 'applicationmap' && line.trim() && !allowedKeyFeature(line) && !PAUSE_FEATURE.test(line.trim())) {
       problems.push(`line ${i + 1}: ${APPLICATIONMAP}: ${line.trim().slice(0, 160)}`);
     }
     const allowedSystem = ALLOWED_SYSTEM_LINES.some((re) => re.test(line));

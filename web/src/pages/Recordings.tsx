@@ -60,6 +60,8 @@ type Settings = {
   retention_days: number;
   allow_provider_playback: 0 | 1;
   pause_allowed?: 0 | 1;
+  pause_code?: string;
+  pause_resume_minutes?: number;
   transcription_allowed?: 0 | 1;
   transcribe_note?: string;
   consent: {
@@ -485,6 +487,21 @@ export function Recordings() {
   );
 }
 
+type Pause = { from: number | null; to: number | null; resumed: boolean; by: string; resumed_by: string };
+
+/** As the player shows it. */
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+/** "From 3:12 to 4:05, by line 1002 (phone key)", with what is not known left out. */
+function pauseSentence(p: Pause) {
+  const by = p.by ? `, by ${p.by}` : '';
+  if (p.from === null) {
+    return `Paused${by}. The portal could not hear the call end, so where in the recording is not known; the time of day is in the activity log.`;
+  }
+  const again = p.resumed && p.resumed_by && p.resumed_by !== p.by ? `; started again ${p.resumed_by === 'by itself' ? '' : 'by '}${p.resumed_by}` : '';
+  return `From ${clock(p.from)} to ${p.to === null ? 'the end of the call' : clock(p.to)}${by}${again}`;
+}
+
 /**
  * Playback.
  *
@@ -588,6 +605,22 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
           <audio ref={audioRef} src={src} controls preload="metadata" className="w-full" />
         ) : (
           <LoadingBlock label="Preparing playback" />
+        )}
+
+        {detail.data?.pauses?.length > 0 && (
+          <div className="rounded-lg border border-slate-200 p-3 text-sm dark:border-neutral-800">
+            <p className="mb-1 font-medium text-slate-800 dark:text-neutral-200">Paused during the call</p>
+            <ul className="space-y-1 text-slate-700 dark:text-neutral-300">
+              {detail.data.pauses.map((p: Pause, i: number) => (
+                <li key={i} className="tnum break-words">
+                  {pauseSentence(p)}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+              Silence was recorded then, on purpose. The times are right to within a few seconds.
+            </p>
+          </div>
         )}
 
         {recording.playable !== false && (
@@ -696,6 +729,9 @@ function PlayerModal({ recording, onClose }: { recording: Recording; onClose: ()
   );
 }
 
+/** Free on every phone: nothing the switch listens for during a call begins with it. */
+const SUGGESTED_PAUSE_KEY = '*7';
+
 function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () => void }) {
   const { isCustomer } = useAuth();
   const { params } = useTenantScope();
@@ -709,6 +745,8 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
     retention_days: settings.retention_days,
     allow_provider_playback: Boolean(settings.allow_provider_playback),
     pause_allowed: Boolean(settings.pause_allowed),
+    pause_code: settings.pause_code ?? '',
+    pause_resume_minutes: settings.pause_resume_minutes ?? 0,
     transcription_allowed: Boolean(settings.transcription_allowed),
   });
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
@@ -866,18 +904,62 @@ function SettingsModal({ settings, onClose }: { settings: Settings; onClose: () 
           )}
         </div>
 
-        <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
-          <p className="mb-2 text-sm font-medium text-slate-800 dark:text-neutral-200">Pausing</p>
+        <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Pausing</p>
           <Toggle
             checked={form.pause_allowed}
-            onChange={(v) => set({ pause_allowed: v })}
+            // Switched on for the first time, it comes with a key: the button
+            // on Live calls is no use to somebody holding a phone.
+            onChange={(v) => set({ pause_allowed: v, ...(v && !settings.pause_allowed && !form.pause_code ? { pause_code: SUGGESTED_PAUSE_KEY } : {}) })}
             label="Let people pause a recording during a call"
           />
-          <p className="mt-2 text-xs text-slate-500 dark:text-neutral-400">
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
             For a card number or anything else that should not be kept. Pause and Resume appear on Live calls for a call
             being recorded; silence is recorded while paused, so the file still runs the length of the call. Every pause
-            is in the activity log. Leave it off if you record calls because a regulator requires every second.
+            is in the activity log, and shown on the recording. Leave it off if you record calls because a regulator
+            requires every second.
           </p>
+          {form.pause_allowed && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field
+                  label="Key to press on the phone"
+                  hint="Pressed during the call to pause, and again to start recording again. Empty for no key."
+                >
+                  <Input
+                    value={form.pause_code}
+                    onChange={(e) => set({ pause_code: e.target.value })}
+                    placeholder={`None (${SUGGESTED_PAUSE_KEY} is free)`}
+                    className="tnum sm:max-w-[12rem]"
+                  />
+                </Field>
+                <Field
+                  label="Start recording again by itself"
+                  hint="In case somebody forgets. It may start while a card number is still being read out."
+                >
+                  <Select
+                    value={String(form.pause_resume_minutes)}
+                    onChange={(e) => set({ pause_resume_minutes: Number(e.target.value) })}
+                  >
+                    {[...new Set([0, 1, 2, 3, 5, 10, 15, 30, form.pause_resume_minutes])].sort((a, b) => a - b).map((m) => (
+                      <option key={m} value={String(m)}>
+                        {m === 0 ? 'Never' : `After ${m} ${m === 1 ? 'minute' : 'minutes'}`}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+              {form.pause_code.trim() && (
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  Whoever pressed it hears a falling tone when the recording is paused, a rising tone when it is recording
+                  again, and an error tone when nothing was changed: wait for the falling tone before the card number is
+                  read out. The other person is not told and never has the key. Some conference services use codes like *6
+                  and *7 themselves; those keys no longer reach them from your phones. It works on calls started a minute
+                  or so after you save.
+                </p>
+              )}
+            </>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">

@@ -152,6 +152,7 @@ const { opusSupport, offersOpus, codecList, ATTRIBUTE_MODULE } = await import(
 );
 const { switchConverts } = await import('../server/src/lib/switch-codecs.js');
 const {
+  missingPauseSounds,
   renderPjsipConf, renderDialplan, renderFromPstn, renderOutbound, renderVoicemailConf,
   renderParkingConf, outboundTrunkFor, driverKind, emergencyRouteAccounts,
 } = await import('../server/src/services/asterisk.js');
@@ -2941,6 +2942,13 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+  // Without its tone, somebody who pressed the pause key hears nothing at all,
+  // and cannot tell a recording that is paused from one that is not.
+  const silent = missingPauseSounds();
+  if (silent.length) {
+    warn('Recording pause key', `the switch has no recording of ${silent.join(', ')}, so a phone that presses the key hears nothing`,
+      "Install Asterisk's core sounds (in the menu of make menuselect, or the asterisk-core-sounds-en package). The pausing itself works.");
   }
   // Recordings are transcribed by the same service, whether or not a mailbox is.
   const speaksOnlyEnglish = speechLanguageNote();

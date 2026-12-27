@@ -46,6 +46,8 @@ describe('pausing a recording', () => {
     assert.equal(put.body.data.pause_allowed, 1);
     const paused = await as(ADMIN, `/system/channels/${call}/record/pause`, { method: 'POST' });
     assert.equal(paused.status, 200, paused.text);
+    // The answer is the one it always gave.
+    assert.deepEqual(paused.body.data, { success: true, message: 'Recording paused', paused: true });
     assert.equal((await channel(call)).recording_paused, true);
     const resumed = await as(ADMIN, `/system/channels/${call}/record/resume`, { method: 'POST' });
     assert.equal(resumed.status, 200);
@@ -67,6 +69,35 @@ describe('pausing a recording', () => {
     const again = await channel(call);
     assert.equal(again.recording, true);
     assert.equal(again.recording_paused, false);
+  });
+
+  test('the key and the time are the account administrator’s to set, and a clash with the record key is refused', async () => {
+    const save = (body, who = ADMIN) => as(who, '/recordings/settings', { method: 'PUT', body });
+    const now = async () => (({ pause_code, pause_resume_minutes, on_demand_code }) => [pause_code, pause_resume_minutes, on_demand_code])((await as(ADMIN, '/recordings/settings')).body.data);
+    // Allowing it, as above and as an account has for months, brings no key by itself.
+    assert.deepEqual(await now(), ['', 0, '*3']);
+    assert.equal((await save({ pause_code: '*7', pause_resume_minutes: 5 })).status, 200);
+    assert.deepEqual(await now(), ['*7', 5, '*3']);
+    for (const pause_code of ['*3', '*31', '#7', '77', '*7\nexten', '**1']) {
+      const res = await save({ pause_code });
+      assert.ok([400, 422].includes(res.status), pause_code);
+      if (res.status === 400) assert.match(res.body.error, /pause key/i);
+    }
+    // From the other side as well: the record key moved onto the pause key.
+    assert.match((await save({ on_demand_code: '*77' })).body.error, /begin the same/);
+    assert.equal((await save({ pause_resume_minutes: 31 })).status, 422);
+    assert.equal((await save({ pause_resume_minutes: -1 })).status, 422);
+    // One already stored that clashes does not lock the rest of the page.
+    portal.inDb(`db.prepare("UPDATE recording_settings SET on_demand_code = '*77'").run(); return 1`);
+    assert.equal((await save({ beep: true })).status, 200);
+    portal.inDb(`db.prepare("UPDATE recording_settings SET on_demand_code = '*3', beep = 0").run(); return 1`);
+    const { token } = (await portal.call('/auth/app/login', { method: 'POST', body: { email: 'user@acme.demo.com', password: 'demo1234' } })).body;
+    assert.ok(token);
+    assert.equal((await portal.call('/recordings/settings', { method: 'PUT', token, body: { pause_code: '*8' } })).status, 403);
+    assert.deepEqual(await now(), ['*7', 5, '*3']);
+    const change = portal.inDb(`return db.prepare("SELECT detail FROM audit_log WHERE action = 'recording.settings_changed' AND detail LIKE '%*7%' ORDER BY id LIMIT 1").get().detail`);
+    assert.match(change, /"pause_resume_minutes":5/);
+    assert.equal((await save({ pause_code: '', pause_resume_minutes: 0 })).status, 200);
   });
 
   test('a call that is not being recorded cannot be paused', async () => {

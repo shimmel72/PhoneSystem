@@ -20,6 +20,7 @@ import {
 import { applyConfiguration } from '../services/apply-config.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
+import { setRecordingPaused } from '../services/recording-key.js';
 import { qualityReport } from '../services/call-quality.js';
 import { endpointOf } from '../services/protected-calls.js';
 import { orbitView } from '../lib/parking.js';
@@ -336,7 +337,7 @@ for (const [action, paused] of [['pause', true], ['resume', false]]) {
       if (!settings.pause_allowed) {
         throw new HttpError(403, 'This account does not allow recordings to be paused. An administrator can turn it on under Call recordings.');
       }
-      const result = await asterisk().pauseRecordChannel({ uniqueid: target.uniqueid, channel: target.channel, paused });
+      const result = await setRecordingPaused({ driver: asterisk(), tenantId: tenant.id, uniqueid: target.uniqueid, channel: target.channel, paused, by: req.user.email });
       if (!result.success) throw new HttpError(409, result.message || `Could not ${action} the recording`);
       audit(req, {
         action: `recording.${paused ? 'paused' : 'resumed'}`,

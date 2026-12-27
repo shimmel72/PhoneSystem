@@ -34,7 +34,7 @@ import { rateCall, defaultDeckFor, taxPctFor, pricedAsRung } from './rating.js';
 import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164, locationFor } from './e911.js';
 import { EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import {
-  settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
+  settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode, pauseCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
 } from './recording.js';
 import { decide, resolveExtension, record, recordSimulated } from './recording-store.js';
@@ -65,6 +65,9 @@ import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
 import { askForPin, askWhichMailbox, mailboxPinEvent, renderMailboxLogins } from './mailbox-lock.js';
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
+import {
+  PAUSE_EVENT, pausedCalls, pausesFound, pausesMeasured, recordingKeyPressed, recordingOver,
+} from './recording-key.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
 import { dialsEmergency, endpointOf, unexplainedLegs, withEndRefused } from './protected-calls.js';
@@ -436,6 +439,7 @@ class MockDriver {
   async hangup(uniqueid) {
     const ch = this.channels.get(uniqueid);
     if (ch) this.#watched('ends', ch);
+    recordingOver(uniqueid);
     return { success: this.channels.delete(uniqueid) };
   }
 
@@ -457,6 +461,19 @@ class MockDriver {
     return { success: true, message: 'Recording started' };
   }
 
+  async recordingOn({ uniqueid }) {
+    const ch = this.channels.get(uniqueid);
+    return ch?.on_demand ? { uniqueid, channel: ch.channel, path: '' } : null;
+  }
+
+  async channelOf(uniqueid) {
+    return this.channels.get(uniqueid)?.channel ?? null;
+  }
+
+  async setRecordingKeyResult() {
+    return { success: true, message: 'simulated' };
+  }
+
   /** Pausing writes silence for the paused stretch, as the real switch does. */
   async pauseRecordChannel({ uniqueid, paused }) {
     const ch = this.channels.get(uniqueid);
@@ -471,6 +488,7 @@ class MockDriver {
     if (!ch) return { success: false, message: 'That call has already ended' };
     if (!ch.on_demand) return { success: false, message: 'This call is not being recorded' };
     this.#writeOnDemand(ch, null);
+    recordingOver(uniqueid);
     ch.on_demand = null;
     ch.recording_paused = false;
     return { success: true, message: 'Recording stopped' };
@@ -527,6 +545,7 @@ class MockDriver {
       const maxLife = 40 + ((id.length * 17) % 200);
       if (ch.duration > maxLife) {
         this.channels.delete(id);
+        recordingOver(id);
         this.#watched('ends', ch);
         this.#writeCdr(ch);
       }
@@ -1066,6 +1085,16 @@ export class AmiDriver {
       case 'Hangup':
         this.live.delete(e.Uniqueid);
         this.legs.delete(e.Uniqueid);
+        recordingOver(e.Uniqueid);
+        break;
+      // Stopped, by the key on a phone or from the portal.
+      // The switch leaves the file's name on the channel when one is stopped,
+      // which is what both starting and pausing one ask it for: left there, the
+      // call could not be recorded again, and the pause key would say "paused"
+      // of a call nobody was recording.
+      case 'MixMonitorStop':
+        recordingOver(e.Uniqueid);
+        this.client.action({ Action: 'Setvar', Channel: e.Channel, Variable: 'MIXMONITOR_FILENAME', Value: '' }).catch(() => {});
         break;
       // A phone this portal is ringing by itself has stopped ringing. Nobody
       // is calling it yet, which is what tells this from an ordinary call: no
@@ -1110,6 +1139,8 @@ export class AmiDriver {
         else if (e.UserEvent === 'Monitoring') this.#monitoringStarted(e);
         // *72 / *73 / *78 / *79 dialled on a phone. See feature-code-events.js.
         else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e, this);
+        // The key that pauses a recording. See services/recording-key.js.
+        else if (e.UserEvent === PAUSE_EVENT) recordingKeyPressed(e, this);
         // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
         // A voicemail PIN is being asked for, or was right or wrong. See mailbox-lock.js.
@@ -1161,6 +1192,9 @@ export class AmiDriver {
     // connection dropped: which phones they rang meanwhile was not heard.
     for (const leg of this.legs.values()) if (leg.phones) leg.missed = true;
     this.bridges.clear();
+    // Answers to the pause key that nobody was there to hear. First, so that
+    // none given from now on can be among them.
+    this.client.action({ Action: 'DBDelTree', Family: 'recpause' }).catch(() => {});
     const contacts = await this.client.action({ Action: 'PJSIPShowContacts' });
     for (const row of contacts.rows || []) {
       if (row.Event === 'ContactList' || row.Event === 'ContactStatusDetail') {
@@ -1175,6 +1209,7 @@ export class AmiDriver {
     // while the list was on its way.
     const up = new Set((channels.rows || []).map((row) => row.Uniqueid));
     for (const id of before) if (!up.has(id)) this.legs.delete(id);
+    pausesFound(up);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel') continue;
       if (row.BridgeId && !holding.has(row.BridgeId)) {
@@ -2015,6 +2050,9 @@ export class AmiDriver {
       if (onDemand && !fileExists(relative)) continue;
 
       try {
+        // How long the file is, for the place of any silence in it: read before
+        // it is filed, which is when it may be encrypted.
+        pausesMeasured({ tenantId, path: relative, seconds: wavSeconds(relative) });
         record({
           tenantId,
           cdrId,
@@ -2152,31 +2190,67 @@ export class AmiDriver {
   }
 
   /**
+   * Which channel of this call the recording runs on, as { uniqueid, channel,
+   * path }, or null when nothing is recorded.
+   *
+   * Not always the phone asked about. The account's own recording is on the
+   * channel that ran the dialplan, the caller's on a call that came in, and a
+   * phone app beside a desk phone is reached through a pair of channels of the
+   * switch's own: so whoever is at the other end is asked, and at the other end
+   * of that, a few steps and never round in a circle.
+   */
+  async recordingOn({ channel }) {
+    const ask = async (ch, v) => String((await this.client.action({ Action: 'Getvar', Channel: ch, Variable: v })).Value ?? '').replace(/^\(null\)$/, '');
+    const seen = new Set();
+    let next = [channel];
+    for (let step = 0; step < 5 && next.length; step++) {
+      const further = [];
+      for (const ch of next) {
+        if (!ch || seen.has(ch)) continue;
+        seen.add(ch);
+        const file = await ask(ch, 'MIXMONITOR_FILENAME');
+        if (file) return { channel: ch, uniqueid: await ask(ch, 'UNIQUEID'), path: path.relative(storageRoot(), file) };
+        const half = /^(Local\/.+;)([12])$/.exec(ch);
+        if (half) further.push(`${half[1]}${half[2] === '1' ? 2 : 1}`);
+        further.push(...(await ask(ch, 'BRIDGEPEER')).split(','));
+      }
+      next = further;
+    }
+    return null;
+  }
+
+  /** Tells the phone that pressed the pause key what became of it (renderPauseKey). */
+  async setRecordingKeyResult(id, verdict) {
+    const key = String(id).replace(/[^A-Za-z0-9._-]/g, '');
+    const res = await this.client.action(
+      verdict
+        ? { Action: 'DBPut', Family: 'recpause', Key: key, Val: String(verdict).replace(/[^a-z]/g, '') }
+        : { Action: 'DBDel', Family: 'recpause', Key: key },
+    );
+    return { success: /success/i.test(res.Response || ''), message: String(res.Message || '').trim() };
+  }
+
+  /**
    * Pauses or resumes whatever recording is running on the channel -- the
    * account's own policy or one started part-way. MixMonitorMute writes
    * silence for the paused stretch rather than cutting it out, so the file
    * still runs the length of the call and shows plainly where the gap was.
    */
   async pauseRecordChannel({ uniqueid, channel, paused }) {
-    const value = async (ch, v) => String((await this.client.action({ Action: 'Getvar', Channel: ch, Variable: v })).Value ?? '').replace(/^\(null\)$/, '');
-    // The recording may be on the other leg: the account's automatic
-    // recording runs on the channel that ran the dialplan (the caller's, on
-    // an inbound call), and a handset's one-touch recording on its peer.
-    let target = channel;
-    if (!(await value(channel, 'MIXMONITOR_FILENAME'))) {
-      const peer = await value(channel, 'BRIDGEPEER');
-      if (!peer || !(await value(peer, 'MIXMONITOR_FILENAME'))) {
-        return { success: false, message: 'This call is not being recorded' };
-      }
-      target = peer;
-    }
-    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: target, Direction: 'both', State: paused ? '1' : '0' });
+    const on = await this.recordingOn({ channel });
+    if (!on) return { success: false, message: 'This call is not being recorded' };
+    const res = await this.client.action({ Action: 'MixMonitorMute', Channel: on.channel, Direction: 'both', State: paused ? '1' : '0' });
     const success = /success/i.test(res.Response || '');
     if (success) {
       const live = this.live.get(uniqueid);
       if (live) live.recording_paused = Boolean(paused);
     }
     return { success, message: res.Message };
+  }
+
+  /** The channel with this id, while it is up. */
+  async channelOf(uniqueid) {
+    return this.live.get(uniqueid)?.channel ?? null;
   }
 
   async stopRecordChannel({ uniqueid, channel }) {
@@ -2353,6 +2427,7 @@ export class AmiDriver {
       tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
     }));
     await this.#askNumbers(legs).catch((err) => console.error(`[asterisk] could not ask what calls were dialled at: ${err.message}`));
+    const pausedNow = pausedCalls(legs);
     const rows = withEndRefused((res.rows || []).map((r) => ({
       uniqueid: r.Uniqueid,
       tenant_id: tenantIdFromContext(r.Context),
@@ -2367,9 +2442,9 @@ export class AmiDriver {
       // means "not known here" rather than "not recording" -- the start action
       // asks the channel itself before doing anything.
       recording: this.live.get(r.Uniqueid)?.recording ?? null,
-      // Paused from this portal; null when not known (never paused here, or
-      // the portal has restarted since), and only while recording.
-      recording_paused: this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null),
+      // Paused by the button or the key, on whichever leg of the call that
+      // was; null when it never was, and only while recording.
+      recording_paused: pausedNow.get(r.Linkedid) ?? (this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null)),
     })), legs, this.legs);
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
@@ -3395,6 +3470,7 @@ function renderPjsipConfUnguarded(tenantId) {
     `; ${new Date().toISOString()}`,
     '',
   ];
+  const pauseKey = pauseCode(settingsFor(tenant.id));
 
   // Which pickup groups each extension is in.
   //
@@ -3587,6 +3663,9 @@ function renderPjsipConfUnguarded(tenantId) {
       // double-count -- two new messages shown for one.
       d.mailbox ? 'mwi_subscribe_replaces_unsolicited=yes' : '',
       recording !== 'off' ? `set_var=RECORD=${recording}` : '',
+      // What turns the pause key on for this phone, in either direction. Not
+      // one of the account's test phones, which no recording is made on.
+      pauseKey && !isTestPhone(d) ? `set_var=RECPAUSE=${PAUSE_FEATURE(tenant.id)}` : '',
       // Named rather than numeric: PJSIP's `call_group`/`pickup_group` are a
       // 0-63 bitmask shared by the whole switch, which cannot work on a
       // multi-tenant box -- two accounts would be picking up each other's
@@ -4088,11 +4167,14 @@ function renderRedirected(tenant) {
  * destination can be declined there too.
  */
 function renderDeclined(tenant) {
+  const pauseKey = pauseKeyOn(settingsFor(tenant.id));
   return [
     `[declpre-${tenant.id}]`,
     '; On a called leg, before it rings: watch for it declining, if the Dial asked.',
     `exten => s,1,Gosub(redirpre-${tenant.id},s,1)`,
     ' same => n,GotoIf($["${DECLINE_CALLER}" = ""]?done)',
+    // After that line, so a phone rung to say somebody dialled 911 has no key.
+    ...pauseKey,
     ` same => n,Set(CHANNEL(hangup_handler_push)=declined-${tenant.id},s,1)`,
     ' same => n(done),Return()',
     '',
@@ -4105,7 +4187,93 @@ function renderDeclined(tenant) {
     ' same => n,ChannelRedirect(${DECLINE_CALLER},${DECLINE_GOTO})',
     ' same => n(done),Return()',
     '',
+    ...(pauseKey.length
+      ? [
+          `[recpre-${tenant.id}]`,
+          '; On the phone of somebody a queue rings: the pause key, and the watch every leg has.',
+          `exten => s,1,Gosub(redirpre-${tenant.id},s,1)`,
+          ...pauseKey,
+          ' same => n,Return()',
+          '',
+        ]
+      : []),
   ];
+}
+
+/** The pause key's name on the switch, the account's own (features.conf). */
+const PAUSE_FEATURE = (tenantId) => `recpause${Number(tenantId)}`;
+
+/**
+ * Turns the pause key on for the phone this runs on, or nothing at all for an
+ * account that has none.
+ *
+ * Only a phone can have it: RECPAUSE is written on the account's own endpoints
+ * and is not inherited, so a caller from outside, a leg to an outside number
+ * and a Local channel all find it empty. Whatever was there before is replaced:
+ * that was a receptionist's keypad, and this call has left the receptionist.
+ */
+const pauseKeyOn = (settings) =>
+  pauseCode(settings) ? [' same => n,ExecIf($["${RECPAUSE}" != ""]?Set(DYNAMIC_FEATURES=${RECPAUSE}))'] : [];
+
+/** Every account whose phones have the key, and the key. */
+const pauseKeys = () =>
+  db
+    .prepare(
+      `SELECT s.*, t.name FROM recording_settings s JOIN tenants t ON t.id = s.tenant_id
+        WHERE s.pause_allowed = 1 AND s.pause_code <> '' AND t.status != 'cancelled' ORDER BY t.id`,
+    )
+    .all()
+    .map((s) => ({ tenantId: s.tenant_id, name: s.name, code: pauseCode(s) }))
+    .filter((s) => s.code);
+
+/**
+ * What the pause key runs, on the phone of whoever pressed it.
+ *
+ * The portal does the pausing (services/recording-key.js): it is what knows
+ * which channel the recording is on and whether it is paused already. The
+ * phone waits here for its answer, two seconds and no more, and what is played
+ * is what happened: falling for paused, rising for recording again, and the
+ * error tone for anything else, the portal not being there included. Nobody
+ * reads out a card number on the strength of a key that did nothing.
+ *
+ * Whoever pressed it is out of the audio for that moment; the other end is not
+ * told and hears nothing. RP_N counts the presses on this phone, so the answer
+ * to an earlier one can never be taken for the answer to this one.
+ */
+function renderPauseKey() {
+  if (!pauseKeys().length) return [];
+  const over = (label, sound) => [
+    ` same => n(${label}),NoOp(\${DB_DELETE(recpause/\${RP_ID})})`,
+    ` same => n,Playback(${sound})`,
+    ' same => n,Return()',
+  ];
+  return [
+    '[recpause]',
+    '; The key that pauses a recording, pressed during a call.',
+    'exten => s,1,Set(RP_N=$[0${RP_N} + 1])',
+    ` same => n,Set(RP_ID=${keep('name', '${UNIQUEID}')}-\${RP_N})`,
+    ` same => n,UserEvent(${PAUSE_EVENT},FEndpoint: ${keep('name', '${CHANNEL(endpoint)}')},FChannel: \${CHANNEL},FId: \${RP_ID})`,
+    ' same => n,Set(RP_I=0)',
+    ' same => n(wait),Wait(0.1)',
+    ' same => n,Set(RP_SAID=${DB(recpause/${RP_ID})})',
+    ...['paused', 'resumed', 'no'].map((said) => ` same => n,GotoIf($["\${RP_SAID}" = "${said}"]?${said})`),
+    ' same => n,Set(RP_I=$[${RP_I} + 1])',
+    ' same => n,GotoIf($[${RP_I} < 20]?wait)',
+    ...over('no', PAUSE_SOUNDS.no),
+    ...over('paused', PAUSE_SOUNDS.paused),
+    ...over('resumed', PAUSE_SOUNDS.resumed),
+    '',
+  ];
+}
+
+/** Tones from the core set every installation has. The doctor looks for them. */
+export const PAUSE_SOUNDS = { paused: 'descending-2tone', resumed: 'ascending-2tone', no: 'beeperr' };
+
+/** Which of those this switch does not have, while an account has the key. */
+export function missingPauseSounds() {
+  if (!pauseKeys().length) return [];
+  const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
+  return Object.values(PAUSE_SOUNDS).filter((name) => !soundRecorded(name, [path.join(root, 'en'), root]));
 }
 
 /**
@@ -4113,6 +4281,7 @@ function renderDeclined(tenant) {
  * sends them -- the `declined` label of this same extension.
  */
 const declineAware = (tenant, number) => [
+  ...pauseKeyOn(settingsFor(tenant.id)),
   legsFor(),
   ' same => n,Set(SHARED(DECLINED)=)',
   ' same => n,Set(__DECLINE_CALLER=${CHANNEL})',
@@ -6612,9 +6781,12 @@ function renderFeaturesUnguarded() {
     )
     .all();
   const keyed = bots.map((b) => [b, aiKeyFeatures(b)]).filter(([, keys]) => keys.length);
+  const pausing = pauseKeys();
+  // One section, whichever of the two is there: the switch reads a second one
+  // of the same name as more of the first, and a person reading it does not.
+  if (keyed.length || pausing.length) L.push('[applicationmap]');
   if (keyed.length) {
     L.push(
-      '[applicationmap]',
       '; AI receptionist keys: the caller presses one while talking to the agent and is',
       '; moved to that option at once; leaving the bridge ends the agent leg.',
     );
@@ -6624,6 +6796,14 @@ function renderFeaturesUnguarded() {
         L.push(`${k.name} => ${k.digit},self,ChannelRedirect(\${CHANNEL},ai-${Number(b.id)},${k.slug},1)`);
       }
     }
+    L.push('');
+  }
+  if (pausing.length) {
+    L.push(
+      '; The key that pauses a call recording, one for each account that picked one. Only that',
+      "; account's own phones are given it (DYNAMIC_FEATURES), never whoever they are talking to.",
+    );
+    for (const p of pausing) L.push(`; ${sanitize(p.name)}`, `${PAUSE_FEATURE(p.tenantId)} => ${p.code},self,Gosub(recpause,s,1)`);
     L.push('');
   }
   return L.join('\n') + '\n';
@@ -10376,6 +10556,7 @@ function renderFromPstnUnguarded() {
       '',
     );
   }
+  L.push(...renderPauseKey());
   return L.join('\n');
 }
 
@@ -11165,6 +11346,7 @@ function renderDialplanUnguarded(tenantId) {
         ? [wakeMobile(tenant)]
         : []),
       ...queueRecording(tenant, q, recordingSettings, queueTouch),
+      ...pauseKeyOn(recordingSettings),
       // The announcement the caller hears once, on joining. Played here
       // rather than handed to app_queue, whose `announce` is read to the
       // agent; a name that no longer resolves to a file is left out.
@@ -11172,7 +11354,7 @@ function renderDialplanUnguarded(tenantId) {
       // max_wait 0 means wait indefinitely; app_queue reads an empty timeout
       // that way, and passing a literal 0 would drop the caller at once.
       legsFor(),
-      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')}${REDIRECT_WATCH(tenant.id)},,,${q.max_wait > 0 ? q.max_wait : ''})`,
+      ` same => n,Queue(${tenant.slug}-${q.number},${options.join('')}${pauseCode(recordingSettings) ? `b(recpre-${tenant.id}^s^1)` : REDIRECT_WATCH(tenant.id)},,,${q.max_wait > 0 ? q.max_wait : ''})`,
       // Reached when the queue gives up: timed out, full, or nobody able to
       // take it. Without this the caller is hung up on without a word.
       ` same => n,NoOp(Queue ${sanitize(q.name)} did not answer -- QUEUESTATUS=\${QUEUESTATUS})`,
@@ -11389,6 +11571,7 @@ function renderDialplanUnguarded(tenantId) {
       // and the row lands against the right person.
       ` same => n,Gosub(rec-${tenant.id},\${CALLER_LINE},1(outbound))`,
       ...startRecording(recordingSettings),
+      ...pauseKeyOn(recordingSettings),
       // Caller id last, after the recording gosub has had the extension
       // number it needs. Ordering is load-bearing: presenting the DID first
       // would send rec-<tenant> looking up an extension called +12125550100,

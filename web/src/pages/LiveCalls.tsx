@@ -144,7 +144,7 @@ export function LiveCalls() {
                         on a handset never reaches us, so the absence of this
                         is not a promise that nothing is recording. */}
                     {(c.recording || c.recording_paused) && (
-                      <span title="Recording started or paused from the portal">
+                      <span title="Recording started here, or paused here or with the key on a phone">
                         <Badge tone="warning">{c.recording_paused ? 'recording paused' : 'recording'}</Badge>
                       </span>
                     )}
@@ -167,10 +167,10 @@ export function LiveCalls() {
                     {/* recording is null when the portal did not start it (the
                         account's automatic recording, a handset's code) or has
                         restarted since; pausing works on those too, and says
-                        so when there is nothing to pause. Both buttons when
-                        whether it is paused is not known here. */}
+                        so when there is nothing to pause. Whether it is paused
+                        is known either way, whoever paused it. */}
                     {c.recording !== false && c.can_pause &&
-                      (c.recording_paused === null || c.recording_paused === undefined ? [true, false] : [!c.recording_paused]).map((p: boolean) => (
+                      [!c.recording_paused].map((p: boolean) => (
                         <Button
                           key={String(p)}
                           size="sm"

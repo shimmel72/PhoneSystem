@@ -164,6 +164,10 @@ export const ADDED_COLUMNS = [
   // card numbers and the like. Off until an account turns it on, because an
   // account that records for compliance may need every second on the file.
   ['recording_settings', 'pause_allowed', 'INTEGER NOT NULL DEFAULT 0'],
+  // The key on a phone that does it, and after how many minutes a paused
+  // recording starts again by itself. No key and never, until an account says.
+  ['recording_settings', 'pause_code', "TEXT NOT NULL DEFAULT ''"],
+  ['recording_settings', 'pause_resume_minutes', 'INTEGER NOT NULL DEFAULT 0'],
   // Turning a call recording into text, on request (G44). Off until an
   // account turns it on: the audio goes to the platform's transcription
   // provider, which is a decision for the account to make.

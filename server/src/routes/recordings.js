@@ -8,9 +8,10 @@ import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   MODES, settingsFor, consentAdvice, metadataFilter, playbackDenial, playbackToken,
-  verifyPlaybackToken, resolveFile, mimeFor, expiryFor, sweepExpired,
+  verifyPlaybackToken, resolveFile, mimeFor, expiryFor, sweepExpired, pauseCodeProblem,
 } from '../services/recording.js';
 import { reconcile } from '../services/recording-store.js';
+import { pausesOf } from '../services/recording-key.js';
 import { archiveUsage, restoreOne } from '../services/recording-archive.js';
 import { parseRange } from '../lib/media-token.js';
 import { mediaExists, mediaBytes, streamMedia, verifyMedia, removeMedia, withPlaintext } from '../lib/media-vault.js';
@@ -192,6 +193,11 @@ const settingsSchema = z.object({
   retention_days: z.coerce.number().int().min(0).max(3650).optional(),
   allow_provider_playback: z.coerce.boolean().optional(),
   pause_allowed: z.coerce.boolean().optional(),
+  // The key on a phone that pauses; '' for none. Which ones will do depends on
+  // the other keys in use, so pauseCodeProblem() below says why not.
+  pause_code: z.string().trim().max(8, 'A pause key is a star and one to three digits, *7 for example').optional(),
+  // 0: a paused recording stays paused until somebody starts it again.
+  pause_resume_minutes: z.coerce.number().int().min(0).max(30, 'Pick 30 minutes or less').optional(),
   transcription_allowed: z.coerce.boolean().optional(),
   tenant_id: z.coerce.number().optional(),
 });
@@ -215,6 +221,13 @@ router.put(
     ) {
       throw new HttpError(403, 'Only the account itself can turn transcripts of its recordings on or off');
     }
+
+    // Asked when either key changes. An account whose stored pair already
+    // clashes can still save everything else on the page: its phones simply
+    // have no pause key until one of the two is changed.
+    const keysChanged = ['pause_code', 'on_demand', 'on_demand_code'].some((k) => next[k] !== before[k]);
+    const clash = keysChanged && pauseCodeProblem(next.pause_code, next);
+    if (clash) throw new HttpError(400, clash);
 
     // Only the account may open its own audio to its provider. A reseller
     // granting itself access to its customer's calls is precisely the thing
@@ -260,8 +273,10 @@ router.put(
     );
 
     // Its own statement so the long upsert above is left exactly as it was.
-    db.prepare('UPDATE recording_settings SET pause_allowed = ?, transcription_allowed = ? WHERE tenant_id = ?').run(
+    db.prepare('UPDATE recording_settings SET pause_allowed = ?, pause_code = ?, pause_resume_minutes = ?, transcription_allowed = ? WHERE tenant_id = ?').run(
       next.pause_allowed ? 1 : 0,
+      next.pause_code,
+      next.pause_resume_minutes,
       next.transcription_allowed ? 1 : 0,
       tenant.id,
     );
@@ -310,6 +325,8 @@ const pickSettings = (s) => ({
   retention_days: Number(s.retention_days),
   allow_provider_playback: Boolean(s.allow_provider_playback),
   pause_allowed: Boolean(s.pause_allowed),
+  pause_code: s.pause_code,
+  pause_resume_minutes: s.pause_resume_minutes,
   transcription_allowed: Boolean(s.transcription_allowed),
 });
 
@@ -322,7 +339,7 @@ router.get(
     const settings = settingsFor(rec.tenant_id);
     const denial = playbackDenial(req, rec, settings);
     const shown = shownRecording(req, rec);
-    res.json({ data: { ...shown, playable: !denial, denial_reason: denial, transcribe_note: speechLanguageNote() } });
+    res.json({ data: { ...shown, playable: !denial, denial_reason: denial, transcribe_note: speechLanguageNote(), pauses: pausesOf(rec) } });
   }),
 );
 

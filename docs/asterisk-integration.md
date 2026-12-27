@@ -632,6 +632,7 @@ answered on it).
 | `*78` / `*79` | Do-not-disturb on / off, the same way (`extensions.dnd`). |
 | `*411` | Dial by name. |
 | record code | On-demand recording, per account (`recording_settings.on_demand_code`, default `*3`). |
+| pause code | Pauses and resumes the recording, per account (`recording_settings.pause_code`, none by default). A call feature, `recpause<id>` in `features.conf`, given to the account's own phones by `RECPAUSE` on their endpoints. It runs `[recpause]`, which raises `RecordingKey` and waits two seconds for the portal's answer in `recpause/<call id>-<press>`. See [recording-pause.md](recording-pause.md). |
 
 ## 4a. Call parking
 

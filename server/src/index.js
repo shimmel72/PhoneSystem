@@ -97,6 +97,7 @@ import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
+import { resumeDuePauses } from './services/recording-key.js';
 import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
@@ -994,6 +995,18 @@ async function runHotDeskSweep() {
 }
 const hotdeskTimer = setInterval(leaderOnly('runHotDeskSweep', runHotDeskSweep), 60_000);
 hotdeskTimer.unref?.();
+
+// Paused call recordings that start again by themselves, on the accounts that
+// asked for it. One small query when nothing is paused.
+async function runPausedRecordingSweep() {
+  try {
+    await resumeDuePauses({ driver: asterisk() });
+  } catch (err) {
+    console.error(`[recording] could not start paused recordings again: ${err.message}`);
+  }
+}
+const pausedRecordingTimer = setInterval(leaderOnly('runPausedRecordingSweep', runPausedRecordingSweep), 15_000);
+pausedRecordingTimer.unref?.();
 
 // Test phones taken off an account when their few hours are up. The first pass
 // is soon after a start, so one left by a restart does not sit in the list.

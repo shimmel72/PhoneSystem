@@ -40,6 +40,8 @@ export const DEFAULTS = {
   retention_days: 90,
   allow_provider_playback: 0,
   pause_allowed: 0,
+  pause_code: '',
+  pause_resume_minutes: 0,
   transcription_allowed: 0,
 };
 
@@ -124,6 +126,36 @@ const sanitizeSound = (value) => String(value ?? '').replace(/[^A-Za-z0-9/_-]/g,
 export function touchCode(settings) {
   const raw = String(settings?.on_demand_code ?? DEFAULTS.on_demand_code).trim();
   return /^[*#0-9]{1,6}$/.test(raw) ? raw : DEFAULTS.on_demand_code;
+}
+
+/**
+ * Why this cannot be the key that pauses a recording, as a sentence, or null.
+ *
+ * It is pressed in the middle of a call, so what it can clash with is the
+ * other keys the switch listens for then, not the codes people dial: # sends
+ * the call to another number, *2 and *3 are the switch's own for a transfer
+ * and for recording, and a menu on the far end is why it has to begin with a
+ * star. The switch acts on the first keys that fit, so a code that is the
+ * beginning of another would leave the longer one impossible to press.
+ */
+export function pauseCodeProblem(code, settings = null) {
+  const raw = String(code ?? '').trim();
+  if (!raw) return null;
+  if (!/^\*[0-9]{1,3}$/.test(raw)) return 'The pause key is a star and one to three digits, *7 for example.';
+  if (/^\*[0-3]/.test(raw)) return 'Pick a pause key that does not begin with *0, *1, *2 or *3: the phone system uses those during a call. *7 is free.';
+  if ((settings?.on_demand ?? DEFAULTS.on_demand) === 'on') {
+    const record = touchCode(settings);
+    if (raw.startsWith(record) || record.startsWith(raw)) {
+      return `The pause key ${raw} and the key that starts a recording, ${record}, begin the same, so a phone could not tell them apart. Change one of them.`;
+    }
+  }
+  return null;
+}
+
+/** The key that pauses a recording on this account's phones, or '' where there is none. */
+export function pauseCode(settings) {
+  const raw = String(settings?.pause_code ?? '').trim();
+  return settings?.pause_allowed && raw && !pauseCodeProblem(raw, settings) ? raw : '';
 }
 
 /** Does `policy` cover a call going this way? */
