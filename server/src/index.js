@@ -96,6 +96,7 @@ import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
+import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
@@ -118,6 +119,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
 
 migrate();
+// The first start of the version that prices a call by the number that was rung
+// is the moment that counts, for good. Here and not in migrate(), which tools
+// run as well, while the version before may still be filing calls.
+startPricingAsRung();
 // After the schema, and not inside it: this reads the numbering space to
 // decide whether an account has room for an orbit, and the checks that answer
 // that live in a module the migration deliberately does not import.

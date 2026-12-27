@@ -31,6 +31,10 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   spend_limit_dollars: '',
   spend_limit_minutes: '',
   spend_auto_block: '',
+  // The moment from which calls are priced by the number that was rung
+  // (services/rating.js). Nobody sets it: the server writes it at the first
+  // start that has the rule, and nothing moves it after that.
+  calls_priced_as_rung_from: '',
 });
 
 export function platformSetting(key) {

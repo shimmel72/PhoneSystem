@@ -1941,7 +1941,9 @@ dialplan at the next sync.
       lines, at shipped rates nobody at your company has checked. See
       [pricing.md](pricing.md#surcharges-a-state-billed-line-by-line)
 - [ ] Review the wholesale rates; the seeded ones are illustrative. One deck
-      costs every account, and an empty one records every call at $0.00
+      costs every account, and an empty one records every call at $0.00. A call
+      is priced by the number it rang, for calls that started after the date on
+      the rates page; earlier ones keep their price
 - [ ] Set the billing state on each account — it is the tax added on top of
       wholesale, resolved when the trunk is created. Accounts that predate
       this have none, and `sudo node scripts/billing-states.mjs` fills them

@@ -9,7 +9,7 @@ import {
   addSurcharge, citiesOf, countiesForZip, countiesOf, isItemised, itemisedStates, listSurcharges, removeSurcharge,
   resolveBillingPlace, surchargeReview, updateSurcharge,
 } from '../services/tax-surcharges.js';
-import { wholesaleDeck, rerateTenant, tenantsPricedBy } from '../services/rating.js';
+import { wholesaleDeck, rerateTenant, tenantsPricedBy, pricedAsRungFrom } from '../services/rating.js';
 import { asterisk } from '../services/asterisk.js';
 import { loadTrunkProvider, adoptConnectionForTenant, outboundProfileId } from '../services/trunk-provider.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -415,6 +415,8 @@ router.get(
     res.json({
       data: decorate(deck),
       retired: rows.filter((d) => d.id !== deck.id).map(decorate),
+      // UTC, as call records are. Empty while it has not been decided.
+      priced_as_rung_from: pricedAsRungFrom(),
     });
   }),
 );
@@ -521,6 +523,9 @@ router.delete(
  * calls that were already costed -- which is a decision somebody makes here,
  * with an audit entry, rather than something that happens as a side effect of
  * editing a row in the tax table.
+ *
+ * It does not carry the change in how a dialled number is looked up back in
+ * time: a call from before that is re-priced by the digits as they were typed.
  */
 router.post(
   '/rate-decks/:id/rerate',

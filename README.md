@@ -2331,7 +2331,9 @@ left off, is billed exactly as before.
   minute behind them. Whether an account bills usage follows the plan set on
   the account (the one new users are put on), and a reseller's priced version
   of a plan follows the platform plan. The first invoice after turning it on
-  bills what was used since the previous invoice.
+  bills what was used since the previous invoice. A call is charged as the number
+  it rang, for calls that started after the update that brought this in; earlier
+  ones keep the price they had (*Which number a call is priced by*, below).
 
 On a Co-Op account each new line has a buy price like a seat does: a charge's
 is what the platform sets for it (the whole charge, unless it says otherwise;
@@ -2552,6 +2554,36 @@ stay in separate columns — `cost_cents` is the wholesale cost, `tax_cents` is
 the state tax on it — because two accounts in two states pay the same
 per-minute rate for the same call and cost different amounts to carry, and one
 column leaves nothing on the row to say which part is which.
+
+**Which number a call is priced by.** The number it rang, however it was dialled:
+614 555 0123 is Ohio and is priced under `1`, and 011 44 20 7123 4567 is London
+and is priced under `44`. This counts for calls that **started after the portal
+first ran the version that brought it** (December 2026); the rates page shows the
+date and time. Before that the digits were looked up as they were typed, so a
+number dialled as ten digits could be priced as another country (614 555 0123 as
+Australia, 61) or at nothing, and one dialled with 011 cost $0.
+
+- **Earlier calls keep their price, tax and rate**, and so does every bill, draft
+  and month not billed yet. That includes one whose record arrives after the
+  update. The re-rate button and `--rerate` put today's rates and tax on earlier
+  calls, as they always did, and still look them up as they were typed.
+- A call is on one side or the other by when it **started**, so one in progress
+  during the update has the old price.
+- 911, 933, 988, 711 and the other service numbers, extensions, and calls coming
+  in cost nothing, as before. A toll-free number dialled with its 1 costs what the
+  deck says; dialled as ten digits it costs nothing.
+- Seven digits have no area code, so they cannot be priced and cost $0. A 9 in
+  front is not taken off, because the switch sends it: phones here need no 9 for
+  an outside line. Star codes such as `*67` are never sent outside and cost $0.
+- The moment is decided once and never moves. It is in the database
+  (`platform_settings`, `calls_priced_as_rung_from`), with a copy in a file beside
+  it (`phonesystem.db.calls-priced-as-rung-from`) in case a database from before
+  the update is put back. Leave both alone. After a rollback, the older version
+  prices calls its own way for as long as it runs, and those calls keep that price
+  unless they are re-rated.
+
+An account whose plan does not charge for calls pays what it paid. The cost shown
+for its calls, and the margin worked out from it, follow the same rule.
 
 Both are platform cost, reported for margin. Neither reaches a customer's
 invoice unless their plan bills usage (above); by default a plan is
