@@ -7,6 +7,7 @@ import { impliedExtensionFor } from './device-lines.js';
 import { assertHoldsLine } from './endpoint-users.js';
 import { configurationTouched } from '../services/auto-apply.js';
 import { deviceEmergency } from '../services/e911.js';
+import { wentOffWith } from './leaver.js';
 
 /**
  * The browser phone: somebody on an account making and taking calls from the
@@ -133,7 +134,9 @@ export function ensureBrowserPhone(user) {
   const existing = browserPhoneOf(user.id, tenantId);
 
   if (existing) {
-    if (existing.status === 'disabled' && existing.disabled_by !== OFF_WITH_SOFTPHONE) {
+    // Nor one that went off with a line: they hold one in service now, or the
+    // check above would have said so.
+    if (existing.status === 'disabled' && existing.disabled_by !== OFF_WITH_SOFTPHONE && !wentOffWith(existing)) {
       throw new HttpError(
         403,
         'Your browser phone was switched off on the Devices page by an administrator. Ask them to switch it back on.',

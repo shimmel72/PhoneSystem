@@ -6,7 +6,7 @@ import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
-import { tenantForPlainUser } from '../lib/own-lines.js';
+import { tenantForPlainUser, withoutSpendLimit } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -61,7 +61,7 @@ function asSeenBy(req, row) {
   if (!row || !req.scope.isCustomer) return row;
   const {
     cancel_reason: _reason, cancelled_by: _by, restricted_reason: _why, restricted_by: _who, ...rest
-  } = row;
+  } = withoutSpendLimit(row);
   // A plain user does not read the account's bill or its keys: lib/own-lines.js.
   return tenantForPlainUser(req, rest);
 }

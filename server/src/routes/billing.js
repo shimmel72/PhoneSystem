@@ -8,6 +8,7 @@ import {
   generateInvoice,
   payInvoice,
   usageSummary,
+  usageFor,
   resellerEarnings,
   monthStart,
   addMonths,
@@ -1823,7 +1824,7 @@ router.get(
     const cycle = billingSchedule(tenant).period;
     const start = req.query.period_start ?? cycle?.start ?? monthStart();
     const end = !req.query.period_start && cycle ? cycle.end : addMonths(start, 1);
-    res.json({ data: usageSummary(tenant.id, start, end) });
+    res.json({ data: usageFor(req, usageSummary(tenant.id, start, end)) });
   }),
 );
 

@@ -14,7 +14,8 @@ import { reconcile } from '../services/recording-store.js';
 import { archiveUsage, restoreOne } from '../services/recording-archive.js';
 import { parseRange } from '../lib/media-token.js';
 import { mediaExists, mediaBytes, streamMedia, verifyMedia, removeMedia, withPlaintext } from '../lib/media-vault.js';
-import { transcriptionProvider } from '../services/transcription.js';
+import { speechLanguageNote, transcriptionProvider } from '../services/transcription.js';
+import { openWords, sealWords, withWords } from '../services/private-words.js';
 import { speechAllowed, PHI_REFUSALS } from '../lib/phi.js';
 import { recordUsage } from '../services/account-billing.js';
 
@@ -172,7 +173,7 @@ router.get(
   '/settings',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    res.json({ data: { ...settingsFor(tenant.id), consent: consentAdvice(tenant.id) } });
+    res.json({ data: { ...settingsFor(tenant.id), consent: consentAdvice(tenant.id), transcribe_note: speechLanguageNote() } });
   }),
 );
 
@@ -321,7 +322,7 @@ router.get(
     const settings = settingsFor(rec.tenant_id);
     const denial = playbackDenial(req, rec, settings);
     const shown = shownRecording(req, rec);
-    res.json({ data: { ...shown, playable: !denial, denial_reason: denial } });
+    res.json({ data: { ...shown, playable: !denial, denial_reason: denial, transcribe_note: speechLanguageNote() } });
   }),
 );
 
@@ -451,7 +452,7 @@ router.post(
     const speech = speechAllowed(rec.tenant_id, driver.name);
     if (!speech.allowed) throw new HttpError(403, PHI_REFUSALS.transcription);
     // Once is enough: a second run would pay the provider again for the same words.
-    if (rec.transcript_status === 'done' && rec.transcript) throw new HttpError(409, 'This recording already has a transcript.');
+    if (rec.transcript_status === 'done' && openWords(rec.transcript)) throw new HttpError(409, 'This recording already has a transcript.');
     if (rec.duration > TRANSCRIBE_MAX_SECONDS) throw new HttpError(422, 'Recordings longer than two hours are not transcribed.');
     const full = resolveFile(rec.path);
     if (!full || !mediaExists(full)) throw new HttpError(410, 'The audio file is no longer on disk');
@@ -467,7 +468,7 @@ router.post(
       db.prepare(
         // Not onto a recording deleted while this ran: its words go with it.
         "UPDATE recordings SET transcript = ?, transcript_status = 'done', transcript_error = '', transcript_provider = ?, transcribed_at = datetime('now'), transcribed_by = ? WHERE id = ? AND status NOT IN ('deleted', 'missing')",
-      ).run(String(out.text ?? ''), out.provider ?? driver.name ?? '', req.user.email, rec.id);
+      ).run(sealWords(out.text), out.provider ?? driver.name ?? '', req.user.email, rec.id);
       recordUsage({ tenantId: rec.tenant_id, kind: 'transcription', seconds: rec.duration, ref: `recording:${rec.id}` });
     } catch (err) {
       // What the provider said stays in the server's log: it can carry
@@ -480,7 +481,7 @@ router.post(
     }
     audit(req, { action: 'recording.transcribed', entity: 'recording', entityId: rec.id, tenantId: rec.tenant_id, detail: { seconds: rec.duration } });
     const row = db.prepare('SELECT transcript, transcript_status, transcript_provider, transcribed_at, transcribed_by FROM recordings WHERE id = ?').get(rec.id);
-    res.json({ data: row });
+    res.json({ data: withWords(row) });
   }),
 );
 
@@ -699,7 +700,7 @@ function listFilter(req, { byUser = true } = {}) {
 function shownRecording(req, rec) {
   if (!rec) return rec;
   const denial = playbackDenial(req, rec, settingsFor(rec.tenant_id));
-  return denial ? { ...rec, transcript: '', transcript_error: '' } : rec;
+  return denial ? { ...rec, transcript: '', transcript_error: '' } : withWords(rec);
 }
 
 function load(req) {

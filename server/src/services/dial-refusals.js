@@ -20,6 +20,8 @@ const WHY = {
   restricted: 'Outgoing calls on this account are on hold.',
   intl: 'International calling is not switched on for this account.',
   premium: 'Premium-rate calling is not switched on for this account.',
+  spend: 'Calls to outside numbers are stopped: the account passed its daily limit on them, and nobody has let it go on yet. 911, 933, 988, 711 and toll-free numbers still connect.',
+  emergency_only: 'This phone makes emergency calls only. Its line or its person was switched off, or somebody chose it on the Devices page. Switch it on there, or move it to somebody whose line is in service.',
   malformed: 'What was sent is not a phone number.',
   redirect: 'A phone answered a call by sending it somewhere that is not a phone number. No keypad can do that: treat the password of that phone as stolen and change it.',
 };

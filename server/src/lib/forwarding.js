@@ -1,6 +1,7 @@
 import { db } from '../db/index.js';
 import { HttpError } from './http.js';
 import { holderOf } from './numbering.js';
+import { EMERGENCY_NUMBERS } from './service-numbers.js';
 import { internationalAllowed, premiumAllowed, NANP_ALLOWED, PREMIUM_AREA_CODES } from './dial-permissions.js';
 
 /**
@@ -38,7 +39,6 @@ export const usesForwarding = (ext) => FORWARD_FIELDS.some((f) => String(ext?.[f
 
 const N11 = /^[2-9]11$/;
 const FORWARDABLE = new Set(['extensions', 'ring_groups', 'queues', 'ivrs']);
-const EMERGENCY = new Set(['911', '933', '988', '711', '112', '999']);
 
 /**
  * A typed destination, checked and normalised: `{ kind, value }` where kind
@@ -54,7 +54,7 @@ export function checkForwardTarget(tenantId, raw, { label = 'That destination', 
     throw new HttpError(422, `${label} has to be an extension or a phone number, digits only (a + in front is fine).`);
   }
   const bare = digits.replace(/^\+/, '');
-  if (EMERGENCY.has(bare) || N11.test(bare) || /^1?911$/.test(bare)) {
+  if (EMERGENCY_NUMBERS.has(bare) || N11.test(bare) || /^1?911$/.test(bare)) {
     throw new HttpError(422, `${label} cannot be ${bare}. Emergency and three-digit service numbers are dialled directly, never forwarded to.`);
   }
 

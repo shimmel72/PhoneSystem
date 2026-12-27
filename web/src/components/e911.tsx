@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { api } from '../lib/api';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { post, put, useAction } from '../lib/hooks';
@@ -71,6 +73,8 @@ export type E911Row = {
    * on purpose, and it should not be replaced without somebody looking.
    */
   may_be_typed?: boolean | null;
+  /** 'emergency_only' for a phone that can call 911, 933, 988 and 711 and nothing else. */
+  device_status?: string;
   /** The name a 911 call from this phone carries, and a note when it is worth a second look. */
   sent_name?: string | null;
   name_note?: string | null;
@@ -139,6 +143,57 @@ export function E911Badge({ row }: { row: E911Row | null | undefined }) {
         {s.label}
       </Badge>
     </span>
+  );
+}
+
+/**
+ * What an account still has wrong with 911, in red, on the pages where phones
+ * are added and looked at: phones in service whose 911 call carries no
+ * address, and an on-site alert that reaches nobody. Shows nothing when there
+ * is nothing wrong, and nothing to somebody who could not put it right.
+ *
+ * Both used to be on the Emergency page and nowhere else, which is a page
+ * nobody opens until they need it.
+ */
+export function E911Gaps({ params }: { params: Record<string, any> }) {
+  const { user } = useAuth();
+  const plain = user?.role === 'customer_user';
+  const { data } = useQuery({
+    queryKey: ['e911-coverage', params],
+    queryFn: () => api<{ gaps: { label: string; device_status?: string }[]; notify_problem?: string; account_cancelled?: boolean }>(`/e911/coverage${qs(params)}`),
+    enabled: !plain,
+  });
+  if (plain || !data || data.account_cancelled) return null;
+  // One kept for emergency calls is counted: calling 911 is all it is there for.
+  const phones = data.gaps.filter((g) => g.device_status === 'active' || g.device_status === 'emergency_only');
+  if (!phones.length && !data.notify_problem) return null;
+  const named = phones.slice(0, 3).map((g) => g.label).join(', ');
+  return (
+    <div
+      role="status"
+      className="mb-6 flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <div className="min-w-0 space-y-1">
+        {phones.length > 0 && (
+          <p>
+            <span className="font-medium">
+              {phones.length} {phones.length === 1 ? 'phone has' : 'phones have'} no registered 911 address
+            </span>{' '}
+            ({named}
+            {phones.length > 3 ? ` and ${phones.length - 3} more` : ''}). A 911 call from {phones.length === 1 ? 'it' : 'any of them'} would
+            connect, and the dispatcher would not be told where it came from.
+          </p>
+        )}
+        {data.notify_problem && (
+          <p>
+            <span className="font-medium">Nobody on site would be told of a 911 call:</span> {data.notify_problem}.
+          </p>
+        )}
+      </div>
+      <Link to="/emergency" className="shrink-0 font-medium underline underline-offset-2">
+        Put it right
+      </Link>
+    </div>
   );
 }
 

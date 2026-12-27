@@ -4,6 +4,7 @@ import {
   phoneReadyEmail,
   passwordResetEmail,
   accountChangeEmail,
+  mailboxLockedEmail,
   voicemailEmail,
   voicemailForwardEmail,
   faxEmail,
@@ -13,10 +14,13 @@ import {
   ceilingAlertEmail,
   callReportEmail,
   tollAlertEmail,
+  spendAlertEmail,
+  callsStoppedEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
   lateEmergencyEmail,
+  e911MissingEmail,
   invoiceEmail,
   paymentFailedEmail,
   invoiceReminderEmail,
@@ -155,10 +159,28 @@ export const SAMPLE_TEMPLATES = [
     when: 'An account is refused outbound calls at its ceiling. Fraud or a ceiling set too low; the email helps tell which.',
   },
   {
+    slug: 'voicemail-locked',
+    title: 'Voicemail locked after wrong PINs',
+    audience: 'Whoever’s mailbox it is, or the account’s administrators for a shared one',
+    when: 'Ten wrong voicemail PINs in an hour lock one way in for a while. Once for a run of locks, not for each.',
+  },
+  {
     slug: 'toll-alert',
     title: 'International calling limit',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account reaches its alert threshold or passes its daily limit on international and premium calls, and if automatic blocking is on, when its international calling is switched off.',
+  },
+  {
+    slug: 'outside-calls-alert',
+    title: 'Limit on all outside calls',
+    audience: 'The reseller’s support address and the platform alert address',
+    when: 'An account reaches its alert threshold or passes its daily limit on every outside call, in minutes or in cost, and if blocking is on, when its outside calls are stopped.',
+  },
+  {
+    slug: 'outside-calls-stopped',
+    title: 'Outside calls stopped',
+    audience: 'The account’s administrators',
+    when: 'The daily limit on outside calls has stopped them. Only where somebody turned that blocking on.',
   },
   {
     slug: 'call-report',
@@ -183,6 +205,12 @@ export const SAMPLE_TEMPLATES = [
     title: '911 dialled, nobody on site told',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'A 911 call (or a 933 test) on an account with no alert target, or whose notice could not be delivered.',
+  },
+  {
+    slug: 'e911-missing',
+    title: 'Phones with no 911 address',
+    audience: 'The account’s administrators, and in the platform’s name the reseller’s support address',
+    when: 'A phone in service has gone 15 minutes with no 911 address registered, or the on-site alert has nowhere to go. One message for the whole account, then once a week while anything is left.',
   },
   {
     slug: 'e911-late',
@@ -493,6 +521,10 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           cooldownMinutes: 60,
         }),
       };
+    case 'voicemail-locked':
+      return mailboxLockedEmail({
+        to: 'dana@acme.example', name: 'Dana Reeves', mailbox: '1001', account: tenant.name, door: 'phone', minutes: 15, wrong: 11, brand: customerBrand,
+      });
     case 'toll-alert':
       return {
         to: `${seller.email}, alerts@skyway.example`,
@@ -505,6 +537,19 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           blocked: true,
         }),
       };
+    case 'outside-calls-alert':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...spendAlertEmail({
+          name: 'Acme Manufacturing',
+          tenantId: 12,
+          usage: { day: '2026-10-05', calls: 412, sent_on: 3, minutes: 1640.5, seconds: 98430, cost_cents: 2210.4 },
+          limits: { limit_cents: 5000, limit_minutes: 1500, alert_percent: 80, auto_block: false, chosen: { cents: false, minutes: true } },
+          over: true,
+        }),
+      };
+    case 'outside-calls-stopped':
+      return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
     case 'call-report':
       return {
         to: 'owner@acme.example',
@@ -553,11 +598,25 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           location: '1400 Carnegie Ave Suite 200 Cleveland OH 44115',
           when: 'Mon, Oct 5, 2026, 10:12:41 AM EDT',
           path: 'none',
-          reason: 'No on-site alert is set, so a 911 call from it tells nobody at the site.',
+          reason: 'No on-site alert is set, so a 911 call tells nobody at the site.',
           fix: 'Open Emergency (E911) for the account and fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it. Then dial 933 from one of its phones to prove the alert arrives.',
           cooldownMinutes: 60,
         }),
       };
+    case 'e911-missing':
+      return e911MissingEmail({
+        to: 'owner@acme.example',
+        account: tenant.name,
+        tenantId: tenant.id,
+        total: 14,
+        fresh: 1,
+        phones: [
+          { label: 'Loading dock phone', who: '', extension: '1009', reason: 'shared device -- no holder to keep its location current' },
+          { label: 'Dana Reeves softphone', who: 'Dana Reeves', extension: '1001', reason: 'address is not registered with the carrier yet' },
+        ],
+        problem: 'no on-site alert is set, so a 911 call tells nobody at the site',
+        brand: customerBrand,
+      });
     case 'e911-late':
       return {
         to: 'frontdesk@acme.example',

@@ -49,6 +49,20 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   log_shipping_secret: '',
   log_shipping_position: '',
   log_shipping_status: '',
+  // The platform's daily calling limits (services/toll-guard.js for
+  // international and premium, services/spend-guard.js for every outside
+  // call). Blank follows the built-in figure, and blocking is off. The same
+  // thing set in server/.env comes before any of these.
+  toll_limit_dollars: '',
+  toll_limit_minutes: '',
+  toll_auto_block: '',
+  spend_limit_dollars: '',
+  spend_limit_minutes: '',
+  spend_auto_block: '',
+  // The moment from which calls are priced by the number that was rung
+  // (services/rating.js). Nobody sets it: the server writes it at the first
+  // start that has the rule, and nothing moves it after that.
+  calls_priced_as_rung_from: '',
 });
 
 export function platformSetting(key) {

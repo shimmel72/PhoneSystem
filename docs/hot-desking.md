@@ -50,8 +50,9 @@ Things to know about the lock:
   sign in at all (rather than guess PINs freely).
 - Anybody at a hot desk can lock any extension for 30 minutes by dialling
   wrong PINs for it. An administrator can unlock it at once.
-- The voicemail PIN is now also a hot desk password. It can still be tried
-  when checking voicemail (`*98`, three tries per call, no lockout), so make
+- The voicemail PIN is now also a hot desk password. It can also be tried by
+  calling into the mailbox (`*98`), which has a count and a lock of its own
+  (docs/outbound-ceiling.md, *Voicemail PIN guessing*), so make
   sure people on an account with hot desking use PINs that are not easy to
   guess (not 1234, not their extension).
 

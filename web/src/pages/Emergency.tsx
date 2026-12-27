@@ -4,12 +4,13 @@ import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
-import { patch, post, useAction } from '../lib/hooks';
+import { patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
+import { phonesNote } from '../lib/phones-note';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
-  Modal, PageHeader, Select, StatusDot,
+  Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DEVICE_KINDS, LocationModal, type E911Row } from '../components/e911';
 
@@ -76,6 +77,11 @@ type EmergencyCall = {
   notify_error: string;
   operator_alerted_at: string | null;
   operator_alert_error: string;
+  /** The same message to the provider by text. Absent from a server that has not been updated yet. */
+  operator_texted_at?: string | null;
+  operator_text_error?: string;
+  /** The mobiles texted beside the notice, and what became of each. */
+  texts?: { number: string; name: string; status: string; error: string }[];
   /**
    * 'failed' when the switch said no attempt connected the call. 'retried'
    * when the carrier refused it as the phone is registered and the switch
@@ -88,6 +94,9 @@ type EmergencyCall = {
   /** Why, in plain words. */
   call_reason?: string;
   call_alerted_at?: string | null;
+  call_alert_error?: string;
+  call_texted_at?: string | null;
+  call_text_error?: string;
   /**
    * Set on a call the portal was not told about when it was placed and found
    * later in the phone switch's own records. Its address is the one on file
@@ -113,6 +122,40 @@ const NOTICE: Record<string, { label: string; tone: 'good' | 'warning' | 'critic
   late: { label: 'emailed late', tone: 'warning' },
 };
 
+/** The same for a text. "Texted" is the carrier taking it; "delivered" is the carrier saying it arrived. */
+const TEXT_SAID: Record<string, { label: string; tone: 'good' | 'warning' | 'critical' }> = {
+  delivered: { label: 'text delivered', tone: 'good' },
+  sent: { label: 'texted', tone: 'good' },
+  sending: { label: 'text not confirmed', tone: 'warning' },
+  simulated: { label: 'text written to a log, not sent', tone: 'warning' },
+  skipped: { label: 'not texted', tone: 'warning' },
+  failed: { label: 'text not delivered', tone: 'critical' },
+};
+
+/**
+ * Whether the provider heard, by either way, and what stopped both when
+ * neither worked. Staff are told what to repair; a customer is told to ring.
+ */
+function ProviderTold({ emailed, texted, emailError, textError, staff }: {
+  emailed?: string | null; texted?: string | null; emailError?: string; textError?: string; staff: boolean;
+}) {
+  if (emailed || texted) {
+    return (
+      <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+        Your provider was told{emailed && texted ? ' by email and by text' : texted ? ' by text; the email could not be sent' : ''}.
+      </p>
+    );
+  }
+  if (!emailError) return null;
+  return (
+    <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+      {staff
+        ? `The people who run the platform could not be told. Email: ${emailError.replace(/\.$/, '')}.${textError ? ` Text: ${textError.replace(/\.$/, '')}.` : ''}`
+        : 'Your provider could not be told automatically: ring them.'}
+    </p>
+  );
+}
+
 const KINDS = DEVICE_KINDS;
 
 const STATUS_TONE: Record<string, 'good' | 'warning' | 'critical'> = {
@@ -133,6 +176,7 @@ export function Emergency() {
   const [editing, setEditing] = useState<Location | null>(null);
 
   const isPlainUser = user?.role === 'customer_user';
+  const isStaff = user?.role !== 'customer_user' && user?.role !== 'customer_admin';
 
   // isPending, not isLoading. `isLoading` is `isPending && isFetching`, so a
   // query held back by `enabled` reports false -- and with `data` defaulted to
@@ -237,12 +281,15 @@ export function Emergency() {
             </p>
             {c.call_reason && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.call_reason}</p>}
             <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
-              {c.call_alerted_at
+              {c.call_alerted_at || c.call_texted_at
                 ? 'Your provider was told.'
                 : c.test
                   ? 'A real 911 call from this phone would fail the same way. Tell your provider.'
                   : 'Tell your provider now.'}
             </p>
+            {!c.call_alerted_at && !c.call_texted_at && (
+              <ProviderTold emailError={c.call_alert_error} textError={c.call_text_error} staff={isStaff} />
+            )}
           </div>
         ) : c.call_outcome === 'retried' ? (
           // Not a failure and not a success. The switch says this before its
@@ -255,8 +302,11 @@ export function Emergency() {
             {c.call_reason && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.call_reason}</p>}
             <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
               {c.test ? 'This test is a fail, whatever the carrier then read back. ' : ''}
-              {c.call_alerted_at ? 'Your provider was told.' : 'Tell your provider.'}
+              {c.call_alerted_at || c.call_texted_at ? 'Your provider was told.' : 'Tell your provider.'}
             </p>
+            {!c.call_alerted_at && !c.call_texted_at && (
+              <ProviderTold emailError={c.call_alert_error} textError={c.call_text_error} staff={isStaff} />
+            )}
           </div>
         ) : (
           <div>
@@ -275,7 +325,9 @@ export function Emergency() {
       key: 'notice',
       header: 'On-site notice',
       render: (c) => {
-        const said = NOTICE[c.notify_status] ?? { label: c.notify_status || 'not recorded', tone: 'warning' as const };
+        // No alert is set, and yet somebody was texted: "nobody told" would be untrue.
+        const texted = c.notify_status === 'no_target' && (c.texts ?? []).some((t) => t.status === 'sent' || t.status === 'delivered');
+        const said = texted ? { label: 'told by text only', tone: 'warning' as const } : NOTICE[c.notify_status] ?? { label: c.notify_status || 'not recorded', tone: 'warning' as const };
         return (
           <div>
             <Badge tone={said.tone}>
@@ -288,9 +340,28 @@ export function Emergency() {
               </p>
             )}
             {c.notify_error && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{c.notify_error}</p>}
-            {c.operator_alerted_at && (
-              <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">Your provider was told.</p>
-            )}
+            {(c.texts ?? []).map((t) => (
+              <p key={t.number} className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+                <span
+                  className={cx(
+                    'font-medium',
+                    TEXT_SAID[t.status]?.tone === 'good' && 'text-emerald-700 dark:text-emerald-400',
+                    TEXT_SAID[t.status]?.tone === 'critical' && 'text-red-600 dark:text-red-400',
+                  )}
+                >
+                  {TEXT_SAID[t.status]?.label ?? t.status}
+                </span>
+                : <span className="tnum">{t.name || t.number}</span>
+                {t.error && ` — ${t.error}`}
+              </p>
+            ))}
+            <ProviderTold
+              emailed={c.operator_alerted_at}
+              texted={c.operator_texted_at}
+              emailError={c.operator_alert_error}
+              textError={c.operator_text_error}
+              staff={isStaff}
+            />
           </div>
         );
       },
@@ -311,6 +382,9 @@ export function Emergency() {
             {KINDS[l.kind] ?? l.kind}
             {l.extension_number && ` · ext ${l.extension_number}`}
           </p>
+          {l.device_status === 'emergency_only' && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400">Emergency calls only</p>
+          )}
         </div>
       ),
     },
@@ -628,6 +702,8 @@ export function Emergency() {
             </div>
           </Card>
 
+          <TextNotice params={params} ready={ready} />
+
           <Card className="mb-6">
             <CardHeader
               title="911 calls and tests"
@@ -681,6 +757,8 @@ export function Emergency() {
           {/* An administrator's to act on, and refused to anybody else, so a
               plain user's page never asks for it. */}
           <LeftAtCarrier params={params} ready={ready && canRegister} />
+
+          <DarkPhones params={params} ready={ready && canRegister} />
 
           {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
@@ -893,6 +971,82 @@ function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: 
           endpoint or address a device still uses is never removed. One that has not been asked yet is removed by
           the server within about a quarter of an hour. If the carrier keeps refusing, remove the endpoint and then the address in
           its own portal, and press the button once more to clear the line.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
+/** A phone in full service on a line, or with a login, that is switched off. */
+type DarkPhone = {
+  device_id: number;
+  label: string;
+  extension: string | null;
+  person: string | null;
+  because: 'login_off' | 'line_off';
+  /** Whether it can still ring any number, or was cut off altogether and reaches nothing, 911 included. */
+  calls_out: boolean;
+  /** Whether it is something that can be kept for emergency calls. An app is not. */
+  can_stay: boolean;
+};
+
+/**
+ * Phones left behind from before switching a line off did anything about
+ * them. Shown with a button and never changed by themselves: somebody may be
+ * using one, and this page is where they would find out.
+ */
+function DarkPhones({ params, ready }: { params: Record<string, any>; ready: boolean }) {
+  const { data: rows = [] } = useQuery({
+    queryKey: ['e911-dark-phones', params],
+    queryFn: () => api<DarkPhone[]>(`/e911/dark-phones${qs(params)}`),
+    enabled: ready,
+  });
+  const settle = useAction({
+    request: () => api<any>(`/e911/dark-phones/settle${qs(params)}`, { method: 'POST', envelope: true }),
+    invalidate: [['e911-dark-phones'], ['e911'], ['e911-coverage'], ['devices']],
+    success: (d: any) => phonesNote(d?.phones) || 'Nothing needed changing',
+  });
+  if (!rows.length) return null;
+  const stay = rows.filter((r) => r.can_stay).length;
+  const go = rows.length - stay;
+  const does = [
+    stay && `keep ${stay === 1 ? 'one phone' : `${stay} phones`} for emergency calls only`,
+    go && `switch ${go === 1 ? 'one app or softphone' : `${go} apps or softphones`} off`,
+  ].filter(Boolean).join(' and ');
+  return (
+    <Card className="mb-6 border-amber-300 dark:border-amber-800">
+      <CardHeader
+        title="Phones on a line that is switched off"
+        subtitle="Their line, or the login it belongs to, was switched off and nobody decided what these phones should do. Nothing changes until you do."
+      />
+      <div className="px-5 py-4">
+        <ErrorNote error={settle.error} />
+        <ul className="space-y-2 text-sm">
+          {rows.map((r) => (
+            <li key={r.device_id}>
+              <p className="font-medium text-slate-800 dark:text-neutral-200">
+                {r.label}
+                {r.extension && <span className="tnum ml-2 text-xs font-normal text-slate-500 dark:text-neutral-400">extension {r.extension}</span>}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-neutral-300">
+                {r.because === 'line_off' ? 'Its line is switched off' : `${r.person}'s login is switched off`}
+                {r.calls_out ? ', and it can still ring any number on your bill.' : ', so it reaches nothing at all, 911 included.'}
+              </p>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4">
+          <Button
+            variant="primary"
+            disabled={settle.isPending}
+            onClick={() => confirm(`This will ${does}. Continue?`) && settle.mutate(undefined)}
+          >
+            {settle.isPending ? 'Saving…' : stay ? 'Keep them for emergency calls only' : 'Switch them off'}
+          </Button>
+        </div>
+        <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
+          A desk phone kept this way still calls 911, 933, 988 and 711, and rings when a dispatcher calls it back. If
+          people use one of these phones, assign it on the Devices page to somebody whose line is in service instead.
         </p>
       </div>
     </Card>
@@ -1154,5 +1308,117 @@ function RecordTestModal({
         </Field>
       </div>
     </Modal>
+  );
+}
+
+type TextNoticeState = {
+  recipients: { id: number; number: string; name: string; problem: string }[];
+  max: number;
+  sender: { ok: boolean; from: string; simulated: boolean; reason: string };
+  /** Only for the platform operator. */
+  operator?: { email: boolean; text: boolean; text_problem: string };
+};
+
+/**
+ * Mobile numbers texted when 911 is dialled, beside the alert above.
+ *
+ * It says outright when a text would not arrive: carriers drop texts from a
+ * number that is not approved for texting and say nothing, and a list of
+ * numbers that looks finished and reaches nobody is worse than an empty one.
+ */
+function TextNotice({ params, ready }: { params: Record<string, any>; ready: boolean }) {
+  const { data } = useQuery({
+    queryKey: ['e911-text-recipients', params],
+    queryFn: () => api<TextNoticeState>(`/e911/text-recipients${qs(params)}`),
+    enabled: ready,
+  });
+  const [draft, setDraft] = useState<{ number: string; name: string }[] | null>(null);
+  const save = useAction({
+    request: () =>
+      put(`/e911/text-recipients${qs(params)}`, { recipients: (draft ?? []).filter((r) => r.number.trim()) }),
+    invalidate: [['e911-text-recipients']],
+    success: 'Saved',
+    onDone: () => setDraft(null),
+  });
+  if (!data) return null;
+  const rows = draft ?? data.recipients.map((r) => ({ number: r.number, name: r.name }));
+  const edit = (i: number, change: Partial<{ number: string; name: string }>) =>
+    setDraft(rows.map((r, at) => (at === i ? { ...r, ...change } : r)));
+  const red = 'rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200';
+
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title="Text these mobiles as well"
+        subtitle="Sent at the same moment as the alert above, so one that is held up does not hold up the other. It is an addition: keep the alert above filled in."
+      />
+      <div className="space-y-3 px-5 py-4">
+        <ErrorNote error={save.error} />
+        {!data.sender.ok ? (
+          <p className={rows.length ? red : 'text-sm text-amber-800 dark:text-amber-300'}>
+            <span className="font-medium">Texts will not arrive yet.</span> {data.sender.reason}
+          </p>
+        ) : (
+          data.sender.simulated && (
+            <p className="text-sm text-amber-800 dark:text-amber-300">
+              <span className="font-medium">Texts will not arrive.</span> Texting is simulated on this server: they are
+              written to its log.
+            </p>
+          )
+        )}
+        {rows.map((r, i) => (
+          <div key={i}>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+              <Field label="Mobile number" className="flex-1">
+                <Input type="tel" value={r.number} onChange={(e) => edit(i, { number: e.target.value })} placeholder="(216) 555-0123" />
+              </Field>
+              <Field label="Whose" className="flex-1">
+                <Input value={r.name} maxLength={60} onChange={(e) => edit(i, { name: e.target.value })} placeholder="Site manager" />
+              </Field>
+              <Button aria-label={`Remove ${r.name || r.number || 'this number'}`} onClick={() => setDraft(rows.filter((_, at) => at !== i))}>
+                Remove
+              </Button>
+            </div>
+            {data.recipients.find((x) => x.number === r.number)?.problem && (
+              <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+                {data.recipients.find((x) => x.number === r.number)?.problem}
+              </p>
+            )}
+          </div>
+        ))}
+        {!rows.length && (
+          <p className="text-sm text-slate-500 dark:text-neutral-400">Nobody is texted. Up to {data.max} numbers can be.</p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {rows.length < data.max && (
+            <Button onClick={() => setDraft([...rows, { number: '', name: '' }])}>Add a mobile</Button>
+          )}
+          {draft && (
+            <>
+              <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+                {save.isPending ? 'Saving…' : 'Save'}
+              </Button>
+              <Button onClick={() => setDraft(null)}>Cancel</Button>
+            </>
+          )}
+        </div>
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          The text gives the phone, the address sent with the call and the time. US and Canadian mobiles; each text is
+          charged as any other
+          {data.sender.ok && data.sender.from ? <>, and comes from <span className="tnum">{data.sender.from}</span></> : ''}.
+          A 933 test texts them too, marked as a test, and what became of each is listed below.
+        </p>
+        {data.operator && !(data.operator.email && data.operator.text) && (
+          <p className={data.operator.email ? 'text-xs text-amber-800 dark:text-amber-300' : red}>
+            {data.operator.email
+              ? 'If this alert fails, the platform is told by email only'
+              : data.operator.text
+                ? 'If this alert fails, the platform is told by text only: there is no way to email it'
+                : 'If this alert fails, nobody at the platform would be told: there is no way to email it'}
+            {data.operator.text ? '.' : data.operator.email ? `: ${data.operator.text_problem}.` : `, and ${data.operator.text_problem}.`}
+          </p>
+        )}
+      </div>
+    </Card>
   );
 }

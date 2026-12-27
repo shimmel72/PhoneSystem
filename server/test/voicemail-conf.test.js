@@ -194,7 +194,7 @@ describe('voicemail.conf', () => {
     // first field, which is a mailbox that opens for anybody who presses #.
     db.prepare("UPDATE voicemail_boxes SET pin = '' WHERE tenant_id = 2").run();
     const conf = asterisk.renderVoicemailConf();
-    assert.match(lineFor(conf.slice(conf.indexOf('[tenant-2]')), '1001'), /=> -,/);
+    assert.match(lineFor(conf.slice(conf.indexOf('[tenant-2]')), '1001'), /=> none,/);
     db.prepare("UPDATE voicemail_boxes SET pin = '4321' WHERE tenant_id = 2").run();
   });
 
@@ -280,11 +280,13 @@ describe('pressing 0, calling back, and the directory', () => {
     // No `s`: the PIN is the whole of the access control from any phone in
     // the world, and skipping it would make every greeting a door into
     // somebody's messages.
-    assert.match(ctx, /^exten => a,1,NoOp\([^\n]*\*[^\n]*\)\n same => n,Playback\(vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m);
-    // Not app_voicemail's own "Comedian Mail" prompt: ours, then its login
-    // with the prompt silenced, then the mailbox it verified. The PIN is
-    // skipped only there, never on a mailbox pre-filled by the dialplan.
-    assert.doesNotMatch(ctx, /VoiceMailMain\(@tenant-1[,)]/);
+    assert.match(ctx, /^exten => a,1,NoOp\([^\n]*\*[^\n]*\)\n same => n,Goto\(vm-login-1,ask,1\)$/m);
+    // Not app_voicemail's own "Comedian Mail" prompt: ours, then the PIN of
+    // the mailbox that was keyed, and only then the mailbox.
+    assert.doesNotMatch(ctx, /VoiceMailMain/);
+    const login = dialplan.slice(dialplan.indexOf('[vm-login-1]'), dialplan.indexOf('\n[', dialplan.indexOf('[vm-login-1]') + 1));
+    assert.match(login, /^exten => ask,1,[\s\S]*,Read\(VMP_KEYED,vm-extension&vm-then-pound,20,,1\)$/m);
+    assert.match(login, /VMAuthenticate\(\$\{VMP_BOX\}@tenant-1,s\)\n[\s\S]*VoiceMailMain\(\$\{VMP_BOX\}@tenant-1,s\)/);
     // And it is in the one context every mailbox names as its exit -- so it
     // is reached from a line's greeting, a group's fallback and a menu's
     // leave-a-message alike.
@@ -302,21 +304,12 @@ describe('pressing 0, calling back, and the directory', () => {
     // for, and no door is rendered without one.
     for (const tenantId of [1, 2]) {
       const lines = asterisk.renderDialplan(tenantId).split('\n');
-      const doors = lines
-        .map((l, i) => [l, i])
-        .filter(([l]) => /VoiceMailMain\(|VMAuthenticate\(/.test(l));
-      assert.ok(doors.length >= 4, `account ${tenantId} should have *97, *98<ext>, *98 and the * door`);
-      for (const [line, i] of doors) {
-        // A mailbox asked for is verified by VMAuthenticate in this account's
-        // context, and the VoiceMailMain after it opens only what was
-        // verified: the context it carries is the one VMAuthenticate set.
-        if (/VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)$/.test(line)) {
-          assert.ok(
-            lines[i - 1].endsWith(`VMAuthenticate(@tenant-${tenantId},s)`),
-            `an unverified door: ${lines[i - 1]} / ${line}`,
-          );
-          continue;
-        }
+      const doors = lines.filter((l) => /VoiceMailMain\(|VMAuthenticate\(/.test(l));
+      assert.ok(doors.length >= 2, `account ${tenantId} has no way into a mailbox`);
+      const ways = lines.filter((l) => /vm-login-/.test(l) && !l.startsWith('['));
+      assert.ok(ways.length >= 4, `account ${tenantId} should have *97, *98<ext>, *98 and the * door`);
+      for (const line of ways) assert.doesNotMatch(line, new RegExp(`vm-login-(?!${tenantId}\\b)`), line);
+      for (const line of doors) {
         // endsWith rather than a regex: *97's argument carries CALLERID(num),
         // whose own parenthesis is what a "no ) inside" pattern trips on.
         const named = line.endsWith(`@tenant-${tenantId})`) || line.endsWith(`@tenant-${tenantId},s)`);

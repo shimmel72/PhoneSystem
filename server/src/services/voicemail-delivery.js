@@ -8,6 +8,7 @@ import { carriesPhi } from '../lib/phi.js';
 import { mediaExists, mediaBytes, readMedia, removeMedia } from '../lib/media-vault.js';
 import { voicemailEmail, voicemailForwardEmail } from './email-templates.js';
 import { brandForTenant } from './branding.js';
+import { withWords } from './private-words.js';
 
 /**
  * Emailing a voicemail on to the person it was left for.
@@ -60,16 +61,18 @@ export function settleDelivery(id, { status, error = '', attempts, nextAttemptAt
 }
 
 const messageFor = (id) =>
-  db
-    .prepare(
-      `SELECT m.*, b.name AS box_name, b.mailbox, b.attach_audio, b.delete_after_email,
-              b.timezone AS box_timezone, t.name AS tenant_name
-         FROM voicemail_messages m
-         JOIN voicemail_boxes b ON b.id = m.box_id
-         JOIN tenants t ON t.id = m.tenant_id
-        WHERE m.id = ?`,
-    )
-    .get(Number(id));
+  withWords(
+    db
+      .prepare(
+        `SELECT m.*, b.name AS box_name, b.mailbox, b.attach_audio, b.delete_after_email,
+                b.timezone AS box_timezone, t.name AS tenant_name
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+           JOIN tenants t ON t.id = m.tenant_id
+          WHERE m.id = ?`,
+      )
+      .get(Number(id)),
+  );
 
 /** `0:27`, or `1:04:09` for the one somebody read a contract into. */
 export function duration(seconds) {

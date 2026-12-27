@@ -113,6 +113,17 @@ const linesTotal = (lines) => lines.reduce((t, l) => t + l.quantity * l.unit_cen
  * account's plan to bill usage (services/account-billing.js), which no plan
  * does until somebody does that.
  */
+/** What the platform pays its carrier for an account's calls: for whoever sets prices, never the customer. */
+const CARRIER_SIDE = ['carrier_cost_cents', 'carrier_tax_cents', 'carrier_total_cents'];
+
+/** The summary as this caller may read it. */
+export function usageFor(req, usage) {
+  if (!usage || !req.scope.isCustomer) return usage;
+  const out = { ...usage };
+  for (const field of CARRIER_SIDE) delete out[field];
+  return out;
+}
+
 export function usageSummary(tenantId, periodStart, periodEnd) {
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   if (!tenant) throw new HttpError(404, 'Tenant not found');

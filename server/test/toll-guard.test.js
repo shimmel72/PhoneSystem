@@ -164,6 +164,26 @@ describe('an account past its limit', () => {
     assert.equal(mails().length, 0);
   });
 
+  test('a call that was refused or never went through is not a call that was made', () => {
+    // As the portal files one: FAILED, no seconds. An account with international
+    // off was shown these as calls, and its provider was emailed the number.
+    inDb(`for (const [dst, how, seconds] of [['+18765551234', 'FAILED', 0], ['+18765551234', 'FAILED', 0], ['+442071234567', 'NO ANSWER', 0]]) {
+      db.prepare("INSERT INTO cdrs (tenant_id,uniqueid,calldate,src,dst,direction,disposition,billsec) VALUES (2,?,datetime('now','-5 minutes'),'2001',?,'outbound',?,?)").run('f-' + Math.random(), dst, how, seconds);
+    }`);
+    const usage = () => inDb(`
+      const { usageToday } = await import('./src/services/toll-guard.js');
+      say(usageToday(db.prepare('SELECT * FROM tenants WHERE id = 2').get()));`);
+    assert.deepEqual([usage().calls, usage().failed], [1, 2], 'one rang and was not answered; two were refused');
+    const said = inDb(`
+      const { tollAlertEmail } = await import('./src/services/email-templates.js');
+      const limits = { limit_cents: 5000, limit_minutes: 120, alert_percent: 80 };
+      const mail = (failed) => tollAlertEmail({ name: 'Calm', tenantId: 2, usage: { day: '2026-12-27', calls: 1, failed, minutes: 100, cost_cents: 10 }, limits, level: 'threshold' }).text;
+      say([mail(2), mail(0)]);`);
+    assert.match(said[0], /made 1 international or premium call\(s\) today \(2026-12-27\)\. 2 more did not go through\./);
+    assert.doesNotMatch(said[1], /did not go through/);
+    inDb('db.prepare("DELETE FROM cdrs WHERE tenant_id = 2").run();');
+  });
+
   test('at 80% the provider is emailed once, and nothing is blocked', () => {
     call('+442071234567', 100, 1000); // 100 of 120 minutes
     const first = check();
@@ -239,6 +259,37 @@ describe('an account past its limit', () => {
     assert.ok(added.some((l) => /premium,1/.test(l)), 'the premium gate was not rendered');
   });
 
+  test('the account sees that it is blocked, and not what its calls cost the platform', async () => {
+    // One as it was written before, with the figures in it.
+    inDb(`db.prepare("INSERT INTO audit_log (actor_email, actor_role, tenant_id, reseller_id, action, entity, entity_id, detail) VALUES ('system','system',1,1,'international.blocked','tenant','1',?)")
+      .run(JSON.stringify({ usage: { day: '2026-01-02', calls: 3, minutes: 7, cost_cents: 4321 }, limits: { limit_cents: 4322, limit_minutes: 5, auto_block: true } }));
+      db.prepare("INSERT INTO audit_log (actor_email, actor_role, tenant_id, reseller_id, action, entity, entity_id, detail) VALUES ('p@x.com','reseller_admin',1,1,'outside_calls.unblocked','tenant','1',?)")
+      .run(JSON.stringify({ was_reason: 'Past it: $43.21', reason: 'Busy day' }));`);
+    const FIGURES = /toll_blocked_reason|toll_limit|toll_auto|toll_unblocked|cost_cents|limit_cents|\$\d|4321|4322/;
+    for (const p of ['/tenants', '/tenants/1', '/dashboard']) {
+      const said = JSON.stringify((await api(p, { token: tokens.admin })).body.data);
+      assert.match(said, /"toll_blocked_at":"2/, p);
+      assert.doesNotMatch(said.replace(/"recent_calls":\[.*?\]/, ''), /toll_blocked_reason|toll_limit|toll_auto|toll_unblocked/, p);
+    }
+    const log = await api('/system/audit?action=international.&limit=50', { token: tokens.admin });
+    assert.equal(log.body.data.length, 2);
+    assert.doesNotMatch(JSON.stringify(log.body), FIGURES);
+    assert.deepEqual(JSON.parse(log.body.data[0].detail), { usage: { day: '2026-01-02', calls: 3, minutes: 7 }, limits: { limit_minutes: 5, auto_block: true } });
+    assert.deepEqual(Object.keys(JSON.parse(log.body.data[1].detail)), ['day', 'minutes', 'limit_minutes']);
+    const lifted = (await api('/system/audit?action=outside_calls.unblocked', { token: tokens.admin })).body.data;
+    assert.deepEqual(lifted.map((r) => JSON.parse(r.detail)), [{ reason: 'Busy day' }]);
+    // Nor by looking for one: a search that finds the row has said what is in it.
+    assert.equal((await api('/system/audit?q=4321', { token: tokens.admin })).body.total, 0);
+    const csv = await fetch(`${BASE}/system/audit?format=csv`, { headers: { Authorization: `Bearer ${tokens.admin}` } }).then((r) => r.text());
+    assert.match(csv, /international\.blocked/);
+    assert.doesNotMatch(csv, FIGURES);
+    // Its provider goes on seeing all of it.
+    assert.match((await api('/tenants/1', { token: tokens.r1 })).body.data.toll_blocked_reason, /\$/);
+    assert.equal((await api('/system/audit?q=4321', { token: tokens.r1 })).body.total, 1);
+    assert.match(JSON.stringify((await api('/system/audit?q=4321', { token: tokens.r1 })).body.data), /4321/);
+    inDb(`db.prepare("DELETE FROM audit_log WHERE action = 'outside_calls.unblocked' OR detail LIKE '%4321%'").run();`);
+  });
+
   test('a plain account administrator, a technician and another reseller cannot unblock it', async () => {
     assert.equal((await api('/tenants/1/toll-guard/unblock', { method: 'POST', token: tokens.admin })).status, 403);
     assert.equal((await api('/tenants/1/toll-guard', { token: tokens.admin })).status, 403);
@@ -304,5 +355,79 @@ describe('an account past its limit', () => {
       assert.equal((await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.r1, body })).status, 422, JSON.stringify(body));
     }
     assert.equal((await api('/tenants/2/toll-guard', { method: 'PATCH', token: tokens.tech, body: { limit_dollars: 5 } })).status, 403);
+  });
+
+  describe('the limit on every outside call, in the portal', () => {
+    const limits = (token, more = {}) => api('/calling-limits', { token, ...more });
+    const guard = (body, token = tokens.r1, t = 2) => api(`/tenants/${t}/toll-guard`, { method: 'PATCH', token, body });
+
+    test('an account’s own answer has what it had, and the total beside it', async () => {
+      const { body } = await api('/tenants/2/toll-guard', { token: tokens.tech });
+      assert.deepEqual(Object.keys(body.data), ['usage', 'limits', 'own', 'blocked', 'platform', 'total']);
+      const { total } = body.data;
+      assert.deepEqual(total.own, { limit_cents: null, limit_minutes: null, auto_block: null });
+      assert.equal(total.blocked, null);
+      assert.deepEqual([total.limits.auto_block, total.limits.blocks, total.limits.chosen], [false, false, { cents: false, minutes: false }]);
+    });
+
+    test('the platform’s figures are its administrators’ alone', async () => {
+      for (const who of ['r1', 'tech', 'r2', 'admin']) {
+        assert.equal((await limits(tokens[who])).status, 403, who);
+        assert.equal((await limits(tokens[who], { method: 'PUT', body: { total_limit_minutes: 5 } })).status, 403, who);
+      }
+    });
+
+    test('blocking needs a figure somebody chose, for the platform and for an account', async () => {
+      const on = await limits(tokens.ops, { method: 'PUT', body: { total_auto_block: true } });
+      assert.equal(on.status, 422);
+      assert.match(on.body.error, /figure/);
+      assert.equal((await limits(tokens.ops)).body.data.total.auto_block, false, 'the refusal was saved anyway');
+      assert.equal((await limits(tokens.ops, { method: 'PUT', body: { total_auto_block: true, total_limit_minutes: 0 } })).status, 422);
+      assert.equal((await guard({ total_auto_block: true })).status, 422);
+      assert.equal((await api('/tenants/2/toll-guard', { token: tokens.r1 })).body.data.total.own.auto_block, null);
+      const both = await guard({ total_auto_block: true, total_limit_minutes: 300 });
+      assert.equal(both.status, 200, JSON.stringify(both.body));
+      assert.equal(both.body.data.total.limits.blocks, true);
+      // The international limit beside it was not touched.
+      assert.equal(both.body.data.own.limit_cents, 1000);
+      assert.equal((await guard({ total_auto_block: null, total_limit_minutes: null })).body.data.total.limits.blocks, false);
+      for (const body of [{ total_limit_dollars: -1 }, { total_limit_dollars: '' }, { total_limit_minutes: 1.5 }]) assert.equal((await guard(body)).status, 422, JSON.stringify(body));
+      for (const [who, status] of [['tech', 403], ['admin', 403], ['r2', 404]]) assert.equal((await guard({ total_limit_minutes: 5 }, tokens[who])).status, status, who);
+    });
+
+    test('what the platform saves applies to an account with nothing of its own, and is recorded', async () => {
+      const saved = await limits(tokens.ops, { method: 'PUT', body: { total_limit_dollars: 12.5, total_limit_minutes: 700, total_auto_block: true, limit_minutes: 60 } });
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      assert.deepEqual(saved.body.data.saved, { limit_dollars: null, limit_minutes: 60, auto_block: null, total_limit_dollars: 12.5, total_limit_minutes: 700, total_auto_block: true });
+      assert.deepEqual(saved.body.data.env, {});
+      const { data } = (await api('/tenants/1/toll-guard', { token: tokens.ops })).body;
+      assert.deepEqual([data.total.limits.limit_cents, data.total.limits.limit_minutes, data.total.limits.blocks], [1250, 700, true]);
+      assert.equal(data.limits.limit_minutes, 60, 'the international limit is set there as well');
+      assert.equal(inDb(`say(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'calling_limits.changed' AND actor_email = 'ops@x.com'").get().n);`), 1);
+      await limits(tokens.ops, { method: 'PUT', body: { total_limit_dollars: null, total_limit_minutes: null, total_auto_block: null, limit_minutes: null } });
+      assert.equal((await api('/tenants/1/toll-guard', { token: tokens.ops })).body.data.limits.limit_minutes, 120);
+    });
+
+    test('stopped: the account sees that, not what its calls cost; only its provider lets it go on', async () => {
+      inDb(`db.prepare("UPDATE tenants SET spend_blocked_at = datetime('now'), spend_blocked_reason = 'Past it: $12.00' WHERE id = 1").run();
+            db.prepare("INSERT OR IGNORE INTO toll_alerts (tenant_id, day, level) VALUES (1, date('now'), 'total-limit'), (1, date('now'), 'limit')").run();`);
+      const seen = JSON.stringify((await api('/tenants/1', { token: tokens.admin })).body.data);
+      assert.match(seen, /"spend_blocked_at":"2/);
+      assert.doesNotMatch(seen, /spend_blocked_reason|spend_limit|spend_auto|12\.00/);
+      inDb(`db.prepare("INSERT INTO cdrs (tenant_id,uniqueid,calldate,src,dst,direction,billsec,sent_out,sent_out_cents) VALUES (1,'leg',datetime('now'),'+13035550100','+13035551000','inbound',60,'+13035550111',7.77)").run();`);
+      const home = (await api('/dashboard', { token: tokens.admin })).body.data;
+      assert.ok(home.tenant.spend_blocked_at, 'their home page says so');
+      const lists = [home, (await api('/cdrs?limit=500', { token: tokens.admin })).body.data];
+      assert.match(JSON.stringify(lists[1]), /"sent_out":"\+13035550111"/);
+      assert.doesNotMatch(JSON.stringify(lists), /spend_blocked_reason|spend_limit|spend_auto|spend_unblocked|12\.00|sent_out_cents|7\.77/);
+      const lift = (token) => api('/tenants/1/toll-guard/total/unblock', { method: 'POST', token, body: { reason: 'Busy day' } });
+      for (const [who, status] of [['admin', 403], ['tech', 403], ['r2', 404]]) assert.equal((await lift(tokens[who])).status, status, who);
+      const res = await lift(tokens.r1);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.data.total.blocked, null);
+      assert.equal((await lift(tokens.r1)).status, 409);
+      assert.deepEqual(inDb(`say(db.prepare("SELECT level FROM toll_alerts WHERE tenant_id = 1 AND day = date('now') AND level LIKE '%limit'").all());`), [{ level: 'limit' }], 'it is the total’s marks that are taken off');
+      assert.match(inDb(`say(db.prepare("SELECT detail FROM audit_log WHERE action = 'outside_calls.unblocked'").get().detail);`), /Busy day/);
+    });
   });
 });

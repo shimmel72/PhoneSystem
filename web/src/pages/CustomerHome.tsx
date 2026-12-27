@@ -6,6 +6,7 @@ import { number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
 import { TileGrid, type Tile } from '../components/Tiles';
 import { SetupChecklist } from '../components/onboarding';
+import { E911Gaps } from '../components/e911';
 
 /**
  * Where everybody who is inside a phone system lands after signing in.
@@ -235,7 +236,13 @@ export function CustomerHome() {
         <LoadingBlock />
       ) : (
         <>
+          {own?.tenant?.spend_blocked_at && <CallsOutStopped support={own.tenant.support_email || own.tenant.support_phone || ''} />}
           {/* For whoever sets the account up; a plain user has nothing to do with it. */}
+          {!plain && (
+            <div className="mx-auto max-w-4xl">
+              <E911Gaps params={params} />
+            </div>
+          )}
           {!plain && <SetupChecklist params={params} />}
           <div className="mx-auto max-w-4xl">
             <TileGrid tiles={tiles} />
@@ -243,5 +250,22 @@ export function CustomerHome() {
         </>
       )}
     </>
+  );
+}
+
+/** The account passed its daily limit on outside calls, and its provider has blocking on. Everybody on it sees this. */
+function CallsOutStopped({ support }: { support: string }) {
+  return (
+    <div className="mx-auto max-w-4xl">
+      <div
+        role="status"
+        className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200"
+      >
+        <span className="font-medium">Calls to outside numbers are stopped.</span> This account passed its daily limit.
+        911, 933, 988, 711, toll-free numbers and your own extensions still work, and people can still call you. A call you
+        send on to an outside number does not go there: the caller reaches the extension’s own phones or its voicemail, or is
+        turned away. Your provider can let the other calls go on{support ? `: ${support}` : '.'}
+      </div>
+    </div>
   );
 }

@@ -1941,7 +1941,9 @@ dialplan at the next sync.
       lines, at shipped rates nobody at your company has checked. See
       [pricing.md](pricing.md#surcharges-a-state-billed-line-by-line)
 - [ ] Review the wholesale rates; the seeded ones are illustrative. One deck
-      costs every account, and an empty one records every call at $0.00
+      costs every account, and an empty one records every call at $0.00. A call
+      is priced by the number it rang, for calls that started after the date on
+      the rates page; earlier ones keep their price
 - [ ] Set the billing state on each account — it is the tax added on top of
       wholesale, resolved when the trunk is created. Accounts that predate
       this have none, and `sudo node scripts/billing-states.mjs` fills them
@@ -2405,7 +2407,9 @@ which is in the core package every install has.
 To use your own, put `custom/calling-restricted.wav` (or `.gsm`, `.ulaw`,
 `.sln`) in Asterisk's sounds directory, readable by the asterisk user, and
 push the configuration again (`sudo node scripts/sync-asterisk.mjs`): the
-portal looks for it when it writes the dialplan. Restricting an account
+portal looks for it when it writes the dialplan. (An account stopped for passing
+its daily calling limit has a recording of its own, `custom/calling-stopped`; see
+`docs/outbound-ceiling.md`.) Restricting an account
 changes only its own `extensions.d/tenant-<id>.conf` and its own
 `[outbound-tenant-<id>]` section of `extensions.d/outbound.conf` (so a call
 forward, or an extension or menu pointed at an outside number, is refused
@@ -2755,6 +2759,104 @@ are pressed.
 
 ---
 
+## 9.15 App updates
+
+**What changed.** The portal can offer new builds of the Android app to the
+phones that have it. The app is installed from an APK published on a release
+in its GitHub repository, and that repository is private, so a phone cannot
+download from it. The portal does instead: it fetches each new build with a
+token kept in `server/.env`, checks its size and SHA-256 against the
+`update.json` on the release, keeps it in `/opt/phonesystem/data/app-updates`,
+and hands it to apps that are signed in. Phones never hold a GitHub
+credential. It is **off** until the two settings below are set; until then the
+app is told this phone system does not offer updates, and the portal never
+contacts GitHub.
+
+Once a build is held, nothing that goes wrong afterwards takes it away — an
+expired token, GitHub down, a bad build on the release. Phones go on being
+offered the last good one, and the log says once what is wrong.
+
+**Make the token (once).** Signed in to GitHub as somebody who can read the
+app's repository:
+
+1. **Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token.**
+2. Give it a name you will recognise ("phone system app updates"), set
+   **Resource owner** to the account or organisation that owns the app's
+   repository, and choose an expiry. Note the date: when it passes, the log
+   says *GitHub refused the token (401)* and no new build arrives until it is
+   replaced.
+3. **Repository access → Only select repositories →** the app's repository,
+   and nothing else.
+4. **Permissions → Repository permissions → Contents → Read-only.** Nothing
+   else (GitHub adds *Metadata: Read-only* by itself).
+5. **Generate token**, and copy it now: GitHub shows it once.
+
+If the repository belongs to an organisation that requires approval for
+fine-grained tokens, the token reads nothing until an owner of the
+organisation approves it, in the organisation's settings under personal
+access tokens. Until then GitHub refuses it, and the log says so.
+
+**What to type.** Add the repository and the token to `server/.env`,
+replacing the empty lines already there:
+
+```bash
+sudo -u phonesystem vi /opt/phonesystem/app/server/.env
+```
+
+```ini
+APP_UPDATE_GITHUB_REPO=owner/name
+APP_UPDATE_GITHUB_TOKEN=<the token you just copied>
+# These are the defaults; set them only to change them.
+#APP_UPDATE_TAG=apk-full-main
+#APP_UPDATE_POLL_MINUTES=15
+#APP_UPDATE_DIR=/opt/phonesystem/data/app-updates
+```
+
+The settings are read when the portal starts, so restart it:
+
+```bash
+sudo systemctl restart phonesystem
+```
+
+It looks at the release at once and every 15 minutes after. An unchanged
+release costs one request that GitHub does not count against the token's
+limit. The portal reaches `api.github.com`, and the GitHub storage address a
+download is redirected to, on port 443; the token is sent to the first only.
+If outbound traffic from this host is filtered, allow both. On more than one
+node, each fetches and keeps its own copy. `APP_UPDATE_DIR`, if you set it,
+must be a directory of its own (any other `.apk` in it is removed), and
+anywhere outside `/opt/phonesystem/data` needs its own `ReadWritePaths=` line
+in the unit (§4).
+
+**Check it.**
+
+```bash
+journalctl -u phonesystem --since -10min | grep app-update
+```
+
+shows `following the release tagged apk-full-main of owner/name every 15
+minute(s)`, then, within a minute, `now offering 1.2.0 (<versionCode>, build
+<id>), <bytes> bytes, SHA-256 checked`. A problem is one line saying what
+GitHub answered — the token refused, no release under that tag (a wrong tag, a
+token not allowed the repository, or a build replacing the release at that
+moment), a file that did not match its `update.json` — said once until it
+changes. A setting left half done is in the boot warnings instead.
+
+What the phones are being told, without signing in as one:
+
+```bash
+curl -s localhost:4000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["app_updates"])'
+```
+
+`{'available': True, 'versionCode': ..., 'versionName': '1.2.0', 'buildId': ...}`
+when a build is held; otherwise `available` is false and `reason` and
+`detail` say why. The files are in `/opt/phonesystem/data/app-updates`:
+`current.json` and the APK, and after the next build the one before it too —
+never more than two.
+
+---
+
 ## 10. Upgrades
 
 ```bash
@@ -2817,6 +2919,12 @@ database is left as it is.** That is the right choice almost every time:
 what an update changes in the database is only ever added to, and the older
 code starts on a database the newer one has opened — so nobody loses what
 they entered since the update.
+
+One thing to know: transcripts of voicemail and recordings are encrypted in the
+database since December 2026. Code from before that shows them as a line of
+nonsense beginning `enc:v1:`, on the page and in the email of a message that
+arrives just then. Nothing is lost: they read normally again after the next
+update.
 
 It refuses, having changed nothing, when there is nothing to go back to:
 no update written down yet, the last thing done was already a rollback, or

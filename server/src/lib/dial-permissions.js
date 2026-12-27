@@ -1,4 +1,5 @@
 import { internationalHeld } from '../services/trust.js';
+import { SERVICE_NUMBERS } from './service-numbers.js';
 
 /**
  * Where an account is allowed to dial.
@@ -177,6 +178,39 @@ export const premiumAllowed = (tenant) => Boolean(tenant?.premium_enabled) && !t
 export const tollBlocked = (tenant) => Boolean(tenant?.toll_blocked_at);
 
 /**
+ * Stopped from calling outside numbers for passing its daily limit on all of
+ * them (services/spend-guard.js), until somebody lets it go on. It stops
+ * ordinary outside calls and faxes: not 911, 933, 988 or 711, which are
+ * looked at by nothing, and not a toll-free number, which costs nothing.
+ */
+export const spendBlocked = (tenant) => Boolean(tenant?.spend_blocked_at);
+
+/** A REGEX() body matching a US toll-free number. See nanpAllowedRegex for how it has to be written. */
+export const tollFreeRegex = () => `^[+]1(${TOLL_FREE_AREA_CODES.join('|')})[0-9]{7}$`;
+
+/** Whether a stopped account may not ring this +E.164 number. */
+export const stoppedFrom = (tenant, e164) => spendBlocked(tenant) && !new RegExp(tollFreeRegex()).test(String(e164));
+
+/**
+ * The public services a stopped account still reaches, as [outbound] has them:
+ * 911, 933, 988 and 711 with the + or the +1 a number may carry, and the free
+ * community lines as dialled.
+ */
+const NEVER_STOPPED = new Set(
+  SERVICE_NUMBERS.flatMap(({ number: n, handling }) =>
+    handling === 'through' ? [n] : handling === 'first' && n.length === 3 ? [n, `+${n}`, `+1${n}`] : [],
+  ),
+);
+
+/**
+ * Whether calls sent on to this number have been stopped for the whole
+ * account: held for an unpaid bill, or past its daily limit. Not what a number
+ * is refused for by itself, which somebody chose and which does not come and go.
+ */
+export const sendingOnStopped = (tenant, e164) =>
+  !NEVER_STOPPED.has(String(e164)) && (Boolean(Number(tenant?.calling_restricted)) || stoppedFrom(tenant, e164));
+
+/**
  * An Asterisk REGEX() body matching a +1 number in an area code that *is*
  * allowed. The dialplan refuses what does not match, so a newly assigned area
  * code is refused until somebody adds it.
@@ -199,6 +233,15 @@ export const nanpAllowedRegex = (allowed = NANP_ALLOWED) =>
  */
 export const premiumRegex = (codes = PREMIUM_AREA_CODES) => `^[+]1(${codes.join('|')})`;
 
+/** A number of ten digits or more in +E.164, as the switch puts it before it dials. */
+export function outsideE164(dialled) {
+  // What follows a semicolon is not part of the number.
+  const text = String(dialled ?? '').split(';')[0].trim();
+  const digits = text.replace(/\D/g, '');
+  if (digits.startsWith('011')) return `+${digits.slice(3)}`;
+  return !text.startsWith('+') && digits.length === 10 ? `+1${digits}` : `+${digits}`;
+}
+
 /**
  * The same rules, for a number that never reaches the dialplan.
  *
@@ -211,13 +254,9 @@ export const premiumRegex = (codes = PREMIUM_AREA_CODES) => `^[+]1(${codes.join(
  */
 export function dialRefusal(tenant, dialled) {
   if (Number(tenant?.calling_restricted)) return 'restricted';
-  // As the switch reads it: what follows a semicolon is not part of the number.
-  const text = String(dialled ?? '').split(';')[0];
-  const digits = text.replace(/\D/g, '');
-  if (digits.length < 10) return null;
-  const number = digits.startsWith('011') ? `+${digits.slice(3)}`
-    : !text.trim().startsWith('+') && digits.length === 10 ? `+1${digits}`
-      : `+${digits}`;
+  if (String(dialled ?? '').split(';')[0].replace(/\D/g, '').length < 10) return null;
+  const number = outsideE164(dialled);
+  if (stoppedFrom(tenant, number)) return 'spend';
   if (!premiumAllowed(tenant) && new RegExp(premiumRegex()).test(number)) return 'premium';
   if (!internationalAllowed(tenant) && !new RegExp(nanpAllowedRegex()).test(number)) return 'intl';
   return null;

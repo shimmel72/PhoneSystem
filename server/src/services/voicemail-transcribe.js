@@ -6,6 +6,7 @@ import { mediaExists, withPlaintext } from '../lib/media-vault.js';
 import { resolveFile, mimeFor } from './voicemail.js';
 import { TranscriptionError, transcriptionProvider } from './transcription.js';
 import { recordUsage } from './account-billing.js';
+import { sealWords, withWords } from './private-words.js';
 
 /**
  * Getting the text of a message, and recording what happened when it could
@@ -31,25 +32,28 @@ const MAX_ATTEMPTS = () => Math.max(1, Number(process.env.VOICEMAIL_TRANSCRIBE_A
 const maxSeconds = () => Math.max(0, Number(process.env.VOICEMAIL_TRANSCRIBE_MAX_SECONDS || 300));
 
 const messageFor = (id) =>
-  db
-    .prepare(
-      `SELECT m.*, b.transcribe, b.mailbox
-         FROM voicemail_messages m
-         JOIN voicemail_boxes b ON b.id = m.box_id
-        WHERE m.id = ?`,
-    )
-    .get(Number(id));
+  withWords(
+    db
+      .prepare(
+        `SELECT m.*, b.transcribe, b.mailbox
+           FROM voicemail_messages m
+           JOIN voicemail_boxes b ON b.id = m.box_id
+          WHERE m.id = ?`,
+      )
+      .get(Number(id)),
+  );
 
 export function settleTranscript(id, { status, text = null, error = '', attempts, provider = null }) {
   db.prepare(
     `UPDATE voicemail_messages
         SET transcript_status = ?,
-            transcript = COALESCE(?, transcript),
+            -- Not onto a message deleted while this ran: its words went with it.
+            transcript = CASE WHEN status = 'deleted' THEN '' ELSE COALESCE(?, transcript) END,
             transcript_error = ?,
             transcript_attempts = COALESCE(?, transcript_attempts),
             transcript_provider = COALESCE(?, transcript_provider)
       WHERE id = ?`,
-  ).run(status, text, error, attempts ?? null, provider, Number(id));
+  ).run(status, text === null ? null : sealWords(text), error, attempts ?? null, provider, Number(id));
   return messageFor(id);
 }
 

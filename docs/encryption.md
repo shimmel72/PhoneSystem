@@ -34,7 +34,9 @@ required, for a phone that cannot do it.
 
 SIP passwords, voicemail PINs, trunk passwords and carrier PINs cannot be
 hashed (the switch has to present them), so they are encrypted in the database
-with AES-256-GCM. The key is either:
+with AES-256-GCM. So are the transcripts of voicemail and of recordings, on
+every account ([recording-transcripts.md](recording-transcripts.md)). The key
+is either:
 
 - `data/secret.key`, beside the database (made automatically on first start), or
 - `SECRET_KEY` in `server/.env`, which wins when set.

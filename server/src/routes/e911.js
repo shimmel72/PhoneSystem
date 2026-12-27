@@ -9,9 +9,13 @@ import {
 } from '../services/e911.js';
 import { emergencyProvider } from '../services/telnyx.js';
 import { recentEmergencyCalls } from '../services/emergency-notice.js';
+import { MAX_RECIPIENTS, mobileOf, noticeSender, operatorMobile, recipientsOf, setRecipients } from '../services/notice-text.js';
+import { alertRecipients } from '../services/ceiling-alerts.js';
+import { mailer } from '../services/mailer.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
+import { phonesAnswer, phonesOnDarkLines, settleDarkLines } from '../lib/leaver.js';
 import { leftoversFor, noteLeftAtCarrier, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
@@ -129,6 +133,70 @@ router.get(
   }),
 );
 
+/** The account's extra 911 notice: the mobiles texted, and whether a text would arrive. */
+function textNotice(req, tenant) {
+  const sender = noticeSender(tenant.id);
+  const out = { recipients: recipientsOf(tenant.id), max: MAX_RECIPIENTS, sender };
+  // Whether the platform itself can be told, for the people who can put that
+  // right and nobody else: it names the platform's own settings.
+  if (req.user.role === 'super_admin') {
+    const text = operatorMobile();
+    out.operator = {
+      email: mailer().configured && alertRecipients(tenant.id).to.length > 0,
+      text: text.live,
+      text_problem: text.why,
+    };
+  }
+  return out;
+}
+
+/**
+ * Mobile numbers texted when 911 is dialled, beside the account's alert
+ * target. An address of its own rather than a field on the account: the alert
+ * target is one value the switch reads, and the switch has no part in this.
+ *
+ * Administrators and staff: it is a list of people's own numbers.
+ */
+router.get(
+  '/text-recipients',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: textNotice(req, tenant) });
+  }),
+);
+
+const textRecipients = z.object({
+  recipients: z
+    .array(z.object({ number: z.string().trim().min(1).max(30), name: z.string().trim().max(60).default('') }))
+    .max(MAX_RECIPIENTS, `Up to ${MAX_RECIPIENTS} numbers can be texted`),
+});
+
+router.put(
+  '/text-recipients',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const body = parse(textRecipients, req.body);
+    const list = new Map();
+    for (const r of body.recipients) {
+      const parsed = mobileOf(r.number);
+      if (!parsed.ok) throw new HttpError(422, `${r.number}: ${parsed.reason}`);
+      list.set(parsed.number, { number: parsed.number, name: r.name });
+    }
+    const before = recipientsOf(tenant.id).map((r) => r.number);
+    setRecipients(tenant.id, [...list.values()]);
+    audit(req, {
+      action: 'e911.text_recipients',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { before, after: [...list.keys()] },
+    });
+    res.json({ data: textNotice(req, tenant) });
+  }),
+);
+
 /**
  * Each phone's 933 test: the last 933 call from it, the last result somebody
  * recorded, and whether it was never tested or has been registered
@@ -197,6 +265,38 @@ router.post(
   }),
 );
 
+/**
+ * Phones still in full service on a line, or with a person, that is switched
+ * off: from before switching either off did anything about them. Listed, and
+ * changed only when an administrator says so, because somebody may be relying
+ * on one and nobody was ever told.
+ */
+router.get(
+  '/dark-phones',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    res.json({ data: phonesOnDarkLines(tenant.id) });
+  }),
+);
+
+router.post(
+  '/dark-phones/settle',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    requireCustomerAdmin(req);
+    const phones = settleDarkLines(tenant.id);
+    audit(req, {
+      action: 'phones.out_of_service',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { emergency_calls_only: phones.kept.map((d) => d.label), switched_off: phones.off.map((d) => d.label) },
+    });
+    res.json({ data: phonesOnDarkLines(tenant.id), ...phonesAnswer(phones) });
+  }),
+);
+
 /** Registered locations for the account, with the devices that have none. */
 router.get(
   '/',
@@ -236,7 +336,7 @@ router.get(
         // from is not theirs to read.
         const hidden = req.user.role === 'customer_user' && r.user_id !== req.user.id;
         const loc = r.location_id ? r : null;
-        const phone = { id: r.device_id, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
+        const phone = { id: r.device_id, status: r.device_status, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
         // The number a 911 call from this phone calls back to and what it
         // reaches, worked out by the function the coverage report and the
         // switch's location table use.
@@ -501,7 +601,11 @@ export function saveLocation(req, device, body) {
       status,
       callback.number,
       callback.source,
-      body.notes ?? '',
+      // Kept when the save does not mention them. Neither the portal's own
+      // Emergency page nor the app sends notes, and the app is never shown
+      // them, so `?? ''` wiped whatever an administrator had written each
+      // time either saved the address. An empty string still clears them.
+      body.notes ?? before?.notes ?? '',
       status === 'verified' ? new Date().toISOString() : null,
     );
 

@@ -367,6 +367,12 @@ night. What catches that is the day's total, so each account also has a daily
 limit on **international and premium** calling, counted from finished calls
 in the account's own time zone.
 
+Only calls that got through are counted. One the switch refused, or that the
+carrier could not place, is filed as `FAILED` with no seconds; the panel and the
+email say how many of those there were, apart. (Until December 2026 they were
+counted as calls made: an account that may not call abroad was shown "3
+international calls today" when all three had been refused.)
+
 **On by default: the alert.** At **80%** of the limit, and again when it is
 passed, the reseller's support address and the platform's alert address
 (`ALERT_EMAIL`) are emailed — once each per account per day. The default
@@ -388,8 +394,10 @@ itself is as `international.blocked`), and the account is not blocked again
 for the rest of that day — somebody looked and decided.
 
 The same section sets an account's own limits (blank means the platform's;
-0 means none of that kind) and whether it blocks. Platform-wide settings,
-all optional:
+0 means none of that kind) and whether it blocks. The platform's own
+figures are at **Traceback & trust**, *Daily calling limits*. They can be in
+`server/.env` instead, and then the file is what counts and the page says so. All
+optional:
 
 ```
 TOLL_DAILY_LIMIT_DOLLARS=50
@@ -406,7 +414,12 @@ call, not one already in progress. A menu or receptionist option that sends
 callers to an outside number is recorded as an inbound call and is not
 counted; a blocked account cannot place those either. The dollar figure is
 only as good as the rate deck — a destination with no rate costs $0, and only
-the minutes limit applies to it. The block holds whatever
+the minutes limit applies to it. A number is priced as the number that was rung,
+however it was dialled: the deck has no `011`, so until December 2026 a call
+dialled that way counted as $0 here. The call record says the same for a call that
+started after the portal was updated; an earlier record is left as it is, and only
+counted here at the right price (see *Which number a call is priced by* in the
+README). The block holds whatever
 `OUTBOUND_DIAL_FORMAT` is, and stops faxes to the same places.
 
 Every account, blocked and restricted ones included, has entries of its own
@@ -416,16 +429,123 @@ never caught by the dial permissions or the ceiling.
 (A restricted account's entries used to run through both, which refused them
 when international calling was off.)
 
+## A daily limit on every outside call
+
+The limit above does not see a stolen password used inside the country:
+thousands of minutes to conference and chat lines that share the takings, or a
+night of calls to one expensive rural exchange. So there is a second total over
+**every call to an outside number**, in minutes and in what the calls cost at the
+platform's own rates (`server/src/services/spend-guard.js`). International and
+premium calls count in both.
+
+**On by default: the alert**, at 80% and past the limit, once each per account per
+day, to the reseller's support address and `ALERT_EMAIL`. **Off by default: the
+block.** An update turns no blocking on for anybody.
+
+**The figure.** Until somebody saves one, a *starting figure* is used: three times
+the busiest day any account has had in the last 60, and never less than $50 and
+1,000 minutes. **Traceback & trust**, *Daily calling limits* shows it, with the
+account and the day it came from, and *Fill in the starting figure* puts it in
+the boxes to be saved or changed. Today is left out of it, and so is a day that
+was over the limit when it happened. **A starting figure only warns.** With
+blocking on, an account is stopped at a figure a person saved, for the platform or
+for that account, and at nothing else.
+
+An account can have figures and a choice of its own: **Accounts**, *Edit*, *Limit
+on all outside calls* (a reseller administrator or the platform). Blank follows the
+platform; 0 is no limit of that kind.
+
+**What a block does.** Calls to outside numbers are refused with "cannot be
+completed as dialed", by whatever road: a phone, the app, a forward, a mobile rung
+with a desk phone, a menu, a transfer, click-to-call, and a fax. It is one check in
+the account's outbound context. What always works:
+
+- **911, 933, 988 and 711** (with a `+`, a `+1` or a 9 in front as well), and 211,
+  311, 511 and 811. They have entries of their own that do not reach the check;
+- US toll-free numbers;
+- extensions, voicemail, and everybody who rings in, **except where the call is
+  sent on outside**. An extension that forwards outside rings its own phone and
+  then its voicemail. An extension that *is* an outside number has no phone, so the
+  caller is put through to its mailbox; without a mailbox, and at a menu option or a
+  fallback that leads outside, the caller hears that the call cannot be completed.
+  An account on hold for an unpaid bill does the same.
+
+If the number a dispatcher would ring back after a 911 call leads to such an
+extension, **Emergency** says so while it lasts. The number that 911 is shown does
+not change: the carrier has the phone's address under it.
+
+The account's administrators are emailed when it happens, without what the calls
+cost, and their home page says it for as long as it lasts. It lasts **until a
+reseller administrator or the platform presses Unblock** in the same place, not
+until midnight. After that the account is not stopped again that day. Both are in
+the activity log (`outside_calls.blocked`, `outside_calls.unblocked`). To say
+something of your own to the callers, put a recording at `custom/calling-stopped`
+in the sounds directory.
+
+**What counts.** Calls that got through, on the day they started in the account's
+own time zone, **added when the call ends**: it stops the next call, not the one in
+progress. A forward, and a mobile rung beside a desk phone, count once each. A
+caller who rings in and is sent on outside by a menu or a receptionist counts too,
+from the moment the menu answered, because the switch keeps one record for the
+whole call. The record stays an inbound call and the customer is not charged for it
+(`cdrs.sent_out` has the number it went on to). Those are counted from this update
+on; earlier records do not say. Toll-free numbers and the three-digit services
+never count.
+
+Settings, all optional, and each comes before what is saved in the portal:
+
+```
+SPEND_DAILY_LIMIT_DOLLARS=
+SPEND_DAILY_LIMIT_MINUTES=
+SPEND_AUTO_BLOCK=off
+```
+
+`TOLL_ALERT_PERCENT` is the threshold for both limits.
+`server/test/spend-guard-switch.test.js` makes the calls on a real switch, counts
+them, and then rings everything that must still connect.
+
 ### Voicemail PIN guessing
 
-There is no lockout after repeated wrong voicemail PINs, and the portal
-cannot add one without changing every account's dialplan. Asterisk's
-voicemail allows **3 wrong PINs per call** (`maxlogins=3`, set here) and then
-hangs up; it keeps no count across calls, and tells nothing outside itself
-when a PIN is wrong (no manager event, no security event — only a line in the
-switch's verbose console log). What protects mailboxes today: that per-call
-limit, PINs set in the portal, fail2ban on the SIP side, and the call records
-— many short calls to `*98` or a mailbox number from one caller is the sign.
+A mailbox can be opened from any telephone: `*` at a greeting or a menu asks
+which one and for its PIN. Three wrong PINs end the call, and the wrong ones are
+**counted from one call to the next** (`server/src/services/mailbox-lock.js`):
+
+- **Ten wrong PINs in an hour lock that way in for 15 minutes.** The next lock is
+  30, then an hour, two, and four at the most. A day without one starts again at
+  15 minutes. While it is locked a caller hears "We're sorry. Please try your call
+  again later", before any PIN is asked for, and the right PIN is no use either.
+- **Two counts for each mailbox.** `*97` from the mailbox's own line has one to
+  itself. Everything else, which is `*98`, `*98` with a number after it and `*`
+  at a greeting or a menu, shares the other. So somebody guessing from outside
+  cannot lock a person out of their messages on their own phone.
+- **The portal and the mobile app are never locked**, messages are still taken,
+  and nothing else about the mailbox changes.
+- The person is emailed once for a run of locks (and again if it is still going on
+  after a week), at the address they sign in with, or the one the mailbox sends
+  to. A mailbox that is nobody's goes to the account's administrators. Each lock
+  is in the activity log as `voicemail.locked`.
+- To lift one: **Voicemail**, *Mailboxes*, **Let in again**
+  (`POST /voicemail/boxes/:id/unlock`, an administrator of the account or whoever
+  sells to it). Giving the mailbox a new PIN lifts it as well.
+
+The switch does not say how many PINs a caller keyed who hung up before the third,
+so that is taken from how long they were at the prompt: as many as there was time
+for, or on the person's own line one or two. No more than three calls can be at
+one mailbox's PIN prompt at a time.
+
+The lock is a time in the switch's own database (`database show vmlock`), so it
+holds while the portal is being restarted. The counting is done by the portal:
+while it is down, a caller has three tries a call and no more is remembered.
+Signing in to a hot desk with a voicemail PIN has its own count and its own lock,
+as before.
+
+It is a count for each mailbox, not each caller. Somebody trying the same few
+PINs on every mailbox in turn is not slowed by it; what stops that is that the
+portal refuses the PINs people guess first.
+
+A mailbox with no PIN at all cannot be opened by telephone. Until December 2026 it
+could, by anybody and without being asked: the file said `-`, which Asterisk reads
+as "no PIN needed" and not as a PIN nobody can key.
 
 ---
 

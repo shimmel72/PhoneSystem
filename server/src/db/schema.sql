@@ -458,9 +458,44 @@ CREATE TABLE IF NOT EXISTS emergency_calls (
   -- sent. at is still when the call was placed. NULL on every other row. See
   -- services/late-emergency.js.
   recorded_late_at TEXT,
-  late_notified_at TEXT
+  late_notified_at TEXT,
+  -- The same two messages to the people who run the platform, by text to
+  -- ALERT_SMS: when it was taken by the carrier, or what stopped it. Beside the
+  -- email's columns because each way has its own result.
+  operator_texted_at  TEXT,
+  operator_text_error TEXT NOT NULL DEFAULT '',
+  call_texted_at      TEXT,
+  call_text_error     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_emergency_calls ON emergency_calls(tenant_id, at);
+
+-- Mobile numbers texted when 911 is dialled, beside the account's alert email
+-- or extension and never instead of it (services/notice-text.js).
+CREATE TABLE IF NOT EXISTS emergency_text_recipients (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number     TEXT    NOT NULL,               -- E.164
+  name       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, number)
+);
+
+-- What became of each of those texts, one row for each number and call. Kept
+-- with the call, which outlives the account. sms_id is the outbox row, where
+-- the carrier's later word on delivery arrives. status: sending | sent |
+-- simulated | failed | skipped, with the reason in error.
+CREATE TABLE IF NOT EXISTS emergency_notice_texts (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id   INTEGER NOT NULL REFERENCES emergency_calls(id) ON DELETE CASCADE,
+  tenant_id INTEGER NOT NULL,
+  number    TEXT    NOT NULL,
+  name      TEXT    NOT NULL DEFAULT '',
+  status    TEXT    NOT NULL DEFAULT 'sending',
+  error     TEXT    NOT NULL DEFAULT '',
+  sms_id    INTEGER,
+  at        TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_emergency_notice_texts ON emergency_notice_texts(call_id);
 
 -- ------------------------------------------------------------ the cluster
 --
@@ -741,10 +776,14 @@ CREATE TABLE IF NOT EXISTS devices (
   -- are written 'ulaw,alaw' where they are created and must stay there.
   codecs         TEXT    NOT NULL DEFAULT 'opus,ulaw,alaw',
   max_contacts   INTEGER NOT NULL DEFAULT 1,
-  status         TEXT    NOT NULL DEFAULT 'active', -- active | disabled
+  -- active | disabled | emergency_only: still on the switch, and able to dial
+  -- 911, 933, 988 and 711 and nothing else (lib/emergency-only.js).
+  status         TEXT    NOT NULL DEFAULT 'active',
   -- Who switched it off, while it is off: 'signed_out' (the person, on the
   -- app; signing in brings it back) or 'admin' (somebody on the Devices page;
-  -- signing in is refused until they switch it back on). Empty on a device
+  -- signing in is refused until they switch it back on), or 'login_off' and
+  -- 'line_off' (the person or the line it was on was switched off, and
+  -- switching that back on brings it back: lib/leaver.js). Empty on a device
   -- that is on, and on one switched off before this was recorded -- which
   -- signing in still brings back, as it always did.
   disabled_by    TEXT    NOT NULL DEFAULT '',
@@ -1146,6 +1185,29 @@ CREATE TABLE IF NOT EXISTS e911_carrier_leftovers (
   created_at           TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_e911_leftovers_tenant ON e911_carrier_leftovers(tenant_id);
+
+-- The phones in service whose 911 call would carry no address, since when, and
+-- whether anybody has been emailed about each (services/e911-missing.js). A
+-- phone leaves the list when it has an address, so losing it again is news
+-- again. Nothing about a call is decided from this.
+CREATE TABLE IF NOT EXISTS e911_missing (
+  device_id  INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  since      TEXT NOT NULL DEFAULT (datetime('now')),
+  told_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_e911_missing_tenant ON e911_missing(tenant_id);
+
+-- When each account was last emailed about those, and since when its on-site
+-- alert has had nowhere to go.
+CREATE TABLE IF NOT EXISTS e911_missing_mail (
+  tenant_id      INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  sent_at        TEXT,
+  tried_at       TEXT,
+  error          TEXT NOT NULL DEFAULT '',
+  notice_since   TEXT,
+  notice_told_at TEXT
+);
 
 -- --------------------------------------------------------------------- DIDs
 -- A number lives in a reseller's inventory; tenant_id NULL = unassigned.
@@ -2140,8 +2202,9 @@ CREATE TABLE IF NOT EXISTS call_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_call_reports_tenant ON call_reports(tenant_id);
 
--- One email per account, per day, per level (threshold | limit) about its
--- international and premium calling (services/toll-guard.js). The row is the
+-- One email per account, per day, per level: threshold | limit about its
+-- international and premium calling (services/toll-guard.js), total-threshold |
+-- total-limit about every outside call (services/spend-guard.js). The row is the
 -- claim, written before the mail goes, so two calls ending together send one.
 CREATE TABLE IF NOT EXISTS toll_alerts (
   tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -2199,6 +2262,19 @@ CREATE TABLE IF NOT EXISTS voicemail_boxes (
   UNIQUE (tenant_id, mailbox)
 );
 CREATE INDEX IF NOT EXISTS idx_vmbox_tenant ON voicemail_boxes(tenant_id);
+
+-- The PIN a mailbox had before its owner's login was switched off, kept so
+-- that switching the login on again gives it back (lib/leaver.js). `stand_in`
+-- is the one nobody knows that took its place: if the mailbox no longer has
+-- that, somebody has chosen another meanwhile and it is theirs that stands.
+-- Both encrypted, like the PIN they stand beside. In a table of its own, so
+-- that nothing which reads out a mailbox can come to read these out with it.
+CREATE TABLE IF NOT EXISTS voicemail_pins_held (
+  box_id   INTEGER PRIMARY KEY REFERENCES voicemail_boxes(id) ON DELETE CASCADE,
+  pin      TEXT NOT NULL,
+  stand_in TEXT NOT NULL DEFAULT '',
+  held_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 -- One row per message left. The audio is a file; this is the index, the
 -- access control and the retention clock for it -- the same split as
@@ -2739,8 +2815,8 @@ CREATE TABLE IF NOT EXISTS seat_events (
 CREATE INDEX IF NOT EXISTS idx_seat_events_tenant ON seat_events(tenant_id, invoice_id);
 
 -- Minutes that cost the platform something besides the carrier, recorded
--- where they happen: an AI receptionist's conversation (from the call's
--- record) and a voicemail turned into text. Billed only on an account whose
+-- where they happen: an AI receptionist's conversation (services/ai-usage.js)
+-- and a voicemail turned into text. Billed only on an account whose
 -- plan bills usage; recorded for every account so the figure is there the
 -- day somebody turns that on. `ref` names what it was, once.
 CREATE TABLE IF NOT EXISTS usage_events (
@@ -2748,7 +2824,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
   tenant_id   INTEGER NOT NULL,
   kind        TEXT    NOT NULL,                 -- ai_receptionist | transcription
   seconds     INTEGER NOT NULL DEFAULT 0,
-  ref         TEXT    NOT NULL,                 -- 'cdr:123', 'voicemail:45'
+  ref         TEXT    NOT NULL,                 -- 'ai:1767.12' or 'cdr:123', 'voicemail:45'
   occurred_at TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (kind, ref)
 );
@@ -3535,7 +3611,9 @@ CREATE VIEW ps_endpoints AS
     d.sip_username                  AS auth,
     -- A test phone may call its account's extensions and nothing else: see
     -- renderTestPhones in services/asterisk.js.
-    CASE d.kind WHEN 'test_phone' THEN 'testphone-' ELSE 'tenant-' END || d.tenant_id AS context,
+    -- And one kept for emergency calls may dial those: see renderEmergencyOnly.
+    CASE WHEN d.kind = 'test_phone' THEN 'testphone-' WHEN d.status = 'emergency_only' THEN 'emergency-only-'
+         ELSE 'tenant-' END || d.tenant_id AS context,
     d.codecs                        AS allow,
     'all'                           AS disallow,
     coalesce(e.display_name, d.label) AS callerid,
@@ -3562,7 +3640,7 @@ CREATE VIEW ps_endpoints AS
     END                             AS record_calls,
     -- A device on a disabled extension is disabled with it: the line is off,
     -- so the handset should not be registering either.
-    CASE WHEN d.status = 'active' AND coalesce(e.status, 'active') = 'active'
+    CASE WHEN d.status = 'emergency_only' OR (d.status = 'active' AND coalesce(e.status, 'active') = 'active')
          THEN 'yes' ELSE 'no' END   AS enabled
   FROM devices d
   LEFT JOIN extensions e          ON e.id = d.extension_id
@@ -3950,6 +4028,30 @@ CREATE TABLE IF NOT EXISTS hotdesk_attempts (
   locked_until TEXT,
   blocked      INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, number)
+);
+
+-- Voicemail PINs tried from a telephone in the last hour, by call, and the
+-- locks that follow too many wrong ones (services/mailbox-lock.js). door is
+-- 'own' (*97 on the mailbox's own line) or 'phone' (any other way in). By the
+-- mailbox's number and not its row, because the number is what the switch has.
+CREATE TABLE IF NOT EXISTS voicemail_pin_tries (
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  mailbox   TEXT    NOT NULL,
+  door      TEXT    NOT NULL,
+  call_id   TEXT    NOT NULL,
+  tries     INTEGER NOT NULL DEFAULT 1,
+  at        TEXT    NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, mailbox, door, call_id)
+);
+-- locks counts them in a row, which is what makes the next one longer.
+CREATE TABLE IF NOT EXISTS voicemail_pin_locks (
+  tenant_id    INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  mailbox      TEXT    NOT NULL,
+  door         TEXT    NOT NULL,
+  locks        INTEGER NOT NULL DEFAULT 1,
+  locked_until TEXT    NOT NULL,
+  told_at      TEXT,
+  PRIMARY KEY (tenant_id, mailbox, door)
 );
 
 -- Named opening-hours schedules (services/schedules.js): "Boston office",

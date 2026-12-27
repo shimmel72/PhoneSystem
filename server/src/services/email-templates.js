@@ -449,6 +449,46 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
 // -------------------------------------------------------------- voicemail ---
 
 /**
+ * Too many wrong voicemail PINs, and one way in is locked for a while
+ * (services/mailbox-lock.js). To whoever's mailbox it is, or to the account's
+ * administrators for one that is nobody's: `owner` says which. `door` is 'own'
+ * for *97 on the mailbox's own phone, 'phone' for every other telephone.
+ */
+export function mailboxLockedEmail({ to, name = '', mailbox, boxName = '', account = '', owner = true, door, minutes, wrong, brand = PLATFORM_BRAND }) {
+  const length = minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hour${minutes === 60 ? '' : 's'}`;
+  const which = owner ? `your voicemail (mailbox ${mailbox})` : `the voicemail of mailbox ${mailbox}${boxName ? ` (${boxName})` : ''}`;
+  const subject = owner ? `Wrong PINs: your voicemail is locked for ${length}` : `Wrong PINs: mailbox ${mailbox} is locked for ${length}`;
+  const own = door === 'own';
+  const what = own
+    ? `A wrong PIN was entered ${wrong} times in the last hour for ${which}, on ${owner ? 'your own phone' : 'its own phone'}. *97 on that phone is locked for ${length}.`
+    : `A wrong PIN was entered ${wrong} times in the last hour for ${which}, from another telephone. Calling in for the messages from other telephones is locked for ${length}.`;
+  const still = own
+    ? 'No message is lost, and new ones are still taken.'
+    : `*97 on ${owner ? 'your own phone' : 'the phone this mailbox belongs to'} still works. No message is lost, and new ones are still taken.`;
+  const mine = owner
+    ? 'If it was you, wait until it is over. An administrator of your account can lift it sooner, and can give the mailbox a new PIN.'
+    : 'To lift it sooner, open Voicemail in the portal and choose "Let in again" beside the mailbox. Giving the mailbox a new PIN lifts it too.';
+  const notMine = `If ${owner ? 'it was not you' : 'nobody at the account did it'}, somebody is guessing. A longer PIN, of six digits or more, stops them. If it goes on, each lock is longer, up to four hours, and you are not written to about every one.`;
+  const lines = [name ? `Hello ${name},` : 'Hello,', '', what, '', still, '', mine, '', notMine];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: what,
+      eyebrow: 'Security notice',
+      tone: 'warning',
+      title: subject,
+      context: account,
+      body: [greeting(name), p(escapeHtml(what)), p(escapeHtml(still)), p(escapeHtml(mine), { size: 14 }), callout('warning', escapeHtml(notMine))].join(''),
+      footer: owner ? 'Sent because this is your mailbox.' : `Sent to the administrators of ${escapeHtml(account || 'your account')}, because this mailbox is nobody’s own.`,
+    }),
+  };
+}
+
+/**
  * A voicemail was left. `who`, `length` and `received` arrive already
  * worded (services/voicemail-delivery.js knows the mailbox's timezone and
  * how to name a caller); `phi` strips everything but the mailbox.
@@ -1017,6 +1057,9 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
   const limitMoney = limits.limit_cents > 0 ? `$${(limits.limit_cents / 100).toFixed(2)}` : 'no limit';
   const limitMinutes = limits.limit_minutes > 0 ? `${limits.limit_minutes} minutes` : 'no limit';
   const over = level === 'limit';
+  // Refused by the switch or never connected: said apart, because they are not
+  // calls the account has made.
+  const tried = usage.failed ? ` ${usage.failed} more did not go through.` : '';
   const subject = blocked
     ? `${name}: international calling blocked after passing its daily limit`
     : over
@@ -1028,7 +1071,7 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
       ? 'Nothing has been blocked: automatic blocking is off for this account. Calls to international and premium numbers continue.'
       : 'Nothing has been blocked. You will be emailed again if it passes the limit today.';
   const lines = [
-    `${name} has made ${usage.calls} international or premium call(s) today (${usage.day}).`,
+    `${name} has made ${usage.calls} international or premium call(s) today (${usage.day}).${tried}`,
     '',
     `Talk time:  ${usage.minutes} minutes (limit ${limitMinutes})`,
     `Cost:       ${money} (limit ${limitMoney})`,
@@ -1037,11 +1080,11 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
     '',
     'Fraud looks like calls at night or at weekends, to countries nobody at the account calls,',
     'from one phone. If that is what this is, suspend the account or the phone first.',
-    ...(blocked ? ['', 'To unblock: open the account, Settings, International calling, Unblock.'] : []),
+    ...(blocked ? ['', 'To unblock: open Accounts, Edit beside the account, International calling limit, Unblock.'] : []),
   ];
   if (base) lines.push('', `Account: ${base}/customers/${tenantId}`);
   const body = [
-    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} international or premium call${usage.calls === 1 ? '' : 's'} today (${escapeHtml(usage.day)}).`),
+    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} international or premium call${usage.calls === 1 ? '' : 's'} today (${escapeHtml(usage.day)}).${escapeHtml(tried)}`),
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
       <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Talk time', `${usage.minutes} min`)}</td>
       <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Cost', money)}</td>
@@ -1068,6 +1111,142 @@ export function tollAlertEmail({ name, tenantId, usage, limits, level, blocked =
       context: name,
       body,
       footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+/**
+ * The same for the limit on every outside call (services/spend-guard.js), to
+ * the same people. `limits.chosen` says which figure somebody picked: a figure
+ * the platform worked out for itself is called that, so that whoever reads it
+ * knows it may simply be low.
+ */
+export function spendAlertEmail({ name, tenantId, usage, limits, over, blocked = false }) {
+  const base = baseUrl();
+  const money = `$${(usage.cost_cents / 100).toFixed(2)}`;
+  const said = (value, chosen, show) => (value > 0 ? `${show(value)}${chosen ? '' : ', a starting figure nobody has changed yet'}` : 'no limit');
+  const limitMoney = said(limits.limit_cents, limits.chosen.cents, (v) => `$${(v / 100).toFixed(2)}`);
+  const limitMinutes = said(limits.limit_minutes, limits.chosen.minutes, (v) => `${v} minutes`);
+  const subject = blocked
+    ? `${name}: calls to outside numbers stopped after passing the daily limit`
+    : over
+      ? `${name}: past its daily limit on outside calls`
+      : `${name}: ${limits.alert_percent}% of its daily limit on outside calls`;
+  const what = blocked
+    ? 'Calls to outside numbers from this account are refused until somebody lets them go on. 911, 933, 988, 711, toll-free numbers and extensions are not affected, and callers still get through, except where a call is sent on to an outside number. The account’s administrators have been emailed that calls out are stopped.'
+    : over
+      ? 'Nothing has been stopped, and calls to outside numbers continue.'
+      : 'Nothing has been stopped. You will be emailed again if it passes the limit today.';
+  const sentOn = usage.sent_on
+    ? ` ${usage.sent_on} of them ${usage.sent_on === 1 ? 'was somebody' : 'were people'} ringing in and being sent on to an outside number.`
+    : '';
+  const looks = 'It may be a busy day, and then the account needs a higher limit. Fraud looks like calls at night or at weekends, one after another, from one phone. If that is what this is, change the password of that phone first.';
+  const where = 'Open Accounts, Edit beside the account, Limit on all outside calls.';
+  const lines = [
+    `${name} has made ${usage.calls} call(s) to outside numbers today (${usage.day}).${sentOn}`,
+    '',
+    `Talk time:  ${usage.minutes} minutes (limit ${limitMinutes})`,
+    `Cost:       ${money} (limit ${limitMoney})`,
+    '',
+    what,
+    '',
+    looks,
+    '',
+    `To ${blocked ? 'let the calls go on, or to ' : ''}change the limit: ${where}`,
+  ];
+  if (base) lines.push('', `Account: ${base}/customers/${tenantId}`);
+  const body = [
+    p(`<strong>${escapeHtml(name)}</strong> has made ${usage.calls} call${usage.calls === 1 ? '' : 's'} to outside numbers today (${escapeHtml(usage.day)}).${escapeHtml(sentOn)}`),
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 6px"><tr>
+      <td style="width:50%;padding-right:6px;vertical-align:top">${keyFact('Talk time', `${usage.minutes} min`)}</td>
+      <td style="width:50%;padding-left:6px;vertical-align:top">${keyFact('Cost', money)}</td>
+    </tr></table>`,
+    facts([
+      ['Daily limit, time', escapeHtml(limitMinutes)],
+      ['Daily limit, cost', escapeHtml(limitMoney)],
+      ['Outside calls stopped', blocked ? 'Yes' : 'No'],
+    ]),
+    callout(blocked ? 'critical' : 'warning', escapeHtml(what)),
+    p(escapeHtml(looks), { size: 14 }),
+    p(escapeHtml(`To ${blocked ? 'let the calls go on, or to ' : ''}change the limit: ${where}`), { size: 14 }),
+    base ? button(`${base}/customers/${tenantId}`, 'Open the account', { color: '#b91c1c' }) : '',
+  ].join('');
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: `${usage.minutes} minutes, ${money} of calls to outside numbers today.`,
+      eyebrow: 'Outside calls',
+      tone: blocked || over ? 'critical' : 'warning',
+      title: blocked ? 'Outside calls stopped' : over ? 'Daily limit passed' : 'Approaching the daily limit',
+      context: name,
+      body,
+      footer: 'Sent to the reseller support address and the platform alert address.',
+    }),
+  };
+}
+
+/** To an account's own administrators, when its calls to outside numbers are stopped by that limit. */
+export function callsStoppedEmail({ to, name = '', account = '', support = '', brand = PLATFORM_BRAND }) {
+  const subject = 'Your calls to outside numbers have been stopped';
+  const what = `More outside calls have been made from ${account || 'your account'} today than its daily limit allows, so calls to outside numbers are stopped until your provider has looked at it.`;
+  const still = '911, 933, 988 and 711 still connect, and so do toll-free numbers and your own extensions. People can still ring you, and voicemail still answers. A call that is sent on to an outside number does not go there until calls are let through again: an extension that forwards, or rings a mobile phone, uses its own phones or its voicemail, and a menu option that leads outside turns the caller away.';
+  const act = `If your people were making those calls, tell your provider and they can let them go on${support ? `: ${support}` : ''}. If nobody was, somebody may have the password of one of your phones, and your provider needs to know that too.`;
+  const lines = [name ? `Hello ${name},` : 'Hello,', '', what, '', still, '', act];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: 'Emergency calls still work, and people can still ring you.',
+      eyebrow: 'Calling',
+      tone: 'critical',
+      title: 'Outside calls are stopped',
+      context: account,
+      body: [greeting(name), p(escapeHtml(what)), callout('good', escapeHtml(still), { title: 'Still working' }), p(escapeHtml(act))].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
+/**
+ * To an account's administrators, when switching off a login or a line left
+ * phones that make emergency calls only.
+ */
+export function phonesKeptEmail({ to, account = '', who, phones = [], support = '', brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const one = phones.length === 1;
+  const named = phones.slice(0, 20).map((d) => (d.line ? `${d.label} (extension ${d.line})` : d.label));
+  if (phones.length > 20) named.push(`and ${phones.length - 20} more`);
+  const subject = one ? `${phones[0].label} now makes emergency calls only` : `${phones.length} phones now make emergency calls only`;
+  const why = `${who} was switched off. ${one ? 'This phone was' : 'These phones were'} on it, or belonged with it:`;
+  const still = `${one ? 'It can' : 'They can'} still call 911, 933, 988 and 711, exactly as before. Any other number is answered by a recording, and nobody can ring ${one ? 'it' : 'them'} except to call back after an emergency call.`;
+  const act = `If people still use ${one ? 'this phone' : 'one of them'}, move it to somebody whose line is in service: open Devices, choose the phone, and choose a person. If a phone has been unplugged, nothing is needed.`;
+  const lines = ['Hello,', '', why, '', ...named.map((n) => `  - ${n}`), '', still, '', act, ...(base ? ['', `${base}/devices`] : []), ...(support ? ['', `Questions: ${support}`] : [])];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `${who} was switched off.`,
+      eyebrow: 'Phones',
+      tone: 'warning',
+      title: one ? 'A phone now makes emergency calls only' : 'Some phones now make emergency calls only',
+      context: account,
+      body: [
+        p(escapeHtml(why)),
+        `<ul>${named.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`,
+        callout('good', escapeHtml(still), { title: 'Still working' }),
+        p(escapeHtml(act)),
+        base ? button(`${base}/devices`, 'Open Devices', { color: brand.color }) : '',
+      ].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
     }),
   };
 }
@@ -1424,6 +1603,87 @@ export function emergencyCallFailedEmail({
 }
 
 /**
+ * Phones whose 911 call would carry no address, and an account where nobody on
+ * site would be told of one (services/e911-missing.js). To the account's
+ * administrators in their provider's name, and to whoever sells to the account
+ * in the platform's: `audience` is 'account' or 'provider'.
+ *
+ * `fresh` is how many are new since the last message; `weekly` says this is
+ * the reminder that goes out while any are left.
+ */
+export function e911MissingEmail({
+  to, audience = 'account', account = '', tenantId, phones = [], total = 0, fresh = 0, weekly = false, problem = '', brand = PLATFORM_BRAND,
+}) {
+  const base = baseUrl();
+  const provider = audience === 'provider';
+  const n = phones.length;
+  const count = `${n} phone${n === 1 ? '' : 's'}`;
+  const has = n === 1 ? 'has' : 'have';
+  const subject = n
+    ? `${weekly ? 'Reminder: ' : ''}${count} at ${account} ${has} no 911 address`
+    : `${weekly ? 'Reminder: ' : ''}Nobody at ${account} would be told of a 911 call`;
+  const opening = n
+    ? `${count} of the ${total} in service at ${account} ${has} no 911 address registered with the carrier. A 911 call from ${
+        n === 1 ? 'it' : 'any of them'} would connect, and the dispatcher would not be told where it came from.`
+    : `Every phone in service at ${account} has a 911 address, but nobody on site would be told if somebody dialled 911.`;
+  const alert = problem
+    ? `${n ? 'Also: ' : ''}${problem.charAt(0).toUpperCase()}${problem.slice(1)}. The law asks for somebody on site to be told, so that they can meet the responders at the door.`
+    : '';
+  const fix = [
+    n ? 'Open Emergency (E911), choose Register beside each phone, type the address it is used at, and press "Save & register with carrier".' : '',
+    problem ? 'On the same page, fill in "Send the alert to" with an email address somebody on site reads, or an extension with a desk phone on it.' : '',
+  ].filter(Boolean).join(' ');
+  const shown = phones.slice(0, 25);
+  const more = n > shown.length ? `And ${n - shown.length} more, on the Emergency page.` : '';
+  const whose = (x) => [x.who, x.extension ? `extension ${x.extension}` : ''].filter(Boolean).join(', ');
+  const news = fresh && fresh < n ? `${fresh} of them ${fresh === 1 ? 'is' : 'are'} new since the last message.` : '';
+  const stops = 'You are sent this when a phone is found without an address, and once a week while any is left. It stops by itself when they are all put right.';
+  const link = provider ? `${base}/customers/${tenantId}` : `${base}/emergency`;
+
+  const lines = [opening, ''];
+  for (const x of shown) lines.push(`  - ${x.label}${whose(x) ? ` (${whose(x)})` : ''}: ${x.reason}`);
+  if (shown.length) lines.push('');
+  if (more) lines.push(more, '');
+  if (news) lines.push(news, '');
+  if (alert) lines.push(alert, '');
+  lines.push(`To fix it: ${fix}`);
+  if (base) lines.push('', `${provider ? 'Account' : 'Emergency calling in the portal'}: ${link}`);
+  lines.push('', stops);
+
+  const body = [
+    callout('critical', escapeHtml(opening), { title: n ? 'No 911 address' : 'Nobody on site is told' }),
+    shown.length
+      ? dataTable([{ label: 'Phone' }, { label: 'Whose', pad: '12px' }, { label: 'What is missing', pad: '12px' }], shown.map((x) => [x.label, whose(x), x.reason].map(escapeHtml)))
+      : '',
+    more ? p(escapeHtml(more)) : '',
+    news ? p(escapeHtml(news)) : '',
+    n && alert ? callout('warning', escapeHtml(alert), { title: 'Nobody on site is told' }) : alert ? p(escapeHtml(alert)) : '',
+    callout('neutral', escapeHtml(fix), { title: 'To fix it' }),
+    base ? button(link, provider ? 'Open the account' : 'Open Emergency calling', { color: brand.color }) : '',
+    p(escapeHtml(stops), { muted: true, size: 13 }),
+  ].join('');
+
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: opening,
+      eyebrow: '911 readiness',
+      tone: 'critical',
+      title: n ? `${count} without a 911 address` : 'Nobody on site is told of a 911 call',
+      context: account,
+      body,
+      footer: provider
+        ? 'Sent to whoever looks after this account, and to its administrators.'
+        : `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
+/**
  * 911 calls the portal was not told about when they were placed, found later
  * in the switch's own records (services/late-emergency.js). To the account's
  * alert address, and with `operator` to the people who run the platform.
@@ -1667,7 +1927,7 @@ export function invoiceReminderEmail(
   const headline = `Invoice ${invoice.number} was due ${day(invoice.due_date)} and ${owed} is still owed on it.`;
   const restrictLine = restrictOn
     ? `If it is not paid by ${day(restrictOn)}, outgoing calls from your phones will be restricted from that day until it is. ` +
-      'Calls to 911 and the other emergency and relay numbers (933, 988, 711) will still connect, and calls to your numbers, and voicemail, keep working.'
+      'Calls to 911 and the other emergency and relay numbers (933, 988, 711) will still connect, and people can still ring you and leave voicemail, but a call that you send on to an outside number will not go there.'
     : '';
   const feeLine = lateFee ? `A late fee of ${dollars(lateFee.amount_cents)} will be added to your next invoice if it is still unpaid on ${day(lateFee.on)}.` : '';
   const lines = [
@@ -1731,13 +1991,13 @@ export function invoiceReminderEmail(
  *
  * Leads with what still works, because the person reading it may be the one
  * who has to reach help today: 911 and the other emergency and relay numbers
- * connect, calls in ring as before, voicemail answers. Then what is owed and
+ * connect, people can ring in, voicemail answers. Then what is owed and
  * that paying it lifts the restriction by itself.
  */
 export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balanceCents = 0, invoices = [], payUrl = '', remittance = '' } = {}) {
   const owed = dollars(balanceCents);
   const stillWorks =
-    'Calls to 911 and the other emergency and relay numbers (933, 988, 711) still connect. Calls to your numbers ring as before, and voicemail still answers.';
+    'Calls to 911 and the other emergency and relay numbers (933, 988, 711) still connect. People can still ring you, and voicemail still answers. A call that you send on to an outside number does not go there until the restriction is lifted.';
   const lift = 'Paying what is overdue lifts the restriction by itself, usually within the hour; there is nothing else to do.';
   const lines = [
     `Hello ${tenant?.name ?? ''},`.replace(' ,', ','),
@@ -1772,7 +2032,7 @@ export function callingRestrictedEmail({ tenant, brand = PLATFORM_BRAND, balance
     html: renderEmail({
       brand,
       subject,
-      preheader: 'Emergency calls and incoming calls still work.',
+      preheader: 'Emergency calls still work, and people can still ring you.',
       eyebrow: 'Billing',
       title: 'Outgoing calls are restricted',
       context: tenant?.name ?? '',

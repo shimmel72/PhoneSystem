@@ -141,7 +141,7 @@ describe('call history export and scheduled reports', () => {
     assert.match(all.headers.get('content-type'), /text\/csv/);
     assert.match(all.headers.get('content-disposition'), /attachment; filename="call-history-\d{4}-\d{2}-\d{2}\.csv"/);
     const rows = lines(all.text);
-    assert.equal(rows[0], 'when (UTC),from,to,direction,result,line,caller id,duration (s),talk time (s),cost ($),call id');
+    assert.equal(rows[0], 'when (UTC),from,to,direction,result,line,caller id,duration (s),talk time (s),call id');
     assert.equal(rows.length, 4, 'three of Acme’s calls and a header, nothing of the other account');
     const inbound = lines((await api('/cdrs/export?direction=inbound', { token: tokens.admin, raw: true })).text);
     assert.equal(inbound.length, 3);

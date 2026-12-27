@@ -4,6 +4,7 @@ import { brandForTenant } from './branding.js';
 import { alertRecipients } from './ceiling-alerts.js';
 import { emergencyNoticeEmail, emergencyNoticeGapEmail, emergencyCallFailedEmail } from './email-templates.js';
 import { noticeState } from '../lib/emergency-notify.js';
+import { textOnSite, textOperator, textsOf, textsSoFar } from './notice-text.js';
 import { EMERGENCY_ENDPOINT } from '../lib/emergency-route.js';
 import { emergencyIdentity, emergencyCallback, callbackE164, locationFor, isDispatchable, UNREGISTERED } from './e911.js';
 
@@ -24,11 +25,13 @@ import { emergencyIdentity, emergencyCallback, callbackE164, locationFor, isDisp
  *   - the call is written down first, before anything is attempted, so a
  *     delivery that throws still leaves a row saying 911 was dialled;
  *   - the notice goes to the account's alert target -- by email through the
- *     portal's own mail transport, or by ringing the alert extension;
+ *     portal's own mail transport, or by ringing the alert extension -- and,
+ *     at the same moment, by text to the mobiles it named (notice-text.js);
  *   - what happened to it is written on the row, in words;
  *   - and when there was nowhere to send it, or sending failed, the people
- *     who run the platform are emailed, because the account's own people
- *     are by definition the ones who were not reached.
+ *     who run the platform are told, by email and by text to ALERT_SMS,
+ *     because the account's own people are by definition the ones who were
+ *     not reached.
  *
  * The script is still run by the switch, as the way out that does not depend
  * on this process being up. Two paths can mean two emails about one call,
@@ -126,7 +129,7 @@ export function deviceFor(tenantId, { deviceId, endpoint }) {
   const phone = (where, value) =>
     db
       .prepare(
-        `SELECT d.id, d.label, d.sip_username, d.extension_id, e.number, e.display_name,
+        `SELECT d.id, d.label, d.status, d.sip_username, d.extension_id, e.number, e.display_name,
                 u.name AS holder, lu.name AS line_holder
            FROM devices d
            LEFT JOIN extensions e ON e.id = d.extension_id
@@ -365,6 +368,8 @@ async function alertOperator(tenant, call, outcome) {
   return tellOperator(tenant, call, {
     stamp: 'operator_alerted_at',
     error: 'operator_alert_error',
+    textStamp: 'operator_texted_at',
+    textError: 'operator_text_error',
     cooldown: true,
     about: 'has no working on-site 911 notice',
     compose: () =>
@@ -373,7 +378,7 @@ async function alertOperator(tenant, call, outcome) {
         tenantId: tenant.id,
         target: outcome.target,
         path: outcome.path,
-        reason: outcome.error,
+        reason: `${outcome.error}${textsSoFar(call.id)}`,
         fix: noticeState(tenant).fix,
         cooldownMinutes: COOLDOWN_MINUTES,
       }),
@@ -407,6 +412,8 @@ async function alertOperatorOfFailedCall(tenant, call, failure, { retried = fals
   return tellOperator(tenant, call, {
     stamp: 'call_alerted_at',
     error: 'call_alert_error',
+    textStamp: 'call_texted_at',
+    textError: 'call_text_error',
     cooldown: call.kind === '933',
     about: retried
       ? `had a ${what} the carrier refused as registered`
@@ -423,33 +430,78 @@ async function alertOperatorOfFailedCall(tenant, call, failure, { retried = fals
   });
 }
 
+/** Whether a message of this kind, about this account and the same sort of call, went out less than a cooldown ago. */
+function saidLately(stamp, tenant, call) {
+  const recent = db
+    .prepare(
+      `SELECT max(${stamp}) AS last FROM emergency_calls
+        WHERE tenant_id = ? AND kind = ? AND ${stamp} IS NOT NULL AND recorded_late_at IS NULL`,
+    )
+    .get(tenant.id, call.kind);
+  if (!recent?.last) return false;
+  return Boolean(
+    db.prepare(`SELECT (datetime(?, ?) > datetime('now')) AS quiet`).get(recent.last, `+${COOLDOWN_MINUTES} minutes`)?.quiet,
+  );
+}
+
 /**
- * One email to the reseller and the platform alert address about one row,
- * and the record of it on that row.
+ * One message to the people who run the platform about one row, by email and
+ * by text, and the record of each on that row.
  *
- * `stamp` and `error` are the row's two columns for this kind of message --
- * fixed names from the two callers above, never anything that arrived on an
- * event. With `cooldown`, nothing is sent while an earlier message of the
- * same kind, for the same account and the same sort of call (real or test),
- * is younger than the cooldown. A late notice about an old call
- * (late-emergency.js) does not count: the one owed for a call happening now
- * is not to be held back by it.
+ * `stamp` and `error` are the row's two columns for the email, `textStamp` and
+ * `textError` the two for the text -- fixed names from the two callers above,
+ * never anything that arrived on an event. With `cooldown`, nothing is sent
+ * while an earlier message of the same kind by the same way, for the same
+ * account and the same sort of call (real or test), is younger than the
+ * cooldown. A late notice about an old call (late-emergency.js) does not
+ * count: the one owed for a call happening now is not to be held back by it.
+ *
+ * About a real call the text leaves with the email and does not wait to hear
+ * how it went: a mail server that hangs takes half a minute to say so. About
+ * a 933 test it is sent only when the email could not be, because a test is
+ * not worth waking anybody for twice.
  */
-async function tellOperator(tenant, call, { stamp, error: errorColumn, cooldown, about, compose }) {
-  if (cooldown) {
-    const recent = db
-      .prepare(
-        `SELECT max(${stamp}) AS last FROM emergency_calls
-          WHERE tenant_id = ? AND kind = ? AND ${stamp} IS NOT NULL AND recorded_late_at IS NULL`,
-      )
-      .get(tenant.id, call.kind);
-    if (recent?.last) {
-      const quiet = db
-        .prepare(`SELECT (datetime(?, ?) > datetime('now')) AS quiet`)
-        .get(recent.last, `+${COOLDOWN_MINUTES} minutes`);
-      if (quiet?.quiet) return { alerted: false, reason: 'within the cooldown' };
+async function tellOperator(tenant, call, { textStamp, textError, ...email }) {
+  const text = async (emailed) => {
+    try {
+      if (email.cooldown && saidLately(textStamp, tenant, call)) return false;
+      const said = describe(tenant, call);
+      const error = await textOperator(
+        `${said.test ? 'TEST ONLY: ' : ''}${tenant.name} ${email.about}. ${said.test ? '933' : '911'} was dialled from ` +
+          `${said.extension ? `ext ${said.extension}` : said.device || 'an unknown phone'}, ${said.when}. See Emergency (E911) in the portal, account ${tenant.id}.`,
+        { urgent: !said.test },
+      );
+      if (!error) {
+        db.prepare(`UPDATE emergency_calls SET ${textStamp} = datetime('now'), ${textError} = '' WHERE id = ?`).run(call.id);
+        return true;
+      }
+      const mailed = await emailed;
+      // A platform with no alert mobile, and an email that went, is a
+      // platform working as it was set up. When the email did not go either,
+      // the row says why nobody at all was told.
+      if (mailed.error) {
+        db.prepare(`UPDATE emergency_calls SET ${textError} = ? WHERE id = ?`).run(error.slice(0, 300), call.id);
+        console.error(`[e911] and could not text the operator about it either: ${error}`);
+      }
+      return false;
+    } catch (err) {
+      console.error(`[e911] could not text the operator: ${String(err?.message ?? err)}`);
+      return false;
     }
+  };
+
+  const emailed = emailOperator(tenant, call, email);
+  if (call.kind !== '933') {
+    const [result, texted] = await Promise.all([emailed, text(emailed)]);
+    return { ...result, texted };
   }
+  const result = await emailed;
+  return { ...result, texted: result.error ? await text(result) : false };
+}
+
+/** The email half of tellOperator. */
+async function emailOperator(tenant, call, { stamp, error: errorColumn, cooldown, about, compose }) {
+  if (cooldown && saidLately(stamp, tenant, call)) return { alerted: false, reason: 'within the cooldown' };
 
   const fail = (error) => {
     db.prepare(`UPDATE emergency_calls SET ${errorColumn} = ? WHERE id = ?`).run(error.slice(0, 300), call.id);
@@ -544,7 +596,12 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
       );
     call = db.prepare('SELECT * FROM emergency_calls WHERE id = ?').get(info.lastInsertRowid);
 
-    const { early, ...attempt } = await deliver(tenant, call, ring);
+    // The email or the extension first, and the texts on its heels: a mail
+    // server that takes half a minute to refuse does not hold them up, and
+    // nothing here waits for them until the notice itself has been dealt with.
+    const first = deliver(tenant, call, ring);
+    const texts = textOnSite(tenant, call, describe(tenant, call));
+    const { early, ...attempt } = await first;
     let outcome = attempt;
     if (early) {
       // The row has said "ringing" since before the switch was asked, and
@@ -582,7 +639,7 @@ export async function recordEmergencyCall(event, { ring = null } = {}) {
       (outcome.status === 'failed' || outcome.status === 'no_target') && !outcome.reported
         ? await alertOperator(tenant, call, outcome)
         : { alerted: false };
-    return { recorded: true, id: call.id, kind, ...outcome, operator };
+    return { recorded: true, id: call.id, kind, ...outcome, operator, texts: await texts };
   } catch (err) {
     // Losing the notice is bad; losing the connection to the switch is worse.
     const error = String(err?.message ?? err);
@@ -1007,23 +1064,25 @@ export async function recordEmergencyCallRetry(event) {
  */
 export function recentEmergencyCalls(tenantId, { limit = 20 } = {}) {
   const tenant = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(Number(tenantId));
-  return db
+  const rows = db
     .prepare(
       `SELECT id, kind, at, extension, device_label, caller_name, caller_id, location, callback_number,
               notify_target, notify_path, notify_status, notify_error,
               operator_alerted_at, operator_alert_error,
               call_outcome, call_status, call_cause, call_reason, call_alerted_at, call_alert_error,
-              recorded_late_at
+              recorded_late_at, operator_texted_at, operator_text_error, call_texted_at, call_text_error
          FROM emergency_calls
         WHERE tenant_id = ?
         ORDER BY at DESC, id DESC LIMIT ?`,
     )
-    .all(Number(tenantId), Math.min(100, Math.max(1, Math.floor(Number(limit)) || 20)))
-    .map((r) => ({
-      ...r,
-      test: r.kind === '933',
-      // Worded here as well as given raw: the page shows the viewer's own
-      // clock, and the account's is the one the emailed notice carried.
-      at_local: whenIn(r.at, tenant?.timezone),
-    }));
+    .all(Number(tenantId), Math.min(100, Math.max(1, Math.floor(Number(limit)) || 20)));
+  const texts = textsOf(rows.map((r) => r.id));
+  return rows.map((r) => ({
+    ...r,
+    test: r.kind === '933',
+    // Worded here as well as given raw: the page shows the viewer's own
+    // clock, and the account's is the one the emailed notice carried.
+    at_local: whenIn(r.at, tenant?.timezone),
+    texts: texts.get(r.id),
+  }));
 }

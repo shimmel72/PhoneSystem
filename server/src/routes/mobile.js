@@ -7,8 +7,10 @@ import {
   assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall, switchedOffByAdmin,
 } from '../lib/mobile.js';
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
+import { appUpdates } from '../services/app-update.js';
 import { endSession } from '../lib/sessions.js';
 import { addressLiteral } from '../lib/known-addresses.js';
+import { OFF_WITH_LINE } from '../lib/leaver.js';
 import { locationSchema, saveLocation } from './e911.js';
 import { checkForwardTarget } from '../lib/forwarding.js';
 import { deviceEmergency, locationFor, phoneFor } from '../services/e911.js';
@@ -149,6 +151,9 @@ router.get(
               'signed in here. Ask them to switch it back on, then sign in again.'
           : device.disabled_by === 'signed_out'
             ? 'This phone was signed out, so it is no longer signed in here. Sign in again to use it.'
+            : device.disabled_by === OFF_WITH_LINE
+              ? 'Your line has been switched off by an administrator, so this phone is no longer signed in here. ' +
+                'Ask them to switch it back on, then sign in again.'
             : 'This phone has been switched off on the phone system, so it is no longer signed in here.',
       );
     }
@@ -579,6 +584,75 @@ function emergencyFor(device) {
       : null,
   };
 }
+
+// -------------------------------------------------------------- app updates ---
+//
+// New builds of the Android app, which is installed from an APK rather than
+// a store. The portal fetches each build from the app's release with its own
+// token and checks it (services/app-update.js); these hand it to apps that
+// are signed in. The shape of both answers is a contract with the app's
+// repository, so it does not change here alone.
+
+/**
+ * What build this portal holds, if any.
+ *
+ * "Available" means held and checked, not newer: the app compares the
+ * versionCode with its own. Always a 200 for somebody who may use the app,
+ * with a reason when there is nothing to offer, so the app can tell "this
+ * phone system does not do updates" from "it could not fetch one".
+ */
+router.get(
+  '/app-update',
+  wrap(async (req, res) => {
+    assertCanUseApp(req.user);
+    res.set('cache-control', 'private, no-store');
+    res.json(appUpdates().status());
+  }),
+);
+
+/**
+ * The APK itself, with ranges, so a download cut off on a train resumes
+ * rather than starting again.
+ *
+ * `v` is the versionCode the app was told about. A build replaced since then
+ * is a 409 rather than the new file under the old name: the app checked the
+ * size and hash it was given, and the bytes have to be the ones it checked.
+ *
+ * Nothing in the request names a file. The file is the one the service
+ * holds, under the name it gave it, sent from its own directory.
+ */
+router.get(
+  '/app-update/apk',
+  wrap(async (req, res, next) => {
+    assertCanUseApp(req.user);
+    const build = appUpdates().heldBuild();
+    if (!build) throw new HttpError(404, 'This phone system has no app update to download.');
+    if (req.query.v !== undefined && String(req.query.v) !== String(build.versionCode)) {
+      throw new HttpError(409, 'That build has been replaced; check for updates again.');
+    }
+    res.set({
+      'content-type': 'application/vnd.android.package-archive',
+      // The hash is the file's identity, so it is a strong validator: If-Range
+      // with it resumes only the very same bytes.
+      etag: `"${build.sha256}"`,
+      'cache-control': 'private, no-store',
+      'content-disposition': `attachment; filename="skyway-${build.buildId}.apk"`,
+    });
+    // send's own ETag, Last-Modified and Cache-Control are off so the ones
+    // above are the only ones; it still answers Range, If-Range and HEAD, and
+    // sets Content-Length and Accept-Ranges.
+    res.sendFile(
+      build.file,
+      { root: build.dir, dotfiles: 'deny', etag: false, lastModified: false, cacheControl: false, acceptRanges: true },
+      (err) => {
+        if (!err) return;
+        // The app hung up part way: nothing to answer, and it will resume.
+        if (res.headersSent || err.code === 'ECONNABORTED' || err.code === 'ECONNRESET') return;
+        next(err.status === 404 ? new HttpError(404, 'This phone system has no app update to download.') : err);
+      },
+    );
+  }),
+);
 
 // ------------------------------------------------------------------ texting ---
 //

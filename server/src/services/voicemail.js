@@ -490,11 +490,16 @@ export function setMailboxPin(box, pin) {
  */
 export async function applyMailboxPin(box, pin) {
   const saved = setMailboxPin(box, pin);
-  if (saved.warning) return saved;
 
   // Imported here rather than at the top: services/asterisk.js imports this
   // module, and a static import back would be a cycle.
   const { asterisk } = await import('./asterisk.js');
+  // A new PIN is what somebody locked out of their mailbox is given, and it
+  // has to work on the next call.
+  const { clearLocks } = await import('./mailbox-lock.js');
+  await clearLocks({ tenantId: box.tenant_id, mailbox: box.mailbox, driver: asterisk() });
+  if (saved.warning) return saved;
+
   const reloaded = await asterisk()
     .reloadModule('app_voicemail.so')
     .catch((err) => ({ success: false, message: err.message }));

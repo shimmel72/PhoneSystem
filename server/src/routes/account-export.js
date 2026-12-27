@@ -8,6 +8,8 @@ import { zipFiles } from '../lib/zip.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { creditsFor } from '../services/account-billing.js';
+import { callCostFor } from '../lib/call-cost.js';
+import { logRowForCustomer } from '../lib/own-lines.js';
 
 export const router = Router();
 
@@ -158,6 +160,8 @@ async function sendExport(req, res, tenant) {
   );
   const numbers = capped('SELECT * FROM dids WHERE tenant_id = ? ORDER BY e164', [t]);
   const calls = capped('SELECT * FROM cdrs WHERE tenant_id = ? ORDER BY calldate DESC, id DESC', [t]);
+  const cost = callCostFor(req);
+  if (cost.shown) for (const c of calls.rows) c.cost_cents = cost.cents(c.cost_cents);
   const invoices = capped('SELECT * FROM invoices WHERE tenant_id = ? ORDER BY period_start DESC, id DESC', [t]);
   const items = capped(
     `SELECT ii.*, i.number AS invoice_number FROM invoice_items ii JOIN invoices i ON i.id = ii.invoice_id
@@ -172,7 +176,7 @@ async function sendExport(req, res, tenant) {
   const credits = { rows: creditsFor(t), cut: false };
   await breathe();
   const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
-  for (const r of activity.rows) r.detail = scrubDetail(r.detail);
+  for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
   for (const p of payments.rows) p.reference = customerReference(p);
 
   const files = [
@@ -180,7 +184,10 @@ async function sendExport(req, res, tenant) {
     ['extensions.csv', PICK.extensions, extensions, 'The lines, and who holds each one.'],
     ['devices.csv', PICK.devices, devices, 'Phones, apps and adapters, and the line each rings as.'],
     ['numbers.csv', PICK.numbers, numbers, 'The telephone numbers on the account and where each one goes.'],
-    ['call-records.csv', PICK.calls, calls, 'Every call, newest first. Times are UTC; cost_cents is in cents.'],
+    [
+      'call-records.csv', cost.shown ? PICK.calls : PICK.calls.filter((c) => c !== 'cost_cents'), calls,
+      `Every call, newest first. Times are UTC${cost.shown ? '; cost_cents is in cents' : ''}.`,
+    ],
     ['invoices.csv', PICK.invoices, invoices, 'Invoices. Amounts are in cents.'],
     ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
     ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, credit is money or credit from there used on an invoice, and undone takes back a payment recorded by mistake.'],

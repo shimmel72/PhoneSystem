@@ -19,7 +19,9 @@ after(() => portal?.stop());
 const as = async (email, p, opts = {}) => portal.call(p, { ...opts, token: await portal.login(email) });
 
 async function liveCall() {
-  const line = (await as(ADMIN, '/extensions')).body.data.find((e) => e.status === 'active' && e.kind === 'user');
+  // Somebody whose phone is connected: the others have nothing to ring.
+  const on = new Set((await as(ADMIN, '/system/registrations')).body.data.filter((r) => r.registered).map((r) => r.extension));
+  const line = (await as(ADMIN, '/extensions')).body.data.find((e) => e.status === 'active' && e.kind === 'user' && on.has(e.number));
   const res = await as(ADMIN, '/system/originate', { method: 'POST', body: { from: line.number, to: '15550001234' } });
   assert.equal(res.status, 200, res.text);
   return res.body.data.uniqueid;

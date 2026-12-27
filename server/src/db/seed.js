@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { db, migrate, DB_PATH } from './index.js';
 import { generateInvoice, payInvoice, monthStart, addMonths } from '../services/billing.js';
 import { rateCall, defaultDeckFor, taxPctFor } from '../services/rating.js';
+import { stamp } from '../lib/switch-time.js';
 import { applyTenantTax } from '../services/tenant-tax.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -932,12 +933,12 @@ const writeCdrs = db.transaction(() => {
           : external;
 
         const priced = deck
-          ? rateCall({ deckId: deck.id, dialed: dst, billsec, direction, taxPct: taxPctFor(tenantRow) })
+          ? rateCall({ deckId: deck.id, dialed: dst, billsec, direction, taxPct: taxPctFor(tenantRow), calldate: stamp(calldate) })
           : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
         cdrStmt.run(
           t.id,
           `${t.slug}-${d}-${c}-${between(1000, 9999)}`,
-          calldate.toISOString().replace('T', ' ').slice(0, 19),
+          stamp(calldate),
           `"${src}" <${src}>`,
           src,
           dst,

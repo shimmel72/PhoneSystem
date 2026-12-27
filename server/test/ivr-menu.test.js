@@ -224,27 +224,27 @@ describe('the mailbox a menu owns, and what it says', () => {
     let c = ivrCtx(31);
     assert.match(
       c,
-      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,UserEvent\(IvrKey,ITenant: 1,IIvr: 31,IId: \$\{UNIQUEID\},IKind: login,IKey: \*\)\n same => n,Playback\(vm-extension&vm-then-pound\)\n same => n,VMAuthenticate\(@tenant-1,s\)\n same => n,VoiceMailMain\(\$\{AUTH_MAILBOX\}@\$\{AUTH_CONTEXT\},s\)\n same => n,Hangup\(\)$/m,
+      /^exten => \*,1,NoOp\([^\n]*login[^\n]*\)\n same => n,UserEvent\(IvrKey,ITenant: 1,IIvr: 31,IId: \$\{UNIQUEID\},IKind: login,IKey: \*\)\n same => n,Goto\(vm-login-1,ask,1\)$/m,
     );
-    // The PIN is skipped only on the mailbox VMAuthenticate just verified,
-    // never on one pre-filled by the dialplan.
-    assert.doesNotMatch(c, /VoiceMailMain\(@tenant-1,s\)/);
+    // Nothing opens a mailbox from here: the one place that does asks for the
+    // PIN first (voicemail-lockout.test.js).
+    assert.doesNotMatch(c, /VoiceMailMain/);
 
     // An option on * was put there on purpose and wins; so does the replay key.
     menu(31, '560', { options: [{ digit: '*', dest_type: 'extension', dest_id: 1, label: 'Star' }] });
     c = ivrCtx(31);
     assert.equal((c.match(/^exten => \*,1,/gm) || []).length, 1);
-    assert.doesNotMatch(c, /VoiceMailMain/);
+    assert.doesNotMatch(c, /vm-login/);
     menu(31, '560', { repeat: '*' });
     c = ivrCtx(31);
     assert.match(c, /^exten => \*,1,NoOp\(hear the menu again\)/m);
-    assert.doesNotMatch(c, /VoiceMailMain/);
+    assert.doesNotMatch(c, /vm-login/);
 
     // A menu with no mailbox of its own still offers the door: the box is
     // asked for, so there is always something on the account to open.
     const bare = menu(32, '561', {});
     assert.equal(ivrs.ivrMailbox(bare), null);
-    assert.match(ivrCtx(32), /^exten => \*,1,[\s\S]*VMAuthenticate\(@tenant-1,s\)/m);
+    assert.match(ivrCtx(32), /^exten => \*,1,[\s\S]*Goto\(vm-login-1,ask,1\)/m);
   });
 
   test('a login is filed like any other key, and counted apart from callers', () => {

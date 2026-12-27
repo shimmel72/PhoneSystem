@@ -204,11 +204,18 @@ export function LiveCalls() {
                         </Button>
                       )
                     )}
-                    {canEdit && (
-                      <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
-                        Hang up
-                      </Button>
-                    )}
+                    {/* The API says which calls may be ended, and why one may
+                        not: a 911 call, or the dispatcher ringing back. */}
+                    {canEdit &&
+                      (c.can_end ? (
+                        <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
+                          Hang up
+                        </Button>
+                      ) : (
+                        <span className="max-w-xs whitespace-normal text-left text-xs text-slate-500 dark:text-neutral-400">
+                          {c.end_refused}
+                        </span>
+                      ))}
                   </div>
                 ),
               },

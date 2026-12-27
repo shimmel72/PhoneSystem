@@ -53,7 +53,9 @@ export function urlProblem(raw) {
   if (u.protocol !== 'https:' && !(testing() && u.protocol === 'http:')) return 'The address must start https://';
   if (u.username || u.password) return 'Put no user name or password in the address';
   if (String(raw).length > 500) return 'That address is too long';
-  const host = u.hostname.replace(/^\[|\]$/g, '');
+  // A dot on the end is the same name written in full: "localhost." is this
+  // machine as much as "localhost" is.
+  const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!testing() && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))) {
     return 'The address must be on the public internet';
   }

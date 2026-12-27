@@ -743,7 +743,7 @@ router.delete(
     const affected = db
       .prepare(
         `SELECT COUNT(*) AS n FROM devices
-          WHERE tenant_id = ? AND status = 'active' AND redirect_status = 'registered'`,
+          WHERE tenant_id = ? AND status IN ('active', 'emergency_only') AND redirect_status = 'registered'`,
       )
       .get(tenant.id).n;
     db.prepare(
@@ -1353,7 +1353,7 @@ router.post(
     const url = `${base}/prov/${tenant.provisioning_token}/`;
 
     const rows = db
-      .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status = 'active' AND mac_address != '' AND kind != 'test_phone'`)
+      .prepare(`SELECT * FROM devices WHERE tenant_id = ? AND status IN ('active', 'emergency_only') AND mac_address != '' AND kind != 'test_phone'`)
       .all(tenant.id);
 
     // One credential for the whole account, taken once outside the loop --
@@ -1411,7 +1411,7 @@ router.post(
       // it were being done is no longer one of the phones this was asked for.
       await withRedirectLock(row.mac_address, async () => {
         const device = db
-          .prepare(`SELECT * FROM devices WHERE id = ? AND tenant_id = ? AND status = 'active' AND mac_address = ?`)
+          .prepare(`SELECT * FROM devices WHERE id = ? AND tenant_id = ? AND status IN ('active', 'emergency_only') AND mac_address = ?`)
           .get(row.id, tenant.id, row.mac_address);
         if (device) await registerOne(device);
       });
@@ -1864,7 +1864,7 @@ router.post(
     const affected = db
       .prepare(
         `SELECT count(*) AS n FROM devices
-          WHERE phone_model_id = ? AND status = 'active' AND provisioned_at IS NOT NULL AND kind != 'test_phone'`,
+          WHERE phone_model_id = ? AND status IN ('active', 'emergency_only') AND provisioned_at IS NOT NULL AND kind != 'test_phone'`,
       )
       .get(model.id).n;
 

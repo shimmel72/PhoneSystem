@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
@@ -8,12 +8,15 @@ import { del, patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
 import { fieldError, toastMessage } from '../lib/errors';
 import { StatTile } from '../components/charts';
-import { E911Badge, LocationModal, e911Summary, type E911Row } from '../components/e911';
+import { E911Badge, E911Gaps, LocationModal, e911Summary, type E911Row } from '../components/e911';
 import {
   Badge, Button, Card, Column, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DeviceTest } from '../components/test-phone';
+
+/** A device just added, with what the server says about 911 on it. */
+type NewDevice = Device & { e911?: { registered: boolean; warning: string; notice_warning: string } };
 
 type Device = {
   id: number;
@@ -32,7 +35,7 @@ type Device = {
   codecs: string;
   max_contacts: number;
   status: string;
-  /** Who switched it off: 'admin', 'signed_out', or '' when on or not recorded. */
+  /** Who or what switched it off: 'admin', 'signed_out', 'login_off', 'line_off', or '' when on or not recorded. */
   disabled_by: string;
   last_seen_at: string | null;
   user_name: string | null;
@@ -76,7 +79,19 @@ const isAppInstall = (d: Device) => d.kind === 'mobile' && !!d.install_id;
  * stopped undoing it. One switched off before that was recorded is shown as
  * signed out, which is how signing in still treats it.
  */
-const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' && d.disabled_by !== 'admin';
+const isSignedOut = (d: Device) => isAppInstall(d) && d.status === 'disabled' && d.disabled_by !== 'admin' && !wentOffWith(d);
+
+/** Switched off along with a login or a line, and put back by itself when that is switched on again. */
+const wentOffWith = (d: Device) => d.disabled_by === 'login_off' || d.disabled_by === 'line_off';
+const WENT_OFF: Record<string, string> = {
+  login_off: 'because the login it was with is switched off. It comes back by itself when that login is switched on again.',
+  line_off: 'because its line is switched off. It comes back by itself when the line is in service again.',
+};
+
+/** Reaches 911, 933, 988 and 711 and no other number. */
+const isEmergencyOnly = (d: { status: string }) => d.status === 'emergency_only';
+/** What can be kept that way: a phone somebody can pick up where it stands. The server's list is lib/emergency-only.js. */
+const CAN_STAY = ['desk_phone', 'ata', 'fax_ata', 'conference'];
 
 /**
  * Whether this device gets its SIP credential without anybody typing it.
@@ -139,7 +154,7 @@ export function Devices() {
   const [extFilter, setExtFilter] = useState<string | null>(null);
   /** The device whose 911 address is being set, and the one just added without one. */
   const [locating, setLocating] = useState<E911Row | null>(null);
-  const [justAdded, setJustAdded] = useState<Device | null>(null);
+  const [justAdded, setJustAdded] = useState<NewDevice | null>(null);
   /**
    * `?user=<id>` arrives from the Users page's 911 column, which links to a
    * person's devices because that is where their 911 addresses are. Read once
@@ -231,8 +246,12 @@ export function Devices() {
         // signing in -- the app is refused -- and the person they ask will
         // look here.
         hint: isAppInstall(d)
-          ? 'Switched off by an administrator: it is not dialled, and signing in on the app is refused. Edit it to switch it back on.'
-          : 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
+          ? wentOffWith(d)
+            ? `Switched off ${WENT_OFF[d.disabled_by]}`
+            : 'Switched off by an administrator: it is not dialled, and signing in on the app is refused. Edit it to switch it back on.'
+          : wentOffWith(d)
+            ? `Switched off ${WENT_OFF[d.disabled_by]}`
+            : 'Disabled on the device: it is not dialled and cannot register. Edit it to switch it back on.',
       };
     }
     if (registrations.isError) {
@@ -357,6 +376,21 @@ export function Devices() {
               ? ` · ${d.status === 'disabled' ? 'last used' : 'signed in'} ${relative(d.app_seen_at)}`
               : ''}
           </p>
+          {isEmergencyOnly(d) && (
+            <p
+              className="text-xs font-medium text-amber-700 dark:text-amber-400"
+              title={`It can call 911, 933, 988 and 711 and nothing else${WENT_OFF[d.disabled_by] ? `, ${WENT_OFF[d.disabled_by]}` : '.'}`}
+            >
+              Emergency calls only
+            </p>
+          )}
+          {/* In words and not only as a badge further along: on a narrow
+              screen the 911 column is off the edge. */}
+          {d.status !== 'disabled' && mayLocate(e911ByDevice.get(d.id)) && !e911ByDevice.get(d.id)?.dispatchable && (
+            <p className="text-xs font-medium text-red-600 dark:text-red-400">
+              No registered 911 address
+            </p>
+          )}
         </div>
       ),
     },
@@ -589,6 +623,8 @@ export function Devices() {
         }
       />
 
+      <E911Gaps params={params} />
+
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Devices" value={String(real.length)} sub="Everything that registers" />
         <StatTile
@@ -719,7 +755,7 @@ function NoAddressYet({
   onSet,
   onClose,
 }: {
-  device: Device;
+  device: NewDevice;
   row: E911Row | undefined;
   onSet: (row: E911Row) => void;
   onClose: () => void;
@@ -747,6 +783,11 @@ function NoAddressYet({
           Each device has its own address — where it is, not where its holder works. You can set it later from the
           911 column on this page, or on the Emergency (E911) page.
         </p>
+        {device.e911?.notice_warning && (
+          <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+            {device.e911.notice_warning} <Link to="/emergency" className="font-medium underline underline-offset-2">Say who is told</Link>
+          </p>
+        )}
       </div>
     </Modal>
   );
@@ -858,7 +899,7 @@ function DeviceModal({
   /** Opens its 911 address form; absent when the person looking may not set it. */
   onLocate?: () => void;
   /** Called with a device just added, so the page can ask about its 911 address. */
-  onCreated?: (device: Device) => void;
+  onCreated?: (device: NewDevice) => void;
   onClose: () => void;
 }) {
   const { user, canEdit } = useAuth();
@@ -1027,7 +1068,8 @@ function DeviceModal({
       // what the phone was told -- see transport_notice in routes/devices.js.
       return device
         ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true })
-        : post(`/devices${qs(params)}`, payload);
+        : // The envelope here too: what is wrong with 911 on the new phone is beside `data`.
+          api<any>(`/devices${qs(params)}`, { method: 'POST', body: payload, envelope: true }).then((r) => ({ ...r.data, e911: r.e911 }));
     },
     invalidate: [['devices'], ['extensions'], ['provisioning-status'], ['e911'], ['e911-coverage']],
     success: (data: any) =>
@@ -1035,7 +1077,7 @@ function DeviceModal({
     tone: (data: any) => (data?.transport_notice && !data.transport_notice.sent ? 'warning' : 'good'),
     onDone: (data: any) => {
       onClose();
-      if (!device && data?.id) onCreated?.(data as Device);
+      if (!device && data?.id) onCreated?.(data as NewDevice);
     },
   });
 
@@ -1108,9 +1150,30 @@ function DeviceModal({
               <Field label="Status">
                 <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                   <option value="active">Active</option>
+                  {(CAN_STAY.includes(form.kind) || isEmergencyOnly(form)) && (
+                    <option value="emergency_only">Emergency calls only</option>
+                  )}
                   <option value="disabled">Disabled</option>
                 </Select>
               </Field>
+              {CAN_STAY.includes(form.kind) && form.status !== 'active' && (
+                <p
+                  className={cx(
+                    'rounded-lg border px-3 py-2 text-xs leading-relaxed sm:col-span-2',
+                    isEmergencyOnly(form)
+                      ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                      : 'border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200',
+                  )}
+                >
+                  {isEmergencyOnly(form)
+                    ? `It can call 911, 933, 988 and 711 and nothing else, and rings only when it is called back after an emergency call.${
+                        device && isEmergencyOnly(device) && WENT_OFF[device.disabled_by]
+                          ? ` It is like this ${WENT_OFF[device.disabled_by]} To use it before then, assign it to somebody whose line is in service.`
+                          : ''
+                      }`
+                    : 'Switched off completely, this phone will not reach 911. If it stays where somebody could pick it up, choose “Emergency calls only” instead.'}
+                </p>
+              )}
 
               {/* One field, not two. This used to sit beside a "Rings as"
                   picker, and nothing made the pair agree -- so a handset could

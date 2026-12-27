@@ -400,6 +400,11 @@ No credential, and nothing more detailed than it needs to be — this travels
 through Apple's and Google's infrastructure. `sent_at` lets the app discard a
 push that arrives after the caller gave up, rather than ringing about nothing.
 
+A call nobody took is followed by a `missed_call` notice with `from_number`,
+`from_name` and `at` (UTC, `2026-08-24 00:47:09`). It comes once for a line,
+when the caller has gone: not when the person answered on another of their
+phones, and not when a colleague in the same ring group or queue did.
+
 ---
 
 ## The rest of the routes
@@ -411,6 +416,7 @@ push that arrives after the caller gave up, rather than ringing about nothing.
 | `POST /api/mobile/logout` | Sign out. The install is **silenced, not forgotten** — see below. |
 | `POST /api/mobile/push-test` | See above. |
 | `GET` / `PUT /api/mobile/location` | This phone's 911 address. Optional -- see *`emergency`* above. |
+| `GET /api/mobile/app-update` and `.../apk` | A new build of the Android app, if the server offers one -- see *Updates for the Android app* below. |
 
 Every one of these resolves the device from the **session**, never from an id
 in the path. An app is a phone in somebody's pocket, and the one thing it must
@@ -452,8 +458,14 @@ says which of the two it was. Signing out of an install that is already
 switched off leaves it switched off, and the per-person cap neither counts nor
 retires one. Installs switched off before this was recorded have an empty
 `disabled_by` and still come back on sign-in, because nobody knows which kind
+they `disabled_by` and still come back on sign-in, because nobody knows which kind
 they were.
 
+**Switched off with the line** (`line_off`). When an administrator takes the
+person's last line out of service, their app goes off with it and
+`GET /api/mobile/config` says so. The install is switched on again when
+the line is; an app that had signed itself out meanwhile is signed in again by
+the person, on the phone. Until the line is back, signing in is refused.
 **Send the same `install_id` you signed in with.** That is the whole of what
 keeps one handset one device. An app that generates a fresh one per sign-in is
 back to a device per sign-in, and the per-person cap
@@ -466,6 +478,49 @@ they put down.
 An administrator revoking an install is a different act and still deletes the
 row: `DELETE /api/devices/:id`, which is what the Revoke button on the Devices
 page calls.
+
+### Updates for the Android app
+
+The Android app is installed from an APK rather than a store, so the server
+offers new builds itself. It fetches each one from the app's (private) GitHub
+release with a token of its own, checks its size and SHA-256, and keeps it;
+the phone never needs a GitHub credential. Server side: *App updates* in
+`docs/deploy-centos10.md`. The shapes below are agreed with the app's
+repository and change only together with it.
+
+Both routes answer anybody who may use the app and refuse any other session
+with the same `403` as the routes above. Neither involves an install, so
+neither takes an `install_id` or answers `410`. Their bodies are bare, not
+wrapped in `data`.
+
+`GET /api/mobile/app-update` is always a `200`:
+
+```json
+{ "available": true,
+  "versionCode": 1000001234, "versionName": "1.2.0", "buildId": "cacd3ad",
+  "size": 41234567, "sha256": "<hex>", "notes": "...", "minSdk": 24,
+  "publishedAt": "2026-12-27T02:05:00Z",
+  "download": "/api/mobile/app-update/apk?v=1000001234" }
+```
+
+or `{ "available": false, "reason": "...", "detail": "<a sentence>" }`, the
+reason being `not_configured` (this server does not offer updates),
+`not_fetched_yet` (it has just started) or `fetch_failed` (it holds no build
+and could not fetch one; `detail` says what GitHub answered, never which
+repository). `available: true` means the server holds that build and has
+checked it -- **not** that it is newer than yours: compare `versionCode` with
+your own. A server from before these routes answers `404`; read it as "no
+updates here".
+
+`GET /api/mobile/app-update/apk?v=<versionCode>` is the APK:
+`Content-Type: application/vnd.android.package-archive`, `Content-Length`,
+`ETag: "<sha256>"`, `Accept-Ranges: bytes`, `Cache-Control: private,
+no-store` and `Content-Disposition: attachment;
+filename="skyway-<buildId>.apk"`. A cut-off download resumes with `Range`
+(and `If-Range` with the ETag, so a resume never joins two builds), answered
+`206`. `409` when `v` is not the build held now -- it has been replaced, so
+ask the first route again; `404` when none is held. Check the SHA-256 of what
+arrived against `sha256` before handing it to the installer.
 
 ### Everything else is the ordinary API
 

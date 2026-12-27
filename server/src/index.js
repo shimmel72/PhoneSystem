@@ -39,6 +39,7 @@ import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/
 import { scanSpool } from './services/voicemail-store.js';
 import { sweepDeliveries as sweepVoicemailDeliveries } from './services/voicemail-delivery.js';
 import { sweepTranscripts } from './services/voicemail-transcribe.js';
+import { tidyWords } from './services/private-words.js';
 import { sweepSms as sweepVoicemailSms } from './services/voicemail-sms.js';
 import { sweepOwnedNumbers } from './services/number-sync.js';
 import { sweepPending as sweepCnam } from './services/cnam-store.js';
@@ -48,6 +49,7 @@ import { mailer } from './services/mailer.js';
 import { sweepQuoteEmails, sweepQuoteReminders } from './services/quotes.js';
 import { drainForgotten, sweepDeviceRedirects } from './services/device-redirect.js';
 import { sweepLeftovers } from './services/e911-leftovers.js';
+import { tellOfMissingAddresses } from './services/e911-missing.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
@@ -78,7 +80,7 @@ import { plainUserBilling } from './lib/own-lines.js';
 import { runCallReportSweep } from './services/call-reports.js';
 import { pruneCallRecords } from './services/cdr-retention.js';
 import { router as accountExportRoutes } from './routes/account-export.js';
-import { router as tollGuardRoutes } from './routes/toll-guard.js';
+import { router as tollGuardRoutes, platformRouter as callingLimitRoutes } from './routes/toll-guard.js';
 import { router as quoteRoutes, publicRouter as quotePublicRouter } from './routes/quotes.js';
 import { router as e911Routes } from './routes/e911.js';
 import { router as callerIdRoutes } from './routes/caller-id.js';
@@ -109,6 +111,7 @@ import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
+import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
@@ -123,6 +126,7 @@ import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
 import { trimAuditLog, expireAuditLog } from './lib/audit.js';
 import { startKnownAddressesFile } from './lib/known-addresses-file.js';
+import { appUpdates, startAppUpdates, stopAppUpdates } from './services/app-update.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
@@ -131,6 +135,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4000);
 
 migrate();
+// The first start of the version that prices a call by the number that was rung
+// is the moment that counts, for good. Here and not in migrate(), which tools
+// run as well, while the version before may still be filing calls.
+startPricingAsRung();
 // After the schema, and not inside it: this reads the numbering space to
 // decide whether an account has room for an orbit, and the checks that answer
 // that live in a module the migration deliberately does not import.
@@ -358,6 +366,19 @@ app.get('/api/health', (_req, res) =>
     // the whole difficulty is that the stale interface cannot report its own
     // staleness -- a banner would be drawn by the old bundle.
     web: webBuildState(),
+    // Which build of the Android app this node offers, or why none: what
+    // GET /api/mobile/app-update tells an app, without needing a session to
+    // ask. Per node, because each fetches its own.
+    app_updates: (() => {
+      try {
+        const s = appUpdates().status();
+        return s.available
+          ? { available: true, versionCode: s.versionCode, versionName: s.versionName, buildId: s.buildId }
+          : { available: false, reason: s.reason, detail: s.detail };
+      } catch {
+        return null;
+      }
+    })(),
     uptime_seconds: Math.round(process.uptime()),
   }),
 );
@@ -477,6 +498,7 @@ secured.use('/resellers', resellerRoutes);
 secured.use('/tenants', accountExportRoutes);
 // The daily international limit and its unblock: routes/toll-guard.js.
 secured.use('/tenants', tollGuardRoutes);
+secured.use('/calling-limits', callingLimitRoutes);
 secured.use('/tenants', tenantRoutes);
 secured.use('/users', userRoutes);
 secured.use('/staff', staffRoutes);
@@ -850,6 +872,15 @@ async function runVoicemailSweep() {
   } catch (err) {
     console.error('[voicemail] sweep failed:', err.message);
   }
+  // On its own, so that trouble here never holds up somebody's email.
+  try {
+    const words = tidyWords();
+    if (words.sealed || words.erased) {
+      console.log(`[voicemail] transcripts: ${words.sealed} sealed, ${words.erased} erased with their message`);
+    }
+  } catch (err) {
+    console.error('[voicemail] could not tidy the transcripts:', err.message);
+  }
 }
 
 async function runCnamSweep() {
@@ -956,6 +987,13 @@ setInterval(trimAudit, 60 * 60_000).unref?.();
 // minute, on every node rather than the leader, because fail2ban runs on
 // each host and reads its own copy. See lib/known-addresses-file.js.
 const knownAddressesTimer = startKnownAddressesFile();
+
+// New builds of the Android app, fetched from its release now and every
+// APP_UPDATE_POLL_MINUTES, on every node rather than the leader: each node
+// serves the APK from its own disk, so each keeps its own copy. Nothing at
+// all when APP_UPDATE_GITHUB_REPO and _TOKEN are unset. See
+// services/app-update.js.
+startAppUpdates();
 
 // Faster than retention on purpose: a listing going live is a state somebody
 // is actively waiting on, and an hour of the screen saying otherwise is an
@@ -1322,6 +1360,24 @@ const e911LeftoverTimer = setInterval(leaderOnly('runE911LeftoverSweep', runE911
 e911LeftoverTimer.unref?.();
 
 /**
+ * Phones in service with no 911 address, and accounts whose on-site alert has
+ * nowhere to go: said by email, once when found and weekly while it lasts
+ * (services/e911-missing.js). Every five minutes, because a new phone is told
+ * about a quarter of an hour after it was made.
+ */
+async function runE911MissingSweep() {
+  try {
+    const { told, errors } = await tellOfMissingAddresses();
+    if (told) console.log(`[e911] emailed ${told} account(s) about phones with no 911 address or an on-site alert that reaches nobody`);
+    for (const e of errors) console.error(`[e911] could not say that 911 is not ready -- ${e}`);
+  } catch (err) {
+    console.error(`[e911] looking for phones with no 911 address failed: ${err.message}`);
+  }
+}
+const e911MissingTimer = setInterval(leaderOnly('runE911MissingSweep', runE911MissingSweep), 5 * 60_000);
+e911MissingTimer.unref?.();
+
+/**
  * Shutting down, in a bounded amount of time.
  *
  * `server.close()` alone is not enough and the way it fails is bad. It stops
@@ -1351,6 +1407,8 @@ function shutdown(signal) {
   clearInterval(cnamTimer);
   clearInterval(faxTimer);
   clearInterval(knownAddressesTimer);
+  // A download in flight is abandoned, and its partial file removed.
+  stopAppUpdates();
 
   // Virtual phones hang up and unregister, so the switch does not go on
   // ringing one that is not there. Bounded, well inside the grace period.

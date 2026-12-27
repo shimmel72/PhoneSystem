@@ -879,7 +879,7 @@ export function renderForDevice(deviceId) {
  */
 export function renderForTenant(tenantId) {
   const rows = db
-    .prepare(`SELECT id FROM devices WHERE tenant_id = ? AND status = 'active' AND kind != 'test_phone' ORDER BY id`)
+    .prepare(`SELECT id FROM devices WHERE tenant_id = ? AND status IN ('active', 'emergency_only') AND kind != 'test_phone' ORDER BY id`)
     .all(Number(tenantId));
 
   const files = [];

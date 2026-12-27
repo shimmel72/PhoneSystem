@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { PLATFORM_BRAND } from '../lib/email-layout.js';
-import { accountChangeEmail } from './email-templates.js';
+import { accountChangeEmail, phonesKeptEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
 
 /**
@@ -290,6 +290,29 @@ function tenantNotice({ tenantId, change, actor, recipients }) {
           brand,
         }),
       ),
+      label,
+    );
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+  }
+}
+
+/**
+ * Phones that stopped being ordinary phones because a login or a line was
+ * switched off, to the account's administrators. The person who did it is
+ * looking at the login; the phone is on a wall in another room, and the people
+ * who use it are about to be told by a recording that every number they try is
+ * not in service.
+ */
+export function noticeOfPhonesOff({ tenantId, who, phones }) {
+  const label = `phones kept for emergency calls on tenant ${tenantId}`;
+  try {
+    const row = db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!row) return;
+    const { brand } = brandForTenant(row.id);
+    deliver(
+      recipientsOf(accountAdmins(row.id)).map((to) =>
+        phonesKeptEmail({ to, account: row.name, who, phones, support: supportFor(brand), brand })),
       label,
     );
   } catch (err) {

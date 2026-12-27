@@ -125,10 +125,10 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 
 | Portal feature | AMI action / event |
 |---|---|
-| Live calls | `CoreShowChannels`, `Newchannel`, `Newstate`, `NewAccountCode`, `Hangup` |
+| Live calls | `CoreShowChannels`, `Newchannel`, `DialBegin`, `BridgeEnter`, `BridgeLeave`, `Newstate`, `NewAccountCode`, `Hangup` |
 | Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
-| Click-to-call | `Originate` |
-| Hang up a channel | `Hangup` |
+| Click-to-call | `Originate`, and the `OriginateResponse` event for how it ended |
+| Hang up a channel | `Hangup`; whether it may be is judged from `CoreShowChannels`, `BridgeList` and `Getvar` |
 | Apply changes (fallback) | `Command: dialplan reload`, `module reload res_pjsip.so`, `module reload features`, `module reload app_voicemail.so`, `module reload res_parking.so` — one graceful reload per generated file, never a restart |
 | Re-read (tell a phone to fetch again) | `PJSIPNotify` — **needs `res_pjsip_notify.so`**, see below |
 | CDR capture | `Cdr` event → rated and stored |
@@ -201,6 +201,26 @@ the dialplan and mapped in `cdr_manager.conf`:
 - `did` — the number an inbound caller actually dialled. Asterisk's own
   destination field is the *last* extension the channel reached, so a call
   that ends in a menu is recorded as a call to `s`.
+
+### One call is many records
+
+A record is one phone that was rung, not one call: somebody with two phones who
+picks up on one leaves a record that was answered and one that was not, and a
+ring group of six leaves six. What belongs together shares the switch's
+`Linkedid`, which is kept on each record as `cdrs.linkedid`. It is empty on a
+record read back from the switch's file, of a call the portal did not hear.
+
+Who is ringing and who is on a call at this moment is kept in memory by
+`services/call-watch.js`, from `Newchannel`, `Newstate`, `DialBegin`, `DialEnd`
+and `Hangup`. It writes nothing and sends the switch nothing, forgets everything
+when the connection is lost, and asks the switch again when it is back.
+
+The app's missed-call notice is decided there: a line is told once, when the
+caller has gone, and only if nobody took the call after that line was rung. A
+colleague who answers takes it, and so does an outside number the line forwards
+to; voicemail, a menu and the AI receptionist do not. For a call that rang while
+the portal was not connected, the records decide instead, five seconds after the
+first of them arrives.
 
 ### Row ids are not extension numbers
 
@@ -599,9 +619,9 @@ answered on it).
 | Code | What it does |
 |---|---|
 | `*97` | Your own mailbox, from your own handset. PIN still asked for. |
-| `*98` | Any mailbox — asks which, then the PIN. The prompt is yours, not app_voicemail's "Comedian Mail": record `custom/vm-welcome` under the switch's sounds directory (`/var/lib/asterisk/sounds/custom/vm-welcome.wav`, 8 kHz mono) and re-apply the configuration; without one, callers hear "please enter your extension, then press pound". The login itself is `VMAuthenticate(@tenant-<id>,s)` — the same check, prompt silenced — and the mailbox it verified opens with `VoiceMailMain(${AUTH_MAILBOX}@${AUTH_CONTEXT},s)`, the one place `s` is allowed because the PIN was just asked for. |
+| `*98` | Any mailbox — asks which, then the PIN. The prompt is yours, not app_voicemail's "Comedian Mail": record `custom/vm-welcome` under the switch's sounds directory (`/var/lib/asterisk/sounds/custom/vm-welcome.wav`, 8 kHz mono) and re-apply the configuration; without one, callers hear "please enter your extension, then press pound". All the ways in below end in one context, `[vm-login-<id>]`: the mailbox number is read there, `VMAuthenticate(<mailbox>@tenant-<id>,s)` asks for its PIN, and `VoiceMailMain` opens that mailbox with `s`, the one place `s` is allowed because the PIN was just asked for. Wrong PINs are counted there and too many lock the way in for a while: [outbound-ceiling.md](outbound-ceiling.md), *Voicemail PIN guessing*. |
 | `*98<ext>` | That mailbox directly. **The PIN is still asked for**, and that is the whole of the access control. `VoiceMailMain`'s `s` option would skip it and turn every mailbox-watch key into a button that reads somebody else's messages. |
-| `*` at a greeting | Not a code, and the one way in **from any phone, including an outside line**: `*98` without the handset. While any mailbox's greeting plays — a line's, a ring group's fallback, a menu's leave-a-message — and while a menu's greeting or a ring group's announcement plays, `*` plays the login prompt (see `*98`), asks for the mailbox and then the PIN; an option or replay key on `*` wins. Only the boxes of the account the caller rang exist there — `VMAuthenticate(@tenant-<id>,s)` names the voicemail context app_voicemail searches, and another account's 1001 is not in it. Ring the main number from a mobile, press `*`, give the sales group's mailbox and PIN, `0` then `3`: its announcement is re-recorded. |
+| `*` at a greeting | Not a code, and the one way in **from any phone, including an outside line**: `*98` without the handset. While any mailbox's greeting plays — a line's, a ring group's fallback, a menu's leave-a-message — and while a menu's greeting or a ring group's announcement plays, `*` plays the login prompt (see `*98`), asks for the mailbox and then the PIN; an option or replay key on `*` wins. Only the boxes of the account the caller rang exist there — `VMAuthenticate(<mailbox>@tenant-<id>,s)` names the voicemail context app_voicemail searches, and another account's 1001 is not in it. Ring the main number from a mobile, press `*`, give the sales group's mailbox and PIN, `0` then `3`: its announcement is re-recorded. |
 | `**<ext>` | Answer the call ringing at that desk (`PickupChan`). |
 | `*8` | Answer a call ringing in any pickup group you are in. |
 | `*8<n>` | Answer a call ringing in pickup group *n*. |
@@ -956,6 +976,14 @@ the Telnyx console:
   that wording which discourages tool calls stops transitions — and
   switching back to a single prompt clears the workflow at Telnyx
   (`conversation_flow: null`), or the row says it could not.
+- **Its minutes are measured on its own leg.** `[ai-done-<account>]` runs when
+  the agent's leg ends and tells the portal when it was answered and when it
+  ended, once as an event (`AiLeg`) and once as a note in the switch's own
+  database (`database show ai-leg`), which is read when the portal comes back
+  and then deleted. Both carry the agent's channel, so that a caller somebody
+  else puts through, whose record is of another call, is not charged beside
+  it. The call's own record is used only for a switch still on a
+  dialplan from before this, and never for a call the agent did not answer.
 - **What can go wrong is on the row.** The *Agent* column shows synced, yours,
   push failed or not pushed, with Telnyx's words on hover; *Push agent*
   retries. A receptionist with no address sends callers to its fallback and
@@ -1169,6 +1197,9 @@ because every one of them — and whisper.cpp's own server, and LocalAI — spea
 the same OpenAI-shaped `POST /audio/transcriptions`. Pointing the portal at
 something on the same host is three settings, which is the answer for anybody
 who does not want customer voicemail leaving the building.
+
+The text is encrypted in the database, and some models understand English only:
+see [recording-transcripts.md](recording-transcripts.md).
 
 The notification email waits up to `VOICEMAIL_TRANSCRIPT_HOLD_MINUTES` for the
 text, because a transcript is most of what makes that email worth reading —

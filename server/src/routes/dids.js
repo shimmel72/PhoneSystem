@@ -9,6 +9,7 @@ import { assertTenantServed } from '../lib/service.js';
 import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { cnamState } from '../services/caller-id.js';
+import { withoutBuyPrice } from '../lib/own-lines.js';
 import { numberProvider } from '../services/number-provider.js';
 import { syncOwnedNumbers, carrierInventory, claimCarrierNumber } from '../services/number-sync.js';
 import { idleNumbers } from '../services/idle-numbers.js';
@@ -89,7 +90,7 @@ router.get(
     // The listing state travels with the number: what a called party sees is
     // a property of the number, and "CNAM" as a bare badge never said whether
     // anything had actually been published.
-    res.json({ data: rows.map((d) => ({ ...withDestinationLabel(d), ...cnamState(d) })) });
+    res.json({ data: rows.map((d) => ({ ...withDestinationLabel(withoutBuyPrice(req, d)), ...cnamState(d) })) });
   }),
 );
 
@@ -675,7 +676,7 @@ router.patch(
       tenantId: did.tenant_id,
       detail: body,
     });
-    res.json({ data: withDestinationLabel(db.prepare('SELECT * FROM dids WHERE id=?').get(did.id)) });
+    res.json({ data: withDestinationLabel(withoutBuyPrice(req, db.prepare('SELECT * FROM dids WHERE id=?').get(did.id))) });
   }),
 );
 

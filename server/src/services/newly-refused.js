@@ -117,7 +117,10 @@ export function newlyRefused({ days = DAYS } = {}) {
       GROUP BY to_number`,
   );
   const out = [];
-  for (const tenant of db.prepare('SELECT * FROM tenants ORDER BY id').all()) {
+  for (const row of db.prepare('SELECT * FROM tenants ORDER BY id').all()) {
+    // As it is when nobody has stopped it for a day's total, which would have
+    // every number it has rung in the list.
+    const tenant = { ...row, spend_blocked_at: null };
     if (Number(tenant.calling_restricted)) continue;
     if (internationalAllowed(tenant) && Number(tenant.premium_enabled)) continue;
     const found = new Map();

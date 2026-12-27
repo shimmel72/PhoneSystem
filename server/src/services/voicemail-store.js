@@ -5,7 +5,7 @@ import { writeWav } from './recording-store.js';
 import {
   asInstant, boxFor, relativePathFor, resolveFile, expiryFor, storageRoot,
 } from './voicemail.js';
-import { sealIfWanted, locate, sealedPath, mediaExists } from '../lib/media-vault.js';
+import { sealIfWanted, locate, sealedPath, mediaExists, readMedia, sha256Of } from '../lib/media-vault.js';
 import { notifyInstalls } from './push-provider.js';
 
 /**
@@ -58,6 +58,74 @@ export function parseMessageInfo(text) {
   };
 }
 
+/** Lets go of a path for another message. The path is unique, and what is left of the old message is its record. */
+const GIVE_UP_PATH = "path = path || '.gone-' || id";
+
+/**
+ * Keeps each row with its own message when the switch uses a number again.
+ *
+ * app_voicemail closes the gap a deleted message leaves: delete msg0000 on
+ * the phone and what was msg0001 becomes msg0000, or the next caller's does.
+ * The row is found by its path, so the new message was laid over the old
+ * one's row and showed under the old one's words -- one caller's transcript
+ * beside another's name -- and nobody was told it had come, because the row
+ * said its email had gone.
+ *
+ * The same recording, or the same caller at the same second (a message sent
+ * on with a comment recorded in front of it), is the same message. Anything
+ * else is another one: the row that was here was deleted on the phone, and
+ * says so. If the message is one this mailbox already knows under another
+ * number, its row moves here with its words and all that was done about it.
+ */
+function makeRoom({ tenantId, box, folder, msgId, relativePath, sha256, receivedAt, callerNumber }) {
+  const here = db
+    .prepare('SELECT id, sha256, received_at, caller_id_num FROM voicemail_messages WHERE tenant_id = ? AND path = ?')
+    .get(Number(tenantId), relativePath);
+  if (here) {
+    const same =
+      !here.sha256 || here.sha256 === sha256 ||
+      (asInstant(here.received_at).getTime() === asInstant(receivedAt).getTime() && here.caller_id_num === callerNumber);
+    if (same) return;
+  }
+
+  const known = db
+    .prepare(
+      `SELECT id, path FROM voicemail_messages
+        WHERE tenant_id = ? AND box_id = ? AND sha256 = ? AND path != ?
+          -- One passed on by a colleague is dated when it was passed on, and
+          -- the switch's note beside it says when the caller rang.
+          AND (received_at = ? OR forwarded_by != '')
+          AND (status != 'deleted' OR deleted_by = 'phone')
+        ORDER BY id`,
+    )
+    .all(Number(tenantId), box.id, sha256, relativePath, receivedAt)
+    // The same recording left twice in a second is two messages: one still
+    // where its row says it is has not moved.
+    .find((row) => {
+      const file = resolveFile(row.path);
+      return !file || !mediaExists(file) || sha256Of(readMedia(file)) !== sha256;
+    });
+  if (!here && !known) return;
+
+  db.transaction(() => {
+    if (here) {
+      db.prepare(
+        `UPDATE voicemail_messages
+            SET ${GIVE_UP_PATH}, bytes = 0,
+                deleted_at = CASE WHEN status = 'deleted' THEN deleted_at ELSE datetime('now') END,
+                deleted_by = CASE WHEN status = 'deleted' THEN deleted_by ELSE 'phone' END,
+                status = 'deleted'
+          WHERE id = ?`,
+      ).run(here.id);
+    }
+    if (known) {
+      db.prepare(
+        "UPDATE voicemail_messages SET path = ?, msg_id = ?, folder = ?, status = 'stored', deleted_at = NULL, deleted_by = '' WHERE id = ?",
+      ).run(relativePath, String(msgId ?? ''), folder, known.id);
+    }
+  })();
+}
+
 /**
  * Records one message. Idempotent on (tenant_id, path): a rescan after a
  * restart updates rather than duplicating, which matters because the spool is
@@ -84,6 +152,10 @@ export function ingest({
   // sealed, before the row is written. See lib/media-vault.js.
   const stat = sealIfWanted(tenantId, full);
 
+  // Numbers in a folder are used again, so the row at this path may be about
+  // another message. See makeRoom.
+  if (stat.exists) makeRoom({ tenantId, box, folder, msgId, relativePath, sha256: stat.sha256, receivedAt, callerNumber });
+
   // Whether this row is about to exist for the first time. The upsert below
   // cannot say -- ON CONFLICT DO UPDATE reports a change either way -- and
   // the difference decides whether anybody is told. See the push at the end.
@@ -104,6 +176,7 @@ export function ingest({
        bytes    = excluded.bytes,
        sha256   = excluded.sha256,
        status   = excluded.status,
+       missing_at = CASE WHEN excluded.status = 'stored' THEN NULL ELSE voicemail_messages.missing_at END,
        -- Set when the incoming value has one, kept otherwise.
        --
        -- Forwarding writes the file and then indexes it, and the spool sweep
@@ -376,7 +449,7 @@ export function scanSpool(tenantId = null, { boxIds = null, onlyNew = false } = 
   for (const r of rows) {
     const full = resolveFile(r.path);
     if (full && mediaExists(full)) continue;
-    db.prepare(`UPDATE voicemail_messages SET status='missing' WHERE id=?`).run(r.id);
+    db.prepare(`UPDATE voicemail_messages SET status='missing', missing_at=datetime('now') WHERE id=?`).run(r.id);
     missing++;
   }
 
@@ -453,6 +526,10 @@ export function moveToFolder(message, folder) {
     if (fs.existsSync(info)) fs.renameSync(info, path.join(dir, `${msgId}.txt`));
   }
 
+  // The number is free on disk, and may still be on the row of a message that
+  // was deleted from it.
+  db.prepare(`UPDATE voicemail_messages SET ${GIVE_UP_PATH} WHERE tenant_id = ? AND path = ? AND id != ?`)
+    .run(message.tenant_id, relative, message.id);
   db.prepare('UPDATE voicemail_messages SET folder = ?, path = ?, msg_id = ? WHERE id = ?')
     .run(folder, relative, msgId, message.id);
   return db.prepare('SELECT * FROM voicemail_messages WHERE id = ?').get(message.id);

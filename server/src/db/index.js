@@ -464,6 +464,9 @@ export const ADDED_COLUMNS = [
   ['voicemail_messages', 'transcript_error', "TEXT NOT NULL DEFAULT ''"],
   ['voicemail_messages', 'transcript_attempts', 'INTEGER NOT NULL DEFAULT 0'],
   ['voicemail_messages', 'transcript_provider', "TEXT NOT NULL DEFAULT ''"],
+  // When the recording was found gone from the switch. Its words go a week
+  // after that (services/private-words.js).
+  ['voicemail_messages', 'missing_at', 'TEXT'],
   // What zone this person reads times in.
   //
   // Every timestamp the API returns is UTC, and the portal was rendering all
@@ -595,11 +598,36 @@ export const ADDED_COLUMNS = [
   ['tenants', 'toll_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
   // The account's day somebody unblocked it: not blocked again that day.
   ['tenants', 'toll_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
+  // The daily limit on every outside call (services/spend-guard.js), the same
+  // way: NULL follows the platform's, and a block is calls to outside numbers
+  // stopped until somebody lets them go on.
+  ['tenants', 'spend_limit_cents', 'INTEGER'],
+  ['tenants', 'spend_limit_minutes', 'INTEGER'],
+  ['tenants', 'spend_auto_block', 'INTEGER'],
+  ['tenants', 'spend_blocked_at', 'TEXT'],
+  ['tenants', 'spend_blocked_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'spend_unblocked_on', "TEXT NOT NULL DEFAULT ''"],
+  // A caller who rang in and was sent on to an outside number by a menu, a
+  // group or a receptionist: the number they were sent to and what that leg
+  // costs at the platform's rates. The record itself is an inbound call and
+  // stays one, on the customer's history and on their bill.
+  ['cdrs', 'sent_out', "TEXT NOT NULL DEFAULT ''"],
+  ['cdrs', 'sent_out_cents', 'REAL NOT NULL DEFAULT 0'],
+  // The switch's one number for everything that belongs together: a call that
+  // rings twelve phones and is then passed on is many records and one of these
+  // (services/call-watch.js). Empty where the portal did not hear the call.
+  ['cdrs', 'linkedid', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must
   // not start refusing their callers by itself: 0 until the settings are saved.
   ['spam_settings', 'verification_acts', 'INTEGER NOT NULL DEFAULT 0'],
+  // The call a receptionist conversation was part of, so that what the agent's
+  // own leg says replaces what the call's record said (services/ai-usage.js).
+  ['usage_events', 'call_id', "TEXT NOT NULL DEFAULT ''"],
+  // And the agent's channel in it, which a caller who is put through to a
+  // receptionist by somebody else has in their record too, under another call.
+  ['usage_events', 'channel', "TEXT NOT NULL DEFAULT ''"],
   // Where a caller goes when the menu runs out of patience with them.
   //
   // A menu answers two things besides the digits on it: somebody who pressed
@@ -931,6 +959,11 @@ export const ADDED_COLUMNS = [
   // not listening when it was placed. See services/late-emergency.js.
   ['emergency_calls', 'recorded_late_at', 'TEXT'],
   ['emergency_calls', 'late_notified_at', 'TEXT'],
+  // The operator's messages about a 911 call, by text as well as by email.
+  ['emergency_calls', 'operator_texted_at', 'TEXT'],
+  ['emergency_calls', 'operator_text_error', "TEXT NOT NULL DEFAULT ''"],
+  ['emergency_calls', 'call_texted_at', 'TEXT'],
+  ['emergency_calls', 'call_text_error', "TEXT NOT NULL DEFAULT ''"],
   // Cancelling an account instead of deleting it: the day it took effect,
   // why, when it was recorded and by whom. Empty on every account that has
   // not been cancelled, which is every account until somebody presses
@@ -2293,6 +2326,22 @@ export function migrate() {
   // is refused here rather than counted (and billed) twice. Partial, because
   // rows from before the key existed all have it empty.
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_cdrs_key ON cdrs(cdr_key) WHERE cdr_key != ''");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_events_call ON usage_events(call_id) WHERE call_id != ''");
+  // Once, as the column arrives: receptionist minutes noted for a call the
+  // receptionist never answered. They are not charged any more, and these had
+  // not been put on a bill yet. A bill already made keeps its line.
+  if (added.has('usage_events.call_id')) {
+    const { changes } = db
+      .prepare(
+        `DELETE FROM usage_events
+          WHERE kind = 'ai_receptionist'
+            AND EXISTS (SELECT 1 FROM cdrs c WHERE usage_events.ref = 'cdr:' || c.id AND c.id = CAST(substr(usage_events.ref, 5) AS INTEGER) AND c.disposition != 'ANSWERED')
+            AND NOT EXISTS (SELECT 1 FROM invoice_usage u JOIN invoices i ON i.id = u.invoice_id
+                             WHERE u.kind = 'ai_receptionist' AND u.ref = 'usage:' || usage_events.id AND i.status != 'void')`,
+      )
+      .run();
+    if (changes) console.log(`[db] ${changes} call(s) an AI receptionist never answered will not be charged as its minutes`);
+  }
   // Every provisioning request resolves an account by this, and it is the one
   // lookup on an unauthenticated route -- so it must not degrade to a scan.
   db.exec(

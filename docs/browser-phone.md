@@ -207,7 +207,8 @@ those used (relaying over TCP and IPv6), and `dnf upgrade` or
 - **Switches:** `tenants.softphone_enabled` and `users.softphone_enabled`, both
   0 on every existing row. A browser phone the softphone switch turned off is
   marked `disabled_by = 'softphone_off'`, so turning it back on never revives
-  one an administrator switched off by hand (`'admin'`).
+  one an administrator switched off by hand (`'admin'`). One that went off with
+  the person's line says `'line_off'` and comes back with it.
 
 API:
 

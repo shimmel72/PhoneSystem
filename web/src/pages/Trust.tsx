@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
 import { date, dateTime, duration, phone } from '../lib/format';
+import { CallingLimitsCard } from '../components/toll-guard';
 import {
   Badge, Button, Card, CardHeader, DataTable, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Toggle,
   type Column,
@@ -45,13 +46,14 @@ export function Trust() {
     <div className="space-y-4">
       <PageHeader
         title="Traceback & trust"
-        subtitle="Find who placed a call, keep the do-not-originate list, and decide whether new accounts are verified before they dial abroad"
+        subtitle="Find who placed a call, keep the do-not-originate list, decide whether new accounts are verified before they dial abroad, and set the daily calling limits"
       />
       <SignupsCard />
       <TracebackCard />
       <UnusualCard />
       <DnoCard />
       <HoldCard />
+      <CallingLimitsCard />
     </div>
   );
 }

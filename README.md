@@ -703,6 +703,17 @@ has to ask where the caller is. An account that holds no number at all has
 nothing to present. `/e911/coverage` lists every device that would send no
 location.
 
+**It is said before anybody has to look.** Adding a phone is never refused,
+and the answer that makes one carries `e911` beside `data` when the phone has
+no registered address, or when nobody on site would be told of a 911 call. The
+Devices page and the account's home page show the same in red, and the
+account's administrators and the reseller are emailed
+(`server/src/services/e911-missing.js`): once a phone has gone fifteen minutes
+without an address, at most every four hours for new ones, and once a week
+while anything is left. It is always one message for the whole account, and it
+stops by itself when the last one is put right. The first look after an update
+finds the phones that never had an address, and sends each account one message.
+
 Unlike plans or extension assignment, **a plain user may change the location
 of their own devices**: they are the one who moves, and making them file a
 ticket to correct the address an ambulance is sent to would be the less safe
@@ -740,6 +751,41 @@ address, the right address described as *unregistered* or with routing
 *inactive*, or a call that ends at once. The same call sends the on-site
 notice, marked as a test — and the notice arriving proves the notice, not the
 call.
+
+#### When a login or a line is switched off
+
+A desk phone, a conference phone or an adapter on it is not taken off the
+switch, because somebody may still pick it up. It is kept for **emergency calls
+only** (`devices.status = 'emergency_only'`): it calls 911, 933, 988 and 711,
+by the same entries and with the same address and callback number as before, and
+every other number is answered with the not-in-service recording. An app, a
+softphone or a speaker on the line is switched off.
+
+The phone's number tells callers it is not in service, as any switched-off line
+does, with one exception: **for two hours after a 911 call from it (fifteen
+minutes after a 933 test) calls to the number it gave ring that phone**,
+whatever the opening hours or the blocked callers say, so a dispatcher who is
+cut off can ring back. The switch keeps that by itself, in its own database,
+and needs nothing from the portal while it does.
+
+- Everything comes back when the login or the line is switched on again, and
+  only what went with it: a phone somebody switched off or changed by hand since
+  stays as they left it (`devices.disabled_by`).
+- A person whose login is switched off is signed out everywhere, and the PIN of
+  their mailbox stops working until the login is on again. Their line, number,
+  messages, recordings and 911 registrations are not touched.
+- The account's administrators are emailed the names of the phones, and the
+  Activity log has them.
+- **Devices → Edit → Status** chooses *Emergency calls only* for a phone by hand,
+  and says that one switched off completely will not reach 911.
+- Phones that were on a switched-off line before this existed are listed on
+  **Emergency (E911)** and changed only when an administrator presses the button.
+
+The rules are in `server/src/lib/leaver.js`, the switch's part in
+`renderEmergencyOnly` and `renderEmergencyBack` (`services/asterisk.js`), and an
+account with no such phone gets the configuration it always did. The only active
+administrator of an account, and the only platform administrator, cannot be
+switched off, deleted or given another role (`lib/last-admin.js`).
 
 #### Where a device's 911 address is set
 
@@ -1028,6 +1074,16 @@ the portal, which is already listening there, does the rest
   rings the line's phones directly, so Do Not Disturb, a forward or a
   voicemail greeting cannot turn it away. An app that is asleep rings only
   if push is configured — put a desk phone on the alert extension.
+- **Mobile numbers, by text, as well.** Up to five, under *Text these mobiles
+  as well* on the same page (`server/src/services/notice-text.js`). The texts
+  leave at the same moment as the notice above and do not wait for it, so a mail
+  server that hangs does not hold them up. Each records its own result, and what
+  the carrier later says about delivery replaces it. They are an addition: the
+  account's alert target above is still what every check asks about. A text is
+  sent only from a number approved for texting — one of the account's, or the
+  platform's `SMS_FROM_NUMBER` or messaging profile — and otherwise the page says
+  that it will not arrive. It carries the phone, the address and the time, and
+  not the caller's name. The dialplan has no part in it.
 
 **Nothing about it can hold the emergency call.** Raising the event costs the
 channel nothing, the alert to an extension is a separate call the switch
@@ -1099,6 +1155,13 @@ per account per hour (`E911_ALERT_COOLDOWN_MIN`, default 60), counted
 separately for real calls and for tests, so an afternoon of 933 calls is one
 message and does not use up the one a real call is owed. Every call is also a
 line in the portal's log beginning `[e911]`.
+
+**The operator is texted as well**, when `ALERT_SMS` is set: the mobile the
+watchdog texts, under the same rule for whether texting is live. About a real
+911 call the text leaves beside the email; about a 933 test, only when the email
+could not be sent. The text has a cooldown of its own. When neither way works
+the call's row on the Emergency page says so in red, with the reason for each
+for staff, and the platform operator is told on that page beforehand.
 
 **A 911 call that did not connect is emailed every time**, to the same
 people, under the subject `<account>: A 911 CALL DID NOT CONNECT`, with what
@@ -2041,7 +2104,7 @@ Call records are kept for as long as the account's records unless
 `ACCOUNT_RECORD_RETENTION_YEARS`. Details and the monthly comparison with
 Telnyx's records: `docs/deploy-centos10.md`, *Call records through an outage*.
 
-### Toll fraud: a daily international limit
+### Toll fraud: two daily limits
 
 Each account has a daily limit on international and premium calling ($50 or
 120 minutes by default). At 80% and past it, the reseller and the platform
@@ -2049,9 +2112,14 @@ alert address are emailed. Automatic blocking of international calling past
 the limit is **off** unless you turn it on (`TOLL_AUTO_BLOCK=on`, or per
 account on its edit screen); domestic calling and 911/933/988/711 are never
 blocked. A reseller administrator or the platform unblocks it from the
-account's edit screen. Asterisk's voicemail cannot lock a mailbox after
-repeated wrong PINs across calls; it allows three per call. Details:
-`docs/outbound-ceiling.md`.
+account's edit screen. A second limit covers every call to an outside number, in
+minutes and in cost. It warns by email from the start, at a figure worked out
+from the last 60 days; stopping an account's outside calls is a choice, made for
+the platform under **Traceback & trust** or for one account on its edit screen,
+and never stops 911/933/988/711, toll-free numbers, extensions or calls coming
+in, except one that is sent on to an outside number. Ten wrong voicemail PINs in
+an hour lock a mailbox to callers for a while; the portal, the app and `*97` on
+the person's own phone go on working. Details: `docs/outbound-ceiling.md`.
 
 ### Your customers' data: copies, retention and erasure
 
@@ -2076,6 +2144,11 @@ filters match (dates, direction, result, number search, account) — all of
 them, not just the page on screen, up to 100,000 rows. A plain user's export,
 like their list, holds only the calls on their own lines. Each download is
 recorded in the activity log as `cdrs.exported`.
+
+What a call costs the platform to carry is shown to the platform and the
+reseller, never to the customer. A customer whose plan includes calling sees no
+cost at all, on the page, in the export or through the API; one whose plan
+bills calls sees the price that will be on the invoice, markup included.
 
 **Scheduled reports** (same page, for account administrators and the staff
 who look after the account) email a call summary — calls in, out and missed,
@@ -2300,12 +2373,16 @@ left off, is billed exactly as before.
   one of its plans and ticks *Bill usage on top of the seat price*: calls at
   their rated cost plus a markup you choose, and AI receptionist and voicemail
   transcription minutes at a price per minute (0 leaves that one included).
-  Each invoice then carries one line per kind, with the count, minutes and
+  A receptionist's minutes are the time callers talk to it: the menu or queue
+  before it, the person it puts them through to and a call it never answered
+  are not in them (`server/src/services/ai-usage.js`). Each invoice then carries one line per kind, with the count, minutes and
   amount, and **Download the detail (CSV)** on the invoice lists every call and
   minute behind them. Whether an account bills usage follows the plan set on
   the account (the one new users are put on), and a reseller's priced version
   of a plan follows the platform plan. The first invoice after turning it on
-  bills what was used since the previous invoice.
+  bills what was used since the previous invoice. A call is charged as the number
+  it rang, for calls that started after the update that brought this in; earlier
+  ones keep the price they had (*Which number a call is priced by*, below).
 
 On a Co-Op account each new line has a buy price like a seat does: a charge's
 is what the platform sets for it (the whole charge, unless it says otherwise;
@@ -2396,8 +2473,9 @@ did. On a restricted account:
   and 811, and calls between the account's own extensions;
 - calls in and voicemail keep working. What does **not** go out is any
   other road to an outside number: a line's call forwarding is not followed
-  (the call rings the line and then its voicemail instead), and an
-  extension, menu option, ring group or fallback pointed at an outside
+  (the call rings the line and then its voicemail instead), an extension
+  that is an outside number goes to its voicemail, and one without a
+  mailbox, a menu option, ring group or fallback pointed at an outside
   number plays the same recording — otherwise anybody could dial out by
   ringing their own forwarded extension. 911, 933, 988 and 711 are never
   refused, whichever way a call reaches them. Signing in to the portal and
@@ -2529,6 +2607,36 @@ stay in separate columns — `cost_cents` is the wholesale cost, `tax_cents` is
 the state tax on it — because two accounts in two states pay the same
 per-minute rate for the same call and cost different amounts to carry, and one
 column leaves nothing on the row to say which part is which.
+
+**Which number a call is priced by.** The number it rang, however it was dialled:
+614 555 0123 is Ohio and is priced under `1`, and 011 44 20 7123 4567 is London
+and is priced under `44`. This counts for calls that **started after the portal
+first ran the version that brought it** (December 2026); the rates page shows the
+date and time. Before that the digits were looked up as they were typed, so a
+number dialled as ten digits could be priced as another country (614 555 0123 as
+Australia, 61) or at nothing, and one dialled with 011 cost $0.
+
+- **Earlier calls keep their price, tax and rate**, and so does every bill, draft
+  and month not billed yet. That includes one whose record arrives after the
+  update. The re-rate button and `--rerate` put today's rates and tax on earlier
+  calls, as they always did, and still look them up as they were typed.
+- A call is on one side or the other by when it **started**, so one in progress
+  during the update has the old price.
+- 911, 933, 988, 711 and the other service numbers, extensions, and calls coming
+  in cost nothing, as before. A toll-free number dialled with its 1 costs what the
+  deck says; dialled as ten digits it costs nothing.
+- Seven digits have no area code, so they cannot be priced and cost $0. A 9 in
+  front is not taken off, because the switch sends it: phones here need no 9 for
+  an outside line. Star codes such as `*67` are never sent outside and cost $0.
+- The moment is decided once and never moves. It is in the database
+  (`platform_settings`, `calls_priced_as_rung_from`), with a copy in a file beside
+  it (`phonesystem.db.calls-priced-as-rung-from`) in case a database from before
+  the update is put back. Leave both alone. After a rollback, the older version
+  prices calls its own way for as long as it runs, and those calls keep that price
+  unless they are re-rated.
+
+An account whose plan does not charge for calls pays what it paid. The cost shown
+for its calls, and the margin worked out from it, follow the same rule.
 
 Both are platform cost, reported for margin. Neither reaches a customer's
 invoice unless their plan bills usage (above); by default a plan is
@@ -2987,7 +3095,7 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Quote link | `GET /quotes/public/:token`, `POST /quotes/public/:token/answer` (no session — the link is the credential) |
 | Carrier | `/platform/{trunks,rate-decks}`, `GET /platform/providers` (which carrier features are simulated; platform staff only) |
 | Tax | `GET /platform/tax-rates` (sellers read), `PUT /platform/tax-rates/:state` (platform writes), `GET /platform/form-499{,.csv}` (platform only), `GET/PUT /tenants/:id/tax-exemption`, `GET/POST /tenants/:id/tax-exemption/certificate` |
-| Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
+| Switch | `/system/{status,channels,registrations,originate,reload,audit}`, `GET /system/originate/:id` (did they pick up), `/system/config/{pjsip,dialplan,features}`, `POST /system/channels/:uniqueid/{hangup,record,record/stop}` |
 
 ---
 

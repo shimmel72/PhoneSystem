@@ -268,3 +268,79 @@ describe('the keys Google refuses', () => {
     }
   });
 });
+
+/**
+ * A missed call told from the call records alone: the portal was restarting
+ * while it rang, so there is nothing but one record for each phone.
+ *
+ * What the switch wrote for each, in the order it wrote them. The ordinary
+ * case, where the portal heard the call, is in call-watch-switch.test.js.
+ */
+describe('a missed call, from the records of a call nobody here heard', () => {
+  let driver;
+  let serial = 0;
+  let at;
+
+  /** Another line of the account, with the app on it; answers the names of its phones. */
+  const phonesOf = (number, n) => {
+    const line = number === '1001' ? extensionId : Number(db.prepare('INSERT INTO extensions (tenant_id, number, display_name) VALUES (?,?,?)').run(tenantId, number, number).lastInsertRowid);
+    return Array.from({ length: n }, () => {
+      const device = addInstall({ platform: 'android', voip: 0 });
+      db.prepare('UPDATE devices SET extension_id = ? WHERE id = ?').run(line, device);
+      return db.prepare('SELECT sip_username FROM devices WHERE id = ?').get(device).sip_username;
+    });
+  };
+  const files = (id, rows) => rows.forEach(([phone, Disposition, from, to]) => driver.client.emit('event', {
+    Event: 'Cdr', AccountCode: `tenant-${tenantId}`, UniqueID: id, StartTime: at(from), EndTime: at(to), Source: '+13305550199', CallerID: '"Pat" <+13305550199>',
+    Channel: 'PJSIP/trunk-1-0000000a', DestinationChannel: phone && `PJSIP/${phone}-0000000b`, Destination: '600', DialedNumber: '+12125551001', CallDirection: 'inbound', Disposition, BillableSeconds: '3', Duration: '3',
+  }));
+  const settle = async (t) => {
+    assert.deepEqual(sent, [], 'not before the rest of the records had time to come');
+    t.mock.timers.tick(5_000);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+  };
+
+  beforeEach(async () => {
+    const { AmiDriver } = await import('../src/services/asterisk.js');
+    capture();
+    driver ??= new AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+    serial += 1;
+    const base = Date.now() - 60_000;
+    at = (s) => new Date(base + s * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  });
+
+  test('one phone of two answers: nobody missed it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const [desk, app] = phonesOf('1001', 2);
+    files(`r.${serial}`, [[app, 'NO ANSWER', 0, 3], [desk, 'ANSWERED', 0, 9], ['', 'ANSWERED', 9, 9]]);
+    await settle(t);
+    assert.deepEqual(sent, []);
+  });
+
+  test('a group nobody answers: every phone once, though each line has two', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const all = [...phonesOf('1001', 2), ...phonesOf('1002', 2)];
+    files(`r.${serial}`, [...all.map((p) => [p, 'NO ANSWER', 0, 20]), ['', 'ANSWERED', 20, 40]]);
+    await settle(t);
+    assert.equal(sent.length, 4);
+    assert.deepEqual({ ...sent[0].payload, sent_at: '' }, { type: 'missed_call', from_number: '+13305550199', from_name: 'Pat', at: at(0), account_id: String(tenantId), sent_at: '' });
+  });
+
+  test('answered by one, passed on to another who did not: only that one', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const [first] = phonesOf('1001', 1);
+    const [second] = phonesOf('1002', 1);
+    files(`r.${serial}`, [[first, 'ANSWERED', 0, 9], [second, 'NO ANSWER', 10, 30], ['ai-agent', 'ANSWERED', 31, 40]]);
+    await settle(t);
+    assert.equal(sent.length, 1);
+  });
+
+  test('an outgoing call that was busy is nothing to be told of', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const [phone] = phonesOf('1001', 1);
+    driver.client.emit('event', { Event: 'Cdr', AccountCode: `tenant-${tenantId}`, UniqueID: `o.${serial}`, StartTime: at(0), EndTime: at(5), Source: '1001', Channel: `PJSIP/${phone}-0000000b`, DestinationChannel: 'PJSIP/trunk-1-0000000a', Destination: '+12125550123', CallDirection: 'outbound', Disposition: 'BUSY' });
+    await settle(t);
+    assert.deepEqual(sent, []);
+  });
+});

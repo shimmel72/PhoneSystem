@@ -2,6 +2,8 @@ import { db } from '../db/index.js';
 import { noticeState } from '../lib/emergency-notify.js';
 import { checkDidDestination, didDestinationLabel } from '../lib/did-destination.js';
 import { normalizeE164 } from './caller-id.js';
+import { EMERGENCY_ONLY, canCall911 } from '../lib/emergency-only.js';
+import { sendingOnStopped } from '../lib/dial-permissions.js';
 
 /**
  * Emergency calling.
@@ -263,14 +265,14 @@ export function emergencyIdentity(tenant, device) {
  * number. So a typed number is used there only when it is held and active,
  * and the rule's otherwise.
  *
- * `device` needs `extension_id`; pass null for a phone the portal does not
- * know, which has no line and starts at 3. `location` is the phone's row in
+ * `device` needs `extension_id` and `status`; pass null for a phone the portal
+ * does not know, which has no line and starts at 3. `location` is the phone's row in
  * e911_locations, read for the typed number; `numbers` is callbackNumbers()
  * for the account, for a caller working through many phones.
  */
 export function emergencyCallback(tenant, device, { location = null, numbers = null } = {}) {
-  const book = numbers ?? callbackNumbers(tenant?.id);
   const line = lineOf(tenant, device);
+  const book = bookFor(device, line, numbers ?? callbackNumbers(tenant?.id));
   const chosen = chooseCallback(tenant, line, book);
 
   const typed = location?.callback_source === 'typed' ? callbackE164(location.callback_number) : '';
@@ -359,8 +361,26 @@ export function callbackNumbers(tenantId) {
         reach = 'nobody';
         rings = 'rings nothing the portal can confirm';
       }
-      return { id: n.id, e164: n.e164, type, destination_id: n.destination_id, reach, rings };
+      return { id: n.id, e164: n.e164, type, destination_id: n.destination_id, reach, rings, stopped: type === 'extension' && lineStopped(id, n.destination_id) };
     });
+}
+
+/**
+ * Whether a line is only an outside number, on an account whose calls outside
+ * are stopped. Said beside the number and nothing more: which number a 911 call
+ * shows is what the carrier has the phone's address under, and it must not
+ * change because the account passed a limit.
+ */
+function lineStopped(tenantId, extensionId) {
+  try {
+    const line = db
+      .prepare("SELECT assigned_value FROM extensions WHERE id = ? AND tenant_id = ? AND assigned_type = 'external'")
+      .get(Number(extensionId), tenantId);
+    return Boolean(line) && sendingOnStopped(db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId), normalizeE164(line.assigned_value));
+  } catch {
+    // A remark, in the list 911 calls take their number from: it may be left out, and never stop that list.
+    return false;
+  }
 }
 
 /** The line a phone is on, when it is this account's. */
@@ -371,6 +391,23 @@ function lineOf(tenant, device) {
       .prepare('SELECT id, number, outbound_cid FROM extensions WHERE id = ? AND tenant_id = ?')
       .get(Number(device.extension_id), Number(tenant?.id)) ?? null
   );
+}
+
+/**
+ * The account's numbers as they stand for one phone.
+ *
+ * The same for every phone but one kept for emergency calls. Its line is
+ * switched off, so a number routed there reaches nobody and says so, except
+ * after an emergency call from that phone: then the switch rings the phone
+ * (renderEmergencyBack in services/asterisk.js). So for that phone, and no
+ * other, its own line's number is one that is answered -- which is what gives
+ * its 911 call its own number to be rung back on, as before it was switched off.
+ */
+function bookFor(device, line, book) {
+  if (device?.status !== EMERGENCY_ONLY || !line) return book;
+  return book.map((n) => (n.type === 'extension' && n.destination_id === line.id && n.reach === 'nobody'
+    ? { ...n, reach: 'answered', rings: `rings extension ${line.number}` }
+    : n));
 }
 
 const sameNumber = (a, b) => Boolean(a) && normalizeE164(a) === normalizeE164(b);
@@ -397,6 +434,8 @@ function describeNumber(e164, line, book) {
     warning = `${found.e164} ${found.rings}: a dispatcher calling back after a dropped 911 call would reach nobody.`;
   } else if (found.reach === 'message') {
     warning = `${found.e164} goes to a voicemail box: a dispatcher calling back could only leave a message.`;
+  } else if (found.stopped) {
+    warning = `${found.e164} ${found.rings}, which sends calls on to an outside number, and this account's calls to outside numbers are stopped: a dispatcher calling back could leave a message at most.`;
   } else if (!own && line) {
     warning = `${found.e164} is not this phone's own number: it ${found.rings}, and a dispatcher calling back reaches whoever answers there.`;
   }
@@ -477,8 +516,8 @@ function chooseCallback(tenant, line, book) {
  * for having no address.
  */
 export function callbackState(tenant, device, location, { numbers = null } = {}) {
-  const book = numbers ?? callbackNumbers(tenant?.id);
   const line = lineOf(tenant, device);
+  const book = bookFor(device, line, numbers ?? callbackNumbers(tenant?.id));
   const callback = emergencyCallback(tenant, device, { location, numbers: book });
   const would = {
     would_send: callback.e164,
@@ -619,7 +658,7 @@ export function coverage(tenantId) {
   const devices = rows.map((r) => {
     const loc = r.location_id ? { ...r, status: r.location_status } : null;
     const dispatchable = isDispatchable(loc);
-    const phone = { id: r.device_id, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
+    const phone = { id: r.device_id, status: r.device_status, extension_id: r.extension_id, holder: r.user_name, line_holder: r.line_holder, label: r.label };
     const callback = callbackState(tenant, phone, loc, { numbers });
     return {
       device_id: r.device_id,
@@ -754,7 +793,7 @@ export function callbackReport({ named = 4 } = {}) {
   for (const account of accounts) {
     try {
       const phones = coverage(account.id)
-        .devices.filter((d) => d.device_status === 'active')
+        .devices.filter((d) => canCall911(d.device_status))
         .map((d) => ({
           device_id: d.device_id,
           phone: `${d.label}${d.number ? ` (extension ${d.number})` : ''}`,

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, patch, post, useAction } from '../lib/hooks';
+import { phonesNote } from '../lib/phones-note';
 import { E911Badge, LocationModal, type E911Row } from '../components/e911';
 import { money, phone, relative } from '../lib/format';
 import {
@@ -164,18 +165,20 @@ function Subscription({ person, canEdit }: { person: any; canEdit: boolean }) {
     queryFn: () => api<any[]>('/billing/plans'),
     enabled: canEdit,
   });
-  const refresh = [['person'], ['users'], ['extensions'], ['tenants'], ['customers'], ['billing'], ['dashboard']];
+  const refresh = [['person'], ['users'], ['extensions'], ['tenants'], ['customers'], ['billing'], ['dashboard'], ['devices'], ['e911'], ['e911-coverage']];
   const add = useAction({
-    request: () => post(`/people/${person.id}/subscription`, { plan_id: Number(planId) }),
+    // The envelope: which of the two happened, and what became of the phones, are beside `data`.
+    request: () => api<any>(`/people/${person.id}/subscription`, { method: 'POST', envelope: true, body: { plan_id: Number(planId) } }),
     invalidate: refresh,
     success: (res: any) =>
-      res?.state === 'plan_changed' ? 'Plan changed' : 'Subscription added — the line is in service',
+      res?.state === 'plan_changed' ? 'Plan changed' : `Subscription added — the line is in service. ${phonesNote(res?.phones)}`.trim(),
     onDone: () => setPlanId(''),
   });
   const remove = useAction({
     request: () => del(`/people/${person.id}/subscription`),
     invalidate: refresh,
-    success: 'Subscription removed — the line is out of service',
+    success: (res: any) => `Subscription removed — the line is out of service. ${phonesNote(res?.phones)}`.trim(),
+    tone: (res: any) => (res?.phones?.emergency_only?.length ? 'warning' : 'good'),
   });
 
   const held = person.account?.subscriptions_held ?? null;
@@ -201,7 +204,7 @@ function Subscription({ person, canEdit }: { person: any; canEdit: boolean }) {
               disabled={remove.isPending}
               onClick={() =>
                 confirm(
-                  `Remove ${person.name}'s subscription?\n\nTheir line goes out of service: callers hear not-in-service and their phones stop registering. The line, its number and their voicemail are kept, and adding a subscription puts it all back.`,
+                  `Remove ${person.name}'s subscription?\n\nTheir line goes out of service: callers hear not-in-service, their apps stop working, and a desk phone on the line can call 911 and nothing else. The line, its number and their voicemail are kept, and adding a subscription puts it all back.`,
                 ) && remove.mutate(undefined)
               }
             >
@@ -306,15 +309,16 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
   });
   const save = useAction({
     request: () =>
-      patch(`/extensions/${line.id}`, {
+      api<any>(`/extensions/${line.id}`, { method: 'PATCH', envelope: true, body: {
         display_name: form.display_name,
         ring_timeout: Number(form.ring_timeout),
         timezone: form.timezone,
         outbound_cid: form.outbound_cid,
         status: form.status,
-      }),
-    invalidate: [['person'], ['extensions'], ['users']],
-    success: 'Saved',
+      } }),
+    invalidate: [['person'], ['extensions'], ['users'], ['devices'], ['e911'], ['e911-coverage']],
+    success: (d: any) => `Saved. ${phonesNote(d?.phones)}`.trim(),
+    tone: (d: any) => (d?.phones?.emergency_only?.length ? 'warning' : 'good'),
   });
 
   return (
@@ -345,8 +349,8 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               !person.plan
                 ? 'Out of service: no subscription. Add one below to put the line back in service.'
                 : form.status === 'active'
-                  ? 'Disabling stops it ringing — callers hear not-in-service — and its handsets stop registering'
-                  : 'This line answers not-in-service and its handsets cannot register'
+                  ? 'Out of service, callers hear not-in-service, apps on it stop working, and a desk phone on it can call 911 and nothing else'
+                  : 'This line answers not-in-service. A desk phone on it can call 911 and nothing else'
             }
           >
             <Select
@@ -700,6 +704,9 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
             appears on the bill. */}
         <Toggle checked={form.transcribe} onChange={(v) => set({ transcribe: v })}
           label="Transcribe messages to text (charged per message by the carrier)" />
+        {summary?.can_transcribe && summary.transcribe_note && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">{summary.transcribe_note}</p>
+        )}
         {canEdit && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
             Save
@@ -871,9 +878,9 @@ function Devices({ person, canEdit }: { person: any; canEdit: boolean }) {
                 <span className="text-xs text-slate-500 dark:text-neutral-400">
                   {d.last_seen_at ? `seen ${relative(d.last_seen_at)}` : 'never seen'}
                 </span>
-                <Badge tone={statusTone(d.status)}>
-                  <StatusDot tone={statusTone(d.status)} />
-                  {d.status}
+                <Badge tone={d.status === 'emergency_only' ? 'warning' : statusTone(d.status)}>
+                  <StatusDot tone={d.status === 'emergency_only' ? 'warning' : statusTone(d.status)} />
+                  {d.status === 'emergency_only' ? 'emergency calls only' : d.status}
                 </Badge>
               </div>
               <DeviceAddress

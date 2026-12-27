@@ -764,6 +764,18 @@ describe("changing a registered device's address lists the old registration to r
     assert.equal((await leftovers(p)).length, 0);
   });
 
+  test('a save that does not mention the notes keeps them; an empty one clears them', async () => {
+    const p = await start();
+    const notes = () => p.query('return db.prepare("SELECT notes FROM e911_locations WHERE device_id = 3").get().notes;');
+    assert.equal((await save(p, 3, 'Desk 9', { notes: 'by the window' })).status, 200);
+    assert.equal(notes(), 'by the window');
+    // The Emergency page and the app send no notes at all.
+    assert.equal((await save(p, 3, 'Desk 10')).status, 200);
+    assert.equal(notes(), 'by the window', 'a save without notes wiped them');
+    assert.equal((await save(p, 3, 'Desk 10', { notes: '' })).status, 200);
+    assert.equal(notes(), '');
+  });
+
   test('changed and changed back: the registration the phone uses again is kept at the carrier', async () => {
     const p = await start();
     const first = await registered(p, 3, 'Desk 9');

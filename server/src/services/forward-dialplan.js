@@ -3,6 +3,7 @@ import { lineTargets, toE164 } from './asterisk.js';
 import { usesForwarding, externalRefusal, internalStillThere } from '../lib/forwarding.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { keep } from '../lib/dialplan-filter.js';
+import { stoppedFrom } from '../lib/dial-permissions.js';
 
 /**
  * The dialplan for conditional forwarding, find-me and simultaneous ring
@@ -33,12 +34,12 @@ const followSeconds = (e) => {
 
 /**
  * Whether an outside number may be dialled for this account right now --
- * restriction, international and premium-rate permission all asked again at
+ * restriction, the daily limit, international and premium-rate permission all asked again at
  * render, so a permission switched off after the forward was saved leaves it
  * out rather than letting the outbound path refuse it with a recording,
  * which behind a forwarded leg answers the caller.
  */
-const outsideOk = (tenant, e164) => !tenant.calling_restricted && !externalRefusal(tenant, word(e164));
+const outsideOk = (tenant, e164) => !tenant.calling_restricted && !stoppedFrom(tenant, word(e164)) && !externalRefusal(tenant, word(e164));
 
 /**
  * A leg that rings alongside or after the line's phones: an outside number

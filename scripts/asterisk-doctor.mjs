@@ -168,9 +168,10 @@ const { providerReport, doctorFindings, e911Unsent } = await import('../server/s
 const { storageRoot: voicemailRoot } = await import('../server/src/services/voicemail.js');
 const { misfiledVoicemail } = await import('../server/src/services/misfiled-voicemail.js');
 const { newlyRefused, sayRefused, REFUSED_ADVICE } = await import('../server/src/services/newly-refused.js');
-const { transcriptionAvailable, transcriptionProvider } = await import(
+const { speechLanguageNote, transcriptionAvailable, transcriptionProvider } = await import(
   '../server/src/services/transcription.js'
 );
+const { wordsInTheClear } = await import('../server/src/services/private-words.js');
 
 const args = new Set(process.argv.slice(2));
 const verbose = args.has('--verbose');
@@ -2018,6 +2019,25 @@ function isKnownWebProxy(address) {
   }
 }
 
+// Bills that charged receptionist minutes from the record of the whole call,
+// before December 2026. They were too high and are left as they were sent, so
+// somebody has to decide about them. Said for a year, and then it is history.
+{
+  const { billedFromRecords } = await import('../server/src/services/ai-usage.js');
+  const aYearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const billed = db.prepare("SELECT count(*) AS n FROM pragma_table_info('usage_events') WHERE name = 'call_id'").get().n
+    ? billedFromRecords().filter((b) => b.last >= aYearAgo)
+    : [];
+  if (billed.length) {
+    const usd = (cents) => `$${(cents / 100).toFixed(2)}`;
+    warn('Receptionist minutes',
+      `these accounts were billed for AI receptionist minutes that counted the menu or queue before the conversation as well: ${billed.slice(0, 10)
+        .map((b) => `${b.name} (account ${b.id}): ${usd(b.cents)} on ${b.invoices} invoice(s)${b.never_answered > 0 ? `, ${usd(b.never_answered)} of it for calls the receptionist never answered` : ''}`).join('; ')}` +
+        (billed.length > 10 ? `; and ${billed.length - 10} more` : ''),
+      'Only the conversation is charged now. The bills already sent were not changed; give an account credit (Invoices, under Charges, credit and calling) if you want to put one right.');
+  }
+}
+
 // Accounts whose spam filter was on before the switch could read the carrier's
 // caller verification. Nobody of theirs is refused by it; their phones do now
 // show a label on some calls that had none, which is what they will ask about.
@@ -2935,6 +2955,26 @@ if ((process.env.AI_PROVIDER || '').toLowerCase() === 'telnyx') {
         'TRANSCRIPTION_URL for something on this host), or turn the setting off.');
   } else if (wanting) {
     ok('Voicemail transcription', `${wanting} mailbox(es), via ${transcriptionProvider().name}`);
+  }
+  // Recordings are transcribed by the same service, whether or not a mailbox is.
+  const speaksOnlyEnglish = speechLanguageNote();
+  const asked = db
+    .prepare(
+      `SELECT count(*) AS n FROM recording_settings r JOIN tenants t ON t.id = r.tenant_id
+        WHERE r.transcription_allowed = 1 AND t.status != 'cancelled'`,
+    )
+    .get().n;
+  if (speaksOnlyEnglish && (wanting || asked)) {
+    warn('Transcription language', `${speaksOnlyEnglish} In use: ${transcriptionProvider().model}`,
+      `If callers speak other languages, set TRANSCRIPTION_MODEL in ${ENV_FILE} to a model that understands them ` +
+        '(with telnyx, openai/whisper-large-v3-turbo) and restart the portal. Otherwise there is nothing to do.');
+  }
+  const clear = wordsInTheClear();
+  if (clear) {
+    warn('Transcripts at rest', `${clear} transcript(s) from before the portal encrypted them are not encrypted yet`,
+      'The portal encrypts them itself, 200 a minute, while it is running. Run this again in a few minutes.');
+  } else {
+    ok('Transcripts at rest', 'every stored transcript is encrypted');
   }
 }
 

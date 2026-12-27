@@ -843,7 +843,7 @@ describe('nothing is assigned to anything without service', () => {
       headers: { authorization: `Bearer ${tokens.super}` },
     })).text();
 
-  test('disabling a login takes their line and handset out of service', async () => {
+  test('disabling a login takes their line out of service, and leaves the handset 911 and nothing else', async () => {
     const { user, ext, device } = await personWithService();
 
     // In service first, so the dark half of the test is proving a change
@@ -869,14 +869,18 @@ describe('nothing is assigned to anything without service', () => {
     assert.match(block, /ss-noservice/);
     assert.doesNotMatch(block, /Dial\(/, 'nothing may ring');
 
-    // And the handset has no endpoint, so it cannot even register.
-    assert.ok(!(await pjsip()).includes(`[${device.sip_username}]`), 'no endpoint, no REGISTER');
+    // The handset is a phone on a desk, so it stays signed in, where the only
+    // numbers there are to dial are the emergency ones (lib/leaver.js).
+    const conf = await pjsip();
+    const endpoint = conf.slice(conf.indexOf(`[${device.sip_username}]\ntype=endpoint`)).split('\n\n')[0];
+    assert.match(endpoint, /^context=emergency-only-1$/m);
+    const context = plan.slice(plan.indexOf('[emergency-only-1]'));
+    assert.doesNotMatch(context.slice(0, context.indexOf('\n[')), /Dial\(|include =>/, 'nothing it dials is placed from there');
   });
 
   test('re-enabling the login restores service with nothing to rebuild', async () => {
-    // Derived, not cascaded: nothing was written to the line or the device
-    // when the login went dark, so nothing has to be repaired when it comes
-    // back -- the renderers simply see an active holder again.
+    // Nothing was written to the line when the login went dark, and the
+    // handset carries the mark that brings it back with the login.
     const { user, ext, device } = await personWithService();
     await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'disabled' } });
     await api(`/users/${user.id}`, { token: tokens.acme, method: 'PATCH', body: { status: 'active' } });
@@ -2007,7 +2011,9 @@ describe('business rules', () => {
   });
 
   test('call rating uses longest-prefix match and billing increments', async () => {
-    const cdrs = (await api('/cdrs?direction=outbound&limit=200', { token: tokens.acme })).body.data;
+    // As the provider: a customer whose plan includes calling is not given the cost.
+    const acme = (await api('/tenants', { token: tokens.acme })).body.data[0];
+    const cdrs = (await api(`/cdrs?direction=outbound&limit=200&tenantId=${acme.id}`, { token: tokens.northwind })).body.data;
     const billed = cdrs.filter((c) => c.billsec > 0 && c.cost_cents > 0);
     assert.ok(billed.length > 0, 'expected some rated outbound calls');
     // International prefixes must cost more per minute than domestic.
@@ -4516,7 +4522,8 @@ describe('voicemail', () => {
     const dangling = [...new Set(jumps)].filter((j) => !contexts.includes(j));
     assert.deepEqual(dangling, [], 'every Goto target must be a context that exists');
 
-    assert.match(conf, /VoiceMailMain\(\$\{CALLERID\(num\)\}@tenant-1\)/, '*97 should retrieve');
+    assert.match(conf, /exten => \*97,1,[^\n]*\n same => n,Answer\(\)\n same => n,Set\(VMP_BOX=\$\{FILTER\(0-9,\$\{CALLERID\(num\)\}\)\}\)/, '*97 should retrieve');
+    assert.match(conf, /VoiceMailMain\(\$\{VMP_BOX\}@tenant-1,s\)/);
     assert.match(conf, /exten => \*98,1/, '*98 should retrieve any mailbox');
   });
 
@@ -5476,6 +5483,48 @@ describe('caller ID and CNAM', () => {
       body: { cnam: 'NOT MINE', cnam_enabled: true },
     });
     assert.equal(res.status, 403);
+  });
+
+  test('an account is not told what the provider pays for its number, by any of these answers', async () => {
+    const did = (await numbers())[3];
+    const at = `/caller-id/numbers/${did.id}`;
+    const set = (cents) => api(`/dids/${did.id}`, { token: tokens.super, method: 'PATCH', body: { wholesale_price_cents: cents } });
+    const was = (await api('/dids', { token: tokens.super })).body.data.find((d) => d.id === did.id).wholesale_price_cents;
+    assert.equal((await set(9876545)).status, 200);
+    try {
+      const cnam = { cnam: 'ACME PARTS', cnam_enabled: true };
+      const asked = [
+        [at, 'PUT', { ...cnam, publish: false }], [at, 'PUT', cnam],
+        [`${at}/publish`, 'POST', {}], [`${at}/refresh`, 'POST', {}], [at, 'DELETE', undefined],
+      ];
+      for (const [path, method, body] of asked) {
+        const mine = await api(path, { token: tokens.acme, method, body });
+        assert.equal(mine.status, 200, `${method} ${path}`);
+        assert.equal(mine.body.data.e164, did.e164);
+        assert.ok('cnam_status' in mine.body.data && 'monthly_price_cents' in mine.body.data);
+        assert.doesNotMatch(JSON.stringify(mine.body), /wholesale|9876545/, `${method} ${path}`);
+        // The provider's own answer is as it was.
+        assert.equal((await api(path, { token: tokens.super, method, body })).body.data.wholesale_price_cents, 9876545);
+      }
+
+      // The change of price is in the account's activity log, with a charge's
+      // cost beside it: the rows stay and the figures go.
+      const charge = await api('/billing/charges', {
+        token: tokens.super, method: 'POST',
+        body: { tenant_id: 1, description: 'Site visit', unit_cents: 100, wholesale_cents: 87 },
+      });
+      assert.equal(charge.status, 201, JSON.stringify(charge.body));
+      assert.equal((await api(`/billing/charges/${charge.body.data.id}`, { token: tokens.super, method: 'DELETE' })).status, 200);
+      const log = async (q, token = tokens.acme) => (await api(`/system/audit?limit=20&${q}`, { token })).body;
+      const [price, visit] = [(await log('action=did.updated')).data[0], (await log('action=charge.added')).data[0]];
+      assert.deepEqual(JSON.parse(price.detail), {});
+      assert.deepEqual(JSON.parse(visit.detail), { description: 'Site visit', quantity: 1, unit_cents: 100, taxable: true });
+      assert.equal((await log('q=9876545')).total, 0, 'a search that finds the row has said what is in it');
+      assert.equal((await log('q=9876545', tokens.super)).total, 1);
+      assert.match((await log('action=did.updated', tokens.super)).data[0].detail, /9876545/);
+    } finally {
+      await set(was);
+    }
   });
 
   test('a listing cannot be set on somebody else\'s number', async () => {

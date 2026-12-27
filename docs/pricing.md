@@ -448,13 +448,21 @@ made since each account's last invoice, as it always has.
 **Usage, off by default.** On *Plans*, edit one of the platform's plans and
 tick *Bill usage on top of the seat price*. Calls are billed at their rated
 cost plus the markup you set (0% is at cost); the AI receptionist and voicemail
-transcription at a price per minute (0 leaves that one included). The invoice
+transcription at a price per minute (0 leaves that one included). The
+receptionist's minutes are the time callers talk to it, not the menu before it
+or the person it puts them through to. The invoice
 then has one line for each, with how many and how much, and *Download the
 detail (CSV)* on the invoice lists every call and minute behind them. An
 account bills usage when the plan set on the account (the one new users are
 put on) does; a reseller's version of a plan bills usage as the platform plan
 does. The first
 invoice after turning it on bills what was used since the previous invoice.
+
+A call is charged as the number it rang, whether it was dialled as ten digits,
+with a 1, with 011 or with a +. That counts for calls that started after the
+update that brought it in, from the date and time on the rates page. Earlier
+calls keep the price they had, on bills already made and on the next one (*Which
+number a call is priced by* in the [README](../README.md)).
 
 **Spreadsheets.** *Export CSV* on **Invoices** (and on a customer's own
 **Billing** page) downloads every invoice the status filter matches, not only

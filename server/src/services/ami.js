@@ -14,6 +14,7 @@ export class AmiClient extends EventEmitter {
     this.buffer = '';
     this.actionId = 0;
     this.pending = new Map();
+    this.originates = new Map();
     this.attempts = 0;
     this.closed = false;
     // An EventEmitter with no 'error' listener *throws* on emit, and an
@@ -151,6 +152,14 @@ export class AmiClient extends EventEmitter {
 
   #dispatch(msg) {
     const id = msg.ActionID;
+    // How a call this portal placed ended up. It carries the number of the
+    // action that placed it, which was answered -- with "queued" -- long
+    // before, so it belongs to nothing in `pending`.
+    if (msg.Event === 'OriginateResponse') {
+      this.originates.get(id)?.(msg);
+      this.emit('event', msg);
+      return;
+    }
     if (id && this.pending.has(id)) {
       const entry = this.pending.get(id);
       // List responses stream rows until a "...Complete" event arrives.
@@ -173,7 +182,38 @@ export class AmiClient extends EventEmitter {
     if (msg.Event) this.emit('event', msg);
   }
 
-  action(fields, { timeout = 10000 } = {}) {
+  /**
+   * Places a call and says how it ended.
+   *
+   * The answer to an Originate is only that the switch has queued it, and is
+   * "Success" for a phone that is busy, unplugged or rung out alike. What
+   * became of it follows as an OriginateResponse event. Resolves to the
+   * switch's first answer, with `outcome` a promise of that event, or of null
+   * when none came within `waitMs`.
+   */
+  async originate(fields, { waitMs = 30_000 } = {}) {
+    let settle;
+    const outcome = new Promise((resolve) => { settle = resolve; });
+    let id = null;
+    const timer = setTimeout(() => settle(null), waitMs);
+    timer.unref?.();
+    outcome.then(() => {
+      clearTimeout(timer);
+      this.originates.delete(id);
+    });
+    try {
+      // Listening before it is sent: a phone that refuses at once is reported
+      // in the same breath as "queued".
+      const res = await this.action(fields, { onSent: (sent) => { id = sent; this.originates.set(id, settle); } });
+      if (!/success/i.test(res.Response || '')) settle(null);
+      return { ...res, outcome };
+    } catch (err) {
+      settle(null);
+      throw err;
+    }
+  }
+
+  action(fields, { timeout = 10000, onSent } = {}) {
     // Fail now rather than in ten seconds.
     //
     // A write to a dead socket does not throw; it goes nowhere and the reply
@@ -213,6 +253,7 @@ export class AmiClient extends EventEmitter {
         reject(new Error(`AMI action ${fields.Action} timed out`));
       }, timeout);
       this.pending.set(id, { resolve, reject, rows: [], head: {}, timer });
+      onSent?.(id);
       this.socket.write(lines + '\r\n\r\n');
     });
   }

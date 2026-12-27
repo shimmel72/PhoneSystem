@@ -38,8 +38,9 @@ const { NANP_ALLOWED } = await import('../src/lib/dial-permissions.js');
 const { checkTollUsage } = await import('../src/services/toll-guard.js');
 
 const SECRET = 'scratch-Secret-1';
-const [CLOSED, ABROAD_ONLY, OPEN, BLOCKED, RESTRICTED] = [1, 2, 3, 4, 5];
-const ACCOUNTS = [CLOSED, ABROAD_ONLY, OPEN, BLOCKED, RESTRICTED];
+// STOPPED may dial anywhere, and has passed its daily limit on all outside calls.
+const [CLOSED, ABROAD_ONLY, OPEN, BLOCKED, RESTRICTED, STOPPED] = [1, 2, 3, 4, 5, 6];
+const ACCOUNTS = [CLOSED, ABROAD_ONLY, OPEN, BLOCKED, RESTRICTED, STOPPED];
 
 // What the auditor dialled and was put through to, and what each one is.
 const ABROAD = {
@@ -100,6 +101,8 @@ for (const t of ACCOUNTS) {
   db.prepare("INSERT INTO ivrs (id, tenant_id, number, name, options) VALUES (?, ?, '700', 'Menu', ?)").run(t, t, JSON.stringify(
     [...Object.entries(STORED), ['9', '911']].map(([digit, dest_value]) => ({ digit, label: 'Out', dest_type: 'external', dest_value }))));
 }
+
+db.prepare("UPDATE tenants SET spend_blocked_at = datetime('now') WHERE id = ?").run(STOPPED);
 
 /* ----------------------------------------------------------- the files -- */
 
@@ -213,7 +216,7 @@ describe('on a real switch', { skip: why }, () => {
       try {
         // Its command line answers before it has loaded everything.
         cli('core waitfullybooted');
-        if (/a5-d1/.test(cli('pjsip show endpoints')) && /intl/.test(cli('dialplan show outbound-tenant-1'))) break;
+        if (/a6-d1/.test(cli('pjsip show endpoints')) && /intl/.test(cli('dialplan show outbound-tenant-1'))) break;
       } catch { /* not up yet */ }
       assert.ok(child.exitCode === null && Date.now() < end, 'the scratch switch did not start');
       await new Promise((r) => setTimeout(r, 300));
@@ -358,14 +361,16 @@ describe('on a real switch', { skip: why }, () => {
 
         const refusals = () => log().split(`(Account ${CLOSED}) tried ${STORED[k]} - refused:`).length;
         const [shut, before] = [sent(CLOSED).length, refusals()];
-        const restricted = sent(RESTRICTED).length;
-        // On hold for an unpaid bill: nothing leaves, whatever the other settings say.
-        const held = route === 'a transfer' ? null : go(RESTRICTED, k);
+        const [restricted, stopped] = [sent(RESTRICTED).length, sent(STOPPED).length];
+        // On hold for an unpaid bill, or stopped for the day's total: nothing
+        // leaves, whatever the other settings say.
+        const held = route === 'a transfer' ? null : Promise.all([go(RESTRICTED, k), go(STOPPED, k)]);
         await go(CLOSED, k);
         if (!LEFT_OUT.has(route)) await until(`${route} to be refused`, () => refusals() > before);
         await held;
         assert.ok(!sent(CLOSED).slice(shut).includes(STORED[k]), `${route} rang ${STORED[k]}`);
         assert.deepEqual(sent(RESTRICTED).slice(restricted), [], `${route} dialled out of a restricted account`);
+        assert.deepEqual(sent(STOPPED).slice(stopped), [], `${route} dialled out of a stopped account`);
       }
     });
   }
@@ -434,6 +439,21 @@ describe('on a real switch', { skip: why }, () => {
     assert.equal((await dialAll(phones[BLOCKED], BLOCKED, all)).out.length, all.length);
   });
 
+  test('an account stopped for its day’s total rings toll-free numbers and extensions, and nothing else outside', async () => {
+    const free = Object.entries(AT_HOME).filter(([, to]) => /^\+18[0-9][0-9]/.test(to));
+    assert.equal(free.length, 2);
+    const paid = [...Object.keys(ABROAD), ...Object.keys(PREMIUM), ...Object.keys(AT_HOME).filter((n) => !free.some(([f]) => f === n))];
+    const { out, each } = await dialAll(phones[STOPPED], STOPPED, [...paid, ...free.map(([n]) => n)]);
+    assert.deepEqual(out.sort(), free.map(([, to]) => to).sort());
+    refusedAloud(Object.fromEntries(paid.map((n) => [n, each[n]])));
+    for (const n of paid) assert.ok(log().includes(`(Account ${STOPPED}) tried ${{ ...ABROAD, ...PREMIUM, ...AT_HOME }[n]} - refused: calls to outside numbers are stopped`), `${n} left no trace`);
+    const h = await phone(STOPPED, 2, () => ({ status: 200, reason: 'OK', body: sdp('127.0.0.1') }));
+    const { status, call } = await phones[STOPPED].dial('1002');
+    assert.equal(status, 200);
+    assert.equal(h.rung.length, 1);
+    await call.bye();
+  });
+
   test('a carrier that is sent numbers as dialled gets them as dialled, and the rules still hold', async () => {
     process.env.OUTBOUND_DIAL_FORMAT = 'raw';
     try {
@@ -449,6 +469,11 @@ describe('on a real switch', { skip: why }, () => {
       }
       const open = await dialAll(phones[OPEN], OPEN, bad);
       assert.deepEqual(open.out.sort(), bad.sort());
+      // Stopped for the day's total: the free ones, and not the seven digits either.
+      const stopped = await dialAll(phones[STOPPED], STOPPED, [...bad, ...Object.keys(AT_HOME), '+5551234']);
+      assert.deepEqual(stopped.out.sort(), ['18885550123', '8005550123']);
+      const relay = await dialAll(phones[STOPPED], STOPPED, ['988', '711', '211']);
+      assert.deepEqual(relay.out.sort(), ['211', '711', '988']);
       const from = sent(OPEN).length;
       await phones[OPEN].dial(`+442071234567%26PJSIP%2F19005551212%40trunk-${OPEN}%26PJSIP%2F1`);
       assert.deepEqual(sent(OPEN).slice(from), []);

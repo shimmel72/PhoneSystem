@@ -7,9 +7,11 @@ import { requireRole } from '../middleware/auth.js';
 import { fail2banStatus, unban } from '../services/fail2ban.js';
 import { mailer, mailAdvice } from '../services/mailer.js';
 import { testEmail } from '../services/email-templates.js';
-import { wrap, parse, HttpError } from '../lib/http.js';
+import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
+import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
+import { PROVIDER_PRICE_ROWS, logRowForCustomer } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -19,6 +21,7 @@ import { applyConfiguration } from '../services/apply-config.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
+import { endpointOf } from '../services/protected-calls.js';
 import { orbitView } from '../lib/parking.js';
 import { watchdogView } from '../lib/watchdog-state.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
@@ -103,7 +106,7 @@ router.get(
     // than one that is not there, and a plain user sees their colleagues'
     // calls on this page without being entitled to record them.
     const settingsCache = new Map();
-    const data = channels.map((c) => {
+    const data = channels.map(({ phones, ...c }) => {
       if (!settingsCache.has(c.tenant_id)) settingsCache.set(c.tenant_id, settingsFor(c.tenant_id));
       const settings = settingsCache.get(c.tenant_id);
       const extension = extensionForChannel(c.tenant_id, c.channel);
@@ -115,7 +118,12 @@ router.get(
       // Pausing: the account has to allow it, and the person has to be one
       // who could stop this call's recording.
       const canPause = Boolean(settings.pause_allowed) && (req.user.role !== 'customer_user' || mine);
-      return { ...c, mine, can_record: allowed, can_pause: canPause };
+      // Ending: the same answer the hangup route below gives, so the page
+      // offers no button that would be refused and can say why. `end_refused`
+      // is the sentence, or null.
+      const notTheirs = req.user.role === 'customer_user' && !theirLegs(req.user, { ...c, phones }).length;
+      const refused = c.end_refused ?? (notTheirs ? 'You can end only your own calls.' : null);
+      return { ...c, mine, can_record: allowed, can_pause: canPause, can_end: !refused, end_refused: refused };
     });
     res.json({ data });
   }),
@@ -134,48 +142,92 @@ router.get(
   }),
 );
 
-/** Click-to-call. */
+/**
+ * Click-to-call. The rules -- whose phone, which numbers, how often -- are in
+ * lib/click-call.js. `from` and `to` are held to what a keypad can dial,
+ * because they become headers of a request on the switch's manager
+ * connection, where a line break in one is a header of the caller's choosing;
+ * see AmiClient.action, which refuses those as well.
+ */
 router.post(
   '/originate',
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
-    // `to` becomes the Exten of an AMI Originate, so it is held to what a
-    // keypad can dial. It used to be any string, and a line break in it was a
-    // header of the attacker's choosing on the switch's manager connection --
-    // see AmiClient.action, which refuses those as well.
     const body = parse(
       z.object({
         from: z.string().regex(/^[0-9]{2,10}$/, 'Pick one of your extensions'),
-        to: z.string().trim().regex(/^\+?[0-9*#]{2,32}$/, 'Enter a number to call'),
+        to: z.string().max(64, 'Enter a number to call'),
+        device_id: optionalId().optional(),
         tenant_id: z.coerce.number().optional(),
       }),
       req.body,
     );
-    const ext = db
-      .prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?')
-      .get(tenant.id, body.from);
-    if (!ext) throw new HttpError(404, `Extension ${body.from} is not on this account`);
-
-    const result = await asterisk().originate({ tenantId: tenant.id, from: body.from, to: body.to });
-    audit(req, {
-      action: 'call.originated',
-      entity: 'extension',
-      entityId: ext.id,
-      tenantId: tenant.id,
-      detail: body,
-    });
-    res.json({ data: result });
+    res.json({ data: await placeCall({ req, tenant, line: body.from, to: body.to, deviceId: body.device_id }) });
   }),
 );
 
+/**
+ * How a click-to-call went. The answer to placing one comes back while the
+ * phone is still ringing, so it cannot say whether anybody picked it up.
+ */
+router.get(
+  '/originate/:id',
+  wrap((req, res) => {
+    res.json({ data: placedCall({ req, id: req.params.id }) });
+  }),
+);
+
+/** Whether a phone is this person's now: at a shared desk it is of whoever is signed in, not of the one whose desk it is. */
+const isTheirPhone = (user, endpoint) =>
+  Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM devices d JOIN extensions e ON e.id = coalesce(d.hotdesk_extension_id, d.extension_id)
+          WHERE d.sip_username = ? AND e.user_id = ?`,
+      )
+      .get(endpoint, user.id),
+  );
+
+/**
+ * What a plain user's End hangs up: the leg on their own phone and never
+ * anybody else's, so it can be offered without asking who else is on the
+ * call. Between two people that ends it; out of a conference it takes only
+ * them.
+ *
+ * A call they placed to an outside number is listed only as the carrier's
+ * leg, so on a leg that is on nobody's phone it means their own leg of the
+ * same call. On a colleague's it means nothing.
+ */
+const theirLegs = (user, { uniqueid, phones }) => {
+  const own = phones.filter((leg) => isTheirPhone(user, endpointOf(leg.channel))).map((leg) => leg.uniqueid);
+  return phones.some((leg) => leg.uniqueid === uniqueid) ? own.filter((id) => id === uniqueid) : own;
+};
+
+/**
+ * Ends a call.
+ *
+ * Nobody, whatever their role, ends a call to 911, 933, 988 or 711 from here,
+ * or the dispatcher ringing back: services/protected-calls.js decides which
+ * those are and says why. A plain user hangs up their own phone and nobody
+ * else's.
+ */
 router.post(
   '/channels/:uniqueid/hangup',
   wrap(async (req, res) => {
     const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
-    if (!target) throw new HttpError(404, 'That call is not up, or is not on this account');
-    const result = await asterisk().hangup(req.params.uniqueid);
-    audit(req, { action: 'call.hangup', entity: 'channel', entityId: req.params.uniqueid, tenantId: target.tenant_id });
+    const ends = !target ? [] : req.user.role === 'customer_user' ? theirLegs(req.user, target) : [target.uniqueid];
+    if (!ends.length) {
+      throw new HttpError(404, 'That call is not up, or is not on this account');
+    }
+    if (target.end_refused) throw new HttpError(409, target.end_refused);
+    // More than one where a call is ringing several phones of theirs.
+    let result;
+    for (const id of ends) {
+      const done = await asterisk().hangup(id);
+      if (!result?.success) result = done;
+      audit(req, { action: 'call.hangup', entity: 'channel', entityId: id, tenantId: target.tenant_id });
+    }
     res.json({ data: result });
   }),
 );
@@ -491,7 +543,8 @@ function auditQuery(req) {
   const q = text(req.query.q);
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
-                 OR a.entity_id LIKE ? ESCAPE '\\' OR a.detail LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\')`);
+                 OR a.entity_id LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\'
+                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${PROVIDER_PRICE_ROWS}` : ''}))`);
     params.push(...Array(6).fill(like(q)));
   }
   const action = text(req.query.action);
@@ -513,13 +566,13 @@ function auditQuery(req) {
     where.push('a.created_at <= ?');
     params.push(`${day(req.query.to)} 23:59:59`);
   }
-  return { where: where.length ? where.join(' AND ') : '1=1', params };
+  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : (row) => row };
 }
 
 router.get(
   '/audit',
   wrap(async (req, res) => {
-    const { where, params } = auditQuery(req);
+    const { where, params, seen } = auditQuery(req);
     if (req.query.format === 'csv') {
       const rows = db
         .prepare(
@@ -530,7 +583,7 @@ router.get(
         .all(...params);
       const head = ['when (UTC)', 'who', 'role', 'action', 'object', 'object id', 'account', 'ip', 'detail'];
       const lines = [head.join(',')].concat(
-        rows.map((r) =>
+        rows.map(seen).map((r) =>
           // The detail is whatever was sent to the route that was audited, and
           // the account's name is its reseller's to choose: see lib/csv.js.
           csvRow([r.created_at, r.actor_email, r.actor_role, r.action, r.entity, r.entity_id, r.tenant_name ?? '', r.ip, r.detail]),
@@ -554,7 +607,7 @@ router.get(
     // screen could only report the rows it happened to be handed, which on a
     // truncated query is a smaller number than the truth.
     const total = db.prepare(`SELECT count(*) AS n FROM audit_log a WHERE ${where}`).get(...params).n;
-    res.json({ data: rows, total, limit, offset });
+    res.json({ data: rows.map(seen), total, limit, offset });
   }),
 );
 

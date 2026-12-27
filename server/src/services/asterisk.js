@@ -9,7 +9,8 @@ import { holderOf, parkedNumbers } from '../lib/numbering.js';
 import { SERVICE_NUMBERS } from '../lib/service-numbers.js';
 import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import {
-  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked,
+  internationalAllowed, premiumAllowed, nanpAllowedRegex, premiumRegex, tollBlocked, spendBlocked, tollFreeRegex, outsideE164,
+  sendingOnStopped,
 } from '../lib/dial-permissions.js';
 import { recordCeilingHit } from './ceiling-alerts.js';
 import {
@@ -21,14 +22,17 @@ import { EMERGENCY_ENDPOINT, companionOf } from '../lib/emergency-route.js';
 import { spamListFor, spamSettingsFor, spamHeaders, verstatHeaders } from './spam.js';
 import { recordQuality } from './call-quality.js';
 import { AmiClient } from './ami.js';
+import { callWatch } from './call-watch.js';
 import { cdrKey, reconcileCdrs } from './cdr-backfill.js';
 import { scheduleTollCheck, tollKind } from './toll-guard.js';
+import { countsAsOutside, scheduleTotalCheck } from './spend-guard.js';
 import { switchTimeToUtc } from '../lib/switch-time.js';
 import { devicesOnLine, isTestPhone, realDevices, ringColumns, ringable, silenced } from '../lib/ring-set.js';
 import { hasTestPhones, testCallable, testPhoneAddresses } from '../lib/test-phone-calls.js';
 import { GRACEFUL_RELOADS } from './apply-config.js';
-import { rateCall, defaultDeckFor, taxPctFor } from './rating.js';
-import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164 } from './e911.js';
+import { rateCall, defaultDeckFor, taxPctFor, pricedAsRung } from './rating.js';
+import { emergencyIdentity, emergencyCallback, callbackNumbers, callbackE164, locationFor } from './e911.js';
+import { EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import {
   settingsFor, policyFor, storageRoot, onDemandAllowed, touchSounds, touchCode,
   ON_DEMAND_CONSENT, relativePathFor, fileExists, wavSeconds,
@@ -48,7 +52,7 @@ import {
 import { offeredCodecs } from '../lib/switch-codecs.js';
 import { pushStatus, wakeInstalls, notifyInstalls, markWakeMissed } from './push-provider.js';
 import { AI_ENDPOINT, agentDialTarget, aiProvider, intentSlug } from './ai-receptionist.js';
-import { recordUsage } from './account-billing.js';
+import { LEG_FAMILY, aiLegEnded, chargeFromRecord, collectAiLegs, legEndLines } from './ai-usage.js';
 import { groupMailbox, recordGroupCall } from './ring-groups.js';
 import { ivrMailbox, recordIvrEvent } from './ivrs.js';
 import { audit } from '../lib/audit.js';
@@ -58,10 +62,12 @@ import { promptPathFor, mohClassFor } from './media-refs.js';
 import { forwardPlan, renderForwardOut, renderStarCodes, alwaysForward } from './forward-dialplan.js';
 import { keep, phoneNamed } from '../lib/dialplan-filter.js';
 import { renderHotDesk, renderHotDeskList, hotDeskEvent } from './hotdesk.js';
+import { askForPin, askWhichMailbox, mailboxPinEvent, renderMailboxLogins } from './mailbox-lock.js';
 import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } from './schedules.js';
 import { featureCodeUsed } from './feature-code-events.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
+import { dialsEmergency, endpointOf, unexplainedLegs, withEndRefused } from './protected-calls.js';
 
 /**
  * Asterisk integration.
@@ -151,12 +157,32 @@ const cid = (value) => {
 };
 
 
+/** Why the call a phone is on, or that is ringing it, may not be ended from the portal, or null. */
+const endRefusedOn = (rows, endpoint) =>
+  rows.find((c) => c.end_refused && endpointOf(c.channel) === endpoint)?.end_refused ?? null;
+
+/**
+ * Whether a bridge only keeps channels waiting, as a parking lot does. All the
+ * calls in one lot are in one bridge, and have nothing to do with each other.
+ */
+const holds = (bridge) => bridge.BridgeTechnology === 'holding_bridge' || bridge.BridgeType === 'parking';
+
+/** How many legs the switch is asked about for one list, all at once, and how long it has to answer. */
+const LEGS_ASKED = 100;
+const ASK_MS = 2_000;
+
+/** Why a phone was not told to read its file again: most restart to do it, and drop the call they are on. */
+const ON_EMERGENCY_CALL =
+  'it is on a call that is, or may be, an emergency one, and most phones restart when they are told this, which '
+  + 'would end the call. Try again when the call is over';
+
 // ------------------------------------------------------------------ mock ---
 
 class MockDriver {
-  constructor() {
+  constructor({ watch = callWatch } = {}) {
     this.name = 'mock';
     this.channels = new Map();
+    this.watch = watch;
     this.startedAt = Date.now();
     this.timer = setInterval(() => this.#tick(), 3000);
     this.timer.unref?.();
@@ -194,9 +220,23 @@ class MockDriver {
       recording: Boolean(on_demand),
       recording_paused: Boolean(on_demand && recording_paused),
     }));
-    if (!tenantIds) return all;
+    // The same judgement as on a real switch, from the one leg there is and
+    // the carrier's, which a simulated call does not have.
+    const known = new Map();
+    const legs = all.flatMap((c) => {
+      const leg = { uniqueid: c.uniqueid, linkedid: c.uniqueid, channel: c.channel, tenant_id: c.tenant_id, duration: c.duration };
+      if (c.direction !== 'inbound') return [{ ...leg, application: 'Dial', data: `PJSIP/${c.connected}@simulated` }];
+      known.set(`${c.uniqueid}-in`, { arrived: c.connected });
+      return [leg, { ...leg, uniqueid: `${c.uniqueid}-in`, channel: 'PJSIP/simulated-0' }];
+    });
+    const rows = withEndRefused(all, legs, known);
+    if (!tenantIds) return rows;
     const set = new Set(tenantIds);
-    return all.filter((c) => set.has(c.tenant_id));
+    return rows.filter((c) => set.has(c.tenant_id));
+  }
+
+  async endRefusedOn(endpoint) {
+    return endRefusedOn(await this.listChannels(), endpoint);
   }
 
   /**
@@ -323,7 +363,7 @@ class MockDriver {
     return [];
   }
 
-  async originate({ tenantId, from, to }) {
+  async originate({ tenantId, from, to, device, timeoutMs }) {
     const tenant = db.prepare('SELECT * FROM tenants WHERE id=?').get(tenantId);
     const id = `mock-${Date.now().toString(36)}`;
     this.channels.set(id, {
@@ -331,7 +371,7 @@ class MockDriver {
       tenant_id: tenantId,
       tenant: tenant?.name ?? '',
       // The device that would ring, named as the AMI driver names it.
-      channel: `PJSIP/${lineDevices(tenantId, from)[0] ?? endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
+      channel: `PJSIP/${device ?? lineDevices(tenantId, from)[0] ?? endpointId(tenant?.slug ?? 'x', from)}-${id.slice(-6)}`,
       caller: from,
       connected: to,
       direction: 'outbound',
@@ -339,7 +379,9 @@ class MockDriver {
       started_at: new Date().toISOString(),
       duration: 0,
     });
-    return { success: true, uniqueid: id };
+    this.#watched('begins', this.channels.get(id));
+    // Everybody picks up on a simulated switch.
+    return { success: true, uniqueid: id, ...(timeoutMs ? { outcome: Promise.resolve('answered') } : {}) };
   }
 
   /**
@@ -392,8 +434,9 @@ class MockDriver {
   }
 
   async hangup(uniqueid) {
-    const existed = this.channels.delete(uniqueid);
-    return { success: existed };
+    const ch = this.channels.get(uniqueid);
+    if (ch) this.#watched('ends', ch);
+    return { success: this.channels.delete(uniqueid) };
   }
 
   /**
@@ -452,6 +495,10 @@ class MockDriver {
     return { success: true, simulated: true, message: `hot desk lock ${tenantId}/${number} until ${until} (simulated)` };
   }
 
+  async setMailboxLock(tenantId, mailbox, door, until) {
+    return { success: true, simulated: true, message: `mailbox lock ${tenantId}/${mailbox} (${door}) until ${until} (simulated)` };
+  }
+
   async setHotDeskResult(tenantId, endpoint, verdict) {
     return { success: true, simulated: true, message: `hot desk ${tenantId}/${endpoint}: ${verdict} (simulated)` };
   }
@@ -461,6 +508,7 @@ class MockDriver {
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
+    if (await this.endRefusedOn(endpoint)) return { success: false, simulated: true, message: ON_EMERGENCY_CALL };
     return {
       success: true,
       simulated: true,
@@ -472,10 +520,14 @@ class MockDriver {
   #tick() {
     for (const [id, ch] of this.channels) {
       ch.duration += 3;
-      if (ch.state === 'Ring' && ch.duration > 4) ch.state = 'Up';
+      if (ch.state === 'Ring' && ch.duration > 4) {
+        ch.state = 'Up';
+        this.#watched('answered', ch);
+      }
       const maxLife = 40 + ((id.length * 17) % 200);
       if (ch.duration > maxLife) {
         this.channels.delete(id);
+        this.#watched('ends', ch);
         this.#writeCdr(ch);
       }
     }
@@ -512,6 +564,27 @@ class MockDriver {
         started_at: new Date().toISOString(),
         duration: 0,
       });
+      this.#watched('begins', this.channels.get(id));
+    }
+  }
+
+  /** What the real switch would have said as this happened, for whoever follows who is on the phone. */
+  #watched(what, ch) {
+    const phone = `${ch.channel.replace(/-[^-]*$/, '')}-1`;
+    const [first, leg] = [ch.uniqueid, `${ch.uniqueid}.1`];
+    const inbound = ch.direction === 'inbound';
+    const [caller, called] = [{ Channel: inbound ? 'PJSIP/trunk-0-1' : phone, Uniqueid: first, Linkedid: first }, { Channel: phone, Uniqueid: leg, Linkedid: first }];
+    const dial = { ...caller, DestChannel: phone, DestUniqueid: leg, DestLinkedid: first, CallerIDNum: ch.caller };
+    const events = {
+      begins: [{ Event: 'Newchannel', ...caller, Exten: ch.connected }, ...(inbound ? [{ Event: 'Newchannel', ...called }, { Event: 'DialBegin', ...dial }] : [])],
+      answered: [{ Event: 'Newstate', ...(inbound ? called : caller), ChannelStateDesc: 'Up' }, ...(inbound ? [{ Event: 'DialEnd', ...dial, DialStatus: 'ANSWER' }] : [])],
+      ends: [...(inbound ? [{ Event: 'Hangup', ...called }] : []), { Event: 'Hangup', ...caller }],
+    }[what];
+    try {
+      for (const e of events) this.watch.event(e).forEach(pushMissed);
+    } catch (err) {
+      console.error(`[calls] lost track of who is on the phone: ${err.message}`);
+      this.watch.forget();
     }
   }
 
@@ -521,6 +594,7 @@ class MockDriver {
       if (!tenant) return;
       const deck = defaultDeckFor(tenant);
       const billsec = Math.max(0, ch.duration - 4);
+      const calldate = new Date().toISOString().replace('T', ' ').slice(0, 19);
       const r = deck
         ? rateCall({
             deckId: deck.id,
@@ -528,19 +602,20 @@ class MockDriver {
             billsec,
             direction: ch.direction,
             taxPct: taxPctFor(tenant),
+            calldate,
           })
         : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
       const info = db
         .prepare(
           `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                              disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                             line_extension)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                             line_extension, linkedid)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .run(
           ch.tenant_id,
           ch.uniqueid,
-          new Date().toISOString().replace('T', ' ').slice(0, 19),
+          calldate,
           `"${ch.caller}" <${ch.caller}>`,
           ch.caller,
           ch.connected,
@@ -553,6 +628,7 @@ class MockDriver {
           r.costCents,
           r.taxCents,
           ch.line ?? '',
+          ch.uniqueid,
         );
       this.#maybeRecord(ch, Number(info.lastInsertRowid), billsec);
       // A one-touch recording still running when the call ended finishes here.
@@ -772,12 +848,59 @@ export function notifyFailure(message) {
   return message || 'Asterisk refused the NOTIFY without saying why';
 }
 
+/**
+ * What became of a phone the portal rang: the switch's OriginateResponse, and
+ * how the ringing itself ended. The response alone tells answered from not,
+ * and rang out (3) from everything else; busy is only in the other.
+ */
+const originateOutcome = (e, dialStatus) => {
+  if (!e) return 'unknown';
+  if (/success/i.test(e.Response || '')) return 'answered';
+  if (dialStatus === 'BUSY') return 'busy';
+  return dialStatus === 'NOANSWER' || e.Reason === '3' ? 'no_answer' : 'not_connected';
+};
+
+/** One line missed one call: its phones with the app on them are told. */
+function pushMissed({ tenantId, lineId, fromNumber, fromName, at }) {
+  void notifyInstalls({
+    extensionId: lineId,
+    tenantId,
+    notification: {
+      type: 'missed_call',
+      // `from_number`: Google reserves `from` and refuses the push. See
+      // fcmReservedKey in push-provider.js.
+      from_number: fromNumber,
+      from_name: fromName,
+      // As a call record has it, which is what the app has always been sent.
+      at: at.replace('T', ' ').slice(0, 19),
+    },
+  }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
+}
+
+/** How long after a record of a call the rest of them are given to arrive. */
+const RECORDS_SETTLE_MS = 5_000;
+
 export class AmiDriver {
-  constructor(config) {
+  constructor(config, { watch = callWatch } = {}) {
     this.name = 'ami';
+    this.watch = watch;
     this.client = new AmiClient(config);
     this.live = new Map();
+    // What the switch said as each leg began: { emergency } for one that was
+    // dialled, { arrived } with the number it rang for one from a carrier. A
+    // channel stops saying either the moment it is transferred, and whether
+    // it may be ended turns on it (services/protected-calls.js).
+    //
+    // One that came in also keeps `phones`, every phone its call has rung or
+    // been on, because those go when it is transferred, parked or picked up
+    // by somebody else; and `missed` where the portal may not have heard them
+    // all. `linkedid` is the call it is part of now.
+    this.legs = new Map();
+    // Who is talking to whom: the channels in each bridge, by unique id.
+    this.bridges = new Map();
     this.contacts = new Map();
+    this.ringingForClick = new Map();
+    this.askingRecords = new Set();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
     this.cdrsSeen = 0;
@@ -817,6 +940,8 @@ export class AmiDriver {
       this.lastError = null;
       // A reconnect can be a different switch, or the same one upgraded.
       this.coreSettings = null;
+      // Whatever was known of its calls is from before.
+      this.watch.forget();
       console.log(`[asterisk] AMI connected to ${this.where}`);
       // Events only tell you about changes from now on. A switch that has
       // been up for a week has every phone registered and will not say so
@@ -829,9 +954,18 @@ export class AmiDriver {
       // record (deploy/asterisk/cdr_custom.conf) is read back here, at start
       // and after every reconnect, and anything not already filed is filed.
       this.#reconcile();
+      // And the receptionists' conversations. In either order: what a record
+      // was charged is taken back when its conversation turns up.
+      this.#aiLegs();
+      clearInterval(this.aiLegTimer);
+      this.aiLegTimer = setInterval(() => this.#aiLegs(), 10 * 60_000);
+      this.aiLegTimer.unref?.();
     });
     this.client.on('close', ({ wasConnected }) => {
       if (wasConnected) console.warn(`[asterisk] AMI connection to ${this.where} dropped -- reconnecting`);
+      // Nobody is shown ringing or on a call on the word of a switch that is
+      // no longer being heard. #prime() asks it again when it is back.
+      this.watch.forget();
     });
 
     // Attached before connecting, not after it succeeds: hanging the event
@@ -849,7 +983,25 @@ export class AmiDriver {
     return this.client.connected;
   }
 
+  /**
+   * Who is ringing and who is talking. See services/call-watch.js.
+   *
+   * On its own, before anything else is done with the event: a fault in it
+   * must not cost a call its record, and what it knew then is thrown away
+   * rather than trusted -- the call records take over for the calls it was
+   * following (#tellAboutMissed).
+   */
+  #watched(e) {
+    try {
+      for (const call of this.watch.event(e)) pushMissed(call);
+    } catch (err) {
+      console.error(`[calls] lost track of who is on the phone: ${err.message}`);
+      this.watch.forget();
+    }
+  }
+
   #onEvent(e) {
+    this.#watched(e);
     switch (e.Event) {
       case 'Newchannel':
         this.live.set(e.Uniqueid, {
@@ -867,7 +1019,35 @@ export class AmiDriver {
           direction: /^from-pstn/.test(e.Context || '') ? 'inbound' : 'outbound',
           duration: 0,
         });
+        // One the switch is making itself starts Down.
+        if (e.ChannelStateDesc === 'Ring') this.legs.set(e.Uniqueid, { arrived: e.Exten ?? '', linkedid: e.Linkedid, phones: new Set() });
         break;
+      case 'DialBegin':
+        if (e.DestUniqueid) this.legs.set(e.DestUniqueid, { emergency: dialsEmergency(e.DialString) });
+        for (const leg of this.legs.values()) {
+          if (leg.phones && leg.linkedid === e.DestLinkedid) leg.phones.add(endpointOf(e.DestChannel) || e.DestChannel);
+        }
+        break;
+      // Two channels put together, by an answer, a transfer or a pickup.
+      // From here on they are one call.
+      case 'BridgeEnter': {
+        if (holds(e)) break;
+        const inside = this.bridges.get(e.BridgeUniqueid) ?? new Map();
+        this.bridges.set(e.BridgeUniqueid, inside.set(e.Uniqueid, e.Channel));
+        for (const id of inside.keys()) {
+          const leg = this.legs.get(id);
+          if (!leg?.phones) continue;
+          leg.linkedid = e.Linkedid;
+          for (const channel of inside.values()) leg.phones.add(endpointOf(channel) || channel);
+        }
+        break;
+      }
+      case 'BridgeLeave': {
+        const inside = this.bridges.get(e.BridgeUniqueid);
+        inside?.delete(e.Uniqueid);
+        if (!inside?.size) this.bridges.delete(e.BridgeUniqueid);
+        break;
+      }
       // An inbound call has no accountcode when the channel is created --
       // from-pstn sets it a priority later, and Asterisk announces the change
       // here. Without this the live calls screen shows every inbound call as
@@ -885,7 +1065,17 @@ export class AmiDriver {
       }
       case 'Hangup':
         this.live.delete(e.Uniqueid);
+        this.legs.delete(e.Uniqueid);
         break;
+      // A phone this portal is ringing by itself has stopped ringing. Nobody
+      // is calling it yet, which is what tells this from an ordinary call: no
+      // Channel. It comes just before the OriginateResponse, which gives a
+      // busy phone and one that is not there the same reason.
+      case 'DialEnd': {
+        const device = e.Channel ? '' : String(e.DestChannel ?? '').replace(/^PJSIP\//, '').replace(/-[0-9a-f]+$/i, '');
+        if (this.ringingForClick.has(device)) this.ringingForClick.set(device, e.DialStatus ?? '');
+        break;
+      }
       case 'Cdr':
         this.#storeCdr(e);
         break;
@@ -922,6 +1112,10 @@ export class AmiDriver {
         else if (e.UserEvent === 'FeatureCode') featureCodeUsed(e, this);
         // The hot-desk sign-in and sign-out codes. See services/hotdesk.js.
         else if (e.UserEvent === 'HotDesk') hotDeskEvent(e, this);
+        // A voicemail PIN is being asked for, or was right or wrong. See mailbox-lock.js.
+        else if (e.UserEvent === 'MailboxPin') mailboxPinEvent(e, this);
+        // An AI receptionist's leg has ended: how long it talked. See ai-usage.js.
+        else if (e.UserEvent === 'AiLeg') aiLegEnded(e, this);
         // 911 was dialled, or 933 to test it. The emergency block raises this
         // as the call is placed; the portal sends the on-site notice, records
         // the call, and tells the operator when nobody could be told -- see
@@ -963,15 +1157,29 @@ export class AmiDriver {
    * only ever show what has happened since it connected.
    */
   async #prime() {
+    // Before anything is awaited, so it is only said of calls from before the
+    // connection dropped: which phones they rang meanwhile was not heard.
+    for (const leg of this.legs.values()) if (leg.phones) leg.missed = true;
+    this.bridges.clear();
     const contacts = await this.client.action({ Action: 'PJSIPShowContacts' });
     for (const row of contacts.rows || []) {
       if (row.Event === 'ContactList' || row.Event === 'ContactStatusDetail') {
         this.#onContactStatus(row);
       }
     }
+    const holding = await this.#holdingBridges();
+    const before = [...this.legs.keys()];
     const channels = await this.client.action({ Action: 'CoreShowChannels' });
+    // What was heard about a call before the connection dropped is still true
+    // of it; only the ones that ended meanwhile go, and not one that began
+    // while the list was on its way.
+    const up = new Set((channels.rows || []).map((row) => row.Uniqueid));
+    for (const id of before) if (!up.has(id)) this.legs.delete(id);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel') continue;
+      if (row.BridgeId && !holding.has(row.BridgeId)) {
+        this.bridges.set(row.BridgeId, (this.bridges.get(row.BridgeId) ?? new Map()).set(row.Uniqueid, row.Channel));
+      }
       this.live.set(row.Uniqueid, {
         uniqueid: row.Uniqueid,
         channel: row.Channel,
@@ -984,6 +1192,12 @@ export class AmiDriver {
         direction: /^from-pstn/.test(row.Context || '') ? 'inbound' : 'outbound',
         duration: Number(row.Duration || 0),
       });
+    }
+    try {
+      this.watch.prime(channels.rows?.filter((row) => row.Event === 'CoreShowChannel'));
+    } catch (err) {
+      console.error(`[calls] could not read who is on the phone: ${err.message}`);
+      this.watch.forget();
     }
     // Who is waiting in a queue right now. Events only describe what happens
     // from here on, so a caller who joined while the connection was down is
@@ -1434,10 +1648,19 @@ export class AmiDriver {
     // -- how many digits were dialled -- which cannot tell an inbound call
     // from an internal one, because both are answered on a short number. A
     // switch still running config generated before this keeps the guess
-    // rather than losing the field.
+    // rather than losing the field. A room or an extension of the account's own
+    // with a number that long is not an outside number, and is not guessed to
+    // be one -- on calls from when they are priced by the number that was rung;
+    // one from before keeps the price it would have had (pricedAsRungFrom).
+    //
+    // The switch's wall clock, moved to UTC: an AMI StartTime is written in the
+    // Asterisk process's local zone, and stored as it arrived it put every call
+    // hours out on a switch not set to UTC. See lib/switch-time.js. Read once,
+    // so that the time that decides the price is the time on the record.
+    const calldate = switchTimeToUtc(e.StartTime);
     const direction = ['inbound', 'outbound', 'internal'].includes(e.CallDirection)
       ? e.CallDirection
-      : /^\d{7,}$/.test(e.Destination || '')
+      : /^\d{7,}$/.test(e.Destination || '') && !(pricedAsRung(calldate) && holderOf(tenantId, e.Destination))
         ? 'outbound'
         : 'internal';
     // What the call history shows as the number called. On an inbound call
@@ -1470,6 +1693,7 @@ export class AmiDriver {
           billsec,
           direction,
           taxPct: taxPctFor(tenant),
+          calldate,
         })
       : { millicentsPerMin: 0, costCents: 0, taxCents: 0 };
     /*
@@ -1502,22 +1726,27 @@ export class AmiDriver {
       dst,
     });
 
+    // Somebody who rang in and was sent on to an outside number: the far end
+    // of the record is this account's own trunk. The account pays for that
+    // leg, and until it was written down nothing counted it.
+    const trunk = direction !== 'outbound' && billsec > 0 && String(e.DestinationChannel || '').startsWith('PJSIP/trunk-') ? outboundTrunkFor(tenantId) : null;
+    // Seven digits stay as they are: a + would make 555 1234 a number in Brazil.
+    const sentOut = trunk && String(e.DestinationChannel).startsWith(`PJSIP/${trunkId(trunk)}-`) && countsAsOutside(e.Destination)
+      ? /^\d{7}$/.test(e.Destination) ? e.Destination : outsideE164(e.Destination).slice(0, 40)
+      : '';
+
     const info = db
       .prepare(
         `INSERT INTO cdrs (tenant_id, uniqueid, calldate, clid, src, dst, direction, channel,
                            disposition, duration, billsec, rate_millicents, cost_cents, tax_cents,
-                           line_extension, cdr_key)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                           line_extension, cdr_key, sent_out, sent_out_cents, linkedid)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT DO NOTHING`,
       )
       .run(
         tenantId,
         e.UniqueID || e.Uniqueid || '',
-        // The switch's wall clock, moved to UTC: an AMI StartTime is written
-        // in the Asterisk process's local zone, and stored as it arrived it
-        // put every call hours out on a switch not set to UTC. See
-        // lib/switch-time.js.
-        switchTimeToUtc(e.StartTime),
+        calldate,
         e.CallerID || '',
         e.Source || '',
         dst,
@@ -1531,6 +1760,10 @@ export class AmiDriver {
         r.taxCents,
         line?.number ? String(line.number) : '',
         key,
+        sentOut,
+        sentOut && deck ? rateCall({ deckId: deck.id, dialed: sentOut, billsec, direction: 'outbound', calldate }).costCents : 0,
+        // Empty on a record read back from the file, of a call nobody here heard.
+        this.watch.linkedidOf(e.UniqueID || e.Uniqueid || ''),
       );
     // Filed by somebody else in the instant between the check and the write
     // (another node on the same database): theirs stands, and nothing below
@@ -1539,17 +1772,22 @@ export class AmiDriver {
 
     this.#indexRecording(e, { tenantId, cdrId: Number(info.lastInsertRowid), direction, billsec });
     // A conversation with an AI receptionist is minutes the platform pays its
-    // provider for, whoever's plan they fall under. Noted from the channel
-    // that answered, for an account whose plan bills usage; recordUsage
-    // never throws, so filing the call cannot fail on it.
+    // provider for. The agent's own leg says how long it was (ai-usage.js);
+    // this is for a switch whose dialplan is from before it could.
     if (billsec > 0 && String(e.DestinationChannel || '').startsWith(`PJSIP/${AI_ENDPOINT}-`)) {
-      recordUsage({
-        tenantId,
-        kind: 'ai_receptionist',
-        seconds: billsec,
-        ref: `cdr:${info.lastInsertRowid}`,
-        at: switchTimeToUtc(e.StartTime),
-      });
+      try {
+        chargeFromRecord({
+          tenantId,
+          cdrId: info.lastInsertRowid,
+          callId: e.UniqueID || e.Uniqueid || '',
+          channel: e.DestinationChannel,
+          answered: (e.Disposition || 'ANSWERED') === 'ANSWERED',
+          seconds: billsec,
+          at: calldate,
+        });
+      } catch (err) {
+        console.error(`[ai] a receptionist conversation could not be recorded: ${err.message}`);
+      }
     }
     this.#indexFax(e, { tenantId });
     // A record read back is days old as often as not, and a missed-call push
@@ -1562,7 +1800,32 @@ export class AmiDriver {
     // the threshold, and block where blocking is on (services/toll-guard.js).
     // Fired and forgotten; it never throws.
     if (direction === 'outbound' && billsec > 0 && tollKind(e.Destination)) scheduleTollCheck(tenantId);
+    // And any outside call to the account's whole day (services/spend-guard.js).
+    if (billsec > 0 && (sentOut || (direction === 'outbound' && countsAsOutside(e.Destination)))) scheduleTotalCheck(tenantId);
     return 'filed';
+  }
+
+  /** The receptionist conversations the switch noted while nobody was listening. Never rejects. */
+  async #aiLegs() {
+    if (!this.connected) return;
+    try {
+      await collectAiLegs(this);
+    } catch (err) {
+      console.warn(`[ai] could not read the switch's notes of receptionist conversations: ${err.message}`);
+    }
+  }
+
+  /** Those notes: [{ key, value }]. None is an ordinary answer, which the switch words as an error. */
+  async aiLegs() {
+    const res = await this.client.action({ Action: 'DBGetTree', Family: LEG_FAMILY });
+    return (res.rows ?? []).flatMap((row) => {
+      const key = String(row.Key ?? '').replace(new RegExp(`^/?${LEG_FAMILY}/`), '');
+      return key ? [{ key, value: String(row.Val ?? '') }] : [];
+    });
+  }
+
+  async forgetAiLeg(key) {
+    if (/^[A-Za-z0-9._-]+$/.test(String(key))) await this.client.action({ Action: 'DBDel', Family: LEG_FAMILY, Key: String(key) });
   }
 
   /**
@@ -1642,26 +1905,61 @@ export class AmiDriver {
    * a busy tone is not something to chase, and a call this switch could not
    * attribute belongs to nobody. Both of those are the same judgements the
    * app already makes when it renders the list.
+   *
+   * And only when nobody took the call, once for a line. One record is one
+   * phone that was rung, not one call: told from those alone, somebody who
+   * picked up at their desk had a missed call on their mobile, and everybody
+   * in a ring group was told of every call a colleague answered. Whether
+   * somebody did is what call-watch heard. This is for a call it did not hear
+   * from the start -- the portal was restarting, or lost the switch for a
+   * moment -- where the records have to say it between them.
    */
   #tellAboutMissed(e, { tenantId, direction, line }) {
     if (direction !== 'inbound') return;
     if (!line?.id) return;
     if ((e.Disposition || 'ANSWERED') === 'ANSWERED') return;
+    const uniqueid = e.UniqueID || e.Uniqueid || '';
+    if (this.watch.heard(uniqueid)) return;
 
-    void notifyInstalls({
-      extensionId: line.id,
-      tenantId,
-      notification: {
-        type: 'missed_call',
-        // `from_number`: Google reserves `from` and refuses the push. See
-        // fcmReservedKey in push-provider.js.
-        from_number: String(e.Source || ''),
+    const once = `${tenantId}|${uniqueid}|${line.id}`;
+    if (this.askingRecords.has(once)) return;
+    this.askingRecords.add(once);
+    // The records of one call arrive one after another, and the one that says
+    // it was answered is as likely as not behind this one.
+    setTimeout(() => {
+      this.askingRecords.delete(once);
+      try {
+        if (this.#answeredByRecords({ tenantId, uniqueid, since: e })) return;
+      } catch (err) {
+        console.warn(`[push] could not look up whether a call was answered: ${err.message}`);
+        return;
+      }
+      pushMissed({
+        tenantId,
+        lineId: line.id,
+        fromNumber: String(e.Source || ''),
         // Out of the CDR's `"Name" <number>`, not e911's callerName -- that
         // one names a *location's* contact and takes an address.
-        from_name: this.#nameFromClid(e.CallerID || ''),
+        fromName: this.#nameFromClid(e.CallerID || ''),
         at: switchTimeToUtc(e.StartTime),
-      },
-    }).catch((err) => console.warn('[push] could not report a missed call:', err.message));
+      });
+    }, RECORDS_SETTLE_MS).unref?.();
+  }
+
+  /**
+   * Whether the call records say somebody took this call after the phone in
+   * `since` was rung. A record's key ends with the phone it reached; one that
+   * reached none is the menu or the voicemail answering, and the AI
+   * receptionist is a robot.
+   */
+  #answeredByRecords({ tenantId, uniqueid, since }) {
+    return db
+      .prepare("SELECT cdr_key FROM cdrs WHERE tenant_id = ? AND uniqueid = ? AND disposition = 'ANSWERED' AND calldate >= datetime(?, '-1 day')")
+      .all(tenantId, uniqueid, switchTimeToUtc(since.StartTime))
+      .some(({ cdr_key }) => {
+        const [, , ended = '', reached = ''] = cdr_key.split('|');
+        return reached && !reached.startsWith(`PJSIP/${AI_ENDPOINT}-`) && ended >= String(since.EndTime || '').trim();
+      });
   }
 
   /**
@@ -2012,16 +2310,57 @@ export class AmiDriver {
     };
   }
 
+  /**
+   * The bridges that only keep channels waiting. The channel list gives a
+   * bridge's id and not its sort. With no answer, being in one bridge counts as
+   * being on one call, which can only refuse to end more.
+   */
+  async #holdingBridges() {
+    const res = await this.client.action({ Action: 'BridgeList' }, { timeout: ASK_MS }).catch(() => ({}));
+    return new Set((res.rows || []).filter(holds).map((b) => b.BridgeUniqueid));
+  }
+
+  /**
+   * Asks the switch what number a carrier's leg was dialled at, for those the
+   * portal did not hear dialled: it has restarted, or lost the switch, since.
+   * One it does not say stays unexplained, and is not ended. Where there are
+   * more than are asked about at once, the next list asks about the rest.
+   */
+  async #askNumbers(legs) {
+    const unknown = [];
+    for (const leg of unexplainedLegs(legs, this.legs)) {
+      leg.called = this.live.get(leg.uniqueid)?.called;
+      if (leg.called === undefined) unknown.push(leg);
+    }
+    await Promise.all(unknown.slice(0, LEGS_ASKED).map(async (leg) => {
+      const res = await this.client.action({ Action: 'Getvar', Channel: leg.channel, Variable: 'CHANNEL(pjsip,remote_uri)' }, { timeout: ASK_MS }).catch(() => ({}));
+      leg.called = /^<?sips?:([^@;>]+)@/i.exec(res.Value ?? '')?.[1];
+      // Kept with the call, and gone with it.
+      const live = this.live.get(leg.uniqueid);
+      if (live && leg.called) live.called = leg.called;
+    }));
+  }
+
   async listChannels(tenantIds = null) {
     const res = await this.client.action({ Action: 'CoreShowChannels' });
-    const rows = (res.rows || []).map((r) => ({
+    const holding = (res.rows || []).some((r) => r.BridgeId) ? await this.#holdingBridges() : new Set();
+    const seconds = (r) => Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0);
+    // Judged over the whole switch and before anything is left out: the
+    // carrier's leg of a call can belong to no account.
+    const legs = (res.rows || []).map((r) => ({
+      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: holding.has(r.BridgeId) ? '' : r.BridgeId, channel: r.Channel, context: r.Context, exten: r.Exten,
+      priority: r.Priority, application: r.Application, data: r.ApplicationData, duration: seconds(r),
+      tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
+    }));
+    await this.#askNumbers(legs).catch((err) => console.error(`[asterisk] could not ask what calls were dialled at: ${err.message}`));
+    const rows = withEndRefused((res.rows || []).map((r) => ({
       uniqueid: r.Uniqueid,
       tenant_id: tenantIdFromContext(r.Context),
       channel: r.Channel,
       caller: r.CallerIDNum,
       connected: r.ConnectedLineNum || r.Exten,
       state: r.ChannelStateDesc,
-      duration: Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0),
+      duration: seconds(r),
       direction: 'unknown',
       // What this portal started, which is not the same as what is recording.
       // A feature code pressed on a handset does not come through AMI, so null
@@ -2031,10 +2370,14 @@ export class AmiDriver {
       // Paused from this portal; null when not known (never paused here, or
       // the portal has restarted since), and only while recording.
       recording_paused: this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null),
-    }));
+    })), legs, this.legs);
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
     return rows.filter((r) => set.has(r.tenant_id));
+  }
+
+  async endRefusedOn(endpoint) {
+    return endRefusedOn(await this.listChannels(), endpoint);
   }
 
   /**
@@ -2344,6 +2687,12 @@ export class AmiDriver {
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
+    // Here rather than on the buttons, because several things tell a phone to
+    // read its file and any of them would end the call.
+    // The switch is only asked about a phone it has been heard to have a call on.
+    const busy = [...this.live.values()].some((c) => endpointOf(c.channel) === endpoint);
+    if (busy && (await this.endRefusedOn(endpoint))) return { success: false, message: ON_EMERGENCY_CALL };
+
     const send = () =>
       this.client.action({ Action: 'PJSIPNotify', Endpoint: endpoint, Variable: `Event=${event}` });
 
@@ -2394,26 +2743,54 @@ export class AmiDriver {
     };
   }
 
-  async originate({ tenantId, from, to }) {
+  /**
+   * `device` names the phone to ring, by its SIP user name, instead of the
+   * first on the line. `timeoutMs` is how long it may ring, and asks for
+   * `outcome` as well: a promise of 'answered', 'busy', 'no_answer',
+   * 'not_connected' or, when the switch never said, 'unknown'. Without the
+   * two, the action sent is the one it has always been.
+   */
+  async originate({ tenantId, from, to, device: chosen, timeoutMs }) {
     // The person's handset, by device name -- see lineDevices. Click-to-call
     // used to originate on `PJSIP/<slug>-<extension>`, an endpoint no real
     // account has, and the switch refused every call with a channel it had
     // never heard of. The first device on the line is the desk phone in
     // every fixture this project has; a person with several picks up
     // whichever rings.
-    const [device] = lineDevices(tenantId, from);
+    const device = chosen ?? lineDevices(tenantId, from)[0];
     if (!device) return { success: false, message: `No handset is registered on ${from}` };
-    const res = await this.client.action({
+    const fields = {
       Action: 'Originate',
       Channel: `PJSIP/${device}`,
       Context: `tenant-${tenantId}`,
       Exten: to,
       Priority: 1,
       CallerID: from,
+      ...(timeoutMs ? { Timeout: timeoutMs } : {}),
       Variable: REDIRECT_WATCH_VARIABLE(tenantId),
       Async: 'true',
-    });
-    return { success: /success/i.test(res.Response || ''), message: res.Message };
+    };
+    if (!timeoutMs) {
+      const res = await this.client.action(fields);
+      return { success: /success/i.test(res.Response || ''), message: res.Message };
+    }
+    this.ringingForClick.set(device, '');
+    const over = () => {
+      const status = this.ringingForClick.get(device);
+      this.ringingForClick.delete(device);
+      return status;
+    };
+    try {
+      const res = await this.client.originate(fields, { waitMs: timeoutMs + 2000 });
+      return {
+        success: /success/i.test(res.Response || ''),
+        message: res.Message,
+        outcome: res.outcome.then((e) => originateOutcome(e, over())),
+      };
+    } catch (err) {
+      over();
+      throw err;
+    }
   }
 
   /**
@@ -2502,8 +2879,15 @@ export class AmiDriver {
    * waited for a config sync would let the guessing go on meanwhile.
    */
   async setHotDeskLock(tenantId, number, until) {
-    const family = `hotdesk/${Number(tenantId)}`;
-    const key = `lock-${String(number).replace(/\D/g, '')}`;
+    return this.#lockUntil(`hotdesk/${Number(tenantId)}`, `lock-${String(number).replace(/\D/g, '')}`, until);
+  }
+
+  /** The same for a mailbox after too many wrong voicemail PINs (services/mailbox-lock.js). */
+  async setMailboxLock(tenantId, mailbox, door, until) {
+    return this.#lockUntil(`vmlock/${Number(tenantId)}`, `${String(mailbox).replace(/\D/g, '')}-${door === 'own' ? 'own' : 'phone'}`, until);
+  }
+
+  async #lockUntil(family, key, until) {
     const res = Number(until) > 0
       ? await this.client.action({ Action: 'DBPut', Family: family, Key: key, Val: String(Math.floor(until)) })
       : await this.client.action({ Action: 'DBDel', Family: family, Key: key });
@@ -2716,6 +3100,179 @@ const pickupGroupName = (g) => `t${g.tenant_id}-pickup-${g.id}`;
 /** Where a test phone's calls start. See renderTestPhones. */
 const TEST_CONTEXT = (tenantId) => `testphone-${tenantId}`;
 
+/** Where the calls of a phone kept for emergency calls start. See renderEmergencyOnly. */
+const EMERGENCY_ONLY_CONTEXT = (tenantId) => `emergency-only-${tenantId}`;
+
+/** Where a call to one of the account's numbers first asks for such a phone. See renderEmergencyBack. */
+const EMERGENCY_BACK_CONTEXT = (tenantId) => `e911-back-${tenantId}`;
+
+/**
+ * What keeps such a phone's calls where they start: it can neither transfer a
+ * call nor forward one that rings it into the account.
+ */
+const emergencyOnlyEndpoint = (tenant) => [
+  'allow_transfer=no',
+  `set_var=__FORWARD_CONTEXT=${EMERGENCY_ONLY_CONTEXT(tenant.id)}`,
+  `set_var=__TRANSFER_CONTEXT=${EMERGENCY_ONLY_CONTEXT(tenant.id)}`,
+];
+
+/**
+ * How long after an emergency call the account's number goes on ringing the
+ * phone that made it, in seconds. Two hours for 911, 988 and 711: a dispatcher
+ * who is cut off rings back at once, and a responder at the wrong door may do
+ * it much later. A quarter of an hour for 933, which is long enough for an
+ * administrator to dial it, hang up and ring the number to hear the phone ring.
+ */
+const RING_BACK_SECONDS = { 933: 15 * 60 };
+const RING_BACK_DEFAULT = 2 * 60 * 60;
+
+/** Until when that is, kept on the switch: written by the call, not by the portal, which may be down. */
+const ringBackUntil = (tenantId, endpoint) => `DB(e911back/${tenantId}/${endpoint})`;
+
+/** The phones on an account that are kept for emergency calls, with the line each is on. */
+function emergencyOnlyPhones(tenantId) {
+  return db
+    .prepare(
+      `SELECT d.id, d.sip_username, d.label, d.status, d.extension_id, e.number, e.outbound_cid
+         FROM devices d
+         LEFT JOIN extensions e ON e.id = d.extension_id
+        WHERE d.tenant_id = ? AND d.status = ? AND d.kind != 'test_phone'
+        ORDER BY d.id`,
+    )
+    .all(Number(tenantId), EMERGENCY_ONLY);
+}
+
+/**
+ * Everything a phone kept for emergency calls can dial.
+ *
+ * It is a phone on a desk or a wall whose line, or whose person, was switched
+ * off (lib/leaver.js). The people standing next to it do not know that, and
+ * the law is about the phone: it must still reach 911. So it stays signed in,
+ * and this is all it has -- 911, the 933 test, 988 and 711.
+ *
+ * NOTHING HERE PLACES AN EMERGENCY CALL. Each entry hands the call to the
+ * account's own, in the account's own context, where every other phone's 911
+ * call is placed: the same address, the same roads to the carrier and the same
+ * notice on site, and the call is recorded there as theirs are. An entry
+ * written here as well would be the copy that is forgotten the day the other
+ * one is changed.
+ *
+ * The one line ahead of that notes when the call was made, so that somebody
+ * ringing back is put through to this phone (renderEmergencyBack). A Set() of
+ * a value the switch works out by itself: it cannot fail in a way that ends
+ * the call, as the lines of the location table cannot.
+ *
+ * 988 and 711 are left out where the account's own context does not answer
+ * them, because a parking lot holds the number (renderAlwaysConnected).
+ *
+ * The rest is refused aloud, in the account's activity log as well. Which
+ * patterns matters more than it looks. A phone that sends its digits one at a
+ * time is answered by the first thing that matches what it has sent so far, so
+ * nothing here may match the beginning of 911, 9911, 933, 988 or 711, with or
+ * without a plus.
+ */
+function renderEmergencyOnly(tenant, answered) {
+  if (!emergencyOnlyPhones(tenant.id).length) return [];
+  const L = [`[${EMERGENCY_ONLY_CONTEXT(tenant.id)}]  ; phones that make emergency calls only`];
+  for (const number of [...NEVER_CHECKED, '9911'].filter((n) => answered.has(n))) {
+    const reached = number === '9911' ? '911' : number;
+    for (const dialled of number === '9911' ? [number] : [number, `+${number}`, `+1${number}`]) {
+      L.push(
+        `exten => ${dialled},1,Set(${ringBackUntil(tenant.id, '${CHANNEL(endpoint)}')}=$[\${EPOCH} + ${RING_BACK_SECONDS[reached] ?? RING_BACK_DEFAULT}])`,
+        ` same => n,Goto(tenant-${tenant.id},${number},1)`,
+        '',
+      );
+    }
+  }
+  for (const pattern of ['_XXXX!', '_[0-8]XX', '_9[0-8]X', '_99[02-9]', '_+XXXXX!', '_*!', '_#!']) {
+    L.push(`exten => ${pattern},1,Set(DIALNUM=\${FILTER(0-9+*#,\${EXTEN})})`, ' same => n,Goto(emergency_only,1)');
+  }
+  L.push('', ...refusalLines(tenant, 'emergency_only', 'this phone makes emergency calls only', 'ss-noservice'));
+  return L;
+}
+
+/**
+ * The account's numbers that ring a phone kept for emergency calls when a
+ * dispatcher rings back, each with the phones it rings.
+ *
+ * Such a phone's line is switched off, so its number says "not in service" --
+ * to a dispatcher as well, who was on the line to somebody in trouble a minute
+ * ago. Two kinds of number are put right: one routed to the phone's own line,
+ * and one its call goes out with that reaches nobody. A number that rings
+ * somebody else -- a reception, a menu -- is rung back there, as it is for
+ * every other phone.
+ */
+function emergencyBackNumbers(tenant) {
+  const phones = emergencyOnlyPhones(tenant.id);
+  if (!phones.length) return new Map();
+  const numbers = callbackNumbers(tenant.id);
+  const found = new Map();
+  for (const phone of phones) {
+    const location = locationFor(phone.id);
+    const { dialplan } = emergencyCallback(tenant, phone, { location, numbers });
+    const sent = [
+      dialplan, location?.registered_callback, location?.callback_number, phone.outbound_cid, tenant.default_outbound_cid,
+    ].map((n) => callbackE164(n)).filter(Boolean);
+    for (const n of numbers) {
+      const own = phone.extension_id && n.type === 'extension' && n.destination_id === phone.extension_id;
+      const nobody = n.reach === 'nobody' && !['fax', 'conference'].includes(n.type) && sent.includes(callbackE164(n.e164));
+      if (!own && !nobody) continue;
+      if (!found.has(n.e164)) found.set(n.e164, { phones: [], line: own ? phone.extension_id : null });
+      const entry = found.get(n.e164);
+      entry.phones.push(phone);
+      if (own) entry.line = phone.extension_id;
+    }
+  }
+  return found;
+}
+
+/**
+ * Asked first by a call to one of those numbers, before a blocked-caller list,
+ * a spam verdict or the opening hours can keep a dispatcher out: has a phone
+ * kept for emergency calls just made one? If not, which is nearly always, the
+ * call goes on exactly as it would have.
+ *
+ * If so the phone rings. With the line's own phones where the line is still in
+ * service, since the caller may be anybody and it is their number too; on a
+ * line that is switched off, alone, and for a full minute. After that minute
+ * the caller hears that nobody answered, and not that the number does not
+ * exist: a dispatcher told that would not try again.
+ */
+function renderEmergencyBack(tenant, numbers, exts) {
+  if (!numbers.size) return [];
+  const L = [`[${EMERGENCY_BACK_CONTEXT(tenant.id)}]  ; a call back to a phone that makes emergency calls only`];
+  for (const [e164, { phones, line }] of numbers) {
+    L.push(
+      `exten => ${e164},1,Set(E911_BACK=)`,
+      // No call can have been noted for later than this. One that was, by a
+      // switch whose clock was wrong at the time, is not believed: it would
+      // send this number's callers to that phone for months.
+      ` same => n,Set(E911_LATEST=$[\${EPOCH} + ${RING_BACK_DEFAULT} + 60])`,
+    );
+    for (const phone of phones) {
+      const until = `\${${ringBackUntil(tenant.id, phone.sip_username)}}`;
+      L.push(` same => n,ExecIf($["${until}" > "\${EPOCH}" & "${until}" <= "\${E911_LATEST}"]?Set(E911_BACK=\${E911_BACK}&PJSIP/${phone.sip_username}))`);
+    }
+    L.push(
+      ' same => n,GotoIf($["${E911_BACK}" = ""]?no)',
+      ` same => n,Verbose(0,Skyway: tenant-${tenant.id} (${sanitize(tenant.name)}) call to ${e164} rings the phone that made an emergency call)`,
+    );
+    const ext = exts.find((e) => e.id === line && e.status === 'active' && (!e.holder_status || e.holder_status === 'active'));
+    if (ext) {
+      const plain = !ext.dnd && !ext.call_forward && (ext.assigned_type ?? 'user') === 'user' && !['fax', 'paging'].includes(ext.kind);
+      const beside = plain ? lineTargets(tenant.id, ext.number) : '';
+      L.push(` same => n,Dial(\${E911_BACK:1}${beside ? `&${beside}` : ''},${ringTime(ext)},ri)`);
+    } else {
+      L.push(
+        ' same => n,Dial(${E911_BACK:1},60,ri)',
+        ' same => n,Hangup(${IF($["${DIALSTATUS}" = "BUSY"]?17:19)})',
+      );
+    }
+    L.push(' same => n(no),Return()', '');
+  }
+  return L;
+}
+
 /**
  * What a test phone's endpoint has that a phone's does not.
  *
@@ -2776,8 +3333,9 @@ function renderTestPhones(tenant, lines) {
   L.push(
     'exten => *97,1,NoOp(test call to voicemail)',
     ' same => n,Answer()',
-    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    // Counted with the strangers: a program holding a test phone's password is
+    // not the person's own phone.
+    ...askForPin(tenant, '${CALLERID(num)}', 'phone'),
     '',
     ...['_X!', '_*!', '_#!', '_+!'].map((pattern) => `exten => ${pattern},1,Goto(refused,1)`),
     'exten => refused,1,NoOp(a test phone only calls extensions on its own account)',
@@ -2814,15 +3372,20 @@ function renderPjsipConfUnguarded(tenantId) {
          -- The line it rings as: the person signed in to it, on a hot desk
          -- (services/hotdesk.js), else its own. Its 911 identity is not read
          -- from here and stays the phone's own.
-         LEFT JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
+         -- A phone kept for emergency calls is nobody's hot desk.
+         LEFT JOIN extensions e ON e.id = COALESCE(CASE d.status WHEN 'active' THEN d.hotdesk_extension_id END, d.extension_id)
         WHERE d.tenant_id = ?
           -- No endpoint, no REGISTER: a device out of service cannot even
           -- sign in to the switch, which is what "no service" has to mean at
           -- this layer. Both halves were gaps before this -- a *disabled*
           -- device still rendered and could register, and a device held by a
           -- disabled login was indistinguishable from anybody else's.
-          AND d.status = 'active'
-          AND (d.user_id IS NULL OR (SELECT status FROM users u WHERE u.id = d.user_id) = 'active')
+          --
+          -- A desk phone kept for emergency calls signs in whoever it is
+          -- filed to, and its calls start somewhere else: see EMERGENCY_ONLY.
+          AND ((d.status = 'active'
+                AND (d.user_id IS NULL OR (SELECT status FROM users u WHERE u.id = d.user_id) = 'active'))
+               OR (d.status = 'emergency_only' AND d.kind != 'test_phone'))
         ORDER BY e.number, d.id`,
     )
     .all(tenantId);
@@ -2851,17 +3414,22 @@ function renderPjsipConfUnguarded(tenantId) {
 
   for (const d of devices) {
     const id = d.sip_username;
-    const recording = d.call_recording ?? 'off';
     const test = isTestPhone(d);
+    const only = d.status === EMERGENCY_ONLY;
+    const recording = only ? 'off' : d.call_recording ?? 'off';
     // Not a test phone: *8 is answered by the switch before the dialplan is
-    // looked at, so in a group it could take a customer's ringing call.
-    const pickup = test ? [] : pickupByExtension.get(String(d.number)) ?? [];
+    // looked at, so in a group it could take a customer's ringing call. Nor a
+    // phone kept for emergency calls, for the same reason, and its lamp does
+    // not say what is in the mailbox of somebody who has left.
+    const pickup = test || only ? [] : pickupByExtension.get(String(d.number)) ?? [];
+    if (only) d.mailbox = null;
     out.push(
       `; ${d.label || d.kind}${d.number ? ` -- extension ${d.number}` : ' -- no extension assigned'}`,
       `[${id}]`,
       'type=endpoint',
-      `context=${test ? TEST_CONTEXT(tenant.id) : `tenant-${tenant.id}`}`,
+      `context=${test ? TEST_CONTEXT(tenant.id) : only ? EMERGENCY_ONLY_CONTEXT(tenant.id) : `tenant-${tenant.id}`}`,
       ...(test ? testEndpoint(tenant) : []),
+      ...(only ? emergencyOnlyEndpoint(tenant) : []),
       // Which account this call belongs to, stamped on the channel itself.
       //
       // The context used to be the only answer, and it is the wrong one for
@@ -5963,12 +6531,14 @@ function renderVoicemailConfUnguarded() {
  * app_voicemail wants digits. Anything else here is not a weaker PIN, it is a
  * mailbox that cannot be entered at all -- and a comma would end the field
  * and shift every option along by one. An empty or unusable PIN becomes a
- * refusal to log in rather than a mailbox anyone can open: `-` is not
- * enterable on a keypad, which is the safe direction to fail.
+ * refusal to log in rather than a mailbox anyone can open: a letter, which no
+ * keypad sends. It was `-`, and that is the one word that does the opposite:
+ * app_voicemail reads it as "this mailbox has no PIN" and lets every caller in
+ * without asking.
  */
 function vmPin(box) {
   const digits = String(decrypt(box.pin) ?? '').replace(/\D/g, '');
-  return digits || '-';
+  return digits || 'none';
 }
 
 /**
@@ -6241,7 +6811,12 @@ function renderEmergency(tenant) {
     ` same => n,Gosub(e911-loc-${tenant.id},\${CHANNEL(endpoint)},1)`,
     ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
     ` same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:\${E911_FROM_ID}@${trunkHost}>)`,
-    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
+    // Only when there is one, as on 911. A phone with no registered location
+    // has no id, and an unconditional add sent `Geolocation: <>` -- a header
+    // the carrier may refuse the whole call over -- so the test failed for a
+    // reason the real 911 call from the same phone does not have, and said
+    // nothing true about the road it is there to prove.
+    ' same => n,ExecIf($["${E911_GEO_ID}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>))',
     // The same notice a 911 call sends, marked as a test all the way down, so
     // an administrator can prove somebody on site is told without placing an
     // emergency call to find out.
@@ -6309,7 +6884,7 @@ export function emergencyRouteAccounts() {
     .prepare(
       `SELECT t.id, t.name,
               (SELECT count(*) FROM devices d
-                WHERE d.tenant_id = t.id AND d.status = 'active' AND d.kind != 'test_phone') AS phones
+                WHERE d.tenant_id = t.id AND d.status IN ('active', 'emergency_only') AND d.kind != 'test_phone') AS phones
          FROM tenants t
         WHERE t.status != 'cancelled'
         ORDER BY t.id`,
@@ -7199,7 +7774,7 @@ export function serviceCallFailure(event) {
 function renderEmergencyLocations(tenant) {
   const devices = db
     .prepare(
-      `SELECT d.id, d.sip_username, d.label, d.extension_id, e.number, e.outbound_cid,
+      `SELECT d.id, d.sip_username, d.label, d.status, d.extension_id, e.number, e.outbound_cid,
               u.name AS holder, lu.name AS line_holder
          FROM devices d
          LEFT JOIN extensions e ON e.id = d.extension_id
@@ -7496,8 +8071,8 @@ function renderVoicemail(tenant) {
    * and a door that opened only the box behind the current greeting would
    * send them ringing round the system looking for the right one. One
    * question, any box on the account -- the same as *98 from a handset. The
-   * PIN is the whole of the access control, and three wrong ones hang up
-   * (app_voicemail's maxlogins).
+   * PIN is the whole of the access control: three wrong ones hang up, and
+   * ten in an hour lock this way in for a while (services/mailbox-lock.js).
    */
   L.push(`[vm-operator-${tenant.id}]`);
   L.push(
@@ -7519,8 +8094,8 @@ function renderVoicemail(tenant) {
     'exten => a,1,NoOp(caller pressed * at a greeting -- mailbox login)',
     // No mailbox given, so it is asked for, and the PIN with it.
     ...renderMailboxLogin(tenant),
-    ' same => n,Hangup()',
     '',
+    ...renderMailboxLogins(tenant, mailboxLoginPrompt()),
   );
 
   // One context per line, because DND jumps straight to it by number. `u`
@@ -7898,7 +8473,6 @@ function renderIvrs(tenant, ivrs, exts) {
         'exten => *,1,NoOp(caller pressed * -- mailbox login)',
         event('login', '*'),
         ...renderMailboxLogin(tenant),
-        ' same => n,Hangup()',
         '',
       );
     }
@@ -8094,6 +8668,9 @@ function renderAiReceptionists(tenant, bots) {
         // Which receptionist this is, on the channel, so the agent leg and
         // the CDR can both be traced back to a row.
         ` same => n,Set(__AI_RECEPTIONIST=${bot.id})`,
+        // And which call, so that the leg and the call's record are known for
+        // one conversation when it is charged for (ai-usage.js).
+        ' same => n,Set(__AI_CALL=${UNIQUEID})',
         // Where the agent's transfer is resolved. A REFER arrives on the
         // *agent's* leg, and Asterisk looks its target up in that channel's
         // TRANSFER_CONTEXT, else in the agent endpoint's own context -- which
@@ -8211,7 +8788,10 @@ function renderAiReceptionists(tenant, bots) {
       'exten => s,1,Set(PJSIP_HEADER(add,X-Caller-Number)=${CALLERID(num)})',
       ` same => n,Set(PJSIP_HEADER(add,X-Caller-Name)=${keep('caller', '${CALLERID(name)}')})`,
       ` same => n,Set(PJSIP_HEADER(add,X-Account-Name)=${sanitize(tenant.name)})`,
+      // And when this leg ends, how long it was answered for.
+      ` same => n,Set(CHANNEL(hangup_handler_push)=ai-done-${tenant.id},s,1)`,
       ' same => n,Return()',
+      ...legEndLines(tenant.id),
     );
   }
 
@@ -8586,6 +9166,21 @@ function assignedTarget(tenant, ext) {
     if (!ext.assigned_value) {
       return [` same => n,NoOp(WARNING ${ext.number} forwards outside but has no number set)`];
     }
+    // While the account's calls outside are stopped this line would tell
+    // somebody ringing in that their call cannot be completed, on an account
+    // whose people were told that callers still get through. It has no phone of
+    // its own to ring, so the caller can leave a message, where it has a mailbox.
+    if (sendingOnStopped(tenant, toE164(ext.assigned_value))) {
+      const box = db
+        .prepare(`SELECT * FROM voicemail_boxes WHERE extension_id = ? AND tenant_id = ? AND status = 'active'`)
+        .get(ext.id, tenant.id);
+      if (box) {
+        return [
+          ` same => n,NoOp(${ext.number} is an outside number, and calls outside are stopped on this account)`,
+          didVoicemail(tenant, box.id, ext.number),
+        ];
+      }
+    }
     // Out through [outbound] like any other outside call, so it picks up the
     // account's trunk, its caller id and its recording the same way -- an
     // internal number that reaches a mobile is still a call the account
@@ -8634,20 +9229,20 @@ function assignedTarget(tenant, ext) {
  * resolved within the account that dialled.
  */
 /**
- * Logging in to a mailbox when the caller has not said which.
+ * Logging in to a mailbox from a telephone, for every way in: *97, *98, *98
+ * with the number after it, and `*` at a greeting or a menu. They all end up in
+ * one context, [vm-login-<account>], because the wrong PINs are counted there:
+ * see services/mailbox-lock.js.
  *
  * app_voicemail's own login prompt is "Comedian Mail. Mailbox?" -- the name
  * of a 1990s product, spoken to every customer of this platform who dials
  * *98 or presses * at a greeting. There is no setting to change it: the
- * prompt is a sound file the application names itself. What there is, is
- * VMAuthenticate, which does the same login without the prompt when told
- * to be silent (`s`), and hands the mailbox and context it verified to the
- * dialplan. So: play a prompt of this platform's choosing, let
- * VMAuthenticate ask for the mailbox number and the PIN, and open the
- * mailbox it verified with VoiceMailMain's `s` -- which skips the PIN here
- * and only here, because it was asked for a moment ago. Everywhere else `s`
- * stays forbidden: with a mailbox pre-filled and no authentication before
- * it, `s` is a door into somebody's messages.
+ * prompt is a sound file the application names itself. So: play a prompt of
+ * this platform's choosing and read the mailbox number here, let
+ * VMAuthenticate ask for that mailbox's PIN, and open it with VoiceMailMain's
+ * `s` -- which skips the PIN there and only there, because it was asked for a
+ * moment ago. Everywhere else `s` stays forbidden: with a mailbox pre-filled
+ * and no authentication before it, `s` is a door into somebody's messages.
  *
  * The prompt is the operator's own recording when there is one --
  * custom/vm-welcome under the switch's sounds directory, recorded however
@@ -8658,13 +9253,7 @@ function assignedTarget(tenant, ext) {
  * Looked for at render time, so recording one and re-applying the
  * configuration is all it takes to use it.
  */
-function renderMailboxLogin(tenant) {
-  return [
-    ` same => n,Playback(${mailboxLoginPrompt()})`,
-    ` same => n,VMAuthenticate(@tenant-${tenant.id},s)`,
-    ' same => n,VoiceMailMain(${AUTH_MAILBOX}@${AUTH_CONTEXT},s)',
-  ];
-}
+const renderMailboxLogin = askWhichMailbox;
 
 /** The operator's own welcome, or the stock words. */
 export const STOCK_LOGIN_PROMPT = 'vm-extension&vm-then-pound';
@@ -8717,9 +9306,18 @@ export const EXTRA_RESTRICTED_PROMPT = 'cannot-complete-temp-error';
 export const STOCK_RESTRICTED_PROMPT = 'cannot-complete-as-dialed';
 export const CUSTOM_RESTRICTED_PROMPT = 'custom/calling-restricted';
 
-export function restrictedPrompt() {
+export const restrictedPrompt = () => refusalPrompt(CUSTOM_RESTRICTED_PROMPT);
+
+/**
+ * The same on an account stopped for its day's calling, with a recording of
+ * its own (custom/calling-stopped): the one for an unpaid bill says to ring
+ * the billing office.
+ */
+export const stoppedPrompt = () => refusalPrompt('custom/calling-stopped');
+
+function refusalPrompt(custom) {
   const root = process.env.ASTERISK_SOUNDS_DIR || '/var/lib/asterisk/sounds';
-  if (soundRecorded('calling-restricted', [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return CUSTOM_RESTRICTED_PROMPT;
+  if (soundRecorded(path.basename(custom), [path.join(root, 'custom'), path.join(root, 'en', 'custom')])) return custom;
   if (soundRecorded(EXTRA_RESTRICTED_PROMPT, [path.join(root, 'en'), root])) return EXTRA_RESTRICTED_PROMPT;
   return STOCK_RESTRICTED_PROMPT;
 }
@@ -8729,30 +9327,28 @@ function renderVoicemailAccess(tenant) {
     '; ---- voicemail retrieval',
     'exten => *97,1,NoOp(Voicemail for ${CALLERID(num)})',
     ' same => n,Answer()',
-    // s skips the mailbox prompt: the handset already says who it is. The
-    // PIN is still asked for -- a phone left on a desk is not proof of
-    // identity, and the messages are the private part.
-    ` same => n,VoiceMailMain(\${CALLERID(num)}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    // No mailbox prompt: the handset already says who it is. The PIN is
+    // still asked for -- a phone left on a desk is not proof of identity, and
+    // the messages are the private part. Wrong ones are counted apart from
+    // everybody else's, so a stranger guessing at this mailbox from outside
+    // cannot lock the person out of it here.
+    ...askForPin(tenant, '${CALLERID(num)}', 'own'),
     '',
     'exten => *98,1,NoOp(Voicemail -- any mailbox)',
     ' same => n,Answer()',
     ...renderMailboxLogin(tenant),
-    ' same => n,Hangup()',
     '',
     // *98 with the mailbox already on the end, for a key that watches a
     // colleague's mailbox: the phone sends *981002 and lands in 1002 without
     // anybody keying a number they would have to be told.
     //
     // The PIN is still asked for, and that is the whole of the access control
-    // here. VoiceMailMain has an `s` option that skips it -- used above it
-    // would turn every one of these keys into a button that reads somebody
-    // else's messages, which on a medical account is a disclosure. So the
-    // mailbox is pre-filled and the PIN is not, deliberately.
+    // here: without it every one of these keys would be a button that reads
+    // somebody else's messages, which on a medical account is a disclosure.
+    // So the mailbox is pre-filled and the PIN is not, deliberately.
     `exten => _${FEATURE_CODES.voicemail_any}X.,1,NoOp(Voicemail -- mailbox \${EXTEN:${FEATURE_CODES.voicemail_any.length}})`,
     ' same => n,Answer()',
-    ` same => n,VoiceMailMain(\${EXTEN:${FEATURE_CODES.voicemail_any.length}}@tenant-${tenant.id})`,
-    ' same => n,Hangup()',
+    ...askForPin(tenant, `\${EXTEN:${FEATURE_CODES.voicemail_any.length}}`, 'phone'),
     '',
     ...renderDirectory(tenant),
   ];
@@ -9200,6 +9796,11 @@ function normaliseLines(label, name = 'DIALNUM') {
 function permissionLines(tenant, name = 'DIALNUM') {
   const out = [];
   const number = `\${${name}}`;
+  // Stopped for the day's total: every number but a toll-free one. First,
+  // because raw mode sends a short number straight past the rest.
+  if (spendBlocked(tenant)) {
+    out.push(` same => n,GotoIf($[\${REGEX("${tollFreeRegex()}" ${number})} = 0]?spend,1)`);
+  }
   if (!premiumAllowed(tenant)) {
     out.push(` same => n,GotoIf($[\${REGEX("${premiumRegex()}" ${number})} = 1]?premium,1)`);
   }
@@ -9280,11 +9881,11 @@ const dialledLines = (pattern) =>
  * somebody who cannot ring a number asks why, and the answer has to be
  * somewhere other than the switch's own log.
  */
-const refusalLines = (tenant, reason, said) => [
+const refusalLines = (tenant, reason, said, prompt = REFUSED_PROMPT) => [
   `exten => ${reason},1,NoOp(${said})`,
   keepDialled('${DIALNUM}'),
   ...refusedRecord(tenant, reason, said),
-  ...refusedSaid(),
+  ...refusedSaid(prompt),
   '',
 ];
 
@@ -9304,7 +9905,7 @@ const refusedArg = (variable) => keep('dialled', `\${${variable}}`);
 const keepDialled = (value) => ` same => n,ExecIf($["\${CDR(did)}" = ""]?Set(CDR(did)=${keep('dialled', value)}))`;
 
 /** Where a refused call ends in the dialplan: names, never something anybody dialled. */
-const REFUSED_AT = new Set(['intl', 'premium', 'malformed', 'ceiling', 'dno', 'refused']);
+const REFUSED_AT = new Set(['intl', 'premium', 'spend', 'malformed', 'ceiling', 'dno', 'refused', 'emergency_only']);
 
 function refusedRecord(tenant, reason, said) {
   return [
@@ -9314,10 +9915,10 @@ function refusedRecord(tenant, reason, said) {
   ];
 }
 
-function refusedSaid() {
+function refusedSaid(prompt = REFUSED_PROMPT) {
   return [
     ' same => n,Progress()',
-    ` same => n,Playback(${REFUSED_PROMPT},noanswer)`,
+    ` same => n,Playback(${prompt},noanswer)`,
     // 21, "call rejected": a deliberate refusal by policy, which is exactly
     // what this is. Not 34 (congestion), which says try again later and
     // invites a retry loop against a number that will never be allowed.
@@ -9592,6 +10193,9 @@ function renderOutboundForTenant(tenant) {
   );
 
   if (dno) L.push(...dnoRefusal(tenant));
+  if (spendBlocked(tenant)) {
+    L.push(...refusalLines(tenant, 'spend', 'calls to outside numbers are stopped until somebody lifts the daily-limit block', stoppedPrompt()));
+  }
   if (!internationalAllowed(tenant)) {
     L.push(...refusalLines(tenant, 'intl', tollBlocked(tenant)
       ? 'international dialling is blocked until somebody lifts the daily-limit block'
@@ -10613,8 +11217,11 @@ function renderDialplanUnguarded(tenantId) {
     );
   }
 
+  let emergencyBack = [];
   if (dids.length) {
     L.push(`; ---- inbound DID routing (from [from-pstn])`);
+    const ringsBack = emergencyBackNumbers(tenant);
+    emergencyBack = renderEmergencyBack(tenant, ringsBack, exts);
     for (const d of dids) {
       L.push(
         `exten => ${d.e164},1,NoOp(Inbound ${sanitize(d.label || d.e164)})`,
@@ -10643,6 +11250,10 @@ function renderDialplanUnguarded(tenantId) {
         // a trailing line, because this call can end in a menu, a mailbox or
         // a transfer and only a handler runs on all of them.
         ` same => n,Set(CHANNEL(hangup_handler_push)=qos-${tenant.id},s,1)`,
+        // Somebody ringing back about an emergency call, on an account with a
+        // phone kept for those (renderEmergencyBack). Nothing at all on any
+        // other, nor on a number no such phone is rung back on.
+        ...(ringsBack.has(d.e164) ? [` same => n,Gosub(${EMERGENCY_BACK_CONTEXT(tenant.id)},${d.e164},1)`] : []),
         // Blocked callers first, before anything else looks at the call.
         // A blocked caller must not reach the night greeting either -- that
         // is still an answer, and answering tells a dialler the number is
@@ -10860,6 +11471,8 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderEmergencyLocations(tenant));
   L.push(...renderEmergencyOutbound(tenant));
   L.push(...renderEmergencyAlert(tenant, appOnLine));
+  // Nothing at all on an account with no phone kept for emergency calls.
+  L.push(...renderEmergencyOnly(tenant, answered), ...emergencyBack);
   L.push(...renderCallerId(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));

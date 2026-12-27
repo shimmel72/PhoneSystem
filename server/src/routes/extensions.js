@@ -25,6 +25,8 @@ import {
   describeAssignment,
   resolveAssignment,
 } from '../lib/assignment.js';
+import { newPhoneWarning } from '../services/e911-missing.js';
+import { linesChanged, linesSwitchedOff, phonesAnswer } from '../lib/leaver.js';
 
 export const router = Router();
 
@@ -379,7 +381,13 @@ router.post(
       tenantId: tenant.id,
       detail: { number: body.number, name: body.display_name, ...assigned },
     });
-    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id) });
+    // A phone they already had, kept for emergency calls since their last line
+    // was switched off, is in service again on this one.
+    if (userId) linesChanged(req, { tenantId: tenant.id, entity: 'extension', entityId: id });
+    // A line for a person comes with their desk phone, which has no 911 address yet.
+    const phone = db.prepare('SELECT id FROM devices WHERE extension_id = ? AND tenant_id = ? ORDER BY id DESC').get(id, tenant.id);
+    const e911 = phone ? newPhoneWarning(phone.id) : null;
+    res.status(201).json({ data: db.prepare('SELECT * FROM extensions WHERE id=?').get(id), ...(e911 ? { e911 } : {}) });
   }),
 );
 
@@ -660,9 +668,22 @@ router.patch(
       // any phone in the world.
       detail: { ...body, ...(body.voicemail_pin === undefined ? {} : { voicemail_pin: '(changed)' }) },
     });
+    // The phones on the line, when this edit switched it off, on, or handed it
+    // to somebody else. See lib/leaver.js.
+    const now = db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id);
+    const about = { tenantId: ext.tenant_id, entity: 'extension', entityId: ext.id };
+    // Their phones went to their next line when this one was switched off, and
+    // come back to it as they went.
+    if (ext.status !== 'active' && now.status === 'active' && now.user_id) syncDeviceLines(ext.tenant_id, [now.user_id]);
+    const phones = ext.status === 'active' && now.status !== 'active'
+      ? linesSwitchedOff(req, { ...about, lines: [now] })
+      : now.status !== ext.status || reassigning
+        ? linesChanged(req, about)
+        : {};
     res.json({
-      data: db.prepare('SELECT * FROM extensions WHERE id=?').get(ext.id),
+      data: now,
       warning: pinWarning,
+      ...phonesAnswer(phones),
     });
   }),
 );
