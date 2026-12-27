@@ -119,7 +119,9 @@ router.put(
   wrap(async (req, res) => {
     const { note } = parse(z.object({ note: z.string().trim().min(1, 'Say what you found').max(1000) }), req.body ?? {});
     const row = markLooked(req.params.id, note, { by: who(req) });
-    audit(req, { action: 'unusual_calls.looked_at', entity: 'unusual_calls', entityId: row.id, tenantId: row.tenant_id, detail: { day: row.day, note } });
+    // Not filed under the account: its administrators read what is, and so does
+    // its reseller, and neither is told that anybody looked.
+    audit(req, { action: 'unusual_calls.looked_at', entity: 'unusual_calls', entityId: row.id, detail: { account: row.tenant_id, day: row.day, note } });
     res.json({ data: row });
   }),
 );

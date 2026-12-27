@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { allMail } from './helpers/mail.js';
 
 /**
@@ -315,6 +316,63 @@ describe('unusual calling', () => {
 });
 
 const ACTIONS = ['filing.added', 'filing.confirmed', 'filing.filed', 'outage.added', 'outage.changed', 'outage.removed', 'outage.exported', 'subscribers.exported'];
+
+describe('what the operator writes in the activity log for itself', () => {
+  test('is read by nobody else, by any way the log leaves', async () => {
+    const { demoPortal, SUPER, ADMIN } = await import('./helpers/demo.js');
+    const portal = await demoPortal({ prefix: 'aids-log-' });
+    try {
+      const NORTHWIND = 'admin@northwind.demo.com';
+      const TECH = 'tech@northwind.example.com';
+      // The second row is what the version before this one wrote.
+      const { report, tenant, bounce } = portal.inDb(`
+        const user = db.prepare("SELECT tenant_id FROM users WHERE email = '${ADMIN}'").get();
+        const boss = db.prepare("SELECT * FROM staff WHERE email = '${NORTHWIND}'").get();
+        db.prepare("INSERT INTO staff (email, name, password_hash, role, reseller_id, can_price) VALUES ('${TECH}', 'Tech', ?, 'reseller_tech', ?, 1)").run(boss.password_hash, boss.reseller_id);
+        const log = db.prepare("INSERT INTO audit_log (actor_email, actor_role, reseller_id, tenant_id, action, entity, detail) VALUES (?, ?, ?, ?, ?, 'x', ?)");
+        log.run('${SUPER}', 'super_admin', null, user.tenant_id, 'unusual_calls.looked_at', '{"note":"PRIVATE from before"}');
+        log.run('${SUPER}', 'super_admin', null, user.tenant_id, 'tenant.updated', '{"name":"ORDINARY"}');
+        log.run('${NORTHWIND}', 'reseller_admin', boss.reseller_id, null, 'payout.details_changed', '{"last4":"BANK-6789"}');
+        log.run('${NORTHWIND}', 'reseller_admin', boss.reseller_id, null, 'reseller.tax_form_uploaded', '{"last4":"TAX-4321"}');
+        const report = db.prepare("INSERT INTO unusual_calls (tenant_id, day) VALUES (?, '2026-12-20')").run(user.tenant_id).lastInsertRowid;
+        const bounce = db.prepare("INSERT INTO mail_bounces (address, tenant_id, kind, source, detail) VALUES ('pat@acme.demo.com', ?, 'complaint', 'telnyx', 'SAIDSPAM')").run(user.tenant_id).lastInsertRowid;
+        return { report, tenant: user.tenant_id, bounce };`);
+      const as = async (who, path, opts = {}) => portal.call(path, { ...opts, token: await portal.login(who) });
+      assert.equal((await as(SUPER, `/trust/unusual-calls/${report}`, { method: 'PUT', body: { note: 'PRIVATE suspect fraud by the owner' } })).status, 200);
+      assert.equal((await as(SUPER, `/system/mail/returned/${bounce}/clear`, { method: 'POST', body: {} })).status, 200);
+
+      const seen = async (who) => {
+        const all = await as(who, '/system/audit?limit=500');
+        assert.equal(all.status, 200, all.text);
+        const csv = await as(who, '/system/audit?format=csv');
+        const one = await as(who, `/system/audit?limit=500&tenantId=${tenant}`);
+        const found = (await as(who, '/system/audit?q=PRIVATE')).body.total;
+        const text = all.text + csv.text + one.text;
+        return { ordinary: all.text.includes('ORDINARY') && csv.text.includes('ORDINARY'), note: /PRIVATE|unusual_calls/.test(text) || found > 0, spam: /SAIDSPAM/.test(text), bank: /BANK-6789|TAX-4321/.test(text) };
+      };
+      assert.deepEqual(await seen(ADMIN), { ordinary: true, note: false, spam: false, bank: false });
+      assert.deepEqual(await seen(NORTHWIND), { ordinary: true, note: false, spam: true, bank: true });
+      assert.deepEqual(await seen(TECH), { ordinary: true, note: false, spam: true, bank: false });
+      assert.deepEqual(await seen(SUPER), { ordinary: true, note: true, spam: true, bank: true });
+
+      // The account's own copy of everything, whoever makes it.
+      const file = path.join(dir, 'export.zip');
+      for (const who of [ADMIN, NORTHWIND, SUPER]) {
+        const res = await fetch(`${portal.base}/tenants/${tenant}/export.zip`, { headers: { authorization: `Bearer ${await portal.login(who)}` } });
+        assert.equal(res.status, 200, who);
+        fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+        const log = execFileSync('unzip', ['-p', file, 'activity-log.csv'], { encoding: 'utf8' });
+        assert.match(log, /ORDINARY/);
+        assert.doesNotMatch(log, /PRIVATE|unusual_calls|SAIDSPAM/, who);
+      }
+      // Named, so that the operator still finds it from the account.
+      const mine = (await as(SUPER, '/system/audit?q=suspect')).body.data[0];
+      assert.deepEqual([mine.tenant_id, JSON.parse(mine.detail)], [null, { account: tenant, day: '2026-12-20', note: 'PRIVATE suspect fraud by the owner' }]);
+    } finally {
+      portal.stop();
+    }
+  });
+});
 
 describe('through the API', () => {
   test('the operator alone, and every change is in the activity log', async () => {

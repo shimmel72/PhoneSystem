@@ -88,6 +88,8 @@ day at most, and not again for an account listed the day before; the switch on
 the page turns the email off and leaves the list.
 
 **Nothing is stopped by it.** Look at the account's call history, ask the
-customer, and write what you found under **Mark looked at**. If it was not
+customer, and write what you found under **Mark looked at**. Only the
+operator's own activity log has it: neither the account nor its reseller is
+told that anybody looked. If it was not
 them, or it was and it is unlawful, go to step 5. What does stop calls is the
 outbound limit and the toll limit on the account.
