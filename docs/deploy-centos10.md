@@ -2755,6 +2755,103 @@ are pressed.
 
 ---
 
+## 9.15 App updates
+
+**What changed.** The portal can offer new builds of the Android app to the
+phones that have it. The app is installed from an APK published on a release
+in its GitHub repository, and that repository is private, so a phone cannot
+download from it. The portal does instead: it fetches each new build with a
+token kept in `server/.env`, checks its size and SHA-256 against the
+`update.json` on the release, keeps it in `/opt/phonesystem/data/app-updates`,
+and hands it to apps that are signed in. Phones never hold a GitHub
+credential. It is **off** until the two settings below are set; until then the
+app is told this phone system does not offer updates, and the portal never
+contacts GitHub.
+
+Once a build is held, nothing that goes wrong afterwards takes it away — an
+expired token, GitHub down, a bad build on the release. Phones go on being
+offered the last good one, and the log says once what is wrong.
+
+**Make the token (once).** Signed in to GitHub as somebody who can read the
+app's repository:
+
+1. **Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token.**
+2. Give it a name you will recognise ("phone system app updates"), set
+   **Resource owner** to the account or organisation that owns the app's
+   repository, and choose an expiry. Note the date: when it passes, the log
+   says *GitHub refused the token (401)* and no new build arrives until it is
+   replaced.
+3. **Repository access → Only select repositories →** the app's repository,
+   and nothing else.
+4. **Permissions → Repository permissions → Contents → Read-only.** Nothing
+   else (GitHub adds *Metadata: Read-only* by itself).
+5. **Generate token**, and copy it now: GitHub shows it once.
+
+If the repository belongs to an organisation that requires approval for
+fine-grained tokens, the token reads nothing until an owner of the
+organisation approves it, in the organisation's settings under personal
+access tokens. Until then GitHub refuses it, and the log says so.
+
+**What to type.** Add the repository and the token to `server/.env`,
+replacing the empty lines already there:
+
+```bash
+sudo -u phonesystem vi /opt/phonesystem/app/server/.env
+```
+
+```ini
+APP_UPDATE_GITHUB_REPO=owner/name
+APP_UPDATE_GITHUB_TOKEN=<the token you just copied>
+# These are the defaults; set them only to change them.
+#APP_UPDATE_TAG=apk-full-main
+#APP_UPDATE_POLL_MINUTES=15
+#APP_UPDATE_DIR=/opt/phonesystem/data/app-updates
+```
+
+The settings are read when the portal starts, so restart it:
+
+```bash
+sudo systemctl restart phonesystem
+```
+
+It looks at the release at once and every 15 minutes after. An unchanged
+release costs one request that GitHub does not count against the token's
+limit. The portal reaches `api.github.com`, and the GitHub storage address a
+download is redirected to, on port 443; the token is sent to the first only.
+If outbound traffic from this host is filtered, allow both. On more than one
+node, each fetches and keeps its own copy. `APP_UPDATE_DIR` anywhere other than
+under `/opt/phonesystem/data` needs its own `ReadWritePaths=` line in the unit
+(§4).
+
+**Check it.**
+
+```bash
+journalctl -u phonesystem --since -10min | grep app-update
+```
+
+shows `following the release tagged apk-full-main of owner/name every 15
+minute(s)`, then, within a minute, `now offering 1.2.0 (<versionCode>, build
+<id>), <bytes> bytes, SHA-256 checked`. A problem is one line saying what
+GitHub answered — the token refused, no release under that tag (a wrong tag, a
+token not allowed the repository, or a build replacing the release at that
+moment), a file that did not match its `update.json` — said once until it
+changes. A setting left half done is in the boot warnings instead.
+
+What the phones are being told, without signing in as one:
+
+```bash
+curl -s localhost:4000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["app_updates"])'
+```
+
+`{'available': True, 'versionCode': ..., 'versionName': '1.2.0', 'buildId': ...}`
+when a build is held; otherwise `available` is false and `reason` and
+`detail` say why. The files are in `/opt/phonesystem/data/app-updates`:
+`current.json` and the APK, and after the next build the one before it too —
+never more than two.
+
+---
+
 ## 10. Upgrades
 
 ```bash
