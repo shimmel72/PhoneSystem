@@ -11,9 +11,10 @@ import { holderOf } from '../lib/numbering.js';
  * the carrier's leg, under the name of the trunk every other call uses. So
  * the driver keeps what the switch said when each leg was dialled or arrived
  * (AmiDriver.legs), and a call is judged as a whole: every channel that began
- * with the same one, or is in the same conversation, is one call, and what is
- * true of any leg of it holds for all of them. Waiting in the same parking lot
- * is not a conversation.
+ * with the same one, or is in the same conversation, is one call, and so are
+ * two conversations with a Local channel between them; and what is true of any
+ * leg of it holds for all of them. Waiting in the same parking lot is not a
+ * conversation.
  *
  * Where that is not enough to say, the answer is that it may be one. That is
  * kept narrow on purpose, to calls an emergency call could really look like,
@@ -165,19 +166,28 @@ function mayBeCallBack(call, known, recent, now) {
 }
 
 /**
- * Whether a leg to a carrier was dialled before the portal was listening, and
- * nothing left in the call says what number it was dialled at. The channel
- * that began a call was not dialled by anybody, and its id is the call's.
+ * Whether a leg to a carrier was dialled before the portal was listening, so
+ * that only the switch can say at what number. A Dial() still running at the
+ * same carrier does not say: a call to 988 that has been passed to a line
+ * that forwards to a mobile has one, and it is the mobile's. The channel that
+ * began a call was not dialled by anybody, and its id is the call's.
  */
-const unexplained = (leg, call, known) =>
-  fromOutside(leg) && !known.has(leg.uniqueid) && leg.called === undefined && leg.linkedid && leg.linkedid !== leg.uniqueid
-  && !call.some((other) => ringing(other).some((target) => target.split('@').at(-1).replace(/^[A-Za-z0-9]+\//, '') === endpointOf(leg.channel)));
+const unexplained = (leg, known) =>
+  fromOutside(leg) && !known.has(leg.uniqueid) && leg.called === undefined && Boolean(leg.linkedid) && leg.linkedid !== leg.uniqueid;
+
+/**
+ * What the two halves of a Local channel share: `Local/1@fwdout-4-0000001a`
+ * for its ;1 and its ;2. Each half can be in a conversation of its own, with
+ * the switch passing the sound between them.
+ */
+const localOf = (channel) => /^(Local\/.+);[12]$/.exec(String(channel ?? ''))?.[1];
 
 /** Every channel in the list, sorted into calls. */
 function callsOf(legs) {
   const calls = new Map();
   for (const leg of legs) {
-    const keys = [`began ${leg.linkedid || leg.uniqueid}`, ...(leg.bridge ? [`with ${leg.bridge}`] : [])];
+    const local = localOf(leg.channel);
+    const keys = [`began ${leg.linkedid || leg.uniqueid}`, ...(leg.bridge ? [`with ${leg.bridge}`] : []), ...(local ? [`through ${local}`] : [])];
     const call = new Set([leg]);
     const joined = new Set(keys.map((k) => calls.get(k)).filter(Boolean));
     for (const other of joined) for (const l of other.legs) call.add(l);
@@ -188,8 +198,7 @@ function callsOf(legs) {
 }
 
 /** The legs whose number has to be asked of the switch, which puts it in `called` (AmiDriver). */
-export const unexplainedLegs = (legs, known) =>
-  callsOf(legs).flatMap((call) => call.filter((leg) => unexplained(leg, call, known)));
+export const unexplainedLegs = (legs, known) => legs.filter((leg) => unexplained(leg, known));
 
 /**
  * Why each of these channels may not be ended from the portal, by unique id.
@@ -216,7 +225,7 @@ export function protectedCalls(legs, known = new Map(), now = Date.now()) {
       ? WHY.emergency
       : mayBeCallBack(call, known, recent, now)
         ? WHY.callback
-        : call.some((leg) => unexplained(leg, call, known))
+        : call.some((leg) => unexplained(leg, known))
           ? WHY.unknown
           : null;
     if (reason) for (const leg of call) why.set(leg.uniqueid, reason);

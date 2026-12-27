@@ -869,6 +869,107 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     });
   });
 
+  describe('passed on to somebody who is reached on a mobile', () => {
+    const mobile = '+12125550177';
+    /** The lines it can be passed to, and the settings that ring the mobile; nobody is at the phones themselves. */
+    const LINES = { 1008: {}, 1003: { simring_to: mobile }, 1002: { followme_to: mobile } };
+    const set = (line, more) => {
+      for (const [k, v] of Object.entries(more)) db.prepare(`UPDATE extensions SET ${k} = ? WHERE number = ?`).run(v, line);
+    };
+    before(() => {
+      for (const [line, more] of Object.entries(LINES)) set(line, more);
+      sync();
+    });
+    after(() => {
+      for (const [line, more] of Object.entries(LINES)) set(line, Object.fromEntries(Object.keys(more).map((k) => [k, ''])));
+      sync();
+    });
+    beforeEach(async () => {
+      await phone('p1003', rings);
+      await phone('p1002');
+    });
+    const onMobile = async (gone) => {
+      await until('the mobile to have it and the phone to be gone', async () => {
+        const up = await listed();
+        return !names(up).includes(gone) && up.filter((c) => /trunk/.test(c.channel) && c.state === 'Up').length === 2;
+      });
+      await settle(200);
+    };
+    /** As a Transfer key does it: they are asked first, on a call of its own, and then the two are put together. */
+    const askFirst = async (set, call, line) => {
+      const asked = await set.dial(line);
+      assert.equal(asked.status, 200, line);
+      await settle();
+      assert.equal(await call.join(asked.call), 202);
+    };
+    const bothSides = (up) => {
+      assert.equal(up.filter((c) => /trunk/.test(c.channel)).length, 2, names(up));
+      assert.equal(up.filter((c) => /^Local/.test(c.channel)).length, 2, names(up));
+    };
+
+    test('after asking them first, an emergency call is ended by nobody from any part of it', async () => {
+      for (const [from, dialled, line] of [['desk', '911', '1008'], ['desk', '911', '1003'], ['desk', '988', '1002'], ['desk', '933', '1008'], ['p1001', '911', '1008']]) {
+        const what = `${dialled} from ${from} to ${line}`;
+        const set = await phone(from);
+        const { status, call } = await set.dial(dialled);
+        assert.equal(status, 200, what);
+        await settle();
+        await askFirst(set, call, line);
+        await onMobile(from);
+        bothSides(await nobodyCanEnd(what));
+        await clear();
+      }
+    });
+
+    test('nor after a restart of the portal, whether they were asked first or not', async () => {
+      const desk = await phone('desk');
+      for (const [dialled, line, first] of [['988', '1008', false], ['711', '1003', false], ['933', '1002', false], ['911', '1008', true], ['988', '1003', true]]) {
+        const { call } = await desk.dial(dialled);
+        await settle();
+        if (first) await askFirst(desk, call, line);
+        else assert.equal(await call.transfer(line), 202);
+        await onMobile('desk');
+        await restart();
+        // What was dialled is what says so, not that somebody has just called 911.
+        forget911();
+        bothSides(await nobodyCanEnd(`${dialled} to ${line}, then a restart`));
+        await clear();
+      }
+    });
+
+    test('nor is the dispatcher calling back, before a restart or after it', async () => {
+      const { call } = await (await phone('desk')).dial('911');
+      await until('it to be listed', () => db.prepare("SELECT 1 FROM emergency_calls WHERE kind = '911' AND at > datetime('now', '-1 hour')").get());
+      await call.bye();
+      await clear();
+      const p1001 = await phone('p1001', yes());
+      await outside('+12125551001');
+      await settle();
+      await askFirst(p1001, p1001.taken.at(-1), '1008');
+      await onMobile('p1001');
+      bothSides(await nobodyCanEnd('called back', /dispatcher calling back/));
+      await restart();
+      bothSides(await nobodyCanEnd('called back, then a restart', /dispatcher calling back/));
+    });
+
+    test('and an ordinary call is ended from any part of it, as before', async () => {
+      const desk = await phone('desk');
+      for (const [first, again] of [[true, false], [true, true], [false, true]]) {
+        const { call } = await desk.dial('2125550100');
+        await settle();
+        if (first) await askFirst(desk, call, '1008');
+        else await call.transfer('1008');
+        await onMobile('desk');
+        if (again) await restart();
+        const up = await legs();
+        bothSides(up);
+        for (const c of up) assert.deepEqual([c.can_end, c.end_refused], [true, null], c.channel);
+        await canEnd(`asked first: ${first}, restarted: ${again}`);
+        await clear();
+      }
+    });
+  });
+
   test('a phone on such a call is not told to restart, which would drop it', async () => {
     const desk = await phone('desk');
     const device = (name) => db.prepare('SELECT id FROM devices WHERE sip_username = ?').get(`${slugOf(T)}-${name}`).id;

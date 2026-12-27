@@ -97,7 +97,8 @@ describe('what a switch reports', () => {
       INSERT INTO extensions (id, tenant_id, number, display_name) VALUES (1, 4, '1001', 'A'), (2, 4, '1002', 'B'), (3, 5, '1001', 'C');
       INSERT INTO ring_groups (tenant_id, number, name) VALUES (4, '711', 'From before');
       INSERT INTO devices (id, tenant_id, extension_id, label, sip_username, sip_password, status) VALUES
-        (1, 4, 1, 'Desk', 'acme-1', 'x', 'active'), (2, 4, 1, 'App', 'acme-2', 'x', 'active'), (3, 4, 2, 'B', 'acme-3', 'x', 'active');
+        (1, 4, 1, 'Desk', 'acme-1', 'x', 'active'), (2, 4, 1, 'App', 'acme-2', 'x', 'active'), (3, 4, 2, 'B', 'acme-3', 'x', 'active'),
+        (4, 5, 3, 'C', 'other-9', 'x', 'active');
     `);
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -147,11 +148,25 @@ describe('what a switch reports', () => {
     assert.match(refused([leg('other-1', { context: 'tenant-5', exten: '711', priority: '2', application: 'Set' })])[0], /711/);
   });
 
-  test('a leg nobody heard dialled is refused only while nothing explains it', () => {
+  test('the two halves of a Local channel are one call, whichever conversation each is in', () => {
+    // 911, passed on after asking first to a line that forwards to a mobile.
+    const legs = (half) => [
+      leg('trunk-7-e911', { bridge: 'b1' }), leg('x', { channel: 'Local/+12125550100@fwdout-4-0000000a;1', bridge: 'b1' }),
+      leg('x', { channel: `Local/+12125550100@fwdout-4-${half};2`, bridge: 'b2' }), leg('trunk-7', { bridge: 'b2' }),
+    ];
+    for (const answer of refused(legs('0000000a'))) assert.match(answer, /911/);
+    // And another one to the same number is another call.
+    assert.deepEqual(refused(legs('0000000b')).map((a) => a === 'may be ended'), [false, false, true, true]);
+  });
+
+  test('a leg nobody heard dialled is refused until the switch has said at what number', () => {
     const phone = leg('acme-1', { exten: '+12125550100', application: 'Dial', data: 'PJSIP/+12125550100@trunk-7' });
     const far = leg('trunk-7', { linkedid: phone.uniqueid, application: 'AppDial' });
-    assert.deepEqual(refused([phone, far]), ['may be ended', 'may be ended']);
     assert.match(refused([far])[0], /cannot tell/);
+    assert.deepEqual(refused([phone, { ...far, called: '+12125550100' }]), ['may be ended', 'may be ended']);
+    // A Dial() at the same carrier may be another leg's: 988 passed to a line that forwards out has one.
+    assert.match(refused([phone, far])[1], /cannot tell/);
+    assert.match(refused([phone, { ...far, called: '988' }])[1], /988/);
     assert.deepEqual(refused([far], new Map([[far.uniqueid, { emergency: false }]])), ['may be ended']);
     // One that came in began the call itself.
     assert.deepEqual(refused([leg('trunk-7', { exten: '1002', application: 'Queue' })]), ['may be ended']);
@@ -258,6 +273,17 @@ describe('what a switch reports', () => {
       answers.CoreShowChannels = () => ({ rows: ['p', 'q'].map((id) => left(id, { Linkedid: id, BridgeId: 'one' })) });
       const rows = await driver.listChannels();
       assert.deepEqual(rows.map((r) => r.end_refused), [null, null]);
+    });
+
+    test('a restart with more calls up than are asked about at once takes a few lists to know them all', async () => {
+      const ids = Array.from({ length: 250 }, (_, i) => `y${i}`);
+      answers.CoreShowChannels = () => ({ rows: ids.map((id) => left(id)) });
+      answers.Getvar = () => ({ Response: 'Success', Value: 'sip:+12125550100@carrier.example' });
+      for (const id of ids) driver.live.set(id, {});
+      const unknown = [];
+      for (let i = 0; i < 4; i++) unknown.push((await driver.listChannels()).filter((r) => r.end_refused).length);
+      assert.deepEqual(unknown, [150, 50, 0, 0]);
+      assert.equal(count('Getvar'), 250);
     });
 
     test('a call that begins while the list is being read is not forgotten, and one that ended before is', async () => {

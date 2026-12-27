@@ -2113,10 +2113,10 @@ export class AmiDriver {
   }
 
   /**
-   * Asks the switch what number a carrier's leg was dialled at, for those that
-   * nothing else explains: the portal has restarted, or lost the switch, and
-   * the call has been transferred since. One it does not say stays
-   * unexplained, and is not ended.
+   * Asks the switch what number a carrier's leg was dialled at, for those the
+   * portal did not hear dialled: it has restarted, or lost the switch, since.
+   * One it does not say stays unexplained, and is not ended. Where there are
+   * more than are asked about at once, the next list asks about the rest.
    */
   async #askNumbers(legs) {
     const unknown = [];
