@@ -41,14 +41,42 @@ the **Devices** page stays off until it is switched back on there.
 - Register, call out, answer, decline, hang up.
 - Hold and resume (the caller hears the account's hold music), mute.
 - Keypad tones during a call, for menus and voicemail.
-- Blind transfer to an extension or a phone number.
+- Transfer to an extension or a phone number, in two ways (**Transfer**, then
+  the number):
+  - **Speak to them first** puts the caller on hold with music and calls the
+    colleague. Then **Put … through** joins the two and leaves you out of it,
+    **Go back to …** ends the call to the colleague and takes the caller off
+    hold, and **Hold this one, talk to …** changes from one to the other as
+    often as you like.
+  - **Transfer now** sends the caller on at once, without asking.
+- **The caller is not lost when it does not work out.** If the colleague is
+  busy, declines, does not answer or hangs up, or the phone system refuses the
+  transfer, the caller is still on hold with you, and the page says so. If the
+  caller gives up while on hold, you are still talking to the colleague.
 - Call waiting: a second call shows with **Answer, hold this one** or
-  **Decline**; a third gets busy.
+  **Decline**; a third gets busy. When one of the two ends, the other is on the
+  page with **Resume**.
+- **Your voicemail** under the phone: the newest six messages left for you, with
+  **Play** and **Call back**. For an administrator too it is only their own;
+  **All voicemail** is the full page.
 - It shows on the **Devices** page under the person's name, as a
   "Browser phone", and on their own page it is shown as included with their
   service rather than as a handset on the plan (like the mobile app).
-- One tab at a time. Open in a second tab, it says it is already open
-  elsewhere instead of fighting the first one for the line.
+- **It stays connected.** Once you have pressed **Connect** in a browser, the
+  phone connects there by itself whenever the portal is open: after a reload, in
+  a new tab, the next morning. **Disconnect** ends that.
+- One tab at a time. The other tabs say it is running in another one, and take
+  over by themselves when that tab is closed. **Use it here** moves it to the tab
+  you are in, unless there is a call on it in the other.
+- One browser at a time. Pressing Connect on another computer moves the phone
+  there, and only that one connects by itself from then on. The first notices
+  within about two minutes and says so; until then it still reads "ready", and
+  does not ring.
+- After a reload most browsers play no sound until the page has been clicked on.
+  The page says so while that is the case, on every page; one click anywhere is
+  enough. Calls are shown all the same.
+- Closing or reloading the page during a call ends the call, so the browser asks
+  first.
 
 ## 911
 
@@ -65,6 +93,12 @@ phone or the office.
   opens the same form as everywhere else. The person may register their own
   browser phone's address with the carrier (as they can for a mobile app),
   because a browser moves with the computer.
+- **It connects by itself wherever the computer is.** Its 911 address does not
+  move with it. Somebody who takes the laptop home changes the address there
+  before relying on it, as the notice says.
+- **Asking 911 while a caller is on hold** works like any call with *Speak to
+  them first*. The dispatcher is given this phone's number and address, not the
+  caller's, and the page says so.
 - **Before first use** the person is shown, and must accept, a notice that
   911 from a browser sends the address saved for that browser phone, that it
   must be changed when they work somewhere else, and that a browser phone
@@ -74,6 +108,20 @@ phone or the office.
   switched off by an administrator during one, the call carries on and the
   phone disconnects when it ends. The same if the person's session ends during
   one: the page goes to the sign-in form after the call, not during it.
+
+## Transfers and call recording
+
+A recorded call goes on being recorded after it was put through, in the same
+file, with the caller and the colleague on it: it is the caller's call, and the
+rules of the line it came in on decide about it. This is the same as a transfer
+from a desk phone. The caller on hold is recorded too (what they say while the
+music plays). Your words with the colleague beforehand are a call of their own: it
+is recorded, in a file of its own, only if calls between your lines are.
+
+A line set never to be recorded does not stop a recording that was already going
+when the caller was put through to it, neither way of transferring. If such a
+line takes transferred calls, pause the recording first
+(`docs/recording-pause.md`) or do not record the line that passes them on.
 
 ## On the server (platform operator, once)
 
@@ -130,6 +178,20 @@ without saying why on the page.
   somebody presses Connect. The portal's security headers allow the microphone
   for the portal's own pages and a WebSocket to `wss://SIP_REGISTRAR_HOST:8089`
   and nothing else.
+- **Speaking first** is a second call, and then a REFER of the caller's call with
+  `Replaces` naming the second (RFC 3891): the switch joins the two and hangs up
+  both of this phone's. Nothing is hung up here before the switch has said it
+  worked.
+- **Connecting by itself:** each browser makes up a name for itself and keeps it
+  (`phonesystem.browserphone` in its storage; it opens nothing). Connect writes
+  that name to `devices.webrtc_browser`, and a page whose browser has that name
+  connects without being asked, once; a phone the switch refuses is not tried
+  again, because repeated refusals get an address shut out. Between tabs a browser
+  lock decides which is the phone. The switch keeps one registration for each
+  browser phone and does not tell the one that lost it, but it does ask the one it
+  has, every minute, whether it is there: a page that has not been asked for 100
+  seconds looks up whose the phone is, and stands back or registers again. Nothing
+  is fetched otherwise, so an unattended page still signs out on time.
 - **Switches:** `tenants.softphone_enabled` and `users.softphone_enabled`, both
   0 on every existing row. A browser phone the softphone switch turned off is
   marked `disabled_by = 'softphone_off'`, so turning it back on never revives
@@ -142,6 +204,7 @@ API:
 GET  /api/softphone               the signed-in person's own browser phone (with its credential when on)
 POST /api/softphone/start         make it, or switch it back on
 POST /api/softphone/notice        accept the 911 notice { version }
+POST /api/softphone/browser       { browser, connected }: this browser is the one it is connected in, or no longer is
 GET  /api/softphone/settings      administrators: the account switch and each person
 PUT  /api/softphone/settings      administrators: { enabled }
 PUT  /api/softphone/people/:id    administrators: { enabled } for one person
@@ -149,12 +212,19 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
 
 ## What has been tested
 
+- On Asterisk 22.8.2 with recording on, three browsers each sending a different
+  tone, so that who hears whom could be measured: speaking first, changing between
+  the two, putting through (also while the colleague was still ringing), going
+  back, a colleague who declines or hangs up, a caller who gives up; which voices
+  are in each recording and when; a caller on hold while 911 was called and taken
+  back afterwards; reloads, three tabs, two computers.
 - `server/test/softphone.test.js`: off by default; only administrators switch
   it on; another account cannot touch it; the device, its encrypted
   credential and who sees it; the rendered endpoint; nothing else on any
   account changes; it rings with the person's desk phone; 911 with no address
   goes the unregistered way; the notice; switching off and back on; the
-  Devices page cannot undo the Settings decision; the security headers.
+  Devices page cannot undo the Settings decision; the security headers; which
+  browser it is connected in; one's own messages beside it.
 - In a browser against a real Asterisk (20, from Ubuntu — the WebRTC parts are
   the same as 22): three browser phones registered over WSS; a call between two
   of them with Opus audio flowing both ways over DTLS-SRTP; hold (hold music on

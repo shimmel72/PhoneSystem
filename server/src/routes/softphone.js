@@ -5,7 +5,7 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
-  KIND, NOTICE_VERSION, browserPhoneOf, browserPhoneConfig, eligibility, ensureBrowserPhone,
+  KIND, NOTICE_VERSION, browserPhoneOf, browserPhoneConfig, claimForBrowser, eligibility, ensureBrowserPhone,
   noticeAccepted, switchOffBrowserPhones, switchSocketProblems,
 } from '../lib/softphone.js';
 import { websocketUri } from '../lib/sip.js';
@@ -19,11 +19,12 @@ import { personalPortalOn, personalPortalSql } from '../lib/personal-portal.js';
  *   GET  /softphone               the signed-in person's own browser phone
  *   POST /softphone/start         make it, or switch it back on, and connect
  *   POST /softphone/notice        accept the 911 notice before first use
+ *   POST /softphone/browser       this is the browser it is connected in, or no longer is
  *   GET  /softphone/settings      an administrator's view: the account switch and each person
  *   PUT  /softphone/settings      switch it on or off for the account
  *   PUT  /softphone/people/:id    switch it on or off for one person
  *
- * The first three are about the person asking and nobody else: there is no
+ * The first four are about the person asking and nobody else: there is no
  * way to name another person's browser phone here, so one person can never be
  * handed another's credential.
  */
@@ -105,6 +106,31 @@ router.post(
       detail: { version: NOTICE_VERSION },
     });
     res.json({ data: summary(db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id)) });
+  }),
+);
+
+router.post(
+  '/browser',
+  wrap(async (req, res) => {
+    const body = parse(
+      z.object({ browser: z.string().regex(/^[A-Za-z0-9-]{16,40}$/, 'That is not a browser this page made a name for.'), connected: z.boolean() }),
+      req.body ?? {},
+    );
+    const device = !req.user.is_staff && req.user.tenant_id ? browserPhoneOf(req.user.id, req.user.tenant_id) : null;
+    if (!device) throw new HttpError(404, 'You have no browser phone yet. Press Set up first.');
+    if (body.connected && !eligibility(req.user, req.user.tenant_id).allowed) {
+      throw new HttpError(403, 'The browser phone is switched off for you.');
+    }
+    if (claimForBrowser(device, body.browser, body.connected)) {
+      audit(req, {
+        action: body.connected ? 'softphone.connected' : 'softphone.disconnected',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { label: device.label },
+      });
+    }
+    res.json({ data: { connected_here: body.connected } });
   }),
 );
 

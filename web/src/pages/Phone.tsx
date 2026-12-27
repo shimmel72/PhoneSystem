@@ -5,8 +5,9 @@ import { post, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader } from '../components/ui';
 import { LocationModal, type E911Row } from '../components/e911';
 import {
-  CallPanel, Keypad, LineBadge, NoticeModal, cleanDial, useSoftphone, useSoftphoneStatus,
+  CallPanel, Keypad, LineBadge, NoticeModal, SilentNote, cleanDial, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
+import { MyMessages } from '../components/voicemail-parts';
 
 /**
  * The browser phone's own page: set it up, read the 911 notice, connect, and
@@ -119,12 +120,30 @@ export function Phone() {
                 {phone.lineError && (
                   <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/50 dark:text-red-200">{phone.lineError}</p>
                 )}
-                <div className="flex flex-wrap gap-2">
-                  {phone.line === 'off' || phone.line === 'failed' || phone.line === 'elsewhere' ? (
-                    <Button variant="primary" onClick={connect}>Connect</Button>
-                  ) : (
+                {phone.silent && <SilentNote />}
+                {phone.line === 'elsewhere' && !phone.lineError && (
+                  <p className="text-sm text-slate-600 dark:text-neutral-400">
+                    It is running in another tab or window of this browser, and rings there. This one takes over when that one is closed.
+                  </p>
+                )}
+                {phone.line === 'moved' && (
+                  <p className="text-sm text-slate-600 dark:text-neutral-400">
+                    It was connected in another browser or on another computer, and rings there now.
+                  </p>
+                )}
+                <div className="space-y-2">
+                  {phone.line === 'connecting' || phone.line === 'ready' ? (
                     <Button onClick={phone.disconnect}>Disconnect</Button>
+                  ) : (
+                    <Button variant="primary" onClick={connect}>
+                      {phone.line === 'elsewhere' || phone.line === 'moved' ? 'Use it here' : 'Connect'}
+                    </Button>
                   )}
+                  <p className="text-xs text-slate-500 dark:text-neutral-400">
+                    {phone.line === 'ready'
+                      ? 'It rings on every page of the portal, and connects again by itself after a reload, until you disconnect it.'
+                      : 'Once connected it stays so in this browser, whenever the portal is open, until you disconnect it.'}
+                  </p>
                 </div>
                 <form
                   className="space-y-3"
@@ -159,6 +178,14 @@ export function Phone() {
               </div>
             </Card>
           </div>
+
+          <MyMessages
+            canCall={ready && !busy}
+            onCall={(n) => {
+              setNumber(n);
+              phone.dial(n);
+            }}
+          />
 
           {noticeOpen && (
             <NoticeModal

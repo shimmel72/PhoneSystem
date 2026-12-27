@@ -422,6 +422,10 @@ describe('the browser phone', () => {
     const put = await call(`/e911/${id}`, token, { method: 'PUT', body: { caller_name: 'Pat', street: '1 Main St', city: 'Denver', state: 'CO', postal_code: '80202' } });
     assert.equal(put.status, 200, put.text);
     assert.equal((await call('/softphone/notice', token, { method: 'POST', body: { version: start.body.data.notice?.version } })).status < 500, true);
+    // Which browser it is connected in, so that it connects by itself after a reload.
+    const browser = '00112233445566778899aabb';
+    assert.equal((await call('/softphone/browser', token, { method: 'POST', body: { browser, connected: true } })).status, 200);
+    assert.equal((await call('/softphone', token)).body.data.config.browser, browser);
   });
 
   test('an administrator correcting their name leaves the browser phone alone', async () => {

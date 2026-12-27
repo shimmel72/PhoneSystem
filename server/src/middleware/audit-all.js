@@ -29,6 +29,7 @@ const NOT_A_CHANGE = [
   /\/e911\/[^/]+\/validate$/, // is this address deliverable
   /\/porting\/\d+\/refresh$/, // what does the carrier say now
   /\/fax-messages\/\d+\/refresh$/,
+  /\/softphone\/browser$/, // where a browser phone is connected; the route records it when that changes
 ];
 
 const VERB = { POST: 'created', PUT: 'updated', PATCH: 'updated', DELETE: 'deleted' };

@@ -120,6 +120,7 @@ export const PERSONAL_ROUTES = [
   'GET /api/softphone',
   'POST /api/softphone/start',
   'POST /api/softphone/notice',
+  'POST /api/softphone/browser',
   'GET /api/e911',
   'GET /api/e911/:id',
   'PUT /api/e911/:id',

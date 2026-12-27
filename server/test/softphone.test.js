@@ -180,6 +180,61 @@ describe('the browser phone', () => {
     assert.ok(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'softphone.notice_accepted'").get().n`) === 1);
   });
 
+  test('remembers which browser it is connected in, and only its holder says so', async () => {
+    const [desk, home] = ['a1b2c3d4e5f60718293a4b5c', 'ffeeddccbbaa998877665544'];
+    const claimed = async () => (await as(USER, '/softphone')).body.data.config.browser;
+    const say = (who, browser, connected) => as(who, '/softphone/browser', { method: 'POST', body: { browser, connected } });
+    const plan = stable(pjsip(1));
+    assert.equal(await claimed(), '', 'nobody has pressed Connect');
+
+    assert.equal((await say(USER, desk, true)).status, 200);
+    assert.equal(await claimed(), desk);
+    // The last one it was connected in is the one.
+    assert.equal((await say(USER, home, true)).status, 200);
+    assert.equal(await claimed(), home);
+    // Disconnecting in a browser that no longer has it takes nothing away.
+    assert.equal((await say(USER, desk, false)).status, 200);
+    assert.equal(await claimed(), home);
+
+    // Nobody else's word counts, and there is no way to name another's phone.
+    assert.equal((await say(PLAIN, desk, true)).status, 404);
+    assert.equal((await say(SUPER, desk, true)).status, 404);
+    assert.equal(await claimed(), home);
+    for (const bad of ['', 'x', 'a'.repeat(41), '../../etc/passwd-longer', '<b>browser-name</b>']) {
+      assert.equal((await say(USER, bad, true)).status, 422, bad);
+    }
+
+    assert.equal((await say(USER, home, false)).status, 200);
+    assert.equal(await claimed(), '');
+    // Each change once, and none for a request that changed nothing.
+    const n = (action) => portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action LIKE 'softphone.${action}'").get().n`);
+    assert.equal(n('connected'), 2);
+    assert.equal(n('disconnected'), 1);
+    assert.equal(n('browser%'), 0);
+    assert.equal(stable(pjsip(1)), plan, 'and the switch is told nothing');
+  });
+
+  test('beside the phone stand one’s own messages, and an administrator sees no others there', async () => {
+    const made = portal.inDb(`
+      const box = (tenant, ext, number) => db.prepare("SELECT id FROM voicemail_boxes WHERE extension_id = ?").get(ext)?.id
+        ?? db.prepare("INSERT INTO voicemail_boxes (tenant_id, extension_id, mailbox, name) VALUES (?,?,?,'')").run(tenant, ext, number).lastInsertRowid;
+      const leave = (tenant, b, from) => db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, msg_id, caller_id_num, caller_id_name, path, duration, received_at) VALUES (?,?,?,?,'',?,5,datetime('now'))").run(tenant, b, 'mine-' + from, from, 'mine-' + from + '.wav').lastInsertRowid;
+      const own = db.prepare("SELECT id FROM extensions WHERE tenant_id = 1 AND number = '2999'").get().id;
+      const other = db.prepare("SELECT id FROM extensions WHERE tenant_id = 1 AND number != '2999' AND user_id IS NOT NULL ORDER BY id").get().id;
+      return { own: leave(1, box(1, own, '2999'), '2125550001'), other: leave(1, box(1, other, 'x'), '2125550002') };`);
+    const list = await as(USER, '/voicemail?mine=true&limit=500');
+    assert.equal(list.status, 200, list.text);
+    assert.ok(list.body.data.some((m) => m.id === made.own));
+    assert.ok(!list.body.data.some((m) => m.id === made.other), 'a colleague’s message is not theirs');
+    assert.ok(list.body.data.every((m) => m.is_mine));
+    assert.equal(list.body.total, list.body.data.length);
+    // Without it the page is what it always was: the whole account's.
+    const all = await as(USER, '/voicemail?limit=500');
+    assert.ok(all.body.data.some((m) => m.id === made.other));
+    // A staff member whose id is the same number as that colleague's has no line.
+    assert.deepEqual((await as(SUPER, '/voicemail?mine=true&tenantId=1')).body.data, []);
+  });
+
   test('its credential is not shown to an administrator, the reseller or the platform', async () => {
     for (const who of [ADMIN, SUPER]) {
       const seen = await as(who, `/devices/${deviceId}/credentials`);

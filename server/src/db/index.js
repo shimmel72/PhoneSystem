@@ -1049,6 +1049,10 @@ export const ADDED_COLUMNS = [
   // phone does not connect before it.
   ['devices', 'webrtc_notice_at', 'TEXT'],
   ['devices', 'webrtc_notice_version', "TEXT NOT NULL DEFAULT ''"],
+  // Which browser a browser phone was last connected in, by a name that
+  // browser made up for itself. It alone connects by itself after a reload.
+  // Empty until somebody presses Connect, and again after Disconnect.
+  ['devices', 'webrtc_browser', "TEXT NOT NULL DEFAULT ''"],
   // Business texting (services/texting.js). Off until the platform turns it
   // on for an account: every text is billed, and a number that texts before
   // its 10DLC registration is approved is filtered by the carriers anyway.

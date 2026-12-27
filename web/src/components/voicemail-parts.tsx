@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { Link } from 'react-router-dom';
+import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
 import { dateTime, duration, phone, relative } from '../lib/format';
 import { decodeToWav, record, toBase64 } from '../lib/record-wav';
 import {
-  Badge, Button, ErrorNote, Field, Input, LoadingBlock, Modal, Select, Toggle, useToast,
+  Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, Select, Toggle, useToast,
 } from './ui';
 
 /**
@@ -223,6 +224,72 @@ export function PlayerModal({ message, onClose }: { message: Message; onClose: (
   );
 }
 
+
+/** How many of the newest messages stand beside the browser phone. */
+const RECENT = 6;
+
+/**
+ * The newest messages left for the person looking, beside their phone: play
+ * one, call back. Only their own, for an administrator too, whose Voicemail
+ * page is the whole account's.
+ *
+ * A withheld number has nothing to call back, and 911 is never a button.
+ */
+export function MyMessages({ canCall, onCall }: { canCall: boolean; onCall: (number: string) => void }) {
+  const [playing, setPlaying] = useState<Message | null>(null);
+  const { data, error, isPending } = useQuery({
+    queryKey: ['voicemail', 'mine', RECENT],
+    queryFn: () => apiPage<Message>(`/voicemail${qs({ mine: 'true', limit: RECENT })}`),
+  });
+  const messages = data?.data ?? [];
+  return (
+    <Card>
+      <CardHeader
+        title="Your voicemail"
+        subtitle={data && data.total > RECENT ? `The newest ${RECENT} of ${data.total}` : 'Messages left for you'}
+        action={
+          <Link to="/voicemail" className="text-sm text-brand-600 hover:underline dark:text-brand-400">
+            All voicemail
+          </Link>
+        }
+      />
+      {error ? (
+        <div className="p-5"><ErrorNote error={error} /></div>
+      ) : isPending ? (
+        <LoadingBlock />
+      ) : messages.length === 0 ? (
+        <p className="px-5 py-4 text-sm text-slate-500 dark:text-neutral-400">No messages.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
+          {messages.map((m) => {
+            const number = m.caller_id_num.replace(/[^0-9+]/g, '');
+            return (
+              <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+                <div className="min-w-0">
+                  <p className={m.unheard ? 'text-sm font-semibold text-slate-900 dark:text-neutral-50' : 'text-sm text-slate-800 dark:text-neutral-200'}>
+                    {m.caller_id_name || phone(m.caller_id_num) || 'Unknown caller'}
+                    {m.unheard && <span className="ml-2"><Badge tone="info">new</Badge></span>}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-neutral-400">
+                    {m.caller_id_name && m.caller_id_num ? `${phone(m.caller_id_num)}, ` : ''}
+                    {relative(m.received_at)}, {duration(m.duration)}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  {m.playable && <Button size="sm" onClick={() => setPlaying(m)}>Play</Button>}
+                  {number.length > 1 && !/^(\+?1)?(911|933|988|711)$/.test(number) && (
+                    <Button size="sm" disabled={!canCall} onClick={() => onCall(number)}>Call back</Button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {playing && <PlayerModal message={playing} onClose={() => setPlaying(null)} />}
+    </Card>
+  );
+}
 
 /**
  * A mailbox's settings, held apart from any one dialog.

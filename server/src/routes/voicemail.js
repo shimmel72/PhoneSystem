@@ -1055,6 +1055,12 @@ function listFilter(req) {
     where.push('m.tenant_id = ?');
     values.push(Number(req.query.tenantId));
   }
+  // Only what was left for the person asking, for the list beside their phone.
+  // An administrator's list is the whole account's without it.
+  if (req.query.mine === 'true') {
+    where.push('m.box_id IN (SELECT b2.id FROM voicemail_boxes b2 JOIN extensions e2 ON e2.id = b2.extension_id WHERE b2.tenant_id = ? AND e2.user_id = ?)');
+    values.push(req.user.is_staff ? 0 : req.user.tenant_id, req.user.id);
+  }
   if (req.query.boxId) (where.push('m.box_id = ?'), values.push(Number(req.query.boxId)));
   if (req.query.mailbox) (where.push('b.mailbox = ?'), values.push(String(req.query.mailbox)));
   if (req.query.unheard === 'true') where.push('m.listened_at IS NULL');

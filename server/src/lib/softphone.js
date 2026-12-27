@@ -202,6 +202,25 @@ export function switchOffBrowserPhones(tenantId, userId = null) {
   return n;
 }
 
+/**
+ * Notes which browser the person's phone is connected in, or that it no
+ * longer is.
+ *
+ * The switch keeps one registration for a browser phone, so of two browsers
+ * that both think they have it only one rings, and the other says "ready" and
+ * stays silent. Pressing Connect says which one it is to be: that one connects
+ * by itself after a reload, and any other one steps back when it finds out.
+ * Disconnecting takes the note away only for the browser that holds it.
+ *
+ * Answers whether anything changed. Nothing the switch reads depends on it.
+ */
+export function claimForBrowser(device, browser, connected) {
+  if (connected) {
+    return db.prepare('UPDATE devices SET webrtc_browser = ? WHERE id = ? AND webrtc_browser != ?').run(browser, device.id, browser).changes > 0;
+  }
+  return db.prepare(`UPDATE devices SET webrtc_browser = '' WHERE id = ? AND webrtc_browser = ?`).run(device.id, browser).changes > 0;
+}
+
 /** Whether this person has accepted the 911 notice for this browser phone, in its current wording. */
 export const noticeAccepted = (device) =>
   Boolean(device?.webrtc_notice_at) && device.webrtc_notice_version === NOTICE_VERSION;
@@ -235,6 +254,8 @@ export function browserPhoneConfig(user, device) {
       display_name: ext?.display_name || user.name || '',
     },
     emergency,
+    // The browser the phone was last connected in; see claimForBrowser().
+    browser: device.webrtc_browser ?? '',
     notice: {
       accepted: noticeAccepted(device),
       version: NOTICE_VERSION,

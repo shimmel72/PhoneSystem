@@ -13,7 +13,12 @@ import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
  * Held in a provider above every page, so moving around the portal does not
  * drop a call or stop the phone ringing. Only one tab runs it at a time: the
  * switch keeps one registration per browser phone, and two tabs would take it
- * from each other every few seconds. The others say where it is open.
+ * from each other every few seconds. The others say where it is open, and wait
+ * to take over when that tab is closed.
+ *
+ * Once somebody has pressed Connect in a browser, the phone connects there by
+ * itself whenever the portal is open, until they press Disconnect or connect it
+ * in another browser. The server remembers which browser that is.
  *
  * Everything about whether somebody may have one is the server's
  * (routes/softphone.js); this only asks.
@@ -32,6 +37,8 @@ export type SoftphoneConfig = {
     display_name: string;
   };
   emergency: { device_id: number; address: string; dispatchable: boolean; status: string | null; needs: string | null };
+  /** The browser it was last connected in, by the name that browser made up; '' for none. */
+  browser: string;
   notice: { accepted: boolean; version: string; text: string[] };
   warnings: string[];
 };
@@ -53,7 +60,7 @@ export type SoftphoneStatus = {
 };
 
 /** What the person sees the phone doing. */
-export type LineState = 'off' | 'connecting' | 'ready' | 'failed' | 'elsewhere';
+export type LineState = 'off' | 'connecting' | 'ready' | 'failed' | 'elsewhere' | 'moved';
 
 export type CallState = {
   id: string;
@@ -67,7 +74,12 @@ export type CallState = {
   startedAt: number | null;
   endedReason: string;
   emergency: boolean;
+  /** Placed to speak to somebody before the caller on hold is passed to them. */
+  consult: boolean;
 };
+
+/** The call in progress, and a second one that is ringing or on hold beside it. */
+type Calls = { call: CallState | null; waiting: CallState | null };
 
 type Ctx = {
   status: SoftphoneStatus | undefined;
@@ -75,6 +87,10 @@ type Ctx = {
   lineError: string;
   call: CallState | null;
   waiting: CallState | null;
+  /** What just happened to a call, where the panel alone would not say. */
+  note: string;
+  /** The browser will not play a ring until somebody has clicked on the page. */
+  silent: boolean;
   connect: () => Promise<void>;
   disconnect: () => void;
   dial: (number: string) => void;
@@ -86,19 +102,33 @@ type Ctx = {
   toggleHold: () => void;
   toggleMute: () => void;
   dtmf: (tone: string) => void;
+  /** Passes the caller on at once. */
   transfer: (number: string) => void;
+  /** Puts the caller on hold and calls somebody, to be joined to the caller or not. */
+  consult: (number: string) => void;
+  /** Joins the caller on hold and the person called, and leaves them to it. */
+  putThrough: () => void;
+  /** Ends the call to the person asked and goes back to the caller. */
+  takeBack: () => void;
+  /** Holds the call in progress and goes on with the one on hold. */
+  swap: () => void;
 };
 
 const SoftphoneContext = createContext<Ctx | null>(null);
 export const useSoftphone = () => useContext(SoftphoneContext);
 
+/**
+ * Keyed by who is signed in, so a credential cached for one person can never
+ * be read back for the next one in the same tab.
+ */
+const statusKey = (user: { id: number; is_staff?: boolean } | null | undefined) =>
+  ['softphone', user ? `${user.is_staff ? 's' : 'u'}${user.id}` : ''];
+
 /** The person's own browser phone, as the server sees it. Shared by the nav, the page and the provider. */
 export function useSoftphoneStatus(enabled = true) {
   const { user } = useAuth();
   return useQuery({
-    // Keyed by who is signed in, so a credential cached for one person can
-    // never be read back for the next one in the same tab.
-    queryKey: ['softphone', user ? `${user.is_staff ? 's' : 'u'}${user.id}` : ''],
+    queryKey: statusKey(user),
     queryFn: () => api<SoftphoneStatus>('/softphone'),
     enabled,
     // The credential is in it; it is never written anywhere but memory.
@@ -117,6 +147,64 @@ export function cleanDial(raw: string): string {
   // ignored: said here as the call it is, so that the page treats it as one.
   return (hide && /^(?:\+1?)?(911|933)$/.exec(number)?.[1]) || hide + number;
 }
+
+/** What a call is called in a sentence. */
+const nameOf = (c: { remote: string; remoteName: string } | null | undefined) => c?.remoteName || c?.remote || 'The caller';
+
+const BROWSER_KEY = 'phonesystem.browserphone';
+const OFF_KEY = 'phonesystem.browserphone.off';
+
+/**
+ * This browser's own name for itself, made once and kept, so that the server
+ * can say which of somebody's browsers their phone is connected in. It opens
+ * nothing.
+ */
+function browserName(): string {
+  try {
+    let id = localStorage.getItem(BROWSER_KEY);
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(BROWSER_KEY, id);
+    }
+    return id;
+  } catch {
+    return ''; // storage is blocked: Connect works, and has to be pressed each time
+  }
+}
+
+/**
+ * Whether Disconnect was the last thing pressed here. Kept in this browser as
+ * well as on the server, for the time the server could not be told, and
+ * because the other tabs hear of a change to it.
+ */
+const switchedOff = {
+  get: () => {
+    try {
+      return localStorage.getItem(OFF_KEY) === '1';
+    } catch {
+      return false;
+    }
+  },
+  set: (off: boolean) => {
+    try {
+      if (off) localStorage.setItem(OFF_KEY, '1');
+      else localStorage.removeItem(OFF_KEY);
+    } catch {
+      // Nothing to remember it in.
+    }
+  },
+};
+
+/** The tabs of this browser agree about which of them is the phone, over this. */
+const TABS = 'phonesystem-browser-phone';
+/**
+ * The switch asks every phone that is connected whether it is there, once a
+ * minute. A phone that has not been asked for this long is not the one the
+ * switch rings any more.
+ */
+const NOT_ASKED_MS = 100_000;
+/** One question missed. Not proof, but enough to look before registering again. */
+const MISSED_ONE_MS = 65_000;
 
 /** A short ring, made in the browser, so no sound file has to be fetched or allowed. */
 function makeRinger() {
@@ -139,7 +227,23 @@ function makeRinger() {
     }
   };
   return {
+    /**
+     * Whether a ring would be heard. A page nobody has clicked on yet, which is
+     * what a reload makes of it, may not play a sound in most browsers. Called
+     * again from a click, it is what allows it.
+     */
+    async audible(): Promise<boolean> {
+      try {
+        ctx = ctx ?? new AudioContext();
+        // Where it is not allowed, this waits for the click and does not answer.
+        await Promise.race([ctx.resume(), new Promise((r) => window.setTimeout(r, 400))]);
+        return ctx.state === 'running';
+      } catch {
+        return true; // no audio output at all, which a click does not change
+      }
+    },
     start() {
+      if (timer !== null) return;
       try {
         ctx = ctx ?? new AudioContext();
         void ctx.resume();
@@ -174,35 +278,72 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
 
   const [line, setLine] = useState<LineState>('off');
   const [lineError, setLineError] = useState('');
-  const [call, setCall] = useState<CallState | null>(null);
-  const [waiting, setWaiting] = useState<CallState | null>(null);
+  const [calls, setCalls] = useState<Calls>({ call: null, waiting: null });
+  const { call, waiting } = calls;
+  const [note, setNote] = useState('');
+  const [silent, setSilent] = useState(false);
 
   const uaRef = useRef<any>(null);
   const sessionRef = useRef<any>(null);
   const waitingRef = useRef<any>(null);
+  // Speaking to somebody before passing a caller on: the call to them, and
+  // what is being done about it.
+  const consultRef = useRef<any>(null);
+  const names = useRef(new WeakMap<object, string>());
+  /** What to say once both are joined; empty when nobody is being put through. */
+  const joining = useRef('');
+  const takingBack = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ringer = useMemo(makeRinger, []);
   const releaseLock = useRef<(() => void) | null>(null);
+  const tabs = useRef<BroadcastChannel | null>(null);
+  // Connect was pressed here, and the server has not been told yet; and the
+  // phone this tab has already tried to connect by itself.
+  const claiming = useRef(false);
+  const triedFor = useRef<number | null>(null);
+  // This tab waiting for its turn, while another one is the phone.
+  const queued = useRef<AbortController | null>(null);
+  const lastAsked = useRef(0);
+  const stillMine = useRef<() => void>(() => undefined);
   const configRef = useRef<SoftphoneConfig | null>(null);
   configRef.current = status?.config ?? null;
+  const deviceId = status?.config?.device_id ?? null;
 
-  const playRemote = useCallback((pc: RTCPeerConnection) => {
-    const attach = () => {
-      const stream = new MediaStream();
-      pc.getReceivers().forEach((r) => r.track && stream.addTrack(r.track));
-      if (audioRef.current) {
-        audioRef.current.srcObject = stream;
-        void audioRef.current.play().catch(() => undefined);
-      }
-    };
-    pc.addEventListener('track', attach);
-    attach();
+  /** What the person hears: the call in progress, and never the one on hold. */
+  const playRemote = useCallback((session: any) => {
+    const pc: RTCPeerConnection | undefined = session?.connection;
+    if (!pc || sessionRef.current !== session || !audioRef.current) return;
+    const stream = new MediaStream();
+    pc.getReceivers().forEach((r) => r.track && stream.addTrack(r.track));
+    audioRef.current.srcObject = stream;
+    void audioRef.current.play().catch(() => undefined);
   }, []);
+
+  /**
+   * The call in progress is over and another is ringing or on hold beside it:
+   * that one is the call now. Without this a caller on hold would have
+   * nothing on the page to be picked up again with.
+   */
+  const promote = useCallback(() => {
+    const next = waitingRef.current;
+    if (!next || sessionRef.current) return;
+    sessionRef.current = next;
+    waitingRef.current = null;
+    setCalls((c) => ({ call: c.waiting, waiting: null }));
+    if (next.isEstablished()) {
+      if (takingBack.current) next.unhold();
+      playRemote(next);
+    } else {
+      ringer.start();
+    }
+    takingBack.current = false;
+  }, [playRemote, ringer]);
 
   const watch = useCallback(
     (session: any, direction: 'in' | 'out', target: string, asWaiting = false) => {
       const id = String(session.id ?? Math.random());
       const ident = direction === 'in' ? remoteOf(session) : { remote: target, remoteName: '' };
+      names.current.set(session, nameOf(ident));
       const initial: CallState = {
         id,
         direction,
@@ -213,21 +354,25 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         startedAt: null,
         endedReason: '',
         emergency: EMERGENCY.test(target),
+        consult: consultRef.current === session,
       };
       const update = (patch: Partial<CallState>) => {
         const apply = (c: CallState | null) => (c && c.id === id ? { ...c, ...patch } : c);
-        setCall(apply);
-        setWaiting(apply);
+        setCalls((c) => ({ call: apply(c.call), waiting: apply(c.waiting) }));
       };
       if (asWaiting) {
         waitingRef.current = session;
-        setWaiting(initial);
+        setCalls((c) => ({ ...c, waiting: initial }));
       } else {
         sessionRef.current = session;
-        setCall(initial);
+        setCalls((c) => ({ ...c, call: initial }));
       }
-      if (session.connection) playRemote(session.connection);
-      session.on('peerconnection', (e: any) => playRemote(e.peerconnection));
+      const listen = (pc: RTCPeerConnection) => {
+        pc.addEventListener('track', () => playRemote(session));
+        playRemote(session);
+      };
+      if (session.connection) listen(session.connection);
+      session.on('peerconnection', (e: any) => listen(e.peerconnection));
       // The browser gathers its network addresses before the call is offered,
       // and by default waits for every STUN and TURN server it was given to
       // answer. One that never answers -- a relay that is down, a firewall
@@ -248,33 +393,60 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       session.on('accepted', () => update({ phase: 'up', startedAt: Date.now() }));
       session.on('confirmed', () => {
         update({ phase: 'up' });
-        if (session.connection) playRemote(session.connection);
+        playRemote(session);
       });
       session.on('hold', () => update({ held: true }));
       session.on('unhold', () => update({ held: false }));
       session.on('muted', () => update({ muted: true }));
       session.on('unmuted', () => update({ muted: false }));
+      const joined = () => {
+        if (!joining.current || sessionRef.current || waitingRef.current) return;
+        setNote(joining.current);
+        joining.current = '';
+      };
       const finish = (e: any) => {
         if (direction === 'in') ringer.stop();
         const reason = e?.cause && e.cause !== 'Terminated' && e.cause !== 'Bye' ? String(e.cause) : '';
+        const consulted = consultRef.current;
+        const isConsult = consulted === session;
+        if (isConsult) consultRef.current = null;
         if (waitingRef.current === session) {
           waitingRef.current = null;
-          setWaiting(null);
+          // The one on hold has gone. If it was being passed on, there is
+          // nobody left to pass on, and the other call is a call like any other.
+          setCalls((c) => ({ call: c.call && { ...c.call, consult: false }, waiting: null }));
+          if (consulted && !isConsult) {
+            consultRef.current = null;
+            if (!joining.current) setNote(`${names.current.get(session)} hung up while on hold.`);
+          }
+          joined();
           return;
         }
         if (sessionRef.current === session) sessionRef.current = null;
-        update({ phase: 'ended', endedReason: reason });
+        if (waitingRef.current && !joining.current) {
+          if (isConsult && !takingBack.current) {
+            const held = names.current.get(waitingRef.current);
+            setNote(`${names.current.get(session)}: ${reason ? reason.toLowerCase() : 'that call is over'}. ${held} is still on hold.`);
+          }
+          promote();
+          return;
+        }
+        update({ phase: 'ended', endedReason: joining.current ? '' : reason });
         // Left on the panel briefly, so "Busy" or "Rejected" is read rather than flashed.
-        window.setTimeout(() => setCall((c) => (c && c.id === id ? null : c)), reason ? 4000 : 1200);
+        window.setTimeout(() => setCalls((c) => (c.call?.id === id ? { ...c, call: null } : c)), reason || joining.current ? 4000 : 1200);
+        joined();
       };
       session.on('ended', finish);
       session.on('failed', finish);
     },
-    [playRemote, ringer],
+    [playRemote, promote, ringer],
   );
 
   const stop = useCallback(() => {
     ringer.stop();
+    setSilent(false);
+    queued.current?.abort();
+    queued.current = null;
     try {
       uaRef.current?.stop();
     } catch {
@@ -304,6 +476,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         user_agent: 'Browser phone',
       });
       ua.on('registered', () => {
+        lastAsked.current = Date.now();
         setLine('ready');
         setLineError('');
       });
@@ -314,6 +487,15 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
             ? 'Could not reach the phone system. Check your internet connection; if it keeps happening, the phone system is not ready for browser phones yet.'
             : `The phone system refused the browser phone (${e?.cause ?? 'unknown reason'}).`,
         );
+      });
+      // Asked whether this phone is there. The library answers it.
+      ua.on('newOptions', () => {
+        lastAsked.current = Date.now();
+      });
+      // Registering again takes the phone back from whichever browser has it.
+      ua.on('registrationExpiring', () => {
+        if (Date.now() - lastAsked.current > MISSED_ONE_MS) stillMine.current();
+        else ua.register();
       });
       ua.on('disconnected', () => setLine((l) => (l === 'ready' ? 'connecting' : l)));
       ua.on('newRTCSession', (e: any) => {
@@ -333,9 +515,104 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     [ringer, watch],
   );
 
+  /**
+   * Runs the phone in this tab, or waits for its turn while another tab has
+   * it. `take` asks the other tab to hand it over, which it does unless it has
+   * a call.
+   */
+  const startInOneTab = useCallback(
+    async (JsSIP: typeof import('jssip'), take: boolean) => {
+      const begin = () => {
+        if (!uaRef.current && configRef.current) start(configRef.current, JsSIP);
+      };
+      const locks = (navigator as any).locks;
+      if (!locks?.request) {
+        begin();
+        return;
+      }
+      // Whoever holds the lock is the phone; it is let go by stop(), or by the tab closing.
+      const held = (lock: unknown) => {
+        if (!lock) return false;
+        queued.current = null;
+        // Its turn, because the phone was disconnected in the tab that had it.
+        if (switchedOff.get()) {
+          setLine('off');
+          return false;
+        }
+        begin();
+        return new Promise<void>((release) => {
+          releaseLock.current = release;
+        });
+      };
+      let got = false;
+      await new Promise<void>((resolve) => {
+        void locks.request(TABS, { ifAvailable: true }, (lock: unknown) => {
+          got = Boolean(lock);
+          resolve();
+          return held(lock);
+        });
+      });
+      if (got || queued.current) return;
+      setLine('elsewhere');
+      setLineError('');
+      const wait = new AbortController();
+      queued.current = wait;
+      const inTurn = locks.request(TABS, { signal: wait.signal }, async (lock: unknown) => {
+        // The tab before this one may have stood back because the phone went to
+        // another browser, and then it is not this one's either.
+        if (!claiming.current) {
+          await qc.refetchQueries({ queryKey: statusKey(user) });
+          const now = qc.getQueryData<SoftphoneStatus>(statusKey(user))?.config?.browser;
+          if (now && browserName() && now !== browserName() && !claiming.current) {
+            queued.current = null;
+            setLine('moved');
+            return false;
+          }
+        }
+        // Not waiting any more: stopped while asking.
+        return queued.current === wait ? held(lock) : false;
+      });
+      inTurn.catch(() => undefined); // not waiting any more
+      if (take) tabs.current?.postMessage('hand it over');
+    },
+    [qc, start, user],
+  );
+
+  /** Loads the phone itself, the first time it is needed, and says so if that fails. */
+  const load = useCallback(async () => {
+    try {
+      const mod: any = await import('jssip');
+      return (mod.default ?? mod) as typeof import('jssip');
+    } catch {
+      setLine('failed');
+      setLineError('The browser phone could not be loaded. Reload the page and press Connect again.');
+      return null;
+    }
+  }, []);
+
+  /** Tells the server that this browser is the one, or no longer is. Never waited for and never in the way of a call. */
+  const tellServer = useCallback(
+    (connected: boolean) => {
+      const browser = browserName();
+      if (!browser) return;
+      claiming.current = connected;
+      void post('/softphone/browser', { browser, connected })
+        .then(() => qc.invalidateQueries({ queryKey: ['softphone'] }))
+        .then(() => {
+          claiming.current = false;
+          if (connected) tabs.current?.postMessage('connected');
+        })
+        .catch(() => undefined);
+    },
+    [qc],
+  );
+
+  // Pressed by a person, as against connecting by itself further down.
   const connect = useCallback(async () => {
     const cfg = configRef.current;
-    if (!cfg || uaRef.current) return;
+    if (!cfg || line === 'connecting' || line === 'ready') return;
+    // One that was refused is still there, and would keep a new one from starting.
+    if (uaRef.current) stop();
     if (!cfg.sip.ws_uri) {
       setLine('failed');
       setLineError('No phone system address is set on this platform, so there is nowhere to connect.');
@@ -350,39 +627,19 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       setLineError('The browser did not allow the microphone. Allow it for this site (the icon in the address bar), then press Connect again.');
       return;
     }
-    let JsSIP: typeof import('jssip');
-    try {
-      const mod: any = await import('jssip');
-      JsSIP = (mod.default ?? mod) as typeof import('jssip');
-    } catch {
-      setLine('failed');
-      setLineError('The browser phone could not be loaded. Reload the page and press Connect again.');
+    const JsSIP = await load();
+    if (!JsSIP) return;
+    switchedOff.set(false);
+    triedFor.current = cfg.device_id;
+    tellServer(true);
+    if (queued.current) {
+      tabs.current?.postMessage('hand it over');
       return;
     }
-    const locks = (navigator as any).locks;
-    if (!locks?.request) {
-      start(cfg, JsSIP);
-      return;
-    }
-    // One tab holds the phone; ifAvailable answers at once rather than queueing.
-    await new Promise<void>((resolve) => {
-      locks.request('phonesystem-browser-phone', { ifAvailable: true }, (lock: unknown) => {
-        if (!lock) {
-          setLine('elsewhere');
-          setLineError('Your browser phone is already open in another tab or window. Use that one, or close it and press Connect here.');
-          resolve();
-          return undefined;
-        }
-        start(cfg, JsSIP);
-        resolve();
-        return new Promise<void>((release) => {
-          releaseLock.current = release;
-        });
-      });
-    });
-  }, [start]);
+    await startInOneTab(JsSIP, true);
+  }, [line, load, startInOneTab, stop, tellServer]);
 
-  const disconnect = useCallback(() => {
+  const drop = useCallback(() => {
     sessionRef.current?.terminate?.();
     waitingRef.current?.terminate?.();
     stop();
@@ -390,41 +647,217 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     setLineError('');
   }, [stop]);
 
+  const disconnect = useCallback(() => {
+    switchedOff.set(true);
+    tellServer(false);
+    drop();
+  }, [drop, tellServer]);
+
+  // After a reload, or in a tab opened later: connected without being asked,
+  // where Connect was the last thing pressed in this browser. Tried once: a
+  // phone the switch refuses is for the person to look at, and a browser that
+  // kept trying would have its address shut out.
+  const claimed = status?.config?.browser ?? '';
+  const mayByItself = Boolean(status?.config?.notice.accepted && status.config.sip.ws_uri);
+  const mine = Boolean(claimed) && claimed === browserName();
+  const [returned, setReturned] = useState(0);
+  useEffect(() => {
+    if (!mine || !mayByItself || deviceId === null || triedFor.current === deviceId) return;
+    if (uaRef.current || queued.current || switchedOff.get() || !(navigator as any).locks?.request) return;
+    triedFor.current = deviceId;
+    void (async () => {
+      let microphone = 'granted';
+      try {
+        microphone = (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state;
+      } catch {
+        // A browser that does not say. It asks when a call is answered.
+      }
+      if (microphone === 'denied') {
+        setLine('failed');
+        setLineError('The browser does not allow the microphone for this site. Allow it (the icon in the address bar), then press Connect.');
+        return;
+      }
+      const JsSIP = await load();
+      if (!JsSIP || uaRef.current || queued.current || switchedOff.get()) return;
+      await startInOneTab(JsSIP, false);
+    })();
+  }, [mine, mayByItself, deviceId, returned, load, startInOneTab]);
+  // The browser's Back button can bring a page back as it was left, with its
+  // phone stopped by the leaving.
+  useEffect(() => {
+    const back = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      triedFor.current = null;
+      setLine('off');
+      setReturned((n) => n + 1);
+    };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
+
+  // Told that the phone is somebody else's to run: another browser's, because
+  // Connect was pressed there. A call goes on to its end first.
+  const inCall = Boolean((call && call.phase !== 'ended') || waiting);
+  const running = line === 'ready' || line === 'connecting';
+  useEffect(() => {
+    if (!running || inCall || !claimed || mine || claiming.current || !browserName()) return;
+    stop();
+    setLine('moved');
+    setLineError('');
+  }, [running, inCall, claimed, mine, stop]);
+
+  // The switch keeps one registration for this phone and does not tell the
+  // browser that lost it. What it does is ask the one it has, every minute,
+  // whether it is there. Not asked for a while: find out from the server whose
+  // it is now, and register again if it is still ours, which is also what a
+  // computer that has been asleep needs. Nothing is fetched otherwise, so that
+  // an open page nobody is at still signs out on time.
+  stillMine.current = () => {
+    lastAsked.current = Date.now();
+    void qc.refetchQueries({ queryKey: statusKey(user) }).then(() => {
+      // Read from the answer and not from the page, which has not been drawn
+      // with it yet. No answer at all: it was ours last, and stays so.
+      const now = qc.getQueryData<SoftphoneStatus>(statusKey(user))?.config;
+      if (now && uaRef.current && (!now.browser || !browserName() || now.browser === browserName())) uaRef.current.register();
+    });
+  };
+  useEffect(() => {
+    if (line !== 'ready') return;
+    const t = window.setInterval(() => {
+      if (Date.now() - lastAsked.current > NOT_ASKED_MS && !sessionRef.current) stillMine.current();
+    }, 20_000);
+    return () => window.clearInterval(t);
+  }, [line]);
+
+  // A ring that cannot be heard is said, and the first click anywhere cures it.
+  useEffect(() => {
+    if (line !== 'ready') return;
+    let over = false;
+    const check = () => void ringer.audible().then((ok) => !over && setSilent(!ok));
+    check();
+    window.addEventListener('pointerdown', check);
+    window.addEventListener('keydown', check);
+    return () => {
+      over = true;
+      window.removeEventListener('pointerdown', check);
+      window.removeEventListener('keydown', check);
+    };
+  }, [line, ringer]);
+
+  // The other tabs: one asks for the phone, or Disconnect was pressed in one.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(TABS);
+    tabs.current = channel;
+    channel.onmessage = (e) => {
+      if (e.data === 'on a call') {
+        if (queued.current) setLineError('There is a call on it in the other tab. End that one first.');
+        return;
+      }
+      // Connect was pressed in one of them: the rest wait to take over from it.
+      if (e.data === 'connected' && !uaRef.current && !queued.current) {
+        triedFor.current = null;
+        void qc.invalidateQueries({ queryKey: ['softphone'] }).then(() => setReturned((n) => n + 1));
+      }
+      if (e.data !== 'hand it over') return;
+      if (uaRef.current && (sessionRef.current || waitingRef.current)) {
+        channel.postMessage('on a call');
+        return;
+      }
+      if (!uaRef.current && !queued.current) return;
+      // Everybody but the tab that asked stands back, and queues again behind it.
+      stop();
+      setLine('elsewhere');
+      window.setTimeout(() => {
+        if (switchedOff.get() || uaRef.current || queued.current) return;
+        void load().then((JsSIP) => JsSIP && startInOneTab(JsSIP, false));
+      }, 1000);
+    };
+    const changed = (e: StorageEvent) => {
+      if (e.key !== OFF_KEY || e.newValue !== '1' || sessionRef.current) return;
+      drop();
+    };
+    window.addEventListener('storage', changed);
+    return () => {
+      tabs.current = null;
+      channel.close();
+      window.removeEventListener('storage', changed);
+    };
+  }, [drop, load, qc, startInOneTab, stop]);
+
   // Signing out, or the phone being switched off on the server, stops it --
   // except during a 911 call, which nothing in the portal ends but the
   // people on it. The phone stops as soon as that call is over.
-  const onEmergency = Boolean(call?.emergency && call.phase !== 'ended');
+  const onEmergency = Boolean((call?.emergency && call.phase !== 'ended') || waiting?.emergency);
   useEffect(() => {
     if (!onEmergency) return;
     holdPage(true);
     return () => holdPage(false);
   }, [onEmergency]);
   useEffect(() => {
-    if (!status?.config && uaRef.current && !onEmergency) disconnect();
-  }, [status?.config, disconnect, onEmergency]);
+    if (status && !status.config) triedFor.current = null;
+    if (status && !status.config && (uaRef.current || queued.current) && !onEmergency) drop();
+  }, [status, drop, onEmergency]);
   useEffect(() => () => stop(), [stop]);
   useEffect(() => {
     const leaving = () => stop();
     window.addEventListener('pagehide', leaving);
     return () => window.removeEventListener('pagehide', leaving);
   }, [stop]);
+  // Leaving the page ends the call, and a reload is leaving it: asked first.
+  useEffect(() => {
+    if (!inCall) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [inCall]);
 
   const media = () => ({
     mediaConstraints: { audio: true, video: false },
     pcConfig: { iceServers: configRef.current?.sip.ice_servers ?? [] },
   });
 
-  const dial = useCallback(
-    (raw: string) => {
+  /** Ends a call the switch may have ended already. */
+  const end = (session: any) => {
+    try {
+      if (!session.isEnded()) session.terminate();
+    } catch {
+      // It had.
+    }
+  };
+
+  /** Places a call and makes it the call in progress. */
+  const place = useCallback(
+    (target: string, consult: boolean) => {
       const cfg = configRef.current;
-      const target = cleanDial(raw);
-      if (!cfg || !uaRef.current || !target || sessionRef.current) return;
+      if (!cfg || !uaRef.current) return;
       const session = uaRef.current.call(`sip:${target}@${cfg.sip.domain}`, media());
+      if (consult) consultRef.current = session;
       watch(session, 'out', target);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [watch],
   );
+
+  const dial = useCallback(
+    (raw: string) => {
+      const target = cleanDial(raw);
+      if (!target || sessionRef.current) return;
+      setNote('');
+      place(target, false);
+    },
+    [place],
+  );
+
+  /** The call in progress is put on hold, and the one beside it becomes the call. */
+  const change = (next: any, current: any) => {
+    sessionRef.current = next;
+    waitingRef.current = current ?? null;
+    setCalls((c) => ({ call: c.waiting, waiting: c.call && { ...c.call, held: true } }));
+  };
 
   const ctx: Ctx = {
     status,
@@ -432,11 +865,14 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     lineError,
     call,
     waiting,
+    note,
+    silent,
     connect,
     disconnect,
     dial,
     answer: () => {
       ringer.stop();
+      setNote('');
       sessionRef.current?.answer(media());
     },
     hangup: () => sessionRef.current?.terminate(),
@@ -445,18 +881,12 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       sessionRef.current?.terminate({ status_code: 486, reason_phrase: 'Busy Here' });
     },
     answerWaiting: () => {
-      // The call in progress is put on hold, and the waiting one becomes the call.
       ringer.stop();
-      const current = sessionRef.current;
       const next = waitingRef.current;
       if (!next) return;
-      current?.hold?.();
-      sessionRef.current = next;
-      waitingRef.current = current ?? null;
-      setCall((c) => {
-        setWaiting(c ? { ...c, held: true } : null);
-        return waiting;
-      });
+      setNote('');
+      sessionRef.current?.hold?.();
+      change(next, sessionRef.current);
       next.answer(media());
     },
     declineWaiting: () => {
@@ -466,6 +896,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     toggleHold: () => {
       const s = sessionRef.current;
       if (!s) return;
+      setNote('');
       if (s.isOnHold().local) s.unhold();
       else s.hold();
     },
@@ -487,6 +918,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       const cfg = configRef.current;
       const target = cleanDial(raw);
       if (!cfg || !target || !sessionRef.current) return;
+      setNote('');
       // A blind transfer: the switch takes the caller to the number and this
       // phone's part of the call ends.
       //
@@ -497,17 +929,73 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       const session = sessionRef.current;
       session.refer(`sip:${target}@${cfg.sip.domain}`, {
         eventHandlers: {
-          accepted: () => {
-            try {
-              session.terminate();
-            } catch {
-              // Already ended by the switch.
-            }
-          },
-          requestFailed: () => setLineError(`The transfer to ${target} was refused. The caller is still with you.`),
-          failed: () => setLineError(`The transfer to ${target} did not go through. The caller is still with you.`),
+          accepted: () => end(session),
+          requestFailed: () => setNote(`The transfer to ${target} was refused. The caller is still with you.`),
+          failed: () => setNote(`The transfer to ${target} did not go through. The caller is still with you.`),
         },
       });
+    },
+    consult: (raw: string) => {
+      const target = cleanDial(raw);
+      const caller = sessionRef.current;
+      if (!target || !caller?.isEstablished() || waitingRef.current) return;
+      setNote('');
+      if (!caller.isOnHold().local) caller.hold();
+      waitingRef.current = caller;
+      sessionRef.current = null;
+      setCalls((c) => ({ call: null, waiting: c.call && { ...c.call, held: true } }));
+      try {
+        place(target, true);
+      } catch {
+        setNote(`${target} cannot be called.`);
+      }
+      // Nothing was placed: the caller is the call again, still on hold.
+      if (!sessionRef.current) promote();
+    },
+    putThrough: () => {
+      const cfg = configRef.current;
+      const colleague = consultRef.current;
+      const caller = colleague === sessionRef.current ? waitingRef.current : sessionRef.current;
+      if (!cfg || !colleague?.isEstablished() || !caller?.isEstablished() || joining.current) return;
+      const [from, to] = [names.current.get(caller), names.current.get(colleague)];
+      joining.current = `${from} was put through to ${to}.`;
+      setNote('');
+      // The caller's call is told to take the place of ours in the other one.
+      // The switch joins the two and then ends both of our ends. Until it has,
+      // nothing is hung up here: whatever goes wrong, both are still with us.
+      const refused = () => {
+        joining.current = '';
+        setNote(`${from} could not be put through to ${to}. Both are still with you.`);
+        // One of them may have hung up in the meantime.
+        promote();
+      };
+      caller.refer(colleague.remote_identity.uri.toString(), {
+        replaces: colleague,
+        eventHandlers: {
+          accepted: () => {
+            end(colleague);
+            end(caller);
+          },
+          requestFailed: refused,
+          failed: refused,
+        },
+      });
+    },
+    takeBack: () => {
+      const colleague = consultRef.current;
+      if (!colleague) return;
+      setNote('');
+      takingBack.current = colleague === sessionRef.current;
+      end(colleague);
+    },
+    swap: () => {
+      const [current, next] = [sessionRef.current, waitingRef.current];
+      if (!current?.isEstablished() || !next?.isEstablished()) return;
+      setNote('');
+      if (!current.isOnHold().local) current.hold();
+      if (next.isOnHold().local) next.unhold();
+      change(next, current);
+      playRemote(next);
     },
   };
 
@@ -575,25 +1063,37 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
   const call = phone?.call ?? null;
   useTicker(call?.phase === 'up');
   if (!phone || !call) return null;
+  const { waiting } = phone;
   const who = call.remoteName ? `${call.remoteName} (${call.remote})` : call.remote || 'Unknown caller';
   const noAddress = call.emergency && !phone.status?.config?.emergency.dispatchable;
+  const up = call.phase === 'up';
+  const bothUp = up && waiting?.phase === 'up';
+  // Somebody was called to be asked first: which of the two is being passed on, and to whom.
+  const consulting = Boolean(waiting && (call.consult || waiting.consult));
+  const caller = waiting?.consult ? call : waiting;
+  const colleague = waiting?.consult ? waiting : call;
 
   return (
     <div className={cx('space-y-3', compact ? '' : 'rounded-xl border border-slate-200 p-4 dark:border-neutral-800')}>
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">
             {PHASE_WORDS[call.phase]}
             {call.held && ' · on hold'}
             {call.muted && ' · muted'}
           </p>
-          <p className="text-base font-semibold text-slate-900 dark:text-neutral-100">{who}</p>
+          <p className="break-words text-base font-semibold text-slate-900 dark:text-neutral-100">{who}</p>
           {call.endedReason && <p className="text-sm text-red-700 dark:text-red-400">{call.endedReason}</p>}
         </div>
-        {call.phase === 'up' && call.startedAt && (
+        {up && call.startedAt && (
           <span className="tnum text-sm text-slate-600 dark:text-neutral-400">{fmtTime(Date.now() - call.startedAt)}</span>
         )}
       </div>
+      {phone.note && (
+        <p role="status" className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-800 dark:bg-neutral-800 dark:text-neutral-100">
+          {phone.note}
+        </p>
+      )}
       {noAddress && (
         <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950/50 dark:text-red-200">
           This browser phone has no registered 911 address. Tell the dispatcher where you are.
@@ -606,48 +1106,94 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
         </div>
       ) : call.phase !== 'ended' ? (
         <div className="flex flex-wrap gap-2">
-          <Button variant="danger" onClick={phone.hangup}>Hang up</Button>
-          <Button disabled={call.phase !== 'up'} onClick={phone.toggleHold}>{call.held ? 'Resume' : 'Hold'}</Button>
-          <Button disabled={call.phase !== 'up'} onClick={phone.toggleMute}>{call.muted ? 'Unmute' : 'Mute'}</Button>
-          <Button disabled={call.phase !== 'up'} onClick={() => setShowKeys((v) => !v)}>Keypad</Button>
-          <Button disabled={call.phase !== 'up'} onClick={() => setTransferTo('')}>Transfer</Button>
+          {/* While somebody is being asked, the button in this place goes back
+              to the caller: pressing Hang up to finish a transfer is a habit
+              from desk phones, and here it would not finish it. */}
+          {!(consulting && call.consult && !call.emergency) && <Button variant="danger" onClick={phone.hangup}>Hang up</Button>}
+          {!consulting && <Button disabled={!up} onClick={phone.toggleHold}>{call.held ? 'Resume' : 'Hold'}</Button>}
+          <Button disabled={!up} onClick={phone.toggleMute}>{call.muted ? 'Unmute' : 'Mute'}</Button>
+          <Button disabled={!up} onClick={() => setShowKeys((v) => !v)}>Keypad</Button>
+          {!consulting && <Button disabled={!up} onClick={() => setTransferTo('')}>Transfer</Button>}
         </div>
       ) : null}
-      {showKeys && call.phase === 'up' && <Keypad onKey={phone.dtmf} />}
-      {transferTo !== null && call.phase === 'up' && (
+      {showKeys && up && <Keypad onKey={phone.dtmf} />}
+      {transferTo !== null && up && !consulting && (
         <form
-          className="flex flex-wrap items-center gap-2"
+          className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
             if (cleanDial(transferTo)) phone.transfer(transferTo);
             setTransferTo(null);
           }}
         >
-          <label className="text-sm text-slate-600 dark:text-neutral-400" htmlFor="transfer-to">Transfer to</label>
+          <label className="block text-sm text-slate-600 dark:text-neutral-400" htmlFor="transfer-to">Transfer to</label>
           <input
             id="transfer-to"
             autoFocus
             inputMode="tel"
+            autoComplete="off"
             value={transferTo}
             onChange={(e) => setTransferTo(e.target.value)}
             placeholder="Extension or number"
-            className="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
           />
-          <Button type="submit" variant="primary">Transfer</Button>
-          <Button type="button" onClick={() => setTransferTo(null)}>Cancel</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!cleanDial(transferTo) || Boolean(waiting)}
+              onClick={() => {
+                phone.consult(transferTo);
+                setTransferTo(null);
+              }}
+            >
+              Speak to them first
+            </Button>
+            <Button type="submit" disabled={!cleanDial(transferTo)}>Transfer now</Button>
+            <Button type="button" onClick={() => setTransferTo(null)}>Cancel</Button>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            {waiting
+              ? 'You have another call beside this one. Finish it to speak to somebody first.'
+              : 'Speaking first keeps the caller on hold with music until you put them through or take them back.'}
+          </p>
         </form>
       )}
-      {phone.waiting && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 dark:border-amber-800 dark:bg-amber-950/40">
+      {waiting && (
+        <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 dark:border-amber-800 dark:bg-amber-950/40">
           <p className="text-sm text-amber-900 dark:text-amber-100">
-            {phone.waiting.phase === 'ringing' ? 'Another call: ' : 'On hold: '}
-            {phone.waiting.remoteName || phone.waiting.remote || 'Unknown caller'}
+            {waiting.phase === 'ringing' ? 'Another call: ' : 'On hold: '}
+            {waiting.remoteName || waiting.remote || 'Unknown caller'}
           </p>
-          {phone.waiting.phase === 'ringing' && (
-            <div className="flex gap-2">
-              <Button size="sm" variant="primary" onClick={phone.answerWaiting}>Answer, hold this one</Button>
-              <Button size="sm" onClick={phone.declineWaiting}>Decline</Button>
-            </div>
+          <div className="flex flex-wrap gap-2">
+            {waiting.phase === 'ringing' && (
+              <>
+                <Button size="sm" variant="primary" onClick={phone.answerWaiting}>Answer, hold this one</Button>
+                <Button size="sm" onClick={phone.declineWaiting}>Decline</Button>
+              </>
+            )}
+            {consulting && (
+              <>
+                <Button size="sm" variant="primary" disabled={!bothUp} onClick={phone.putThrough}>
+                  Put {nameOf(caller)} through
+                </Button>
+                {!colleague.emergency && (
+                  <Button size="sm" onClick={phone.takeBack}>
+                    {call.consult ? `Go back to ${nameOf(caller)}` : `Drop ${nameOf(colleague)}`}
+                  </Button>
+                )}
+              </>
+            )}
+            {bothUp && (
+              <Button size="sm" onClick={phone.swap}>
+                Hold this one, talk to {nameOf(waiting)}
+              </Button>
+            )}
+          </div>
+          {consulting && colleague.emergency && (
+            <p className="text-xs text-amber-900 dark:text-amber-100">
+              The dispatcher was given this phone’s number and address, not the caller’s. Say where the caller is.
+            </p>
           )}
         </div>
       )}
@@ -658,7 +1204,8 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
 /** The call, in the corner of every page that is not the Phone page. */
 export function SoftphoneDock({ hidden }: { hidden?: boolean }) {
   const phone = useSoftphone();
-  if (!phone?.call || hidden) return null;
+  if (!phone || hidden) return null;
+  if (!phone.call) return phone.silent ? <SilentNote corner /> : null;
   return (
     <div
       role="dialog"
@@ -670,6 +1217,21 @@ export function SoftphoneDock({ hidden }: { hidden?: boolean }) {
   );
 }
 
+/** After a reload the browser plays no sound until the page has been clicked on. The click itself is what cures it. */
+export function SilentNote({ corner }: { corner?: boolean }) {
+  return (
+    <p
+      role="status"
+      className={cx(
+        'rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100',
+        corner && 'fixed bottom-4 right-4 z-40 w-[min(20rem,calc(100vw-2rem))] border border-amber-300 shadow-lg dark:border-amber-800',
+      )}
+    >
+      Your browser phone is connected, and this browser will not ring out loud until you click anywhere on the page.
+    </p>
+  );
+}
+
 /** The browser phone's state as a badge. */
 export function LineBadge({ line }: { line: LineState }) {
   const map: Record<LineState, ['good' | 'warning' | 'critical' | 'neutral', string]> = {
@@ -678,6 +1240,7 @@ export function LineBadge({ line }: { line: LineState }) {
     ready: ['good', 'ready for calls'],
     failed: ['critical', 'not connected'],
     elsewhere: ['warning', 'open in another tab'],
+    moved: ['warning', 'connected in another browser'],
   };
   const [tone, label] = map[line];
   return <Badge tone={tone}>{label}</Badge>;
