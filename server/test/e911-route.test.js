@@ -176,7 +176,8 @@ const AS_IT_WAS = {
     ' same => n,Gosub(e911-loc-3,${CHANNEL(endpoint)},1)',
     ' same => n,Set(CALLERID(num)=${E911_FROM_ID})',
     ' same => n,Set(PJSIP_HEADER(add,P-Asserted-Identity)=<sip:${E911_FROM_ID}@sip.telnyx.com>)',
-    ' same => n,Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>)',
+    // Guarded as on 911 since the 933 test stopped sending an empty header.
+    ' same => n,ExecIf($["${E911_GEO_ID}" != ""]?Set(PJSIP_HEADER(add,Geolocation)=<${E911_GEO_ID}>))',
     ` same => n,UserEvent(EmergencyCall,ETenant: 3,EKind: 933,EEndpoint: ${F('CHANNEL(endpoint)')},` +
       `EDevice: \${FILTER(0-9,\${E911_DEVICE})},EExten: ${F('E911_EXTEN')},EName: ${F('E911_NAME')},` +
       `ELocation: ${F('E911_ADDRESS')},EId: ${F('UNIQUEID')})`,
