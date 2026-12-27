@@ -30,6 +30,11 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // '0' while last month's calls are not compared with the carrier's records
   // by themselves on the 3rd (services/carrier-comparison.js). It only reads.
   carrier_comparison: '1',
+  // '0' while nobody is emailed about an account whose calls look unusual
+  // (services/unusual-calls.js). The page lists them either way.
+  unusual_calls_email: '1',
+  // The last day (UTC) that was looked at.
+  unusual_calls_through: '',
 });
 
 export function platformSetting(key) {

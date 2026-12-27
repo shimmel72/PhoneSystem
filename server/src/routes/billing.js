@@ -17,6 +17,7 @@ import {
   deleteInvoice,
   issueInvoice,
 } from '../services/billing.js';
+import { taxCheck } from '../services/tenant-tax.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   cardOnFile,
@@ -733,8 +734,14 @@ router.get(
   wrap(async (req, res) => {
     const { sql, params } = req.scope.tenantFilter('t.id');
     const rows = db.prepare(`SELECT t.* FROM tenants t WHERE ${sql} ORDER BY t.name`).all(...params);
+    const billed = new Set(db.prepare("SELECT DISTINCT tenant_id FROM invoices WHERE status NOT IN ('draft','void')").all().map((r) => r.tenant_id));
     res.json({
-      data: rows.map((t) => ({ name: t.name, status: t.status, ...billingSchedule(t) })),
+      data: rows.map((t) => ({
+        name: t.name, status: t.status, ...billingSchedule(t),
+        // The state whose tax nobody has checked, on an account that has
+        // never had a bill: said before the first one and not on every one.
+        first_bill_tax_unchecked: (billed.has(t.id) ? null : taxCheck(t))?.checked === false ? taxCheck(t).state_name : null,
+      })),
     });
   }),
 );

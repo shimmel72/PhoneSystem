@@ -1858,6 +1858,93 @@ export function carrierComparisonEmail({ month, findings, error = '', link = '' 
   };
 }
 
+/** Filing dates the operator confirmed, 30 and 7 days before each, and once when one has gone by. */
+export function filingsDueEmail({ filings, link = '' }) {
+  const left = (f) => (f.daysLeft < 0 ? 'the day has passed' : f.daysLeft === 0 ? 'today' : `in ${f.daysLeft} day${f.daysLeft === 1 ? '' : 's'}`);
+  const one = filings.length === 1 ? filings[0] : null;
+  const headline = one
+    ? `${one.name} ${one.daysLeft < 0 ? 'was' : 'is'} due on ${day(one.dueOn)} (${left(one)}).`
+    : `${filings.length} filings are due soon or past due.`;
+  const after = 'The portal files nothing. Once it is filed, write that down on the Filings page and the next date is set.';
+  const subject = one ? `${one.name}: ${one.daysLeft < 0 ? 'was due' : 'due'} ${day(one.dueOn)}` : `${filings.length} filings due`;
+  return {
+    subject,
+    text: nl([headline, '', ...filings.map((f) => `${f.name}: ${day(f.dueOn)}, ${left(f)}.${f.note ? ` ${f.note}` : ''}`), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Filings',
+      title: one ? (one.daysLeft < 0 ? 'A filing date has passed' : 'A filing is due') : 'Filings are due',
+      body: [
+        p(escapeHtml(headline)),
+        one
+          ? (one.note ? p(escapeHtml(one.note)) : '')
+          : dataTable([{ label: 'Filing' }, { label: 'Due' }, { label: '' }], filings.map((f) => [escapeHtml(f.name), day(f.dueOn), left(f)])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open Filings') : '',
+      ].join(''),
+      tone: filings.some((f) => f.daysLeft < 0) ? 'warning' : 'info',
+      footer: 'Sent to the platform’s alert address, for dates confirmed on the Filings page.',
+    }),
+  };
+}
+
+/** Accounts about to get their first bill on tax rates nobody has marked as checked. To the operator. */
+export function uncheckedTaxEmail({ accounts, link = '' }) {
+  const one = accounts.length === 1 ? accounts[0] : null;
+  const headline = one
+    ? `${one.account} is about to get its first invoice, and the tax for ${one.state} has not been marked as checked.`
+    : `${accounts.length} accounts are about to get their first invoice on tax rates that have not been marked as checked.`;
+  const after = 'The invoices go out on their day all the same. The rates that came with the portal are estimates: check them against a current source, then mark them as verified under Tax rates.';
+  const subject = one ? `Tax for ${one.state} not checked: ${one.account}` : `Tax not checked for ${accounts.length} new accounts`;
+  return {
+    subject,
+    text: nl([headline, '', ...accounts.map((a) => `${a.account} (${a.state}). Not checked: ${a.missing.join(', ')}.`), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Billing',
+      title: 'Tax rates not checked',
+      body: [
+        p(escapeHtml(headline)),
+        dataTable([{ label: 'Account' }, { label: 'State' }, { label: 'Not checked' }], accounts.map((a) => [escapeHtml(a.account), escapeHtml(a.state), escapeHtml(a.missing.join(', '))])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open Tax rates') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Sent to the platform’s alert address, once for each account and state.',
+    }),
+  };
+}
+
+/** Accounts whose calls of one day were unlike their last thirty. To the operator. */
+export function unusualCallsEmail({ day: on, accounts, link = '' }) {
+  const headline = `${accounts.length === 1 ? `${accounts[0].account} called` : `${accounts.length} accounts called`} in an unusual way on ${day(on)}.`;
+  const after = 'No call was stopped and no account was changed. Look at the account’s calls, and ask the customer if they are not what you expect.';
+  const subject = accounts.length === 1 ? `Unusual calling: ${accounts[0].account}` : `Unusual calling on ${accounts.length} accounts`;
+  return {
+    subject,
+    text: nl([headline, '', ...accounts.flatMap((a) => [a.account, ...a.reasons.map((r) => `- ${r}`), '']), after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Unusual calling',
+      title: 'Unusual calling',
+      body: [
+        p(escapeHtml(headline)),
+        dataTable([{ label: 'Account' }, { label: 'What was unusual' }], accounts.map((a) => [escapeHtml(a.account), a.reasons.map(escapeHtml).join('<br>')])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open the list') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Sent to the platform’s alert address. Days are counted in UTC. Turn it off under Traceback & trust.',
+    }),
+  };
+}
+
 /**
  * Contract terms nearly up, to whoever provides the accounts: everything one
  * address is due, in one message.

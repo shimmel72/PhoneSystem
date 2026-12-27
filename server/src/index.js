@@ -26,6 +26,8 @@ import { runCollections } from './services/payments.js';
 import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
 import { runMonthlyComparison } from './services/carrier-comparison.js';
+import { runFilingReminders } from './services/filings.js';
+import { runUnusualCalls } from './services/unusual-calls.js';
 import { runContractReminders } from './services/contracts.js';
 import { runResellerNotices } from './services/reseller-notices.js';
 import { forgetReplacedNumbers } from './services/reseller-payout-details.js';
@@ -48,6 +50,7 @@ import { sweepLeftovers } from './services/e911-leftovers.js';
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
 import { router as carrierComparisonRoutes } from './routes/carrier-comparison.js';
+import { router as filingRoutes } from './routes/filings.js';
 import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
@@ -497,8 +500,10 @@ secured.use('/provisioning/test-phones', testPhoneRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
-// Our call records against the carrier's. Ahead of the router its path sits under.
+// Our call records against the carrier's, and the operator's own filings and
+// outage log. Ahead of the router their paths sit under.
 secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
+secured.use('/platform/filings', filingRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
@@ -1184,6 +1189,29 @@ async function runCarrierComparison() {
 }
 setInterval(leaderOnly('runCarrierComparison', runCarrierComparison), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runCarrierComparison', runCarrierComparison), 120_000).unref?.();
+
+// The operator's filing dates and first bills on unchecked tax
+// (services/filings.js), and yesterday's unusual calling
+// (services/unusual-calls.js). Both only report.
+async function runOperatorReports() {
+  try {
+    const { told, errors, counted } = await runFilingReminders();
+    if (told.length) console.log(`[filings] sent ${told.length} reminder(s)`);
+    if (counted) console.log(`[filings] kept the lines by state as of ${counted}`);
+    for (const e of errors) console.warn(`[filings] ${e}`);
+  } catch (err) {
+    console.error(`[filings] the reminders failed: ${err.message}`);
+  }
+  try {
+    const { day, found, error } = await runUnusualCalls();
+    if (day && found.length) console.log(`[calls] ${found.length} account(s) called in an unusual way on ${day}`);
+    if (error) console.warn(`[calls] ${error}`);
+  } catch (err) {
+    console.error(`[calls] the look at unusual calling failed: ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runOperatorReports', runOperatorReports), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runOperatorReports', runOperatorReports), 150_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();

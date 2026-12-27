@@ -628,6 +628,17 @@ function CloseAccountModal({
   );
 }
 
+/** The table of rates came with estimates in it. Said where an account is put in a state, and refuses nothing. */
+function TaxUnchecked({ rate, canFix }: { rate?: { name: string; checked?: boolean }; canFix: boolean }) {
+  if (!rate || rate.checked !== false) return null;
+  return (
+    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+      The tax for {rate.name} is an estimate nobody has checked. Invoices are made on it all the same.{' '}
+      {canFix ? <Link to="/tax" className="font-medium underline">Check it under Tax rates</Link> : 'Ask the platform before you rely on it.'}
+    </p>
+  );
+}
+
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
   const { user, isSuper, canPrice } = useAuth();
   const viewing = useReseller();
@@ -920,6 +931,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             </Select>
           </Field>
         </div>
+        <TaxUnchecked rate={states.find((st: any) => st.state === form.billing_state)} canFix={isSuper} />
 
         {/* Where in the state, for a state billed line by line: the county
             and city surcharges need a county and a city. Shows nothing for

@@ -52,7 +52,7 @@ with:
 - what you have done about it (step 5).
 
 Do not send the customer's identifier (EIN) unless the request is from a law
-enforcement body with legal process; the business name and contact are what a
+enforcement body with legal process ([legal-requests.md](legal-requests.md)); the business name and contact are what a
 traceback asks for. **Confirm with a lawyer** what you may disclose.
 
 ## 5. Act on it
@@ -71,3 +71,23 @@ traceback asks for. **Confirm with a lawyer** what you may disclose.
 
 Keep the request, the CSV and your reply together for at least four years.
 The activity log keeps the search itself.
+
+## Before anybody asks: unusual calling
+
+**Traceback & trust → Unusual calling** looks once a day at the day before (in
+UTC) and compares each account with its own last 30 days. An account is listed
+when it did any of these far beyond what is usual for it:
+
+- called many more different numbers than on its busiest day,
+- had few of its calls answered,
+- had many answered calls end within 10 seconds.
+
+Small numbers of calls are never listed, and an account that has always worked
+that way is not unusual. The alert address (`ALERT_EMAIL`) gets one email a
+day at most, and not again for an account listed the day before; the switch on
+the page turns the email off and leaves the list.
+
+**Nothing is stopped by it.** Look at the account's call history, ask the
+customer, and write what you found under **Mark looked at**. If it was not
+them, or it was and it is unlawful, go to step 5. What does stop calls is the
+outbound limit and the toll limit on the account.

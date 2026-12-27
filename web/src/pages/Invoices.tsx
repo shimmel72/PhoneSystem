@@ -36,6 +36,7 @@ type Schedule = {
   period: { start: string; end: string } | null;
   billed: { id: number; number: string; status: string } | null;
   next_bill_on: string | null;
+  first_bill_tax_unchecked: string | null;
 };
 
 type RunResult = {
@@ -328,6 +329,7 @@ function CardPaymentStatus() {
  * invoice, and the date the automatic run next acts on it.
  */
 function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
+  const { isSuper } = useAuth();
   const [shown, setShown] = useState(false);
   const { data: rows = [] } = useQuery({
     queryKey: ['billing-schedule'],
@@ -335,6 +337,7 @@ function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
   });
   const inService = rows.filter((r) => r.billing_day);
   const due = inService.filter((r) => r.status === 'active' && r.period && !r.billed);
+  const unchecked = inService.filter((r) => r.status === 'active' && r.first_bill_tax_unchecked);
 
   const columns: Column<Schedule>[] = [
     {
@@ -393,6 +396,20 @@ function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
         }
         action={<Button size="sm" onClick={() => setShown((s) => !s)}>{shown ? 'Hide schedule' : 'Show schedule'}</Button>}
       />
+      {unchecked.length > 0 && (
+        <div className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900 last:rounded-b-xl last:border-b-0 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+          <p>
+            {unchecked.length === 1 ? 'One account gets' : `${unchecked.length} accounts get`} a first invoice on a tax rate nobody has checked.
+            {isSuper ? <> <a className="font-medium underline" href="/tax">Check it under Tax rates</a> before it goes out.</> : ' Ask the platform before you rely on it.'}
+          </p>
+          <ul className="mt-1.5 list-disc pl-5">
+            {unchecked.slice(0, 8).map((r) => (
+              <li key={r.tenant_id}>{r.name}: {r.first_bill_tax_unchecked}{r.next_bill_on ? `, ${date(r.next_bill_on)}` : ''}</li>
+            ))}
+            {unchecked.length > 8 && <li>and {unchecked.length - 8} more</li>}
+          </ul>
+        </div>
+      )}
       {shown && <DataTable columns={columns} rows={rows} rowKey={(r) => r.tenant_id} dense empty="No accounts yet" paginate="billing-schedule" />}
     </Card>
   );

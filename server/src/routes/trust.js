@@ -10,6 +10,7 @@ import {
   ID_TYPES, TRACEBACK_COLUMNS, addDno, pendingSignups, importDno, internationalHeld, kycFor, listDno, removeDno,
   saveKyc, setKycVerified, traceback, tracebackRow,
 } from '../services/trust.js';
+import { listUnusual, markLooked } from '../services/unusual-calls.js';
 
 /**
  * Traceback, the do-not-originate list, and know-your-customer records.
@@ -88,6 +89,38 @@ router.get(
       .type('text/csv; charset=utf-8')
       .set('content-disposition', `attachment; filename="traceback-${stamp}.csv"`)
       .send(lines.join('\r\n') + '\r\n');
+  }),
+);
+
+// ----------------------------------------------------- unusual calling ---
+
+router.get(
+  '/unusual-calls',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: { rows: listUnusual(), email: platformSetting('unusual_calls_email') !== '0', through: platformSetting('unusual_calls_through') || null } });
+  }),
+);
+
+router.put(
+  '/unusual-calls/email',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { on } = parse(z.object({ on: z.boolean() }), req.body ?? {});
+    setPlatformSetting('unusual_calls_email', on ? '1' : '0', who(req));
+    audit(req, { action: 'unusual_calls.email', entity: 'platform', detail: { on } });
+    res.json({ data: { email: on } });
+  }),
+);
+
+router.put(
+  '/unusual-calls/:id',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { note } = parse(z.object({ note: z.string().trim().min(1, 'Say what you found').max(1000) }), req.body ?? {});
+    const row = markLooked(req.params.id, note, { by: who(req) });
+    audit(req, { action: 'unusual_calls.looked_at', entity: 'unusual_calls', entityId: row.id, tenantId: row.tenant_id, detail: { day: row.day, note } });
+    res.json({ data: row });
   }),
 );
 

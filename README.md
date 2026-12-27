@@ -2240,6 +2240,15 @@ left off, is billed exactly as before.
   rates that are too low. Last month is compared by itself on the 3rd and
   emails you only when something differs. It changes nothing.
   [docs/voice-billing.md](docs/voice-billing.md).
+- **Filings** — on **Filings**, for the platform: the FCC and USAC dates to
+  confirm, with reminders 30 and 7 days before; an outage log with the user-minutes
+  worked out; and lines by state as a spreadsheet, kept on June 30 and December
+  31. It files nothing. [docs/filing-calendar.md](docs/filing-calendar.md), and
+  a draft for your lawyer on
+  [requests from the police and the courts](docs/legal-requests.md).
+- **Unusual calling** — on **Traceback & trust**: each account's calls of a day
+  against its own last 30 days, by email once a day at most. Nothing is stopped
+  by it. [docs/traceback-runbook.md](docs/traceback-runbook.md).
 - **Paying resellers** — on **Payouts**, inside a reseller: where their money
   is sent, their W-9, and emailing them each statement. A change of bank
   details waits three days. The reseller that is really your own direct sales

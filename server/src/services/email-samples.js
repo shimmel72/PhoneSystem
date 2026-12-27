@@ -23,6 +23,9 @@ import {
   callingRestrictedEmail,
   taxCertificateExpiringEmail,
   carrierComparisonEmail,
+  filingsDueEmail,
+  uncheckedTaxEmail,
+  unusualCallsEmail,
   contractsEndingEmail,
   contractCustomerEmail,
   payoutStatementEmail,
@@ -246,6 +249,24 @@ export const SAMPLE_TEMPLATES = [
     title: 'Calls do not match the carrier’s records',
     audience: 'The platform’s alert address',
     when: 'Last month’s calls were compared with Telnyx’s records on the 3rd and something differed, or the comparison failed three times. Nothing is sent when they match.',
+  },
+  {
+    slug: 'filings-due',
+    title: 'Filing due',
+    audience: 'The platform’s alert address',
+    when: 'A date confirmed on the Filings page is 30 or 7 days away, or has passed without being written down as filed. Each once.',
+  },
+  {
+    slug: 'unchecked-tax',
+    title: 'First invoice on tax rates nobody has checked',
+    audience: 'The platform’s alert address',
+    when: 'An account in service that has never had an invoice is billed in a state whose tax is not marked as verified. Once for each account and state; the invoice goes out all the same.',
+  },
+  {
+    slug: 'unusual-calls',
+    title: 'Unusual calling',
+    audience: 'The platform’s alert address',
+    when: 'An account’s calls of the day before were unlike its last 30 days. One email a day at most, and an account that goes on the same way is not repeated.',
   },
   {
     slug: 'contracts-ending',
@@ -657,6 +678,34 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
             'Outgoing calls cost $212.40 at Telnyx; the wholesale rates here put the same calls at $188.02. The rates on the Wholesale rates page are too low.',
           ],
           link: `${base()}/carrier-check`,
+        }),
+      };
+    case 'filings-due':
+      return {
+        to: 'alerts@skyway.example',
+        ...filingsDueEmail({
+          filings: [
+            { name: 'FCC Form 499-Q', dueOn: '2027-02-01', daysLeft: 7, note: 'Revenue by quarter, filed with USAC.' },
+            { name: 'CPNI certification', dueOn: '2027-03-01', daysLeft: 30, note: 'Signed by an officer, for the calendar year before (47 CFR 64.2009(e)).' },
+          ],
+          link: `${base()}/filings`,
+        }),
+      };
+    case 'unchecked-tax':
+      return {
+        to: 'alerts@skyway.example',
+        ...uncheckedTaxEmail({ accounts: [{ account: 'Lakeside Dental', state: 'Texas', missing: ['tax rate and 911 fee'] }], link: `${base()}/tax` }),
+      };
+    case 'unusual-calls':
+      return {
+        to: 'alerts@skyway.example',
+        ...unusualCallsEmail({
+          day: '2026-12-15',
+          accounts: [{
+            account: 'Lakeside Dental',
+            reasons: ['Called 412 different numbers in a day. Its busiest day of the last 30 was 38.', '11% of 430 calls were answered. 74% is usual for it.'],
+          }],
+          link: `${base()}/trust`,
         }),
       };
     case 'contracts-ending':

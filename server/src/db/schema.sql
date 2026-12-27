@@ -2855,6 +2855,86 @@ CREATE TABLE IF NOT EXISTS contract_notices (
   UNIQUE (tenant_id, ends_on, step, audience)
 );
 
+-- What the operator files with the FCC and others, and when
+-- (services/filings.js). Nothing here files anything. A date is only a
+-- suggestion, and nobody is reminded of it, until somebody confirms it.
+CREATE TABLE IF NOT EXISTS filings (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug          TEXT    UNIQUE,                    -- one of ours, or NULL for one the operator added
+  name          TEXT    NOT NULL,
+  note          TEXT    NOT NULL DEFAULT '',
+  link          TEXT    NOT NULL DEFAULT '',
+  due_on        TEXT,
+  every_months  INTEGER NOT NULL DEFAULT 12,       -- 0 is once
+  status        TEXT    NOT NULL DEFAULT 'suggested', -- suggested | confirmed | not_ours | done
+  confirmed_by  TEXT    NOT NULL DEFAULT '',
+  confirmed_at  TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS filing_history (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  filing_id   INTEGER NOT NULL REFERENCES filings(id) ON DELETE CASCADE,
+  due_on      TEXT    NOT NULL,
+  filed_on    TEXT    NOT NULL,
+  reference   TEXT    NOT NULL DEFAULT '',
+  recorded_by TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_filing_history ON filing_history(filing_id, due_on);
+
+-- Reminders the operator has been sent, so each goes once: a filing date, or
+-- an account about to be billed on tax rates nobody has checked.
+CREATE TABLE IF NOT EXISTS operator_notices (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  sent_to    TEXT NOT NULL DEFAULT '',             -- empty while it is being sent
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, subject)
+);
+
+-- Outages, written down by hand while the facts are fresh.
+CREATE TABLE IF NOT EXISTS outages (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at    TEXT    NOT NULL,                  -- UTC
+  discovered_at TEXT,
+  ended_at      TEXT,                              -- NULL while it goes on
+  what          TEXT    NOT NULL,
+  cause         TEXT    NOT NULL DEFAULT '',
+  lines         INTEGER NOT NULL DEFAULT 0,
+  numbers       INTEGER NOT NULL DEFAULT 0,
+  complete_loss INTEGER NOT NULL DEFAULT 0,
+  affected_911  TEXT    NOT NULL DEFAULT 'unknown', -- yes | no | unknown
+  told          TEXT    NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_by    TEXT    NOT NULL DEFAULT '',
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Lines by state as they stood on June 30 and December 31, the two days the
+-- FCC asks about. Kept because neither can be counted afterwards.
+CREATE TABLE IF NOT EXISTS subscriber_counts (
+  as_of    TEXT PRIMARY KEY,
+  taken_at TEXT NOT NULL DEFAULT (datetime('now')),
+  counted  TEXT NOT NULL DEFAULT '[]'
+);
+
+-- An account whose calls of one day (UTC) were unlike its last thirty
+-- (services/unusual-calls.js). A report: nothing is refused because of a row.
+CREATE TABLE IF NOT EXISTS unusual_calls (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day        TEXT    NOT NULL,
+  reasons    TEXT    NOT NULL DEFAULT '[]',
+  figures    TEXT    NOT NULL DEFAULT '{}',
+  looked_by  TEXT    NOT NULL DEFAULT '',
+  looked_at  TEXT,
+  note       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, day)
+);
+
 -- A month of our call records held against the carrier's own
 -- (services/carrier-comparison.js). `report` is the whole answer as JSON. It
 -- is only ever read: nothing here changes a call or a bill.

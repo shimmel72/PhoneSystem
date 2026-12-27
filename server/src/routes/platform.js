@@ -5,6 +5,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { listRates, rateFor, rateReview, upsertRate } from '../services/tax.js';
+import { stateChecked } from '../services/tenant-tax.js';
 import {
   addSurcharge, citiesOf, countiesForZip, countiesOf, isItemised, itemisedStates, listSurcharges, removeSurcharge,
   resolveBillingPlace, surchargeReview, updateSurcharge,
@@ -610,7 +611,9 @@ router.get(
     if (!req.scope.isSuper && !req.scope.isReseller) {
       throw new HttpError(403, 'Tax rates are for the platform and its resellers');
     }
-    res.json({ data: listRates(), review: rateReview() });
+    // `checked`: everything an account in the state pays has been verified,
+    // for whoever is putting one there (Customers).
+    res.json({ data: listRates().map((r) => ({ ...r, checked: stateChecked(r) })), review: rateReview() });
   }),
 );
 

@@ -72,7 +72,9 @@ if (FORCE) {
   }
 
   const tables = [
-    'audit_log', 'billing_notices', 'contract_notices', 'carrier_comparison_calls', 'carrier_comparisons', 'mail_bounces', 'billing_settings',
+    'audit_log', 'billing_notices', 'contract_notices', 'carrier_comparison_calls', 'carrier_comparisons',
+    'filing_history', 'filings', 'operator_notices', 'outages', 'subscriber_counts', 'unusual_calls',
+    'mail_bounces', 'billing_settings',
     'tax_exemption_certificates', 'tax_exemptions',
     'invoice_usage', 'usage_events', 'billing_charges', 'credit_returns', 'account_credits',
     'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
