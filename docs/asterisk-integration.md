@@ -125,7 +125,7 @@ AMI line protocol — no dependency — with auto-reconnect. The driver
 
 | Portal feature | AMI action / event |
 |---|---|
-| Live calls | `CoreShowChannels`, `Newchannel`, `DialBegin`, `Newstate`, `NewAccountCode`, `Hangup` |
+| Live calls | `CoreShowChannels`, `Newchannel`, `DialBegin`, `BridgeEnter`, `BridgeLeave`, `Newstate`, `NewAccountCode`, `Hangup` |
 | Registrations | `PJSIPShowContacts`, `PJSIPShowEndpoints`, `ContactStatus` |
 | Click-to-call | `Originate` |
 | Hang up a channel | `Hangup` |

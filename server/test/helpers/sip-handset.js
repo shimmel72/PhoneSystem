@@ -18,6 +18,7 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *                         `headers` are [name, value] pairs to send with it
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
+ *     .taken           -> the calls it answered, each as `call` below
  *
  * A reply of 180 leaves a call ringing until the switch cancels it.
  * `call` is there when the call was answered: .transfer(number) sends the
@@ -41,7 +42,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   const waiting = new Map();
   const ringing = new Map();
   const over = new Set();
-  const state = { port: mine, rung: [], invites: [], cancelled: [] };
+  const state = { port: mine, rung: [], invites: [], cancelled: [], taken: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
@@ -71,6 +72,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
       answer = reply(m);
     }
     respond(m, answer, from);
+    // The same tag respond() gave, so what is asked later is within that call.
+    if (m.method === 'INVITE' && answer.status === 200) {
+      state.taken.push(answered({ id: header(m, 'call-id'), body: m.body, n: 1, to: header(m, 'from'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] }));
+    }
     if (m.method === 'INVITE' && answer.status < 200) ringing.set(header(m, 'call-id'), m);
     const given = m.method === 'CANCEL' && ringing.get(header(m, 'call-id'));
     if (given) {

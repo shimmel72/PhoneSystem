@@ -309,6 +309,71 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
     assert.equal((await end(me, urgent)).status, 409);
   });
 
+  test('a plain user ends the call they placed to an outside number, and not one a colleague is on', async () => {
+    const me = at('person1002');
+    const carriers = async (who = me) => (await listed(who)).find((c) => /trunk/.test(c.channel));
+    const mine = await phone('p1002');
+    const { call } = await mine.dial('2125550100');
+    await settle();
+    const own = await carriers();
+    assert.deepEqual([own.mine, own.can_end, own.end_refused, 'phones' in own], [false, true, null, false]);
+    assert.deepEqual([(await end(me, own)).status, (await end(me, own)).status], [200, 404]);
+    await until('it to end', async () => (await legs()).length === 0);
+    assert.ok(call.ended);
+    // While the far end is still ringing.
+    carrierSays = rings;
+    const dialling = mine.dial('2125550100').catch(() => null);
+    await until('the carrier to be rung', carriers);
+    assert.equal((await end(me, await carriers())).status, 200);
+    await clear();
+    await dialling;
+    carrierSays = yes(CARRIER);
+
+    // A colleague's, and one the person has given to a colleague.
+    const notTheirs = async (what) => {
+      const c = await carriers();
+      assert.deepEqual([c.can_end, c.end_refused], [false, 'You can end only your own calls.'], what);
+      assert.equal((await end(me, c)).status, 404, what);
+      assert.ok(await carriers('owner@example.com'), what);
+    };
+    await (await phone('desk')).dial('2125550100');
+    await settle();
+    await notTheirs('a colleague’s');
+    await clear();
+    await phone('p1003', yes());
+    const given = await mine.dial('2125550100');
+    await settle();
+    await given.call.transfer('1003');
+    await until('it to move', async () => !names(await legs()).includes('p1002') && names(await legs()).includes('p1003'));
+    await settle();
+    await notTheirs('one given away');
+    await clear();
+    // One that is ringing their phone is not theirs to cut off for everybody.
+    await phone('p1002', rings);
+    const caller = await pbx.sip({ address: CARRIER, user: '+13105550100' });
+    db.prepare("UPDATE dids SET destination_id = (SELECT id FROM extensions WHERE number = '1002') WHERE e164 = '+12125552003'").run();
+    sync();
+    try {
+      const ringing = caller.dial('+12125552003').catch(() => null);
+      await until('it to ring', async () => names(await legs()).includes('p1002'));
+      await notTheirs('ringing');
+      await clear();
+      await ringing;
+      await phone('p1002', yes());
+      assert.equal((await caller.dial('+12125552003')).status, 200);
+      await settle();
+      assert.equal((await end(me, await carriers())).status, 200, 'answered');
+    } finally {
+      db.prepare("UPDATE dids SET destination_id = ? WHERE e164 = '+12125552003'").run(line1003);
+      sync();
+    }
+    // And their own call to 911 is a call to 911 from the carrier's end as well.
+    await clear();
+    await mine.dial('911');
+    await settle();
+    assert.equal((await end(me, await carriers())).status, 409);
+  });
+
   describe('the dispatcher calling back', () => {
     /** Rings the account from outside, answered or not. */
     const ringIn = async (number, user = '+13105550911') => {
@@ -356,6 +421,127 @@ describe('ending a live call, on a real switch', { skip: NO_SWITCH }, () => {
         db.prepare("UPDATE dids SET destination_id = ? WHERE e164 = '+12125552003'").run(line1003);
         sync();
       }
+    });
+
+    describe('on the direct number of the phone that called 911', () => {
+      const direct = '+12125552003';
+      const forDesk = (number) => db.prepare('UPDATE dids SET destination_id = (SELECT id FROM extensions WHERE number = ?) WHERE e164 = ?').run(number, direct);
+      const why = /dispatcher calling back/;
+      before(() => {
+        forDesk('1004');
+        sync();
+      });
+      after(() => {
+        forDesk('1003');
+        sync();
+      });
+      /** 911 from the desk phone, and then a call from outside that it answers. */
+      const calledBack = async () => {
+        await call911();
+        const desk = await phone('desk', yes());
+        const taken = desk.taken.length;
+        assert.equal((await ringIn(direct)).status, 200);
+        await settle();
+        await nobodyCanEnd('on the phone itself', why);
+        return desk.taken[taken];
+      };
+      const deskGone = async () => !names(await legs()).includes('desk');
+
+      test('is still one after that phone transfers it', async () => {
+        const call = await calledBack();
+        await phone('p1003', yes());
+        assert.equal(await call.transfer('1003'), 202);
+        await until('it to move', async () => (await deskGone()) && names(await legs()).includes('p1003'));
+        await settle();
+        const up = await nobodyCanEnd('transferred', why);
+        assert.equal(up.length, 2, names(up));
+      });
+
+      test('and after a colleague picks it up from their own', async () => {
+        await call911();
+        await phone('desk', rings);
+        const ringing = ringIn(direct).catch(() => null);
+        await until('it to ring', async () => names(await legs()).includes('desk'));
+        assert.equal((await (await phone('p1003')).dial('**1004')).status, 200);
+        await until('it to move', async () => (await deskGone()) && names(await legs()).includes('p1003'));
+        await settle();
+        const up = await nobodyCanEnd('picked up', why);
+        assert.equal(up.length, 2, names(up));
+        await clear();
+        await ringing;
+      });
+
+      test('and parked, when it is not taken by click-to-call either', async () => {
+        const call = await calledBack();
+        await phone('p1003', yes());
+        await call.transfer('70');
+        const slot = await until('it to be parked', async () => (await ami.listParkedCalls([T]))[0]?.slot);
+        await until('the phone to be gone', deskGone);
+        await nobodyCanEnd('parked', why);
+        const res = await api(at('person1003'), '/system/originate', 'POST', { from: '1003', to: slot });
+        assert.equal(res.status, 409, JSON.stringify(res.body));
+        // Collected on a phone, as a person there may.
+        // The switch plays them a tone before it joins the two.
+        assert.equal((await (await phone('p1003')).dial(slot)).status, 200);
+        await until('them to be joined', async () => {
+          const [one, two] = (await ami.client.action({ Action: 'CoreShowChannels' })).rows.map((r) => r.BridgeId);
+          return one && one === two;
+        });
+        await nobodyCanEnd('collected', why);
+      });
+
+      test('and when that phone only joined it later, and has left again', async () => {
+        await call911();
+        forDesk('1003');
+        sync();
+        try {
+          const [desk, other] = [await phone('desk', yes()), await phone('p1003', yes())];
+          assert.equal((await ringIn(direct)).status, 200);
+          await settle();
+          const inbound = (await legs()).find((c) => c.channel.includes('trunk'));
+          assert.equal(inbound.can_end, true, 'it is on another phone');
+          // 1003 asks the desk phone first and then puts the two together.
+          await other.dial('1004');
+          await settle();
+          const asked = (await legs()).find((c) => c.channel.includes('desk'));
+          const joined = await ami.client.action({ Action: 'Bridge', Channel1: inbound.channel, Channel2: asked.channel });
+          assert.match(joined.Response, /success/i, joined.Message);
+          await settle();
+          await desk.taken.at(-1).transfer('1002');
+          await phone('p1002', yes());
+          await until('it to move', deskGone);
+          await settle();
+          const up = await nobodyCanEnd('joined and left', why, (await legs()).filter((c) => c.uniqueid === inbound.uniqueid));
+          assert.equal(up.length, 1);
+        } finally {
+          forDesk('1004');
+          sync();
+        }
+      });
+
+      test('and where the portal lost the switch for a moment, and cannot say which phones it rang', async () => {
+        await call911();
+        forDesk('1003');
+        sync();
+        try {
+          await phone('p1003', yes());
+          assert.equal((await ringIn(direct)).status, 200);
+          await settle();
+          assert.ok((await legs()).every((c) => c.can_end));
+          const reads = () => portal.output.join('').split('switch state read').length;
+          const before = reads();
+          for (const [, fd] of pbx.cli('manager show connected').matchAll(/^\s*portal\s+\S+\s+\d+\s+\d+\s+(\d+)/gm)) pbx.cli(`manager kick session ${fd}`);
+          await until('it to have read what is up again', () => reads() > before);
+          await nobodyCanEnd('after a break', why);
+          await clear();
+          assert.equal((await ringIn(direct)).status, 200);
+          await settle();
+          await canEnd('one that came in since');
+        } finally {
+          forDesk('1004');
+          sync();
+        }
+      });
     });
 
     test('is not every call that comes in', async () => {

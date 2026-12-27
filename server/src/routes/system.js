@@ -100,7 +100,7 @@ router.get(
     // than one that is not there, and a plain user sees their colleagues'
     // calls on this page without being entitled to record them.
     const settingsCache = new Map();
-    const data = channels.map((c) => {
+    const data = channels.map(({ phones, ...c }) => {
       if (!settingsCache.has(c.tenant_id)) settingsCache.set(c.tenant_id, settingsFor(c.tenant_id));
       const settings = settingsCache.get(c.tenant_id);
       const extension = extensionForChannel(c.tenant_id, c.channel);
@@ -115,7 +115,8 @@ router.get(
       // Ending: the same answer the hangup route below gives, so the page
       // offers no button that would be refused and can say why. `end_refused`
       // is the sentence, or null.
-      const refused = c.end_refused ?? (req.user.role === 'customer_user' && !mine ? 'You can end only your own calls.' : null);
+      const notTheirs = req.user.role === 'customer_user' && !mine && !isTheirCall(req.user, { ...c, phones });
+      const refused = c.end_refused ?? (notTheirs ? 'You can end only your own calls.' : null);
       return { ...c, mine, can_record: allowed, can_pause: canPause, can_end: !refused, end_refused: refused };
     });
     res.json({ data });
@@ -187,19 +188,30 @@ async function assertTakesNoEmergencyCall(tenantId, number) {
 }
 
 /**
+ * Whether a call is this person's to end from any of its legs: it is on a
+ * phone of theirs and on nobody else's. A call they placed to an outside
+ * number is listed only as the carrier's leg, which is on no phone at all, so
+ * `mine` alone would refuse them their own call. Ending only: what may be
+ * recorded or paused is judged by the leg itself.
+ */
+const isTheirCall = (user, { tenant_id, phones }) =>
+  phones.length > 0 && phones.every((channel) => extensionForChannel(tenant_id, channel)?.user_id === user.id);
+
+/**
  * Ends a call.
  *
  * Nobody, whatever their role, ends a call to 911, 933, 988 or 711 from here,
  * or the dispatcher ringing back: services/protected-calls.js decides which
  * those are and says why. A plain user ends their own calls and nobody
- * else's, judged as recording judges it below and answered the same way.
+ * else's, judged as recording judges it below, or by isTheirCall above, and
+ * answered the same way.
  */
 router.post(
   '/channels/:uniqueid/hangup',
   wrap(async (req, res) => {
     const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
-    const mine = target && extensionForChannel(target.tenant_id, target.channel)?.user_id === req.user.id;
+    const mine = target && (extensionForChannel(target.tenant_id, target.channel)?.user_id === req.user.id || isTheirCall(req.user, target));
     if (!target || (req.user.role === 'customer_user' && !mine)) {
       throw new HttpError(404, 'That call is not up, or is not on this account');
     }

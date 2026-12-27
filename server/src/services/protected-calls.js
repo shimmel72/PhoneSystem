@@ -131,13 +131,16 @@ function mayBeCallBack(call, known, recent, now) {
   const accounts = new Set(call.map((leg) => leg.tenant_id).filter(Boolean));
   return recent().some((emergency) => {
     if (accounts.size && !accounts.has(emergency.tenant_id)) return false;
-    const rangPhone = call.some((leg) => emergency.phones.has(endpointOf(leg.channel)));
+    const onPhone = call.some((leg) => emergency.phones.has(endpointOf(leg.channel)));
     const given = digits(emergency.callback_number).slice(-10);
     return arrived.some((leg) => {
       // A call that was already up when 911 was dialled is not about it.
       if (!inTime(emergency, now - (Number(leg.duration) || 0) * 1000)) return false;
-      if (rangPhone) return true;
-      const rang = digits(known.get(leg.uniqueid)?.arrived).slice(-10);
+      const heard = known.get(leg.uniqueid);
+      // That phone may have rung for it and be gone: transferred, parked, or
+      // picked up by a colleague.
+      if (onPhone || heard?.missed || [...(heard?.phones ?? [])].some((phone) => emergency.phones.has(phone))) return true;
+      const rang = digits(heard?.arrived).slice(-10);
       return rang.length < 10 || given.length < 10 || rang === given;
     });
   });
@@ -173,7 +176,8 @@ function callsOf(legs) {
  * `legs` is every channel on the switch, whichever account it belongs to: the
  * carrier's leg often belongs to none. `known` is what was heard as each leg
  * began: { emergency } for one that was dialled, { arrived } with the number
- * it rang for one that came in.
+ * it rang for one that came in, with the `phones` its call has rung or been
+ * on since and `missed` where there may have been others.
  */
 export function protectedCalls(legs, known = new Map(), now = Date.now()) {
   let list = null;
@@ -197,15 +201,37 @@ export function protectedCalls(legs, known = new Map(), now = Date.now()) {
   return why;
 }
 
-/** The same rows, each with `end_refused`: why nobody may end it from the portal, or null. */
+/**
+ * The accounts' phones on each call that is not only ringing, by the unique id
+ * of every channel in it. A phone still being rung is not on the call yet: it
+ * may be one of several, and the caller is not its owner's to cut off.
+ */
+function phonesOnCalls(legs) {
+  const on = new Map();
+  for (const call of callsOf(legs)) {
+    const phones = call.filter((leg) => endpointOf(leg.channel) && isDevice(endpointOf(leg.channel)));
+    const said = phones.some((leg) => ['Ringing', 'Down'].includes(leg.state)) ? [] : phones.map((leg) => leg.channel);
+    for (const leg of call) on.set(leg.uniqueid, said);
+  }
+  return on;
+}
+
+/**
+ * The same rows, each with `end_refused`: why nobody may end it from the
+ * portal, or null; and `phones`: the channels of the accounts' phones that are
+ * on the same call, for judging whose call it is (none while any is ringing).
+ */
 export function withEndRefused(rows, legs, known) {
   let why;
+  let on;
   try {
     why = protectedCalls(legs, known);
+    on = phonesOnCalls(legs);
   } catch (err) {
     // Not knowing is not a reason to hang up on somebody.
     console.error(`[protected-calls] could not tell which calls are emergency calls: ${String(err?.message ?? err)}`);
     why = new Map(rows.map((r) => [r.uniqueid, WHY.unknown]));
+    on = new Map();
   }
-  return rows.map((r) => ({ ...r, end_refused: why.get(r.uniqueid) ?? null }));
+  return rows.map((r) => ({ ...r, end_refused: why.get(r.uniqueid) ?? null, phones: on.get(r.uniqueid) ?? [] }));
 }

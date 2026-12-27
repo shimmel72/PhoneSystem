@@ -806,7 +806,14 @@ export class AmiDriver {
     // dialled, { arrived } with the number it rang for one from a carrier. A
     // channel stops saying either the moment it is transferred, and whether
     // it may be ended turns on it (services/protected-calls.js).
+    //
+    // One that came in also keeps `phones`, every phone its call has rung or
+    // been on, because those go when it is transferred, parked or picked up
+    // by somebody else; and `missed` where the portal may not have heard them
+    // all. `linkedid` is the call it is part of now.
     this.legs = new Map();
+    // Who is talking to whom: the channels in each bridge, by unique id.
+    this.bridges = new Map();
     this.contacts = new Map();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
@@ -898,11 +905,33 @@ export class AmiDriver {
           duration: 0,
         });
         // One the switch is making itself starts Down.
-        if (e.ChannelStateDesc === 'Ring') this.legs.set(e.Uniqueid, { arrived: e.Exten ?? '' });
+        if (e.ChannelStateDesc === 'Ring') this.legs.set(e.Uniqueid, { arrived: e.Exten ?? '', linkedid: e.Linkedid, phones: new Set() });
         break;
       case 'DialBegin':
         if (e.DestUniqueid) this.legs.set(e.DestUniqueid, { emergency: dialsEmergency(e.DialString) });
+        for (const leg of this.legs.values()) {
+          if (leg.phones && leg.linkedid === e.DestLinkedid) leg.phones.add(endpointOf(e.DestChannel) || e.DestChannel);
+        }
         break;
+      // Two channels put together, by an answer, a transfer, a pickup or a
+      // parking slot. From here on they are one call.
+      case 'BridgeEnter': {
+        const inside = this.bridges.get(e.BridgeUniqueid) ?? new Map();
+        this.bridges.set(e.BridgeUniqueid, inside.set(e.Uniqueid, e.Channel));
+        for (const id of inside.keys()) {
+          const leg = this.legs.get(id);
+          if (!leg?.phones) continue;
+          leg.linkedid = e.Linkedid;
+          for (const channel of inside.values()) leg.phones.add(endpointOf(channel) || channel);
+        }
+        break;
+      }
+      case 'BridgeLeave': {
+        const inside = this.bridges.get(e.BridgeUniqueid);
+        inside?.delete(e.Uniqueid);
+        if (!inside?.size) this.bridges.delete(e.BridgeUniqueid);
+        break;
+      }
       // An inbound call has no accountcode when the channel is created --
       // from-pstn sets it a priority later, and Asterisk announces the change
       // here. Without this the live calls screen shows every inbound call as
@@ -999,6 +1028,10 @@ export class AmiDriver {
    * only ever show what has happened since it connected.
    */
   async #prime() {
+    // Before anything is awaited, so it is only said of calls from before the
+    // connection dropped: which phones they rang meanwhile was not heard.
+    for (const leg of this.legs.values()) if (leg.phones) leg.missed = true;
+    this.bridges.clear();
     const contacts = await this.client.action({ Action: 'PJSIPShowContacts' });
     for (const row of contacts.rows || []) {
       if (row.Event === 'ContactList' || row.Event === 'ContactStatusDetail') {
@@ -1012,6 +1045,9 @@ export class AmiDriver {
     for (const id of this.legs.keys()) if (!up.has(id)) this.legs.delete(id);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel') continue;
+      if (row.BridgeId) {
+        this.bridges.set(row.BridgeId, (this.bridges.get(row.BridgeId) ?? new Map()).set(row.Uniqueid, row.Channel));
+      }
       this.live.set(row.Uniqueid, {
         uniqueid: row.Uniqueid,
         channel: row.Channel,
@@ -2058,7 +2094,7 @@ export class AmiDriver {
     // Judged over the whole switch and before anything is left out: the
     // carrier's leg of a call can belong to no account.
     const legs = (res.rows || []).map((r) => ({
-      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: r.BridgeId, channel: r.Channel, context: r.Context, exten: r.Exten,
+      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: r.BridgeId, channel: r.Channel, state: r.ChannelStateDesc, context: r.Context, exten: r.Exten,
       priority: r.Priority, application: r.Application, data: r.ApplicationData, duration: seconds(r),
       tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
     }));
