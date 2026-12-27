@@ -248,7 +248,9 @@ claim saying which of them is active, which that server renews every five
 seconds. `phonesystem-ha.service` runs on both (`scripts/ha.mjs guard`):
 
 - The active one **stops its own portal** if it finds the claim is the other's,
-  or if it has not been able to renew it for twenty seconds.
+  or if it has not been able to renew it for twenty seconds. For as long as
+  something there will not stop, it goes on renewing, and is not taken over
+  from.
 - The standby takes over when the active one says it has stopped, or when it has
   not been heard from for thirty seconds. After taking the claim it waits
   forty-five more, for a server that was only slow to notice.
@@ -267,6 +269,7 @@ was there before is moved aside, not deleted.
 | Asterisk or the portal fails on it, and the server is up | it loses the address, stops, sends its last changes, and hands over | 30 s, plus the restore |
 | The two cannot see each other, and both can see the shared directory | the standby is refused, lets the address go, and tries again in a minute | nothing changes |
 | The active server loses the shared directory | its portal stops. Asterisk goes on | until it is back |
+| The portal will not stop on a server that is up | nobody takes over. Its log says "did not stop. Trying again" | until it stops, or you switch that server off and promote with `--other-server-is-off` |
 
 **On a single server none of this exists.** Without `/etc/phonesystem/ha.json`
 every command here says so and does nothing.
@@ -368,8 +371,9 @@ Run, on one machine:
   `scripts/ha.mjs promote` restoring that copy.
 - Both servers as two sets of processes sharing a directory
   (`server/test/ha-failover.test.js`): a handover, a death, a server that freezes
-  and wakes, a server that comes back with its old database, a stale copy, a
-  wrong key, a lost shared directory. At no moment did two portals run.
+  and wakes, a server that comes back with its old database, a portal that will
+  not stop, a stale copy, a wrong key, a lost shared directory. At no moment
+  did two portals run.
 - The installer against stand-ins for systemd and the bucket
   (`server/test/ha-install.test.js`).
 
@@ -379,10 +383,13 @@ configuration, a network mount that hangs rather than fails, systemd's own
 handling of the units, and a copy in real object storage. Do not promise
 failover to a customer until you have pulled the plug on a real one.
 
-One case is covered only by timing. A server that is *suspended* whole, a
-virtual machine paused by its host, cannot stop itself while it is suspended.
-It does so within seconds of waking. Until then its portal can answer whoever
-still reaches it, and what they change there is lost.
+What is covered only by timing is a server that is running and cannot say so.
+One that is *suspended* whole, a virtual machine paused by its host, stops
+itself within seconds of waking. One that has lost the shared directory stops
+its portal after twenty seconds, but if its portal will not stop, or if
+`phonesystem-ha.service` itself hangs, the other server hears only silence and
+takes over. Until the first one stops, its portal can answer whoever still
+reaches it, and what they change there is lost.
 
 ## Added since: which new work is leader-only
 

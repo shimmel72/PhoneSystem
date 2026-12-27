@@ -43,6 +43,10 @@ import { findKey, integrity, plainEnv, proveKey, stampOf } from './backup.mjs';
  * taking the claim, for a holder that was only slow to see that and stop. No
  * two clocks are ever compared: each side times only what it sees change.
  *
+ * A holder that is alive and has not managed to stop goes on renewing its
+ * beat, whoever has the claim by then, and nobody takes over from a beat that
+ * moves. Silence means only that nobody is there to ask.
+ *
  * On a server with no configuration file -- every single server -- all of
  * it does nothing.
  */
@@ -289,9 +293,47 @@ export class Guard {
     this.seen = 0;
     this.serving = false; // whether it has confirmed, and started, this claim
     this.stopped = false; // whether it has made sure nothing here serves
+    // The claim the portal here was last started under. What a guard before
+    // this one was serving is in /run, which a restart of the server empties.
+    this.held = Number(readRun('active')) || 0;
     this.lastOk = this.now();
     this.asked = null;
     this.last = {};
+  }
+
+  /** Says that this server is there, under a claim it has or had. */
+  #beat(epoch) {
+    return this.files.writeBeat(epoch, { n: ++this.n, pid: process.pid, at: new Date().toISOString(), ...this.last });
+  }
+
+  /**
+   * Waits for something that may take longer than the other server waits
+   * before it calls this one dead -- systemd gives the portal and the copier
+   * half a minute to stop -- and goes on saying that this one is there. The
+   * work is never kept waiting for that: shared storage that is gone is one
+   * of the reasons to stop.
+   */
+  async #meanwhile(epoch, work, { atOnce = false } = {}) {
+    let saying = null;
+    const say = () => { saying ??= this.#beat(epoch).catch(() => {}).finally(() => { saying = null; }); };
+    if (atOnce) say();
+    const timer = setInterval(say, this.config.beatMs);
+    try {
+      return await work;
+    } finally {
+      clearInterval(timer);
+      await saying;
+    }
+  }
+
+  /** Stops this server serving. Until it really has, its beat goes on, and that is what keeps the other from starting. */
+  async #stop() {
+    if (!this.held) {
+      this.stopped = await stopServing(this.log);
+      return;
+    }
+    this.stopped = await this.#meanwhile(this.held, stopServing(this.log), { atOnce: true });
+    if (this.stopped) this.held = 0;
   }
 
   async tick() {
@@ -307,7 +349,7 @@ export class Guard {
         this.log('stopping the portal here, because the other server may take over at any moment');
         this.serving = false;
         this.seen = 0;
-        this.stopped = await stopServing(this.log);
+        await this.#stop();
         setRole('storage');
       }
     }
@@ -321,7 +363,7 @@ export class Guard {
       this.epoch = 0;
       if (this.serving) this.log(`${claim?.node ?? 'nobody'} holds the claim now: stopping the portal here`);
       this.serving = false;
-      if (!this.stopped) this.stopped = await stopServing(this.log);
+      if (!this.stopped) await this.#stop();
       if (!promoting() && !roleOf().startsWith('refused')) setRole('standby');
       return;
     }
@@ -333,8 +375,8 @@ export class Guard {
     }
     // What the standby compares a restored copy with. One beat old, so that
     // the copier has had time to send it.
-    const facts = await this.facts();
-    await files.writeBeat(claim.epoch, { n: ++this.n, pid: process.pid, at: new Date().toISOString(), ...this.last });
+    const facts = await this.#meanwhile(claim.epoch, this.facts());
+    await this.#beat(claim.epoch);
     this.last = facts;
     this.seen += 1;
 
@@ -343,7 +385,7 @@ export class Guard {
       // The promotion died part of the way. What is on disk may be this
       // server's old database, so it is not served; let the claim go.
       this.log('a promotion here was cut short: giving the claim up');
-      this.stopped = await stopServing(this.log);
+      await this.#stop();
       await files.release(claim.epoch, { stopped: false });
       return setRole(`refused ${Date.now()}`);
     }
@@ -355,9 +397,10 @@ export class Guard {
       writeRun('active', claim.epoch);
       this.serving = true;
       this.stopped = false;
+      this.held = claim.epoch;
       setRole('active');
       this.log(`this server (${config.node}) is the active one`);
-      await startServing(this.log);
+      await this.#meanwhile(claim.epoch, startServing(this.log));
       return undefined;
     }
     setRole('active');
@@ -371,7 +414,7 @@ export class Guard {
     if (live && ['BACKUP', 'FAULT', 'STOP'].includes(vrrpState()) && !isPaused()) {
       this.log(`handing over to ${wanted.node}`);
       this.serving = false;
-      this.stopped = await stopServing(this.log);
+      await this.#stop();
       // Said only once it is so. If something would not stop, the claim is
       // kept and the next tick tries again.
       if (this.stopped) await files.release(claim.epoch, { stopped: true });
@@ -401,6 +444,14 @@ export function newestChange(Database, file) {
   } finally {
     db?.close();
   }
+}
+
+/** Whether any server but the holder of claim `took` is still renewing a beat. */
+async function anotherIsThere(files, took, config) {
+  const then = await files.beats();
+  await sleep(3 * config.beatMs);
+  const now = await files.beats();
+  return Object.keys(now).some((n) => Number(n) !== took && now[n] !== then[n]);
 }
 
 /** Waits until the holder has released the claim, or has not been heard from for long enough. */
@@ -530,6 +581,7 @@ export async function promote({ Database, dbPath, env = {}, override = false, ac
 
     setRole('promoting');
     let next = claim.epoch + 1;
+    let certain = true; // that the other has stopped, or on the operator's word
     if (override) {
       log(`OVERRIDE: taking over without waiting, on your word that ${claim.node} is switched off`);
       next = Math.max(next, (await files.highest()) + 1);
@@ -546,10 +598,8 @@ export async function promote({ Database, dbPath, env = {}, override = false, ac
         await sleep(config.settleMs);
         // A holder that came back stops itself when it sees the claim has
         // moved, and its beats stop with it. One still beating has not.
-        const then = await files.beats();
-        await sleep(3 * config.beatMs);
-        const now = await files.beats();
-        if (Object.keys(now).some((n) => Number(n) !== took && now[n] !== then[n])) throw new Stop('the other server is still running and has not stopped');
+        certain = false;
+        if (await anotherIsThere(files, took, config)) throw new Stop('the other server is still running and has not stopped');
       }
     }
 
@@ -562,6 +612,9 @@ export async function promote({ Database, dbPath, env = {}, override = false, ac
     } else {
       const expect = served ? (await files.beat(served.epoch).catch(() => null))?.change ?? 0 : 0;
       await restoreDatabase({ Database, dbPath, env, expect, acceptOlder, log });
+      // Fetching a large database takes minutes, in which a server that was
+      // silent can have come back.
+      if (!certain && (await anotherIsThere(files, took, config))) throw new Stop('the other server has come back and has not stopped');
     }
     const holds = await files.claim();
     if (holds?.epoch !== took || holds.node !== config.node) throw new Stop(`${holds?.node ?? 'Another server'} took over while the database was being restored`);

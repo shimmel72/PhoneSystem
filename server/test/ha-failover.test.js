@@ -61,7 +61,7 @@ case "$verb $1" in
     '${process.execPath}' '${HA}' may-run >> "$U/log" || exit 0
     touch "$U/$1"; [ "$1" = litestream.service ] && send ;;
   "stop litestream.service") [ -e "$U/$1" ] && send; rm -f "$U/$1" ;;
-  "stop phonesystem.service") [ -e "$U/hang" ] || rm -f "$U/$1" ;;
+  "stop phonesystem.service") [ -e "$U/slow" ] && sleep "$(cat "$U/slow")"; [ -e "$U/hang" ] || rm -f "$U/$1" ;;
   "start phonesystem-ha-promote.service") ( '${process.execPath}' '${HA}' promote >> "$U/log" 2>&1 & ) ;;
 esac
 exit 0`);
@@ -75,7 +75,8 @@ const run = (n, ...args) =>
   });
 
 function startGuard(n) {
-  n.guard = spawn(process.execPath, [HA, 'guard'], { env: n.env, stdio: ['ignore', fs.openSync(path.join(n.units, 'log'), 'a'), 'inherit'] });
+  // A process group of its own, so that the whole server can be switched off.
+  n.guard = spawn(process.execPath, [HA, 'guard'], { env: n.env, detached: true, stdio: ['ignore', fs.openSync(path.join(n.units, 'log'), 'a'), 'inherit'] });
   fs.writeFileSync(path.join(n.units, 'phonesystem-ha.service'), '');
 }
 /** The guard ending takes the portal and the copier with it, as BindsTo does. */
@@ -90,8 +91,14 @@ async function stopGuard(n, signal = 'SIGTERM') {
   n.guard = null;
   for (const u of ['phonesystem-ha', 'phonesystem', 'litestream']) fs.rmSync(path.join(n.units, `${u}.service`), { force: true });
 }
-/** The whole machine off, and what is in /run gone with it. */
+/**
+ * The whole machine off, and what is in /run gone with it. Everything the
+ * guard had started goes too: a `systemctl start` left behind by a server
+ * that is off used to finish a moment later, and "start" its copier there.
+ */
 async function powerOff(n) {
+  const group = n.guard?.pid;
+  if (group) process.kill(-group, 'SIGKILL');
   await stopGuard(n, 'SIGKILL');
   fs.rmSync(n.run, { recursive: true, force: true });
   fs.mkdirSync(n.run);
@@ -297,9 +304,13 @@ describe('failing over', () => {
 
   test('handed over with every change when the active server has lost the address', async () => {
     change(a, 'just before');
+    // Its portal takes longer to stop than bravo waits before it calls a
+    // silent server dead. It is not silent while it does.
+    fs.writeFileSync(path.join(a.units, 'slow'), String(1.5 * TIMING.staleMs / 1000));
     vrrp(a, 'FAULT');
     vrrp(b, 'MASTER');
     await until('bravo serves', () => active(b));
+    fs.rmSync(path.join(a.units, 'slow'));
     assert.ok(!active(a) && !copying(a));
     assert.deepEqual(changes(b.db), ['first', 'just before']);
     assert.match(fs.readFileSync(path.join(b.units, 'log'), 'utf8'), /alpha has stopped and handed over/);
@@ -411,8 +422,34 @@ describe('when it is not certain, nothing starts', () => {
     const r = await run(b, 'promote');
     assert.equal(r.code, 1, r.out);
     assert.ok(active(a) && !active(b));
-    fs.rmSync(path.join(a.units, 'hang'));
+    // Nor when each try takes longer than the wait for a silent server.
+    fs.writeFileSync(path.join(a.units, 'slow'), String(1.5 * TIMING.staleMs / 1000));
+    const slow = await run(b, 'promote');
+    assert.equal(slow.code, 1, slow.out);
+    assert.match(slow.out, /alpha is running and has not handed over/);
+    assert.ok(active(a) && !active(b));
+    fs.rmSync(path.join(a.units, 'slow'));
     vrrp(a, 'MASTER');
+  });
+
+  test('nor from one that froze, woke to find the claim gone, and cannot stop', async () => {
+    await until('alpha is itself again', async () => (await run(a, 'may-run')).code === 0);
+    // It can be read half-written, so what it says is looked for in the text.
+    const claim = () => fs.readFileSync(path.join(mount, 'phonesystem-ha', 'claim.json'), 'utf8');
+    a.guard.kill('SIGSTOP');
+    const promotion = run(b, 'promote');
+    await until('bravo has the claim', () => claim().includes('"node":"bravo"'));
+    a.guard.kill('SIGCONT');
+    const r = await promotion;
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /the other server is still running and has not stopped/);
+    assert.ok(active(a) && !active(b));
+    // Once it can stop it does, and it is the one to have the claim back.
+    fs.rmSync(path.join(a.units, 'hang'));
+    await until('alpha stops', () => !active(a));
+    const back = await run(a, 'promote');
+    assert.equal(back.code, 0, back.out);
+    await until('alpha serves', () => active(a));
   });
 
   test('the override takes over at once, on the operator\'s word', async () => {
