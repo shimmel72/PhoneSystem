@@ -11,7 +11,7 @@ import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
 import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
-import { PROVIDER_PRICE_ROWS, logRowForCustomer } from '../lib/own-lines.js';
+import { PROVIDER_PRICE_ROWS, logRowForCustomer, logRowsFor } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -533,6 +533,8 @@ function auditQuery(req) {
     where.push('a.tenant_id = ?');
     params.push(s.tenantId);
   }
+  const theirs = logRowsFor(req.user, s);
+  if (theirs) where.push(theirs);
   if (req.query.tenantId) {
     s.assertTenant(req.query.tenantId);
     where.push('a.tenant_id = ?');

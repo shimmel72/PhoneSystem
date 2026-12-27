@@ -165,6 +165,28 @@ const IN_CARRIER_PRICES = /^(cost_cents|limit_cents|(total_)?limit_dollars|was_r
 // a changed price is filed under the account that has the number.
 const BUY_PRICE = /^wholesale_/;
 
+/**
+ * Rows of the activity log that a reader is not given at all, as SQL on an
+ * `audit_log` alias.
+ *
+ *   - what the platform operator wrote after looking into an account's unusual
+ *     calling. Nobody is told that it was looked into (services/unusual-calls.js),
+ *     and the account may be the one that is suspected, or its reseller;
+ *   - the operator's tidying of returned mail, which quotes the mail server and
+ *     says who marked a message as spam. The reseller sees both already;
+ *   - which bank a reseller is paid at and its tax form. Those pages are for its
+ *     administrators and not its technicians.
+ */
+const OPERATOR_ONLY = `a.action NOT LIKE 'unusual\\_calls.%' ESCAPE '\\'`;
+export const LOG_ROWS_FOR_CUSTOMER = `(${OPERATOR_ONLY} AND a.action != 'mail.bounce_cleared')`;
+export function logRowsFor(user, scope) {
+  if (scope.isCustomer) return LOG_ROWS_FOR_CUSTOMER;
+  if (!scope.byReseller) return '';
+  return user.role === 'reseller_admin'
+    ? OPERATOR_ONLY
+    : `(${OPERATOR_ONLY} AND a.action NOT LIKE 'payout.details%' AND a.action NOT LIKE 'reseller.tax\\_form%' ESCAPE '\\')`;
+}
+
 /** A row of the activity log as the account it is about may read it: the same figures are left out. */
 export function logRowForCustomer(row) {
   const aboutALimit = ABOUT_A_LIMIT.test(row.action);

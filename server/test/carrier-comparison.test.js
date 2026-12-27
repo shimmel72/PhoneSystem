@@ -19,6 +19,7 @@ const NOW = new Date('2026-12-03T12:00:00Z');
 
 let db;
 let c;
+let wholesaleDeck;
 let outbox;
 let telnyx;
 let records = [];
@@ -39,10 +40,10 @@ let uid = 0;
 const ours = (o) => {
   const { when, ...rest } = o;
   uid += 1;
-  const r = { tenant_id: 1, uniqueid: `u${uid}`, src: '+12165550100', dst: '3035550111', direction: 'outbound', disposition: 'ANSWERED', billsec: 60, cost_cents: 0.5, ...rest };
+  const r = { tenant_id: 1, uniqueid: `u${uid}`, src: '+12165550100', dst: '3035550111', direction: 'outbound', disposition: 'ANSWERED', billsec: 60, cost_cents: 0.5, channel: 'PJSIP/t1-desk-00000001', linkedid: '', sent_out: '', sent_out_cents: 0, ...rest };
   db.prepare(
-    `INSERT INTO cdrs (tenant_id,uniqueid,calldate,src,dst,direction,disposition,duration,billsec,cost_cents) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-  ).run(r.tenant_id, r.uniqueid, when, r.src, r.dst, r.direction, r.disposition, r.billsec, r.billsec, r.cost_cents);
+    `INSERT INTO cdrs (tenant_id,uniqueid,calldate,src,dst,direction,disposition,duration,billsec,cost_cents,channel,linkedid,sent_out,sent_out_cents) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(r.tenant_id, r.uniqueid, when, r.src, r.dst, r.direction, r.disposition, r.duration ?? r.billsec, r.billsec, r.cost_cents, r.channel, r.linkedid, r.sent_out, r.sent_out_cents);
 };
 const run = async (o = {}) => {
   const r = c.startComparison(MONTH, { now: NOW, ...o });
@@ -100,6 +101,7 @@ before(async () => {
   db = dbmod.db;
   dbmod.migrate();
   c = await import('../src/services/carrier-comparison.js');
+  ({ wholesaleDeck } = await import('../src/services/rating.js'));
   const plan = db.prepare("SELECT id FROM reseller_plans WHERE model='revshare'").get().id;
   db.prepare("INSERT INTO resellers (id,name,slug,reseller_plan_id) VALUES (1,'R','r',?)").run(plan);
   for (const [id, name] of [[1, 'Acme'], [2, 'Bistro'], [3, 'Elsewhere Ltd']]) {
@@ -116,8 +118,11 @@ before(async () => {
 after(() => telnyx.close());
 beforeEach(() => {
   records = []; requests = []; usage = undefined; trouble = []; short = '';
-  db.exec('DELETE FROM cdrs; DELETE FROM carrier_comparisons; DELETE FROM platform_settings;');
+  db.exec('DELETE FROM cdrs; DELETE FROM carrier_comparisons; DELETE FROM platform_settings; DELETE FROM rates;');
+  pricedFrom('2026-01-01 00:00:00');
 });
+/** From when calls are priced by the number that was rung (services/rating.js). */
+const pricedFrom = (at) => db.prepare("INSERT OR REPLACE INTO platform_settings (key, value) VALUES ('calls_priced_as_rung_from', ?)").run(at);
 
 describe('one number, however it is written', () => {
   test('is the same number, and an address is not one', () => {
@@ -236,6 +241,164 @@ describe('what does not match', () => {
   });
 });
 
+describe('the rates are held against what Telnyx charges', () => {
+  const rate = (prefix, cents) => db.prepare('INSERT INTO rates (deck_id, prefix, millicents_per_min, increment_sec) VALUES (?,?,?,60)').run(wholesaleDeck().id, prefix, cents * 1000);
+  const month = (dialled, rung, recorded, dollars) => {
+    for (let i = 0; i < 40; i += 1) {
+      const when = `2026-11-06 10:${String(i).padStart(2, '0')}:00`;
+      ours({ when, dst: dialled, billsec: 600, cost_cents: recorded });
+      theirs({ when, cld: rung, call_sec: 600, billed_sec: 600, cost: String(dollars) });
+    }
+  };
+
+  // Those records keep the price they were given, which was of the digits as
+  // they were typed: nothing for 011, and Australia's for 614 in Ohio.
+  test('right ones are not called wrong over calls from before those were priced by the number that was rung', async () => {
+    rate('44', 2); rate('61', 9); rate('1', 1);
+    pricedFrom('2026-12-20 00:00:00');
+    month('011442079460000', '+442079460000', 0, 0.2);
+    month('6145550123', '+16145550123', 90, 0.1);
+    const r = await run();
+    assert.deepEqual(r.findings, []);
+    assert.equal(r.row.report.outgoing_at_our_rates_cents, 1200);
+    assert.equal(r.row.report.outgoing_at_carrier_cents, 1200);
+  });
+
+  test('wrong ones still are, over old calls and new ones', async () => {
+    rate('44', 1);
+    pricedFrom('2026-12-20 00:00:00');
+    month('011442079460000', '+442079460000', 0, 0.2);
+    assert.match((await run()).findings[0].text, /\$8\.00 at Telnyx; .* \$4\.00\. The rates on the Wholesale rates page are too low/);
+    pricedFrom('2026-01-01 00:00:00');
+    db.exec('UPDATE cdrs SET cost_cents = 5');
+    assert.match((await run()).findings[0].text, /\$8\.00 at Telnyx; .* \$2\.00\. /);
+  });
+
+  test('a toll-free number has no rate to be wrong', async () => {
+    rate('1', 1);
+    month('8005550123', '+18005550123', 0, 0.2);
+    assert.deepEqual(keys(await run()), []);
+  });
+});
+
+describe('a call that is not one record to one leg', () => {
+  const inbound = (o) => ours({ direction: 'inbound', src: '+13035550199', dst: '+12165550100', cost_cents: 0, channel: 'PJSIP/trunk-1-00000001', ...o });
+  const rangIn = (o) => theirs({ direction: 'inbound', cli: '+13035550199', cld: '+12165550100', ...o });
+  const clean = async () => {
+    const r = await run();
+    assert.equal(r.status, 'done', r.error);
+    assert.deepEqual([r.findings, r.row.calls], [[], []]);
+    return r.row.report;
+  };
+
+  test('a caller sent on outside is two at Telnyx, however long they waited first', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      const m = String(i * 5).padStart(2, '0');
+      inbound({ when: `2026-11-06 10:${m}:00`, billsec: 120, sent_out: '+13035550177', sent_out_cents: 12 });
+      rangIn({ when: `2026-11-06 10:${m}:00`, call_sec: 120, billed_sec: 120 });
+      theirs({ when: `2026-11-06 10:${m}:01`, cld: '+13035550177', call_sec: 119, billed_sec: 120, cost: '0.12' });
+    }
+    // Twenty minutes in a queue, and then five on somebody's mobile abroad.
+    // Another caller was sent to the same mobile meanwhile.
+    inbound({ when: '2026-11-07 10:00:00', billsec: 1500, sent_out: '+442079460000', sent_out_cents: 50 });
+    rangIn({ when: '2026-11-07 10:00:00', call_sec: 1500, billed_sec: 1500 });
+    theirs({ when: '2026-11-07 10:20:00', cld: '+442079460000', call_sec: 295, billed_sec: 300, cost: '0.10' });
+    inbound({ when: '2026-11-07 10:03:00', billsec: 60, src: '+13035550198', sent_out: '+442079460000', sent_out_cents: 2 });
+    rangIn({ when: '2026-11-07 10:03:00', cli: '+13035550198' });
+    theirs({ when: '2026-11-07 10:03:10', cld: '+442079460000', call_sec: 50, cost: '0.02' });
+    const report = await clean();
+    assert.equal(report.counts.matched, 24);
+    assert.equal(report.totals.ours.calls, 24);
+    assert.equal(report.outgoing_at_our_rates_cents, 120);
+    assert.equal(report.outgoing_at_carrier_cents, 120);
+  });
+
+  test('one that rang and was not taken there is not an answered call', async () => {
+    inbound({ when: '2026-11-06 10:00:00', billsec: 90, disposition: 'NO ANSWER', sent_out: '+13035550177', sent_out_cents: 12 });
+    rangIn({ when: '2026-11-06 10:00:00', call_sec: 90, billed_sec: 120 });
+    await clean();
+  });
+
+  test('one that really is missing, or goes on for hours longer, is still found among them', async () => {
+    inbound({ when: '2026-11-06 10:00:00', sent_out: '+13035550177', sent_out_cents: 6 });
+    rangIn({ when: '2026-11-06 10:00:00' });
+    theirs({ when: '2026-11-06 10:00:01', cld: '+13035550177', call_sec: 7200, billed_sec: 7200, cost: '0.72' });
+    theirs({ when: '2026-11-06 13:00:01', cld: '+13035550177', cost: '0.06' });
+    inbound({ when: '2026-11-07 10:00:00', sent_out: '+13035550178', sent_out_cents: 6 });
+    rangIn({ when: '2026-11-07 10:00:00' });
+    assert.deepEqual(keys(await run()), ['carrier_only', 'ours_only', 'length']);
+  });
+
+  test('a number that leads straight to a mobile: the call in is known by its caller', async () => {
+    const channel = 'PJSIP/trunk-1-00000009';
+    ours({ when: '2026-11-06 10:00:00', uniqueid: '1.1', linkedid: '1.1', channel, src: '+13035550199', dst: '+13035550177', cost_cents: 1 });
+    rangIn({ when: '2026-11-06 10:00:00' });
+    theirs({ when: '2026-11-06 10:00:01', cli: '+13035550199', cld: '+13035550177', cost: '0.01' });
+    const report = await clean();
+    assert.equal(report.counts.matched, 2);
+    // Under the number that was rung, not under the caller's.
+    assert.deepEqual(report.numbers.map((n) => [n.number, n.carrier.calls]), [['+12165550100', 2]]);
+    // Another caller's call that is missing is not taken for it, nor one to
+    // another account.
+    rangIn({ when: '2026-11-06 10:00:20', cli: '+13035550111' });
+    rangIn({ when: '2026-11-06 10:00:20', cld: '+12165550200' });
+    assert.match((await run()).findings[0].text, /charged for 2 calls/);
+  });
+
+  test('the same with the account’s own number put in the caller’s place, when the call began with them', async () => {
+    const passed = (linkedid) => ours({ when: '2026-11-06 10:00:00', uniqueid: '1.2', linkedid, channel: 'PJSIP/trunk-1-00000009', dst: '+13035550177', cost_cents: 1 });
+    passed('1.2');
+    rangIn({ when: '2026-11-06 10:00:00' });
+    theirs({ when: '2026-11-06 10:00:01', cld: '+13035550177', cost: '0.01' });
+    await clean();
+    // Somebody here rang out and passed it on: no caller came in.
+    db.exec('DELETE FROM cdrs');
+    passed('1.1');
+    assert.deepEqual(keys(await run()), ['carrier_only']);
+  });
+
+  test('a call passed on goes on at Telnyx after our record of it ends', async () => {
+    // Somebody rang out and passed it to a colleague, who talked for an hour.
+    ours({ when: '2026-11-06 10:00:00', uniqueid: '2.1', linkedid: '2.1', billsec: 60 });
+    ours({ when: '2026-11-06 10:01:00', uniqueid: '2.2', linkedid: '2.1', channel: 'PJSIP/trunk-1-00000002', direction: 'internal', src: '3035550111', dst: '1003', billsec: 3600 });
+    theirs({ when: '2026-11-06 10:00:00', call_sec: 3660, billed_sec: 3660, cost: '3.05' });
+    // Somebody rang in and was passed on to a mobile.
+    inbound({ when: '2026-11-07 10:00:00', uniqueid: '3.1', linkedid: '3.1', billsec: 30 });
+    ours({ when: '2026-11-07 10:00:30', uniqueid: '3.1', linkedid: '3.1', channel: 'PJSIP/trunk-1-00000003', dst: '3035550177', billsec: 600, cost_cents: 5 });
+    rangIn({ when: '2026-11-07 10:00:00', call_sec: 630, billed_sec: 660 });
+    theirs({ when: '2026-11-07 10:00:30', cld: '+13035550177', call_sec: 600, billed_sec: 600, cost: '0.05' });
+    await clean();
+  });
+
+  test('911 and 933 are filed as calls inside the account, and go to the carrier', async () => {
+    for (const [number, cld] of [['911', '911'], ['933', '+1933']]) {
+      ours({ when: '2026-11-06 10:00:00', direction: 'internal', src: '+12165550100', dst: number, cost_cents: 0 });
+      theirs({ when: '2026-11-06 10:00:01', cld, cost: '1.50' });
+    }
+    // Of an account whose own trunk is somebody else's, by the emergency trunk.
+    ours({ when: '2026-11-06 11:00:00', tenant_id: 3, direction: 'internal', src: '+12165550300', dst: '911', cost_cents: 0 });
+    theirs({ when: '2026-11-06 11:00:01', cli: '+12165550300', cld: '911' });
+    // By a trunk that is not Telnyx's: no more is claimed than is known.
+    ours({ when: '2026-11-06 12:00:00', direction: 'internal', dst: '911', cost_cents: 0 });
+    assert.equal((await clean()).counts.matched, 3);
+  });
+
+  test('988 sent as another number, a free call from a menu, and a call the daily limit stopped', async () => {
+    process.env.DIAL_988_AS = '+18002738255';
+    try {
+      ours({ when: '2026-11-06 10:00:00', dst: '988', cost_cents: 0 });
+      theirs({ when: '2026-11-06 10:00:00', cld: '+18002738255', cost: '0' });
+      inbound({ when: '2026-11-06 11:00:00' });
+      rangIn({ when: '2026-11-06 11:00:00' });
+      theirs({ when: '2026-11-06 11:00:10', cld: '+18005550103', cost: '0' });
+      ours({ when: '2026-11-06 12:00:00', dst: '+13035550111', disposition: 'FAILED', billsec: 0, duration: 4, cost_cents: 0 });
+      await clean();
+    } finally {
+      delete process.env.DIAL_988_AS;
+    }
+  });
+});
+
 describe('when Telnyx is not itself', () => {
   test('asked to slow down or briefly broken, it is asked again', async () => {
     ours({ when: '2026-11-06 10:00:00' });
@@ -303,7 +466,7 @@ describe('by itself, once a month', () => {
     const before = mail().length;
     db.prepare("INSERT INTO platform_settings (key,value) VALUES ('carrier_comparison','0')").run();
     assert.equal((await c.runMonthlyComparison({ now: NOW })).ran, null);
-    db.exec('DELETE FROM platform_settings');
+    db.exec("DELETE FROM platform_settings WHERE key = 'carrier_comparison'");
     for (let k = 0; k < 5; k += 1) {
       trouble = [403];
       db.exec("UPDATE carrier_comparisons SET started_at = datetime(started_at, '-60 days')");

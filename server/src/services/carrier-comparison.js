@@ -2,7 +2,9 @@ import { db } from '../db/index.js';
 import { platformSetting } from '../lib/platform-settings.js';
 import { csvRow } from '../lib/csv.js';
 import { telnyxRequest } from './telnyx.js';
-import { outboundTrunkFor } from './asterisk.js';
+import { outboundTrunkFor, serviceDialTarget } from './asterisk.js';
+import { paidCosts } from './rating.js';
+import { countsAsOutside } from './spend-guard.js';
 import { platformAlertEmail } from './ceiling-alerts.js';
 import { carrierComparisonEmail } from './email-templates.js';
 import { mailer } from './mailer.js';
@@ -157,12 +159,14 @@ function carrierCall(r) {
   const direction = String(r.direction ?? '').toLowerCase();
   if (!Number.isFinite(at) || !['inbound', 'outbound'].includes(direction)) return null;
   const billed = num(r.billed_sec);
+  const seconds = r.call_sec === undefined || r.call_sec === null ? billed : num(r.call_sec);
   return {
     at,
+    ended: Math.max(at + seconds * 1000, Date.parse(String(r.finished_at ?? '')) || 0),
     direction,
     from: plain(r.cli),
     to: plain(r.cld),
-    seconds: r.call_sec === undefined || r.call_sec === null ? billed : num(r.call_sec),
+    seconds,
     billed,
     cents: num(r.cost) * 100,
     currency: String(r.currency ?? 'USD').toUpperCase(),
@@ -199,40 +203,102 @@ async function usageTotals(from, to) {
 
 // ----------------------------------------------------------- our side ----
 
+/** Filed as calls inside the account, and carried by the carrier like any other. */
+const EMERGENCY = new Set(['911', '933']);
+
 /**
  * Our calls that went to or came from the outside, one per leg.
  *
  * The switch writes several records for a call that rang several phones, all
  * with one id; the carrier has one. A record with no number on the far side
  * -- a refusal, a mailbox -- never reached the carrier and is not here.
+ *
+ * Three kinds of call are not one leg to one record:
+ *
+ *   - a caller sent on outside by a menu, a queue or a group is one inbound
+ *     record with the number they were sent to on it (cdrs.sent_out), and two
+ *     calls at the carrier. The record starts when the caller rang in, so the
+ *     second leg began at any time during it and is no longer than it;
+ *   - a caller to a number that leads straight to somebody's mobile is filed
+ *     as the outbound call only. That somebody rang in is known, and which
+ *     number they rang is not (`to` is null);
+ *   - a call passed on goes on at the carrier while our record of it ends and
+ *     another begins. `most` is how long it can have been.
  */
 function ourCalls(fromMs, toMs, elsewhere) {
   const calls = new Map();
+  const arrived = new Map();
+  const cameIn = new Set();
+  const ends = new Map();
+  const costs = new Map();
+  const costFor = (id) => costs.get(id) ?? costs.set(id, paidCosts({ id })).get(id);
+  // A menu had answered, and the number it rang after that did not: the record
+  // has seconds on it, and none of them are of the call to that number.
+  const talked = (r) => (r.disposition === 'ANSWERED' ? r.billsec : 0);
+  const add = (r, at, leg) => {
+    const key = `${r.tenant_id}|${r.uniqueid || `row${at}`}|${leg.direction}|${leg.to}`;
+    const had = calls.get(key);
+    const seconds = leg.direction === 'inbound' ? r.billsec : talked(r);
+    const answered = seconds > 0 ? at + (r.duration - r.billsec) * 1000 : null;
+    if (!had) {
+      calls.set(key, { tenant_id: r.tenant_id, at, answered, call: callOf(r), seconds, ...leg });
+      return calls.get(key);
+    }
+    had.at = Math.min(had.at, at);
+    had.answered ??= answered;
+    had.seconds += seconds;
+    had.cents += leg.cents;
+    if (leg.until) had.until = Math.max(had.until ?? 0, leg.until);
+    return had;
+  };
+  const callOf = (r) => `${r.tenant_id}|${r.linkedid || r.uniqueid}`;
   const rows = db
     .prepare(
-      `SELECT tenant_id, uniqueid, calldate, src, dst, direction, billsec, cost_cents
-         FROM cdrs WHERE calldate >= ? AND calldate < ? AND direction IN ('inbound','outbound') ORDER BY id`,
+      `SELECT tenant_id, uniqueid, linkedid, calldate, src, dst, direction, channel, disposition, duration, billsec, cost_cents, sent_out, sent_out_cents
+         FROM cdrs WHERE calldate >= ? AND calldate < ? ORDER BY id`,
     )
     .iterate(stamp(fromMs), stamp(toMs));
   for (const r of rows) {
-    if (elsewhere.has(r.tenant_id)) continue;
-    const to = plain(r.dst);
-    // Inbound is always to a whole number: a short one is a call between
-    // people that a menu passed on.
-    if (!to || (r.direction === 'inbound' && to.length < 7)) continue;
     const at = Date.parse(`${r.calldate.replace(' ', 'T')}Z`);
     if (!Number.isFinite(at)) continue;
-    const key = `${r.tenant_id}|${r.uniqueid || `row${at}`}|${r.direction}|${to}`;
-    const had = calls.get(key);
-    if (had) {
-      had.at = Math.min(had.at, at);
-      had.seconds += r.billsec;
-      had.cents += r.cost_cents;
+    const from = plain(r.src);
+    const dialled = plain(r.dst);
+    if (r.direction === 'internal' && EMERGENCY.has(dialled)) {
+      // By the account's trunk or by the emergency one, so perhaps at Telnyx
+      // where the account's other calls are not.
+      add(r, at, { direction: 'outbound', from, to: dialled, cents: 0, rated: false, perhaps: true });
       continue;
     }
-    calls.set(key, { tenant_id: r.tenant_id, at, direction: r.direction, from: plain(r.src), to, seconds: r.billsec, cents: r.cost_cents });
+    if (elsewhere.has(r.tenant_id)) continue;
+    const until = at + r.duration * 1000;
+    if (r.billsec > 0) ends.set(callOf(r), Math.max(ends.get(callOf(r)) ?? 0, until));
+    if (r.direction === 'inbound') cameIn.add(`${r.tenant_id}|${r.uniqueid}`);
+    if (r.sent_out && r.direction !== 'outbound') {
+      add(r, at, { direction: 'outbound', from, to: plain(r.sent_out), until, cents: r.sent_out_cents, rated: true, via: dialled });
+    }
+    // Inbound is always to a whole number: a short one is a call between
+    // people that a menu passed on.
+    if (!dialled || r.direction === 'internal' || (r.direction === 'inbound' && dialled.length < 7)) continue;
+    const outbound = r.direction === 'outbound';
+    const leg = add(r, at, {
+      direction: r.direction,
+      from,
+      // 988 and 711 may be sent as another number (DIAL_988_AS).
+      to: outbound && ['988', '711'].includes(dialled) ? plain(serviceDialTarget(dialled)) : dialled,
+      cents: outbound ? costFor(r.tenant_id)(r.dst, talked(r), r.cost_cents, r.calldate) : 0,
+      // The free ones have no rate that could be wrong.
+      rated: outbound && countsAsOutside(r.dst),
+    });
+    if (outbound && r.uniqueid && r.channel.startsWith('PJSIP/trunk-') && ['', r.uniqueid].includes(r.linkedid)) {
+      const key = `${r.tenant_id}|${r.uniqueid}`;
+      const had = arrived.get(key);
+      if (had) had.seconds += r.billsec;
+      else arrived.set(key, { tenant_id: r.tenant_id, at, answered: at, call: callOf(r), direction: 'inbound', from, to: null, seconds: r.billsec, cents: 0, perhaps: true, onward: leg, first: r.linkedid === r.uniqueid });
+    }
   }
-  return [...calls.values()];
+  const all = [...calls.values(), ...[...arrived].filter(([key]) => !cameIn.has(key)).map(([, leg]) => leg)];
+  for (const leg of all) leg.most = Math.max(leg.seconds, leg.answered ? ((ends.get(leg.call) ?? 0) - leg.answered) / 1000 : 0);
+  return all;
 }
 
 /**
@@ -242,8 +308,15 @@ function ourCalls(fromMs, toMs, elsewhere) {
  * have, and the nearest start. The caller's number only breaks a tie: a
  * withheld one, or a caller ID the carrier rewrote, must not turn one call
  * into two missing ones.
+ *
+ * A caller who was sent on outside is matched on when it ended, because our
+ * record began when they rang in. One whose record does not say which number
+ * they rang is matched last, on the account (`owner`) and the caller. The
+ * record may have the account's own number in the caller's place, written there
+ * on the way out; that is enough only where the call is known to have begun
+ * with them (`first`), and not with somebody here who rang out.
  */
-export function pairUp(ours, theirs) {
+export function pairUp(ours, theirs, owner = new Map()) {
   const byKey = new Map();
   const keyOf = (c) => `${c.direction}|${c.to}`;
   for (const [side, list] of [['a', ours], ['b', theirs]]) {
@@ -263,14 +336,14 @@ export function pairUp(ours, theirs) {
     let start = 0;
     for (const x of a) {
       while (start < b.length && b[start].at < x.at - APART_S * 1000) start += 1;
-      for (let i = start; i < b.length && b[i].at <= x.at + APART_S * 1000; i += 1) {
+      for (let i = start; i < b.length && b[i].at <= (x.until ?? x.at) + APART_S * 1000; i += 1) {
         const y = b[i];
         near.push({
           x, y,
-          score: Math.abs(x.at - y.at) / 1000
+          score: Math.abs(x.until ? x.until - y.ended : x.at - y.at) / 1000
             + (x.from && y.from && x.from !== y.from ? 30 : 0)
             // A call that connected goes with one that connected.
-            + ((x.seconds > 0) !== (y.seconds > 0) ? 60 : Math.min(30, Math.abs(x.seconds - y.seconds))),
+            + ((x.seconds > 0) !== (y.seconds > 0) ? 60 : x.until ? 0 : Math.min(30, Math.abs(x.seconds - y.seconds))),
         });
       }
     }
@@ -281,6 +354,23 @@ export function pairUp(ours, theirs) {
       paired.add(y);
       pairs.push([x, y]);
     }
+  }
+  const left = new Map();
+  for (const y of theirs) {
+    if (y.direction !== 'inbound' || paired.has(y) || !owner.get(y.to)) continue;
+    if (!left.has(owner.get(y.to))) left.set(owner.get(y.to), []);
+    left.get(owner.get(y.to)).push(y);
+  }
+  for (const x of ours.filter((c) => c.onward)) {
+    const rewritten = x.first && owner.get(x.from) === x.tenant_id;
+    const [y] = (left.get(x.tenant_id) ?? [])
+      .filter((c) => !paired.has(c) && Math.abs(c.at - x.at) <= APART_S * 1000 && (rewritten || !x.from || !c.from || x.from === c.from))
+      .sort((p, q) => Math.abs(p.at - x.at) - Math.abs(q.at - x.at));
+    if (!y) continue;
+    paired.add(x);
+    paired.add(y);
+    x.onward.via = y.to;
+    pairs.push([x, y]);
   }
   return { pairs, oursOnly: ours.filter((c) => !paired.has(c)), theirsOnly: theirs.filter((c) => !paired.has(c)) };
 }
@@ -305,7 +395,7 @@ const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n ==
 export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = [], notNumbers = 0, unread = 0 }) {
   const inside = (c) => c.at >= from && c.at < to;
   const owner = new Map(db.prepare('SELECT e164, tenant_id FROM dids').all().map((d) => [plain(d.e164), d.tenant_id]));
-  const { pairs, oursOnly, theirsOnly } = pairUp(ours, theirs);
+  const { pairs, oursOnly, theirsOnly } = pairUp(ours, theirs, owner);
 
   const total = blank();
   const days = new Map();
@@ -328,12 +418,17 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
   for (const [x, y] of pairs) {
     // The pair is one call: both halves are filed where Telnyx's is, so a
     // call at midnight is not a day short on one side and over on the other.
-    const number = ourNumber(y) || ourNumber(x);
-    if (x.seconds > 0) file({ ...x, at: y.at }, number, addOurs);
+    // A caller sent on may be shown with the number they rang from.
+    const number = [ourNumber(y), ourNumber(x), x.via].find((n) => owner.has(n)) || ourNumber(y) || ourNumber(x);
+    // Of a caller sent on, our record has the wait before it in it as well.
+    if (x.seconds > 0) file({ ...x, at: y.at, seconds: x.until ? Math.min(x.seconds, y.seconds) : x.seconds }, number, addOurs);
     file(y, number, addTheirs);
     if (!inside(y)) continue;
-    if (Math.abs(x.seconds - y.seconds) > LENGTH_S) lengths.push({ x, y });
-    if (y.direction === 'outbound' && y.billed > 0 && x.seconds > 0) { outOurs += x.cents; outTheirs += y.cents; }
+    if (y.seconds - (x.most ?? x.seconds) > LENGTH_S || (!x.until && x.seconds - y.seconds > LENGTH_S)) lengths.push({ x, y });
+    // The rates are held against each other over the same seconds. A call that
+    // was sent on or passed on is timed differently on the two sides.
+    const sameSeconds = !(x.until || x.most > x.seconds) || Math.abs(x.seconds - y.seconds) <= 5;
+    if (y.direction === 'outbound' && y.billed > 0 && x.seconds > 0 && x.rated && sameSeconds) { outOurs += x.cents; outTheirs += y.cents; }
   }
   const missed = [];
   const strangers = new Map();
@@ -342,11 +437,14 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
     // Rang and was not answered: costs nothing, and each side writes those
     // down in its own way.
     if (!inside(y) || (y.billed <= 0 && y.cents <= 0)) continue;
+    // Nor does a toll-free number or a public service, and a caller sent on to
+    // one by a menu has no number for it on the record.
+    if (y.cents <= 0 && y.direction === 'outbound' && !countsAsOutside(`+${y.to}`)) continue;
     const tenant = owner.get(ourNumber(y));
     if (!owner.has(ourNumber(y))) strangers.set(ourNumber(y) || '', (strangers.get(ourNumber(y) || '') ?? 0) + 1);
     missed.push({ y, tenant_id: tenant ?? null });
   }
-  const unseen = oursOnly.filter((x) => x.seconds > 0 && inside(x));
+  const unseen = oursOnly.filter((x) => x.seconds > 0 && !x.perhaps && inside(x));
   for (const x of unseen) file(x, ourNumber(x), addOurs);
 
   const findings = [];
