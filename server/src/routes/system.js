@@ -19,6 +19,7 @@ import { applyConfiguration } from '../services/apply-config.js';
 import { settingsFor, onDemandAllowed, relativePathFor, storageRoot } from '../services/recording.js';
 import { extensionForChannel } from '../services/recording-store.js';
 import { qualityReport } from '../services/call-quality.js';
+import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { orbitView } from '../lib/parking.js';
 import { watchdogView } from '../lib/watchdog-state.js';
 
@@ -111,7 +112,11 @@ router.get(
       // Pausing: the account has to allow it, and the person has to be one
       // who could stop this call's recording.
       const canPause = Boolean(settings.pause_allowed) && (req.user.role !== 'customer_user' || mine);
-      return { ...c, mine, can_record: allowed, can_pause: canPause };
+      // Ending: the same answer the hangup route below gives, so the page
+      // offers no button that would be refused and can say why. `end_refused`
+      // is the sentence, or null.
+      const refused = c.end_refused ?? (req.user.role === 'customer_user' && !mine ? 'You can end only your own calls.' : null);
+      return { ...c, mine, can_record: allowed, can_pause: canPause, can_end: !refused, end_refused: refused };
     });
     res.json({ data });
   }),
@@ -151,6 +156,7 @@ router.post(
       .prepare('SELECT * FROM extensions WHERE tenant_id=? AND number=?')
       .get(tenant.id, body.from);
     if (!ext) throw new HttpError(404, `Extension ${body.from} is not on this account`);
+    await assertTakesNoEmergencyCall(tenant.id, body.to);
 
     const result = await asterisk().originate({ tenantId: tenant.id, from: body.from, to: body.to });
     audit(req, {
@@ -164,12 +170,40 @@ router.post(
   }),
 );
 
+/**
+ * Click-to-call can dial the codes that answer a call ringing somewhere else,
+ * and a parking slot, so it can take a dispatcher's call away from the phone
+ * they are ringing back. A person can still do either from a phone, where
+ * they are there to talk.
+ */
+async function assertTakesNoEmergencyCall(tenantId, number) {
+  const pickup = [FEATURE_CODES.pickup_direct, FEATURE_CODES.pickup_any_group].some((code) => number.startsWith(code));
+  const parked = pickup ? null : (await asterisk().listParkedCalls([tenantId])).find((p) => p.slot === number);
+  if (!pickup && !parked) return;
+  const channels = await asterisk().listChannels(parked ? null : [tenantId]);
+  if (channels.some((c) => c.end_refused && (parked ? c.uniqueid === parked.uniqueid : c.state !== 'Up'))) {
+    throw new HttpError(409, 'That call is, or may be, an emergency one, so it cannot be collected from here. Dial the code on a phone to answer it.');
+  }
+}
+
+/**
+ * Ends a call.
+ *
+ * Nobody, whatever their role, ends a call to 911, 933, 988 or 711 from here,
+ * or the dispatcher ringing back: services/protected-calls.js decides which
+ * those are and says why. A plain user ends their own calls and nobody
+ * else's, judged as recording judges it below and answered the same way.
+ */
 router.post(
   '/channels/:uniqueid/hangup',
   wrap(async (req, res) => {
     const channels = await asterisk().listChannels(req.scope.unbounded ? null : req.scope.tenantIds());
     const target = channels.find((c) => c.uniqueid === req.params.uniqueid);
-    if (!target) throw new HttpError(404, 'That call is not up, or is not on this account');
+    const mine = target && extensionForChannel(target.tenant_id, target.channel)?.user_id === req.user.id;
+    if (!target || (req.user.role === 'customer_user' && !mine)) {
+      throw new HttpError(404, 'That call is not up, or is not on this account');
+    }
+    if (target.end_refused) throw new HttpError(409, target.end_refused);
     const result = await asterisk().hangup(req.params.uniqueid);
     audit(req, { action: 'call.hangup', entity: 'channel', entityId: req.params.uniqueid, tenantId: target.tenant_id });
     res.json({ data: result });

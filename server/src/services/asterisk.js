@@ -62,6 +62,7 @@ import { schedulesOf, scheduleFor, hoursOf, holidaysOf, zoneOf, canonicalZone } 
 import { featureCodeUsed } from './feature-code-events.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
+import { dialsEmergency, endpointOf, withEndRefused } from './protected-calls.js';
 
 /**
  * Asterisk integration.
@@ -151,6 +152,15 @@ const cid = (value) => {
 };
 
 
+/** Why the call a phone is on, or that is ringing it, may not be ended from the portal, or null. */
+const endRefusedOn = (rows, endpoint) =>
+  rows.find((c) => c.end_refused && endpointOf(c.channel) === endpoint)?.end_refused ?? null;
+
+/** Why a phone was not told to read its file again: most restart to do it, and drop the call they are on. */
+const ON_EMERGENCY_CALL =
+  'it is on a call that is, or may be, an emergency one, and most phones restart when they are told this, which '
+  + 'would end the call. Try again when the call is over';
+
 // ------------------------------------------------------------------ mock ---
 
 class MockDriver {
@@ -194,9 +204,23 @@ class MockDriver {
       recording: Boolean(on_demand),
       recording_paused: Boolean(on_demand && recording_paused),
     }));
-    if (!tenantIds) return all;
+    // The same judgement as on a real switch, from the one leg there is and
+    // the carrier's, which a simulated call does not have.
+    const known = new Map();
+    const legs = all.flatMap((c) => {
+      const leg = { uniqueid: c.uniqueid, linkedid: c.uniqueid, channel: c.channel, tenant_id: c.tenant_id, duration: c.duration };
+      if (c.direction !== 'inbound') return [{ ...leg, application: 'Dial', data: `PJSIP/${c.connected}@simulated` }];
+      known.set(`${c.uniqueid}-in`, { arrived: c.connected });
+      return [leg, { ...leg, uniqueid: `${c.uniqueid}-in`, channel: 'PJSIP/simulated-0' }];
+    });
+    const rows = withEndRefused(all, legs, known);
+    if (!tenantIds) return rows;
     const set = new Set(tenantIds);
-    return all.filter((c) => set.has(c.tenant_id));
+    return rows.filter((c) => set.has(c.tenant_id));
+  }
+
+  async endRefusedOn(endpoint) {
+    return endRefusedOn(await this.listChannels(), endpoint);
   }
 
   /**
@@ -461,6 +485,7 @@ class MockDriver {
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
+    if (await this.endRefusedOn(endpoint)) return { success: false, simulated: true, message: ON_EMERGENCY_CALL };
     return {
       success: true,
       simulated: true,
@@ -777,6 +802,11 @@ export class AmiDriver {
     this.name = 'ami';
     this.client = new AmiClient(config);
     this.live = new Map();
+    // What the switch said as each leg began: { emergency } for one that was
+    // dialled, { arrived } with the number it rang for one from a carrier. A
+    // channel stops saying either the moment it is transferred, and whether
+    // it may be ended turns on it (services/protected-calls.js).
+    this.legs = new Map();
     this.contacts = new Map();
     this.where = `${config.host}:${config.port}`;
     this.lastError = null;
@@ -867,6 +897,11 @@ export class AmiDriver {
           direction: /^from-pstn/.test(e.Context || '') ? 'inbound' : 'outbound',
           duration: 0,
         });
+        // One the switch is making itself starts Down.
+        if (e.ChannelStateDesc === 'Ring') this.legs.set(e.Uniqueid, { arrived: e.Exten ?? '' });
+        break;
+      case 'DialBegin':
+        if (e.DestUniqueid) this.legs.set(e.DestUniqueid, { emergency: dialsEmergency(e.DialString) });
         break;
       // An inbound call has no accountcode when the channel is created --
       // from-pstn sets it a priority later, and Asterisk announces the change
@@ -885,6 +920,7 @@ export class AmiDriver {
       }
       case 'Hangup':
         this.live.delete(e.Uniqueid);
+        this.legs.delete(e.Uniqueid);
         break;
       case 'Cdr':
         this.#storeCdr(e);
@@ -970,6 +1006,10 @@ export class AmiDriver {
       }
     }
     const channels = await this.client.action({ Action: 'CoreShowChannels' });
+    // What was heard about a call before the connection dropped is still true
+    // of it; only the ones that ended meanwhile go.
+    const up = new Set((channels.rows || []).map((row) => row.Uniqueid));
+    for (const id of this.legs.keys()) if (!up.has(id)) this.legs.delete(id);
     for (const row of channels.rows || []) {
       if (row.Event !== 'CoreShowChannel') continue;
       this.live.set(row.Uniqueid, {
@@ -2014,14 +2054,22 @@ export class AmiDriver {
 
   async listChannels(tenantIds = null) {
     const res = await this.client.action({ Action: 'CoreShowChannels' });
-    const rows = (res.rows || []).map((r) => ({
+    const seconds = (r) => Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0);
+    // Judged over the whole switch and before anything is left out: the
+    // carrier's leg of a call can belong to no account.
+    const legs = (res.rows || []).map((r) => ({
+      uniqueid: r.Uniqueid, linkedid: r.Linkedid, bridge: r.BridgeId, channel: r.Channel, context: r.Context, exten: r.Exten,
+      priority: r.Priority, application: r.Application, data: r.ApplicationData, duration: seconds(r),
+      tenant_id: tenantIdFromAccount(r.AccountCode) || tenantIdFromContext(r.Context),
+    }));
+    const rows = withEndRefused((res.rows || []).map((r) => ({
       uniqueid: r.Uniqueid,
       tenant_id: tenantIdFromContext(r.Context),
       channel: r.Channel,
       caller: r.CallerIDNum,
       connected: r.ConnectedLineNum || r.Exten,
       state: r.ChannelStateDesc,
-      duration: Number(r.Duration?.split(':').reduce((a, b) => a * 60 + Number(b), 0) || 0),
+      duration: seconds(r),
       direction: 'unknown',
       // What this portal started, which is not the same as what is recording.
       // A feature code pressed on a handset does not come through AMI, so null
@@ -2031,10 +2079,14 @@ export class AmiDriver {
       // Paused from this portal; null when not known (never paused here, or
       // the portal has restarted since), and only while recording.
       recording_paused: this.live.get(r.Uniqueid)?.recording === false ? false : (this.live.get(r.Uniqueid)?.recording_paused ?? null),
-    }));
+    })), legs, this.legs);
     if (!tenantIds) return rows;
     const set = new Set(tenantIds);
     return rows.filter((r) => set.has(r.tenant_id));
+  }
+
+  async endRefusedOn(endpoint) {
+    return endRefusedOn(await this.listChannels(), endpoint);
   }
 
   /**
@@ -2344,6 +2396,12 @@ export class AmiDriver {
   }
 
   async notifyEndpoint(endpoint, event = 'check-sync') {
+    // Here rather than on the buttons, because several things tell a phone to
+    // read its file and any of them would end the call.
+    // The switch is only asked about a phone it has been heard to have a call on.
+    const busy = [...this.live.values()].some((c) => endpointOf(c.channel) === endpoint);
+    if (busy && (await this.endRefusedOn(endpoint))) return { success: false, message: ON_EMERGENCY_CALL };
+
     const send = () =>
       this.client.action({ Action: 'PJSIPNotify', Endpoint: endpoint, Variable: `Event=${event}` });
 
