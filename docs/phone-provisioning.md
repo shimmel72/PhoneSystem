@@ -19,10 +19,12 @@ screen; the per-phone half only appears when there is a customer to show it for.
 ## The short version
 
 1. **Phone provisioning → Add a phone model**, or use one of the templates
-   that ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT
-   bases, Yealink conference phones, Fanvil X/XU and older X-S/X-G,
-   Grandstream GRP26xx/GXP21xx, Polycom VVX, Snom D7xx/D8xx, and Cisco
-   6800/7800/8800 on multiplatform firmware). The Snom and Cisco templates
+   that ship with the platform (Yealink T4x/T5x, Yealink T8x, Yealink T58W,
+   Yealink DECT bases, Yealink conference phones, Fanvil X/XU and older
+   X-S/X-G, Grandstream GRP26xx/GXP21xx, Polycom VVX, Poly Edge E, Snom
+   D7xx/D8xx, and Cisco 6800/7800/8800 on multiplatform firmware). The Yealink
+   T8x and Poly Edge E ones were written from the makers' published lists and
+   have not been tried on a real phone. The Snom and Cisco templates
    are new: they set the line, transport, encrypted audio on TLS, voicemail
    number, time server and the phone's own admin password, and nothing else.
    Test one phone of each before provisioning a fleet; each template's notes
@@ -973,6 +975,8 @@ use are:
 | `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
 | `{{keys_yealink}}` | **The whole key wall** — the keys somebody set for this phone, and nothing else. A button nobody touched stays blank. Supersedes `{{park_keys_yealink}}`, which stays for a template that wants the account's whole park orbit written to every handset regardless |
 | `{{keys_polycom}}` | The same in Polycom's attendant syntax |
+| `{{keys_poly_edge}}` | The same for a Poly Edge E, where a parking slot only lights and collects |
+| `{{keys_grandstream}}` | The keys saved for this phone, in the numbers of its exact model. Empty until somebody presses Save on the Keys screen, and empty for a model that is not known |
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, both ways the firmware reads it — by name (`account.1.codec.opus.enable`, V81 and later) and as the phone's own numbered slots (older firmware) — with every other codec turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
@@ -1217,8 +1221,7 @@ asking *every* device on that account for HTTP authentication. Without this
 block those phones are answered 401 for ever, having worked perfectly the day
 before.
 
-The four Yealink starters and the Polycom one carry it. Two do not, and for the
-same reason in different words:
+The five Yealink starters and the two Poly ones carry it. Of the rest:
 
 - **Grandstream** configures by numbered P-value. Every other make here *names*
   the setting, so a name this project has wrong is simply ignored — but a wrong
@@ -1374,7 +1377,8 @@ particularly:
   same across every family. The ones used here are the same in the templates
   Grandstream publishes for the GRP260x, GRP261x to 267x and GXP213x to 217x,
   and include the port, the transport, encrypted audio and the voicemail
-  number. Keys, and where to fetch from next time, are not written.
+  number. The keys are written once somebody saves them, see
+  [below](#line-keys). Where to fetch from next time is not written.
 - **Polycom** names transports `UDPOnly` / `TCPOnly` / `TLS` rather than
   udp/tcp/tls, so the template reads `{{transport_polycom}}`, and says whether
   to offer (`{{srtp_offer_polycom}}`) and insist on
@@ -1635,7 +1639,7 @@ Set them under **Devices -> Keys**. Three kinds:
 |---|---|
 | **Watch a colleague** | Lit when they are busy, flashing when they are ringing. Press to call, or press while flashing to answer their call |
 | **Speed dial** | Dials a number. No lamp -- nothing is watched, so the key never lights |
-| **One parking slot** | Lit when a call is waiting there. Press to collect it |
+| **One parking slot** | Lit when a call is waiting there. Press to collect it. To park a call, transfer it to the park extension |
 
 Key 1 is the phone's own line and is left alone. The account's park orbit
 fills whatever positions are left over, so adding a colleague on key 2 pushes
@@ -1692,15 +1696,17 @@ parked call is a lit button on every desk:
   the whole block along if something else already sits on key 2.
 - **Polycom** — `attendant.resourceList.N` with `type="automata"`. That type
   is the one nobody sets and the one that matters: it tells the phone the
-  thing it is watching is a park orbit, so pressing the key during a call
-  parks *that* call, and pressing a lit key collects one. Without it the key
-  still lights and the one-touch park does not happen.
-- **Grandstream** — no keys are generated, deliberately. A virtual
-  multi-purpose key is configured by numbered `P` value, the numbers differ
-  between the GRP and GXP families, and a guessed one is not rejected: the
-  phone stores it against whatever setting that number happens to be on its
-  firmware. Take the VPK section of Grandstream's own template for your exact
-  model and point one key per slot in `{{park_slots}}` at BLF mode.
+  thing it is watching is a park orbit, so pressing a lit key collects a call.
+  **Do not press an unlit one during a call.** The phone then transfers the
+  call to the slot, and on this switch a slot's number only collects: tried on
+  Asterisk 22, the caller hears that there is no call there and is cut off.
+  Transfer to the park extension (`70`) instead. A Fanvil slot key transfers
+  in the same way.
+- **Poly Edge E** — the same list with `type="normal"`, so a press during a
+  call puts it on hold and dials the slot, and nobody is cut off.
+- **Grandstream** — a slot is a Busy Lamp Field key and parking is a Call Park
+  key pointed at the park extension. Monitored Call Park, the obvious choice
+  for a slot, is not used for the reason given for the Polycom.
 
 A handset has eight to sixteen keys. An orbit with more slots than that still
 works — the extra slots are dialable — but nobody can see them, which is why
@@ -1830,10 +1836,30 @@ element under `<dsskey>` that holds an `<Fkey index="1">`, and compare its name
 with the three above. A fourth spelling is a copy of the template with that
 element's name in place of one of them, and a note here.
 
-**Grandstream keys are not generated.** Same reason as the park keys below:
-a virtual multi-purpose key is set by numbered `P` value, the numbers differ
-between the GRP and GXP families, and a guessed one is not rejected — the
-phone stores it against whatever setting that number happens to be.
+**Grandstream keys** are set by numbered `P` value, and the numbers differ
+from one model to the next. A wrong one is not rejected: the phone stores it
+against whatever setting that number happens to be. So:
+
+- the numbers come from the configuration templates Grandstream publishes, for
+  the GXP2130, 2135, 2140, 2160 and 2170, the GRP2602 to GRP2604 and the GRP2610
+  to GRP2670 (`server/src/data/grandstream-keys.js`). **They have not been tried
+  on a real phone.** Try one phone of each model before saving keys on the rest;
+- a phone is told nothing until its model is known: from what it says when it
+  fetches, or else from the one chosen on the device (*Which one*). The Keys screen says
+  when it is not, and what each position is called on the phone's own page
+  (*VPK 5*, *MPK 1*);
+- **only keys somebody has pressed Save on are sent.** Keys chosen for a
+  Grandstream before the portal could send them stay off the phone, and the
+  Keys screen says which, because by now somebody may have set those keys on the
+  phone by hand. Saving sends them and writes over what is there;
+- a key taken off is written as *None*. A phone that had something of its own
+  on that key does not get it back;
+- answering a flashing colleague's call uses one prefix for the whole account
+  (`**`), written once when there is a lamp to answer;
+- a key that sends tones during a call may also need *Enable sending DTMF via
+  specific MPKs* turned on at the phone;
+- a mailbox watch is a speed dial into the mailbox, with no lamp. Extension
+  boards are not written.
 
 A **night mode** key is the one kind that can be perfectly wired and still
 change nothing: with no after-hours destination chosen, pressing it sets the

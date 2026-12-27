@@ -87,11 +87,11 @@ a dispatcher would call back.
 | Yealink | Yes | Key or `*60` |
 | Fanvil | Yes | Key or `*60` |
 | Polycom | No (its key list only carries keys with a lamp) | `*60` |
-| Grandstream | No (the template writes no programmable keys) | `*60` |
+| Grandstream | Yes, once the phone's model is known | Key or `*60` |
 | Snom | No (the template writes no programmable keys) | `*60` |
 | Cisco | No (the template writes no programmable keys) | `*60` |
 
-On Yealink and Fanvil, add the keys under **Devices → (the phone) → Keys**:
+On Yealink, Fanvil and Grandstream, add the keys under **Devices → (the phone) → Keys**:
 **Hot desk: sign in** and **Hot desk: sign out**. They dial `*60` and `*61`.
 The phones' own built-in "hot desking" menus are not used: they replace the
 SIP account on the handset, and this platform keeps one account per phone.

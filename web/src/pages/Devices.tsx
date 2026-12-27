@@ -1013,6 +1013,7 @@ function DeviceModal({
   const chosenModel = phoneModels.find((m: any) => String(m.id) === String(form.phone_model_id));
   const needsSerial = Boolean(chosenModel?.needs_serial);
   const serialVendor = chosenModel?.vendor ?? 'This vendor';
+  const exactModels: string[] = chosenModel?.exact_models ?? [];
 
   /**
    * The makes this account can actually auto-provision, from the templates it
@@ -1370,6 +1371,23 @@ function DeviceModal({
                   />
                 </Field>
               )}
+              {/* One template, and the keys are different settings on each. */}
+              {exactModels.length > 0 && (
+                <Field
+                  label="Which one"
+                  hint="Its keys are set differently on each model. The phone says which it is when it fetches, so this is only needed before that."
+                >
+                  <Select
+                    value={exactModels.includes(form.model) ? form.model : ''}
+                    onChange={(e) => set({ model: e.target.value || chosenModel.model })}
+                  >
+                    <option value="">Not sure</option>
+                    {exactModels.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
               <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
@@ -1667,6 +1685,15 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
   const kinds: any[] = data?.kinds ?? [];
   const targets: Record<string, any[]> = data?.targets ?? {};
 
+  // Null for every make but Grandstream, whose keys are different settings on
+  // each model: nothing is sent until it is known which one this is.
+  const grandstream: {
+    model: string | null;
+    count: number | null;
+    waiting: number[];
+    places: Record<string, string>;
+  } | null = data?.grandstream ?? null;
+
   const spec = (kind: string) => kinds.find((k) => k.kind === kind);
 
   /**
@@ -1802,6 +1829,11 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
           {focusedSpec.yealink_only ? ' · Yealink handsets only' : ''}.
         </span>
       ) : null}
+      {focused != null && grandstream?.model
+        ? grandstream.places[focused]
+          ? ` ${grandstream.places[focused]} on the phone’s own page.`
+          : ` A ${grandstream.model} has no key ${focused}.`
+        : null}
     </>
   ) : (
     <>
@@ -1880,6 +1912,20 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
             <p className="mt-1 line-clamp-2 h-8 text-xs leading-4 text-slate-500 dark:text-neutral-400">
               {hint}
             </p>
+
+            {grandstream && !grandstream.model ? (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-500">
+                Which Grandstream this is isn&rsquo;t known, so no keys are sent to it. Edit the phone
+                and choose which one it is, or let it fetch its settings once.
+              </p>
+            ) : grandstream?.waiting.length ? (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-500">
+                {grandstream.waiting.length === 1 ? 'Key' : 'Keys'} {grandstream.waiting.join(', ')}{' '}
+                {grandstream.waiting.length === 1 ? 'was' : 'were'} chosen before keys could be sent to a
+                Grandstream, and {grandstream.waiting.length === 1 ? 'is' : 'are'} not on the phone. Save to
+                send {grandstream.waiting.length === 1 ? 'it' : 'them'}, over anything set there by hand.
+              </p>
+            ) : null}
 
             <div
               className={cx(

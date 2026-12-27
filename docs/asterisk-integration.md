@@ -596,7 +596,12 @@ was never once used.
   subscribe for message-waiting on a mailbox it does not own, and a key that
   silently watched the wrong thing is worse than one that is not there. The
   editor says so beside the kind rather than shipping a dead key.
-- Grandstream is **not** rendered yet. Its keys are unset rather than wrong.
+- Poly Edge E: the same list with a slot as `"normal"`. A slot's extension is
+  `ParkedCall`, which only collects, so a phone that blind-transfers a live call
+  to it (`"automata"`, and a Fanvil `bb` key) gets the caller cut off.
+- Grandstream: P-values per model (`server/src/data/grandstream-keys.js`), only
+  for positions saved on the Keys screen (`devices.keys_saved`), and only once
+  the model is known. BLF for anything watched, slots included.
 - Key blocks are substituted **raw** (they are several lines of settings), so
   the escaping happens in `lib/phone-keys.js` instead: labels are escaped for
   the format they land in and values are reduced to the characters a phone can

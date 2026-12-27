@@ -1,16 +1,20 @@
 # Yealink handsets, and which template provisions them
 
-Four templates cover the Yealink range. This is the table for looking up a
+Five templates cover the Yealink range. This is the table for looking up a
 handset somebody is holding.
 
 ---
 
 ## Read this first: what could not be checked from here
 
-**Yealink's own YMCS supported-device list was not reachable.** `yealink.com`
-and `support.yealink.com` are blocked by this environment's egress policy, so
-the list below is *not* a transcription of Yealink's document and must not be
-read as one.
+**Yealink's own YMCS supported-device list was not reachable** when most of
+this was written, so the list below is *not* a transcription of Yealink's
+document and must not be read as one. The T8x row is newer and does come from
+Yealink's own pages: the
+[T87W datasheet](https://support.yealink.com/docs/sip-t87w/yealink-sip-t87w-datasheet/8ff1cfd14e074150997c07aa50dbd45d),
+which says the T73U, T73W, T74U, T74W, T77U, T85W and T87W run the same firmware, and the
+[line key page](https://support.yealink.com/document-detail/fc3c5000bd624b3aae4561ef2420ded4),
+which gives the T8 models the same key settings. **No T8 has been tried with it.**
 
 What it is built from:
 
@@ -28,7 +32,7 @@ server URL by hand — it just cannot be redirected there automatically.
 The one substantive thing that *was* verified: a W60B base station's account
 parameters are byte-for-byte a desk phone's — `account.1.enable`,
 `.label`, `.display_name`, `.auth_name`, `.user_name`, `.password`,
-`.sip_server.1.address`. That is why one account block serves all four
+`.sip_server.1.address`. That is why one account block serves all the
 templates, and it is a checked fact rather than an inference.
 
 ---
@@ -43,6 +47,7 @@ templates, and it is a checked fact rather than an inference.
 | T43U, T44W, T46G, T46S, T46U, T48G, T48S, T48U | **T4x / T5x series** |
 | T52S, T53, T53W, T54S, T54W, T57W | **T4x / T5x series** |
 | T73U, T73W, T74U, T74W, T77U | **T4x / T5x series** |
+| T85W, T87W, T88W, T88V | **T8x series** |
 | T56A, T58A, T58V, T58W, T58W Pro, VP59 | **T58W / T58W Pro** |
 | W60B, W70B, W80B / W80DM, W90B / W90DM | **DECT bases** |
 | CP920, CP925, CP935W, CP960, CP965 | **Conference phones** |
@@ -52,7 +57,7 @@ T49G, VP530, W52P, W56P — take the **T4x / T5x series** template too, since it
 carries the pre-V81 parameter names. They are long out of support and most are
 not YMCS-manageable; provision them by hand.
 
-## Why four and not fifty
+## Why five and not fifty
 
 Every row in the phone-models table stores its **own copy** of the template
 text. Fifty models would be fifty copies of the same file to keep in step, and
@@ -62,6 +67,7 @@ and the family is drawn where the file genuinely differs:
 | | What is different about it |
 |---|---|
 | **T4x / T5x series** | physical line keys, so the park orbit renders |
+| **T8x series** | the same settings without the ones only V80 and earlier read, which no T8 ever ran |
 | **T58W / T58W Pro** | Android firmware; never ran V80, and has DECT/Wi-Fi/multi-account settings this file does not touch |
 | **DECT bases** | no keys at all |
 | **Conference phones** | no lamp field, so no BLF |

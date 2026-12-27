@@ -169,6 +169,7 @@ describe('the starter templates set the clock', () => {
   const VARIABLE = {
     Yealink: 'time_yealink',
     Polycom: 'time_polycom',
+    Poly: 'time_polycom',
     Grandstream: 'time_grandstream',
     Snom: 'time_snom',
     Cisco: 'time_cisco',
@@ -187,6 +188,7 @@ describe('the starter templates set the clock', () => {
   test('no Yealink starter writes the zone\'s name where a place name belongs', () => {
     for (const m of STARTER_PHONE_MODELS.filter((x) => x.vendor === 'Yealink')) {
       assert.doesNotMatch(m.template, /time_zone_name/, m.model);
+      if (!m.supersedes.length) continue; // new since, and never wrote it
       // And the release that did is recorded, so a deployment holding it is
       // brought forward.
       assert.ok(m.supersedes.some((old) => /local_time\.time_zone_name = \{\{timezone\}\}/.test(old)), m.model);

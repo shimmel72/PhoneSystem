@@ -37,6 +37,7 @@ import { withRedirectLock } from '../lib/redirect-lock.js';
 import { dialectOf, withoutPasswords } from '../services/virtual-phone.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { phonebookStatus } from '../services/phonebook.js';
+import { grandstreamModelsFor } from '../lib/phone-keys.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
 export const router = Router();
@@ -103,6 +104,8 @@ router.get(
       data: visibleModels(req.scope).map((m) => ({
         ...m,
         needs_serial: modelNeedsSerial(m),
+        // The phones one template serves whose keys are different settings.
+        exact_models: grandstreamModelsFor(m),
         // Whether this is still the template this release ships, and whether
         // there is one to go back to. A starter that was edited is never
         // upgraded again -- deliberately, it is the operator's -- so every fix

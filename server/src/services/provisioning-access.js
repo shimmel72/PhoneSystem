@@ -242,8 +242,12 @@ const refuse = (outcome, extra = {}) => ({
  * `visitor` is a request that came in over the network. A test phone is only
  * ever read from inside the portal, so to a visitor it does not exist: its file
  * would be a working account on the switch for whoever has the address.
+ *
+ * `agent` is what the phone calls itself. It decides nothing about who is
+ * served; a Grandstream's keys are numbered by model, and this is how the file
+ * knows which one is asking.
  */
-export function decideFetch({ token = '', file = '', authorization = '', visitor = false }) {
+export function decideFetch({ token = '', file = '', authorization = '', visitor = false, agent = '' }) {
   // Length-checked first so a short guess never reaches the database, and the
   // lookup is by an indexed exact match -- there is nothing to walk.
   if (!/^[0-9a-f]{32}$/i.test(token)) return refuse('unknown_token');
@@ -387,7 +391,7 @@ export function decideFetch({ token = '', file = '', authorization = '', visitor
   // checked above -- the handset's own, or the account's -- which is the thing
   // that can still be reissued for one phone without touching anybody else.
 
-  const result = renderForDevice(device.id);
+  const result = renderForDevice(device.id, { agent });
   if (result.problems.length) {
     // The phone is asking and the portal cannot answer. 404 to the handset,
     // which has nothing useful to do with a reason -- but recorded in full,

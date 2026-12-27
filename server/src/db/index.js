@@ -1082,6 +1082,11 @@ export const ADDED_COLUMNS = [
   ['devices', 'hotdesk', 'INTEGER NOT NULL DEFAULT 0'],
   ['devices', 'hotdesk_extension_id', 'INTEGER REFERENCES extensions(id) ON DELETE SET NULL'],
   ['devices', 'hotdesk_signed_in_at', 'TEXT'],
+  // The key positions saved from the Keys screen, comma separated. Grandstream
+  // keys were chosen here for a long time and never sent to the phone, so a
+  // position is only written into its file once somebody has saved it since;
+  // see keysGrandstream. Empty for every phone an update finds.
+  ['devices', 'keys_saved', "TEXT NOT NULL DEFAULT ''"],
   // Test phones (services/test-phones.js): which phone the row stands in for,
   // and when it is taken away again. Empty on every device that is a phone.
   ['devices', 'virtual_phone', "TEXT NOT NULL DEFAULT ''"],
@@ -1730,7 +1735,9 @@ function refreshStarterPhoneModels() {
       if (standing !== 'behind') continue; // current: nothing to do; edited: not ours to change
       db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?').run(m.template, m.notes, row.id);
       updated++;
-      touched.push(row.id);
+      // A release that only adds something a phone has to ask for sends every
+      // phone the file it had, so there is nothing for anybody to re-read.
+      if (!m.same_file_as?.includes(row.template)) touched.push(row.id);
       console.log(
         `[db] updated the ${m.vendor} ${m.model} provisioning template to the current one` +
           (row.reseller_id === null ? '' : ` (reseller ${row.reseller_id}'s copy)`),
@@ -1739,7 +1746,7 @@ function refreshStarterPhoneModels() {
   }
   // A phone only re-reads its file when told to, so say what is outstanding
   // rather than leaving somebody to wonder why nothing changed on the desk.
-  if (updated) {
+  if (touched.length) {
     const affected = db
       .prepare(
         `SELECT count(*) AS n FROM devices d

@@ -1,6 +1,7 @@
 import { YEALINK_PARAMETER_NAMES } from './yealink-parameter-names.js';
 import { CISCO_PARAMETER_NAMES } from './cisco-parameter-names.js';
 import { hasPValue } from './grandstream-p-values.js';
+import { MAX_LABEL, MAX_VALUE, PICKUP_PREFIX_P, grandstreamModel, grandstreamSlots } from './grandstream-keys.js';
 import { FANVIL_PARAMETER_NAMES } from './fanvil-parameter-names.js';
 
 /**
@@ -31,6 +32,14 @@ export const SOURCES = {
   polycom: {
     title: 'Polycom UC Software 5.4.1 Administrator Guide',
     url: 'https://community.polycom.com/psg/attachments/psg/Desk_IP_Conference_Phones/9330/1/Admin_Guide_UCS_5_4_1.pdf',
+  },
+  poly_edge: {
+    title: 'Poly Edge E Series Phones Parameter Reference Guide (PVOS 8.0.1)',
+    url: 'https://assets.grandandtoy.com/assets/Additional-pdf5/10/77/1077656228.pdf',
+  },
+  poly_edge_admin: {
+    title: 'Poly Edge E Series Phones Administrator Guide (PVOS 8.5.0)',
+    url: 'https://kaas.hpcloud.hp.com/pdf-public/pdf_14004826_en-US-1.pdf',
   },
   polycom_provisioning: {
     title: 'Polycom UC Software Provisioning Guide (August 2019)',
@@ -293,8 +302,30 @@ const GRANDSTREAM = {
   P333: oneOf(onOff),
   P1360: text(null),
   P1361: text(null, secret),
+  [`P${PICKUP_PREFIX_P}`]: text(null),
   ...Object.fromEntries([57, 58, 59, 60, 61, 62, 46, 98].map((n) => [`P${n}`, VOCODER])),
 };
+
+/**
+ * The settings of a Grandstream's keys, which are other numbers on another
+ * model: looked up for the one it is, and only for the kinds of key this
+ * project writes. A key set to something else is reported as unchecked.
+ */
+const grandstreamKeys = new Map();
+function grandstreamKeySetting(name, model) {
+  const which = grandstreamModel(model?.name);
+  if (!which) return null;
+  if (!grandstreamKeys.has(which)) {
+    const says = { none: 'none', speed_dial: 'speed dial', blf: 'busy lamp', dial_dtmf: 'tones', call_park: 'call park' };
+    grandstreamKeys.set(which, new Map(grandstreamSlots(which).flatMap(({ modes, p }) => [
+      [`P${p.mode}`, oneOf(Object.fromEntries(Object.entries(modes).map(([kind, number]) => [number, says[kind]])))],
+      [`P${p.account}`, whole(0, 15)],
+      [`P${p.label}`, text(MAX_LABEL)],
+      [`P${p.value}`, text(MAX_VALUE)],
+    ])));
+  }
+  return grandstreamKeys.get(which).get(name) ?? null;
+}
 
 /* --------------------------------------------------------------- Fanvil -- */
 
@@ -459,11 +490,16 @@ export function lookUp(dialect, name, { model } = {}) {
   }
   if (dialect === 'polycom') {
     const key = dotted(name);
-    if (POLYCOM[key]) return found(POLYCOM[key], 'polycom');
+    // The Edge E has guides of its own, and they name Opus where the VVX's does not.
+    const edge = model?.guide === SOURCES.poly_edge;
+    if (edge && key === 'voice.codecPref.Opus') return found(whole(0, 35), 'poly_edge_admin');
+    if (POLYCOM[key]) return found(POLYCOM[key], edge ? 'poly_edge' : 'polycom');
     return { entry: null, nearest: nearestOf(key, Object.keys(POLYCOM)) };
   }
   if (dialect === 'grandstream') {
     if (GRANDSTREAM[name]) return found(GRANDSTREAM[name], 'grandstream');
+    const key = grandstreamKeySetting(name, model);
+    if (key) return found(key, 'grandstream');
     const number = /^P(\d+)$/.exec(name)?.[1];
     if (number && model?.p_values && hasPValue(model.p_values, number)) {
       return found({ kind: 'any', unchecked: true }, 'grandstream');

@@ -2559,10 +2559,13 @@ describe('bringing a starter template forward on upgrade', () => {
      */
     const { STARTER_PHONE_MODELS, LAST_RELEASE } = await import('../src/data/phone-models.js');
 
-    const carrying = STARTER_PHONE_MODELS.filter((m) => /\{\{\s*autoprovision_/.test(m.template));
-    // Five Yealink and Polycom starters, and the two Fanvil ones since their
-    // files began writing the provisioning server too.
-    assert.equal(carrying.length, 7, 'the set of templates carrying the block changed');
+    // The ones that have been replaced at least once. A starter in its first
+    // release has nothing recorded, and says so with an empty list.
+    const carrying = STARTER_PHONE_MODELS.filter((m) => /\{\{\s*(autoprovision|keys_grandstream)/.test(m.template) && m.supersedes.length);
+    // Four Yealink starters, the VVX, the two Fanvil ones since their files
+    // began writing the provisioning server too, and the Grandstream one since
+    // its file began writing keys.
+    assert.equal(carrying.length, 8, 'the set of templates carrying the block changed');
     assert.equal(
       Object.keys(LAST_RELEASE).length,
       carrying.length,
@@ -2719,7 +2722,7 @@ describe('bringing a starter template forward on upgrade', () => {
      */
     const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
     const setting = STARTER_PHONE_MODELS.filter((m) => m.template.includes('{{admin_password}}'));
-    assert.equal(setting.length, 7, 'every Yealink, the Polycom, the Snom and the Cisco should set it');
+    assert.equal(setting.length, 9, 'every Yealink, the Polycom, the Poly, the Snom and the Cisco should set it');
 
     for (const m of setting) {
       if (m.vendor === 'Yealink') {
@@ -2765,7 +2768,7 @@ describe('bringing a starter template forward on upgrade', () => {
     const { STARTER_PHONE_MODELS } = await import('../src/data/phone-models.js');
     for (const model of STARTER_PHONE_MODELS) {
       const vendor = model.vendor.toLowerCase();
-      const wants = vendor === 'yealink' || vendor === 'polycom';
+      const wants = ['yealink', 'polycom', 'poly'].includes(vendor);
       const has = /\{\{\s*autoprovision_(yealink|polycom)\s*\}\}/.test(model.template);
       assert.equal(has, wants, `${model.vendor} ${model.model}`);
     }

@@ -1,6 +1,9 @@
 import { db } from '../db/index.js';
 import { KEY_KINDS, isKeyKind, kindSpec, keyKindCatalogue, resolveKey, targetsFor, TARGETS,
   nightProfile } from './key-kinds.js';
+import {
+  GRANDSTREAM_KEY_MODELS, MAX_LABEL, MAX_VALUE, PICKUP_PREFIX_P, grandstreamKeyCount, grandstreamModel, grandstreamSlots,
+} from '../data/grandstream-keys.js';
 
 export { KEY_KINDS, isKeyKind, kindSpec, keyKindCatalogue, targetsFor, TARGETS, nightProfile };
 
@@ -275,6 +278,113 @@ export function keysFanvil(plan, { line = 1 } = {}) {
   ].join('\n');
 }
 
+/** The positions saved on a device from the Keys screen, as numbers. */
+export const savedPositions = (device) =>
+  String(device?.keys_saved ?? '').split(',').map(Number).filter((n) => n > RESERVED_POSITIONS);
+
+/** What a Grandstream key is set to, by what pressing it should do. */
+function grandstreamMode(key) {
+  if (key.watch) return 'blf';
+  if (key.park) return 'call_park';
+  return key.dtmf ? 'dial_dtmf' : 'speed_dial';
+}
+
+/**
+ * Grandstream keys, as P-values.
+ *
+ * The same key is a different number on every model, and a wrong number is
+ * stored against some other setting, so this writes nothing at all until it is
+ * told which model it is writing for. The numbers and where they were read are
+ * in data/grandstream-keys.js.
+ *
+ * `positions` are the ones saved from the Keys screen (devices.keys_saved),
+ * and only those are written. Grandstreams were provisioned for a long time
+ * without their keys: whatever somebody chose in the portal then was never
+ * sent, and what is on the desk was set on the phone by hand. Sending it all
+ * because the portal was updated would write over those. A position saved and
+ * later emptied is still written, as None, or the phone would keep the key.
+ *
+ *   anything watched  Busy Lamp Field. Pressed while flashing, the phone dials
+ *                     the pickup prefix in front of the number, so the prefix
+ *                     is written once, on the account. A parking slot too, and
+ *                     not Monitored Call Park, which is the obvious choice and
+ *                     loses calls: pressed during one it transfers it to the
+ *                     slot, and on this switch a slot's number only collects.
+ *                     Tried on Asterisk 22: the transfer is accepted, the
+ *                     caller is told there is no call there, and is cut off
+ *   park a call       Call Park, which transfers to the park extension
+ *   tones mid-call    Dial DTMF
+ *   anything else     Speed Dial, a watched mailbox included: no lamp
+ *
+ * The keys past the ones a phone always has are added to it one after
+ * another, and Grandstream's template says that leaving one out removes every
+ * one after it. So a gap is written, as None.
+ */
+export function keysGrandstream(plan, { model = null, positions = [], pickup = '' } = {}) {
+  const slots = grandstreamSlots(model);
+  const saved = new Set(positions);
+  if (!slots.length || !saved.size) return '';
+  const chosen = new Map(plan.filter((k) => saved.has(k.position)).map((k) => [k.position, k]));
+
+  const last = Math.max(0, ...slots.filter((s) => s.added && saved.has(s.position)).map((s) => s.vpk));
+  const wanted = slots
+    .filter((s) => saved.has(s.position) || (s.added && s.vpk <= last))
+    // In the order the phone adds them, whatever page they are on.
+    .sort((a, b) => Number(a.vpk === null) - Number(b.vpk === null) || (a.vpk ?? a.position) - (b.vpk ?? b.position));
+
+  const p = (number, value) => `<P${number}>${value}</P${number}>`;
+  const lines = wanted.map((slot) => {
+    const key = chosen.get(slot.position);
+    const mode = key ? grandstreamMode(key) : 'none';
+    const value = key ? forDialing(mode === 'blf' ? key.watch : key.dial) : '';
+    return `    ${p(slot.p.mode, slot.modes[mode])}${p(slot.p.account, 0)}`
+      + `${p(slot.p.label, key ? forXml([...flatten(key.label)].slice(0, MAX_LABEL).join('')) : '')}`
+      + `${p(slot.p.value, value.slice(0, MAX_VALUE))}`;
+  });
+  if (!lines.length) return '';
+  if (pickup && [...chosen.values()].some((k) => grandstreamMode(k) === 'blf')) {
+    lines.push(`    ${p(PICKUP_PREFIX_P, forDialing(pickup))}`);
+  }
+  return `\n    <!-- The keys set under Devices, for a ${model}. Four numbers a key: what it
+         does, which account (0 is the first), its label and its number. None is
+         -1. They are read from the configuration template Grandstream publishes
+         for this model, and are not the same on another. -->\n` + lines.join('\n');
+}
+
+/**
+ * What the Keys screen has to say about a Grandstream, or null for any other
+ * phone. The model decides everything here, so not knowing it is the first
+ * thing worth saying.
+ *
+ *   { model, count, waiting: [positions], places: { 5: 'MPK 1' } }
+ *
+ * `waiting` are keys chosen before this portal wrote them: they are in the
+ * list and not on the phone until somebody presses Save.
+ */
+export function grandstreamKeyFacts(device, template) {
+  if (!String(template?.template ?? '').includes('{{keys_grandstream}}')) return null;
+  const model = modelOfGrandstream(device, template);
+  const saved = new Set(savedPositions(device));
+  const chosen = db.prepare('SELECT position FROM phone_keys WHERE device_id = ? ORDER BY position').all(device.id);
+  return {
+    model,
+    count: grandstreamKeyCount(model),
+    models: Object.keys(GRANDSTREAM_KEY_MODELS),
+    waiting: chosen.map((k) => k.position).filter((at) => !saved.has(at)),
+    places: Object.fromEntries(grandstreamSlots(model).map((s) => [s.position, s.key])),
+  };
+}
+
+/** What the phone called itself, then what somebody typed, then a template named after one model. */
+export const modelOfGrandstream = (device, template = null) =>
+  grandstreamModel(device?.provisioned_agent, device?.model, template?.model);
+
+/** Which exact models a device form should offer: a template for one names it, and one with no keys has no use for it. */
+export const grandstreamModelsFor = (template) =>
+  (String(template?.template ?? '').includes('{{keys_grandstream}}') && !grandstreamModel(template.model)
+    ? Object.keys(GRANDSTREAM_KEY_MODELS)
+    : []);
+
 /**
  * Polycom's attendant list.
  *
@@ -288,12 +398,18 @@ export function keysFanvil(plan, { line = 1 } = {}) {
  * pressing the key during a call parks that call rather than putting it on
  * hold and dialling the slot number.
  *
+ * `slotType` is what to call a slot instead, for the Edge E template. Poly's
+ * guide to that phone says an automata key pressed during a call blind
+ * transfers it, and a slot on this switch only collects: the caller would be
+ * cut off. A normal one is put on hold and the slot dialled, which loses
+ * nobody.
+ *
  * A mailbox watch is dropped entirely rather than approximated. A VVX does not
  * subscribe for message-waiting on somebody else's mailbox, and a key that
  * silently watched the wrong thing would be worse than a key that is not there
  * -- the editor says so beside the kind.
  */
-export function keysPolycom(plan, { server = '' } = {}) {
+export function keysPolycom(plan, { server = '', slotType = 'automata' } = {}) {
   return plan
     .filter((key) => key.watch && !key.mailbox)
     .map((key, i) => {
@@ -303,7 +419,7 @@ export function keysPolycom(plan, { server = '' } = {}) {
       return [
         `    attendant.resourceList.${n}.address="${address}"`,
         `    attendant.resourceList.${n}.label="${forXml(key.label)}"`,
-        `    attendant.resourceList.${n}.type="${key.park ? 'automata' : 'normal'}"`,
+        `    attendant.resourceList.${n}.type="${key.park ? slotType : 'normal'}"`,
       ].join('\n');
     })
     .join('\n');

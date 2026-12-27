@@ -21,7 +21,9 @@ import { codecsCisco, codecsFanvil, codecsGrandstream, codecsPolycom, codecsSnom
 import { knownZone, timeCisco, timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeSnom, timeYealink } from '../lib/phone-time.js';
 import { registrarHost, sipPort, sdesTransport, srtpRequired, transportProtocol } from '../lib/sip.js';
 import { orbitForPhones, orbitSlots, parkKeysYealink, parkKeysPolycom } from '../lib/parking.js';
-import { fullKeyPlan, keysYealink, keysPolycom, keysFanvil } from '../lib/phone-keys.js';
+import {
+  fullKeyPlan, keysYealink, keysPolycom, keysFanvil, keysGrandstream, modelOfGrandstream, savedPositions,
+} from '../lib/phone-keys.js';
 import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
@@ -315,9 +317,19 @@ export const VARIABLES = [
       'everything in that list, and a key watching something that publishes nothing sits dark',
   ],
   [
+    'keys_poly_edge',
+    'The same for a Poly Edge E, where a parking slot is a lamp that collects and never a ' +
+      'transfer to it',
+  ],
+  [
     'keys_fanvil',
     'The same, as Fanvil <sysConf> DSS keys: key 1 the line, a watched key a BLF, anything else a ' +
       'speed dial, written for the side keys, the screen keys and the X3U’s spelling alike',
+  ],
+  [
+    'keys_grandstream',
+    'The same, as Grandstream P-values for the exact model the phone is: only keys saved under ' +
+      'Devices, and nothing at all while the model is not known, since the numbers differ by model',
   ],
 ];
 
@@ -351,7 +363,9 @@ const RAW_VALUES = new Set([
   'park_keys_polycom',
   'keys_yealink',
   'keys_polycom',
+  'keys_poly_edge',
   'keys_fanvil',
+  'keys_grandstream',
   // Same exemption and the same reason it is safe: every character of these
   // comes from lib/codecs.js -- a fixed catalogue of names, numbers and vendor
   // parameters -- and none of it from anything an account can type. What an
@@ -456,15 +470,16 @@ export function fileName(pattern, vars) {
  * given the identical address. They disagreed once and the difference was a
  * fleet that would not register while the on-screen instructions were right.
  */
-export function deviceVariables(deviceId) {
+export function deviceVariables(deviceId, { agent = '' } = {}) {
   const device = db
     .prepare(
       `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
               t.name AS tenant_name, t.sip_domain, t.timezone AS tenant_timezone,
               e.timezone AS extension_timezone,
               t.provisioning_token, t.phonebook,
-              u.name AS user_name
+              u.name AS user_name, m.model AS template_model
          FROM devices d
+         LEFT JOIN phone_models m ON m.id = d.phone_model_id
          -- Who a hot desk is signed in to shows on its screen; see services/hotdesk.js.
          LEFT JOIN extensions e ON e.id = COALESCE(d.hotdesk_extension_id, d.extension_id)
          LEFT JOIN users u      ON u.id = d.user_id
@@ -473,6 +488,9 @@ export function deviceVariables(deviceId) {
     )
     .get(Number(deviceId));
   if (!device) return null;
+  // The name the phone asking right now gives itself, over the one it gave last
+  // time: a handset swapped for another model is the new one from its first fetch.
+  if (agent) device.provisioned_agent = agent;
 
   const registrar = registrarHost();
   // Whose clock the phone shows: the person's own zone if they have set
@@ -688,7 +706,13 @@ export function templateVariables({
     // orbit on every handset without anybody placing it eight times.
     keys_yealink: keysYealink(plan),
     keys_polycom: keysPolycom(plan, { server }),
+    keys_poly_edge: keysPolycom(plan, { server, slotType: 'normal' }),
     keys_fanvil: keysFanvil(plan),
+    keys_grandstream: keysGrandstream(plan, {
+      model: modelOfGrandstream(device, { model: device.template_model }),
+      positions: savedPositions(device),
+      pickup: FEATURE_CODES.pickup_direct,
+    }),
   };
 }
 
@@ -755,10 +779,10 @@ export function selfProvisions(device) {
  * in before a phone can be provisioned -- and finding them one restart at a
  * time is how provisioning a room full of handsets takes an afternoon.
  */
-export function renderForDevice(deviceId) {
+export function renderForDevice(deviceId, { agent = '' } = {}) {
   let loaded;
   try {
-    loaded = deviceVariables(deviceId);
+    loaded = deviceVariables(deviceId, { agent });
   } catch (err) {
     // A stored SIP password this key cannot read. decrypt() throws rather than
     // returning an empty string, which is right -- a config file with a blank
