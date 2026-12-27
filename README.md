@@ -1280,9 +1280,11 @@ since they passed (a new address, a new callback number, or registered with
 the carrier again). A plain user can neither read nor record the list. A
 missing test never holds up registering or provisioning a phone.
 
-**Softphones.** There is no softphone in the web portal, so there is no
-browser calling screen to put a 911 warning on. The notice covers the
-desktop and mobile apps, and those apps are where such a warning belongs.
+**Softphones.** The browser phone shows its own 911 notice before it is first
+used ([docs/browser-phone.md](docs/browser-phone.md)), and setting up a
+softphone by scanning a code shows its 911 address, and what that address does
+not cover, before the code ([docs/phone-provisioning.md](docs/phone-provisioning.md#a-softphone-by-scanning-a-code)).
+The account's notice covers the desktop and mobile apps.
 
 **What the portal cannot do for you:**
 

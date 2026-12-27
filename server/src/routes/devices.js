@@ -30,6 +30,8 @@ import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.
 import { newPhoneWarning } from '../services/e911-missing.js';
 import { EMERGENCY_KINDS, EMERGENCY_ONLY } from '../lib/emergency-only.js';
 import { linesChanged, whyOff, whyOffSentence } from '../lib/leaver.js';
+import { dropSetupCodes, makeSetupCode, setupCodeState } from '../lib/setup-code.js';
+import { isDispatchable, locationFor } from '../services/e911.js';
 
 export const router = Router();
 
@@ -212,6 +214,68 @@ router.get(
         web_password: readable(device.web_password),
       },
     });
+  }),
+);
+
+/**
+ * Setting up a softphone by scanning a picture (lib/setup-code.js).
+ *
+ * The same people as the password beside it, because it leads to that
+ * password. The GET says what became of the last code, so the page can tell
+ * somebody their phone has it; the code itself is only ever in the answer to
+ * the POST that made it.
+ *
+ * `address_seen` is the 911 step. A softphone goes where the phone it is on
+ * goes, and the person holding it is told so before they have it and not
+ * after. It never refuses for a missing address, as nothing here does: the
+ * phone would only be set up by hand instead, without the warning.
+ */
+router.get(
+  '/:id/setup-code',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    assertOwnsDevice(req, device);
+    res.json({ data: setupCodeState(device) });
+  }),
+);
+
+router.post(
+  '/:id/setup-code',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    assertOwnsDevice(req, device);
+    const body = parse(z.object({ address_seen: z.boolean().optional() }), req.body);
+    if (!body.address_seen) {
+      throw new HttpError(422, 'Read about the 911 address of this softphone first, then make the code.');
+    }
+    const made = makeSetupCode(device, req.user.email);
+    audit(req, {
+      action: 'device.setup_code_made',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { label: device.label, expires_at: made.expires_at, address_registered: isDispatchable(locationFor(device.id)) },
+    });
+    res.set('cache-control', 'no-store').status(201).json({ data: made });
+  }),
+);
+
+/** Ends the code that is out, for a picture that was shown to the wrong person. */
+router.delete(
+  '/:id/setup-code',
+  wrap(async (req, res) => {
+    const device = loadDevice(req);
+    assertOwnsDevice(req, device);
+    if (dropSetupCodes(device.id)) {
+      audit(req, {
+        action: 'device.setup_code_ended',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { label: device.label },
+      });
+    }
+    res.json({ data: setupCodeState(device) });
   }),
 );
 
@@ -675,6 +739,8 @@ router.post(
     // Same reasoning as the create route above -- the at-rest sweep is not
     // what protects a credential minted a second ago.
     db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(encrypt(secret), device.id);
+    // A code still out would hand the new password to whoever the old one was changed against.
+    dropSetupCodes(device.id);
     audit(req, {
       action: 'device.secret_rotated',
       entity: 'device',

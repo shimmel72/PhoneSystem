@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { decideFetch, macIn, mayCarryPassword } from '../services/provisioning-access.js';
+import { PROGRAM, redeemSetupCode } from '../lib/setup-code.js';
 
 export const router = Router();
 
@@ -268,6 +269,55 @@ router.get('/_check', (req, res) => {
       2,
     ) + '\n',
   );
+});
+
+/**
+ * The address inside a softphone's set-up picture (lib/setup-code.js).
+ *
+ * Here rather than under /api because it is the same kind of thing as the
+ * rest of this file: a phone with no session fetching a file with its password
+ * in it, through the same throttle and the same rule about encryption. "app"
+ * can never be an account's token, which is 32 hex characters.
+ *
+ * Answered only to the program it is for. A phone's ordinary camera opens the
+ * address in a browser, and a chat fetches it to draw a preview; either would
+ * use the code up and one of them would show the password on the screen. They
+ * get a page that says what to do, the same page for a good code and a bad
+ * one, and the code is still good afterwards.
+ */
+router.get('/app/:code', (req, res) => {
+  res.set('cache-control', 'no-store, no-cache, must-revalidate, private');
+  if (!assertEncrypted(req, res)) return undefined;
+  const agent = String(req.get('user-agent') ?? '');
+  // The app names itself; newer ones also say what they came for; and a
+  // Linphone that asks while it is still starting gives its name as "Unknown".
+  const asked = Boolean(req.get('x-linphone-provisioning')) || /linphone/i.test(agent) || agent === 'Unknown';
+  if (!asked || req.method !== 'GET') {
+    return res.status(200).type('text/html').send(
+      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
+        '<meta name="robots" content="noindex"><title>Set up your softphone</title>' +
+        '<body style="font:17px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">' +
+        `<h1 style="font-size:1.4rem">Open this in ${PROGRAM}</h1>` +
+        `<p>This code sets up the ${PROGRAM} app, and a web browser cannot use it. Install ${PROGRAM}, open it, ` +
+        'choose <b>Scan QR code</b> on its first screen, and point it at the picture again. On a computer, choose ' +
+        '<b>Provisioning link</b> instead and paste this address.</p>' +
+        '<p>The code has not been used up by opening this page.</p></body></html>\n',
+    );
+  }
+
+  const answer = redeemSetupCode(req.params.code, { ip: req.ip, agent });
+  if (!answer) {
+    // No word on which: used, too old, or never made.
+    return res.status(404).type('text/plain').send('This code does not work any more. Make a new one in the portal.\n');
+  }
+  record({
+    req,
+    action: 'device.setup_code_used',
+    tenantId: answer.device.tenant_id,
+    deviceId: answer.device.id,
+    detail: { label: answer.device.label },
+  });
+  return res.type('application/xml').send(answer.body);
 });
 
 router.get('/:token/:file', (req, res) => {

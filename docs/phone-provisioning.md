@@ -1975,6 +1975,77 @@ Two things deliberately still work:
 
 ---
 
+## A softphone, by scanning a code
+
+A softphone somebody installs themselves has no file to fetch, so its settings
+are typed in: a long name, a long password, a server, a port and a transport.
+For **Linphone** (free, on iPhone, Android, Windows, macOS and Linux) there is
+a code to scan instead.
+
+**Devices → the softphone's row → Scan to set up.** It is there for a device of
+the kind *Softphone* that has no provisioning template and is switched on.
+
+1. **The 911 address comes first.** The dialog shows the address a 911 call from
+   this softphone gives the dispatcher, or says in red that there is none, with
+   a button to set it. A softphone is the one kind of device that is somewhere
+   else tomorrow, so it also says that the address does not follow it. It does
+   not refuse to go on without one: the settings could be typed in anyway, and
+   then nothing would have been said.
+2. **Show the code.** In Linphone, choose *Scan QR code*. On a computer choose
+   *Provisioning link* (or *Remote provisioning URL*, in the advanced settings)
+   and paste the address shown under the picture.
+3. The dialog says when the settings were fetched and from which address, and
+   whether the softphone is registered.
+
+For any other softphone, **Type the settings instead** opens the same details
+as **SIP setup**. Nothing here claims to work with other programs: Zoiper,
+Groundwire and the like either have no scanner for a file of ours or need an
+agreement with their maker.
+
+**What is in the picture.** An address on this portal, `/prov/app/<code>`, and
+not the password. The address
+
+- works once, for ten minutes, and only until another code is made for that
+  device, its password is rotated, it is switched off, or it is given to
+  somebody else;
+- is answered over HTTPS only, and only to Linphone. The phone's ordinary
+  camera opens it in a browser, and a chat fetches it to draw a preview; those
+  get a page that says to open it in Linphone, and the code stays good;
+- is kept as a fingerprint, so neither the database, a backup nor the activity
+  log holds one that could be used.
+
+Making a code, using one and ending one are in the activity log
+(`device.setup_code_made`, `device.setup_code_used`, `device.setup_code_ended`).
+The people who can make one are the people who can read the device's password
+under **SIP setup**: an account administrator, staff, and somebody whose device
+it is. A person's own web page does not have it.
+
+**If the wrong person scanned it,** rotate the password under **SIP setup**.
+That cuts off whoever has it, and a code still out ends with it.
+
+Things to know:
+
+- Linphone's file has no way to say "add an account". If the app already has
+  one, the first one there is replaced.
+- Scanning again after a password change works, in the same app.
+- Linphone has to be running to ring. A mobile phone that has put it to sleep,
+  an iPhone above all, may not ring, because this switch has no way to wake
+  somebody else's app. The company's own app can be woken; see
+  [mobile-softphone.md](mobile-softphone.md).
+- The portal needs `PUBLIC_BASE_URL` set to its https address and
+  `SIP_REGISTRAR_HOST` set. When something is missing the dialog says which.
+- A softphone set to the WebSocket transport cannot be set up this way; choose
+  TLS.
+
+This was checked with Linphone's own library (version 5.2, its command-line
+program) against Asterisk 22: registering over TLS with encrypted sound and
+over UDP, calling, starting again without asking for the file again, and
+scanning a second time after a rotated password. The phone apps use the same
+library and were not tried on a real phone here; try one before telling a whole
+office.
+
+---
+
 ## What the refusals mean
 
 **"No provisioning template is set"** — the device has no model. The message

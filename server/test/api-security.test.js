@@ -124,6 +124,7 @@ describe('what answers without a session', () => {
     'POST /api/webhooks/payments': "the card processor's signature on the exact bytes; 404 when no processor is connected, which is how the portal ships",
     'GET /prov/_check': "echoes the caller's own request headers, for setting up a proxy",
     'GET /prov/:token/:file': 'phone provisioning: token, an owned MAC and a time window',
+    'GET /prov/app/:code': 'a softphone being set up: 192 random bits good for one use within ten minutes, over https, to the one program it is for',
     'GET /api/brand/': "the sign-in page's name, colour and picture addresses; nothing about any account",
     'GET /api/brand/favicon': 'the tab icon the operator uploaded; a picture only',
     'GET /api/brand/icon.svg': "the first letter of the name above, drawn as a picture",

@@ -3869,3 +3869,21 @@ CREATE TABLE IF NOT EXISTS schedule_holidays (
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE (schedule_id, on_date)
 );
+-- The one-time addresses a softphone is set up from by scanning a picture
+-- (lib/setup-code.js). Only a fingerprint of each is kept, never the address.
+-- One row per device: making another replaces it. The row outlives the code
+-- by a week or more, so that the page can say when it was used and from where.
+CREATE TABLE IF NOT EXISTS setup_codes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  device_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  user_id     INTEGER,                      -- whose the device was then; a code dies when it changes hands
+  code_hash   TEXT    NOT NULL UNIQUE,
+  made_by     TEXT    NOT NULL DEFAULT '',
+  expires_at  TEXT    NOT NULL,
+  used_at     TEXT,
+  used_ip     TEXT    NOT NULL DEFAULT '',
+  used_agent  TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS setup_codes_by_device ON setup_codes(device_id);

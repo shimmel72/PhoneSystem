@@ -14,6 +14,7 @@ import {
   PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DeviceTest } from '../components/test-phone';
+import { SetupCode } from '../components/setup-code';
 
 /** A device just added, with what the server says about 911 on it. */
 type NewDevice = Device & { e911?: { registered: boolean; warning: string; notice_warning: string } };
@@ -107,6 +108,13 @@ const CAN_STAY = ['desk_phone', 'ata', 'fax_ata', 'conference'];
  */
 const selfProvisions = (d: Device) => d.kind === 'mobile' || d.phone_model_id !== null;
 
+/**
+ * A softphone somebody sets up themselves, which can be done by scanning a
+ * code. The server says when one of these cannot be (its transport, or an
+ * address the platform has not set), and the dialog shows that.
+ */
+const canScan = (d: Device) => d.kind === 'softphone' && d.phone_model_id === null && d.status === 'active';
+
 /** Software standing in for a phone, made on the Phone provisioning page. */
 const isTestPhone = (d: Device) => d.kind === 'test_phone';
 
@@ -137,6 +145,8 @@ export function Devices() {
   const [credentials, setCredentials] = useState<Device | null>(null);
   const [keys, setKeys] = useState<Device | null>(null);
   const [testing, setTesting] = useState<Device | null>(null);
+  /** The softphone being set up by scanning. Out of sight while its 911 address is being typed, and back after. */
+  const [scanning, setScanning] = useState<Device | null>(null);
   const [search, setSearch] = useState('');
   /**
    * Narrowed to one person, or one line, by clicking their name on a row.
@@ -556,6 +566,11 @@ export function Devices() {
                 registers, which is as useful for a phone that provisions
                 itself as for one somebody types into. It just no longer hands
                 out a password for the ones that never needed it read. */}
+            {canScan(d) && (
+              <Button size="sm" onClick={() => setScanning(d)}>
+                Scan to set up
+              </Button>
+            )}
             {!isTestPhone(d) && (
               <Button size="sm" onClick={() => setCredentials(d)}>
                 {selfProvisions(d) ? 'SIP details' : 'SIP setup'}
@@ -734,6 +749,22 @@ export function Devices() {
         />
       )}
       {locating && <LocationModal target={locating} onClose={() => setLocating(null)} />}
+      {scanning && !locating && (
+        <SetupCode
+          device={scanning}
+          address={e911ByDevice.get(scanning.id) ?? null}
+          addressKnown={e911.isSuccess}
+          live={live(scanning)}
+          onLocate={
+            mayLocate(e911ByDevice.get(scanning.id)) ? () => setLocating(e911ByDevice.get(scanning.id) ?? null) : undefined
+          }
+          onTypeInstead={() => {
+            setCredentials(scanning);
+            setScanning(null);
+          }}
+          onClose={() => setScanning(null)}
+        />
+      )}
       {credentials && <CredentialsModal device={credentials} onClose={() => setCredentials(null)} />}
       {keys && <KeysModal device={keys} onClose={() => setKeys(null)} />}
       {testing && <DeviceTest device={{ ...testing, tenant: params }} onClose={() => setTesting(null)} />}
