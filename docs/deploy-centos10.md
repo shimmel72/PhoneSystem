@@ -2880,10 +2880,10 @@ whether a release starts on your data.
 1. On the live server, take a backup and check it can be restored:
    `sudo systemctl start phonesystem-backup`, then
    `sudo node /opt/phonesystem/app/scripts/restore.mjs verify --latest`.
-2. Build the staging server by [Rebuilding on a blank server](backup-restore.md#rebuilding-on-a-blank-server)
-   from that backup (the data bundle and the key bundle). Give it a
-   different `PUBLIC_BASE_URL`, and **no carrier credentials** — a staging
-   copy must not take or place real calls or send real mail.
+2. Build the staging server from that backup (the data bundle and the key
+   bundle) by [staging.md](staging.md), in the order it gives. A restored
+   backup has the live carrier, mail and payment logins in it, and
+   `scripts/staging.mjs` takes them out **before** the portal is started.
 3. On the staging server, `sudo REF=<the release> ./scripts/update.sh`, sign
    in, and look at what the release changed.
 4. When it is good, run the same command on the live server. Then destroy

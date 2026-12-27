@@ -28,6 +28,7 @@ import { runDunning } from './services/collections.js';
 import { runMonthlyComparison } from './services/carrier-comparison.js';
 import { runFilingReminders } from './services/filings.js';
 import { collect as collectTraces, expireTraces } from './services/call-trace.js';
+import { shipAuditLog } from './services/log-shipping.js';
 import { runUnusualCalls } from './services/unusual-calls.js';
 import { runContractReminders } from './services/contracts.js';
 import { runResellerNotices } from './services/reseller-notices.js';
@@ -53,6 +54,7 @@ import { router as complianceRoutes } from './routes/compliance.js';
 import { router as carrierComparisonRoutes } from './routes/carrier-comparison.js';
 import { router as filingRoutes } from './routes/filings.js';
 import { router as callTraceRoutes } from './routes/call-trace.js';
+import { router as logShippingRoutes } from './routes/log-shipping.js';
 import { router as maintenanceRoutes, publicRouter as maintenancePublicRoutes } from './routes/maintenance.js';
 import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
@@ -515,6 +517,7 @@ secured.use('/voicemail', voicemailRoutes);
 secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
 secured.use('/platform/filings', filingRoutes);
 secured.use('/platform/call-traces', callTraceRoutes);
+secured.use('/platform/log-shipping', logShippingRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
@@ -1237,6 +1240,10 @@ function runTraceSweep() {
 }
 setInterval(leaderOnly('runTraceSweep', runTraceSweep), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runTraceSweep', runTraceSweep), 30_000).unref?.();
+
+// The activity log to the operator's own log system, where one is set
+// (services/log-shipping.js). One read of a setting where none is.
+setInterval(leaderOnly('shipAuditLog', shipAuditLog), Number(process.env.LOG_SHIPPING_MS) || 10_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();

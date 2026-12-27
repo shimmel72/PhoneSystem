@@ -133,6 +133,7 @@ export const SKIP_PATHS = [
   // A trace turns on logging, and a notice is words on a page.
   '/platform/call-traces',
   '/maintenance',
+  '/platform/log-shipping',
 ];
 
 /** For tests and the doctor: what has happened so far. */

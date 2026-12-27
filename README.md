@@ -2251,6 +2251,11 @@ left off, is billed exactly as before.
   kept 7 days. And a **maintenance notice** (Settings → System) at the top of
   the portal and on the sign-in page, for everybody or a reseller's customers.
   [docs/support.md](docs/support.md).
+- **The activity log on your own log system** — on **Activity log**, for the
+  platform: every entry sent on by syslog over TLS or HTTPS. Off until you set
+  it. [docs/security.md](docs/security.md). And a **staging copy** that cannot
+  call, text, email or bill anybody, for trying an update first:
+  [docs/staging.md](docs/staging.md).
 - **Unusual calling** — on **Traceback & trust**: each account's calls of a day
   against its own last 30 days, by email once a day at most. Nothing is stopped
   by it. [docs/traceback-runbook.md](docs/traceback-runbook.md).

@@ -25,6 +25,24 @@ account, what was changed, and the address it came from.
   and `audit.log` beside the database (`AUDIT_LOG_FILE`; `off` for none), one
   JSON object per line, readable by its owner only — `tail -f` it on the
   server, or ship it to a log system.
+- **A third copy, on your own log system.** Off until a platform administrator
+  sets it under **Activity log → Copy to your log system**: syslog over TLS
+  (RFC 5425, facility 13), or batches of JSON over HTTPS. A copy somewhere else
+  is the only one that survives somebody who has this server's root password.
+  - It is sent every ten seconds from the table, never while a change is being
+    made, so a log system that is slow or down slows nothing.
+  - What was accepted last is remembered. While the other side is down the
+    entries wait, and are sent in order when it answers. The only way to lose
+    one is for it to be trimmed here first (the next point).
+  - After a connection that broke in the middle, a batch is sent again. Each
+    entry has an `id`; the same one twice is the same entry.
+  - Over HTTPS an entry counts as sent when the answer is a 2xx. Syslog has no
+    answer: it counts when the other side has closed the connection normally.
+  - An entry too long for syslog (about 8 KB) is cut short there and says so.
+  - The certificate is always checked; a private one is pasted into the form.
+    The key is stored encrypted, is never shown again, and has to be typed
+    again for another address. Redirects are not followed.
+  - After an hour of nothing getting through, `ALERT_EMAIL` is told once.
 - **Size-capped.** Each copy is trimmed from the oldest end when it passes
   `AUDIT_LOG_MAX_MB` (100 by default), down to 90% of it. Checked as entries
   are written and hourly. A trim is itself an entry (`audit.trimmed`, with how

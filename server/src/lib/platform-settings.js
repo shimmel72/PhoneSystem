@@ -42,6 +42,13 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   amazon_mail_confirmed_at: '',
   amazon_mail_last_at: '',
   telnyx_mail_last_at: '',
+  // Where a copy of the activity log is sent, the key for it (one encrypt()
+  // value), the last entry that was taken, and how it is going
+  // (services/log-shipping.js). Empty is off.
+  log_shipping: '',
+  log_shipping_secret: '',
+  log_shipping_position: '',
+  log_shipping_status: '',
 });
 
 export function platformSetting(key) {
