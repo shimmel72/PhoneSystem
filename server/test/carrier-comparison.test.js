@@ -344,6 +344,16 @@ describe('a call that is not one record to one leg', () => {
     assert.match((await run()).findings[0].text, /charged for 10 calls/);
   });
 
+  test('a call with no number on it is not put down to a caller who hid theirs', async () => {
+    pricedFrom('2026-11-20 00:00:00');
+    inbound({ when: '2026-11-06 10:00:00', src: 'anonymous', billsec: 120 });
+    rangIn({ when: '2026-11-06 10:00:00', cli: 'anonymous', call_sec: 120, billed_sec: 120 });
+    theirs({ when: '2026-11-06 10:00:05', cli: 'anonymous', cld: '+13035550177', call_sec: 60 });
+    const r = await run();
+    assert.deepEqual(keys(r), ['strangers']);
+    assert.match(r.findings[0].text, /charged for 1 call/);
+  });
+
   test('one that rang and was not taken there is not an answered call', async () => {
     inbound({ when: '2026-11-06 10:00:00', billsec: 90, disposition: 'NO ANSWER', sent_out: '+13035550177', sent_out_cents: 12 });
     rangIn({ when: '2026-11-06 10:00:00', call_sec: 90, billed_sec: 120 });

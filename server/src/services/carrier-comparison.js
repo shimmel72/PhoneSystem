@@ -324,7 +324,7 @@ function perhapsSentOn(theirsOnly, unsaid, owner) {
   for (const y of calls) {
     const [x] = unsaid
       .filter((c) => !taken.has(c) && y.at >= c.at - APART_S * 1000 && y.ended <= c.until + APART_S * 1000
-        && (c.from === y.from || (y.from && owner.get(y.from) === c.tenant_id)))
+        && y.from && (c.from === y.from || owner.get(y.from) === c.tenant_id))
       .sort((a, b) => (b.from === y.from) - (a.from === y.from) || a.until - b.until);
     if (!x) continue;
     taken.add(x);
