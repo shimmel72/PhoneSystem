@@ -40,6 +40,7 @@ import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notice
 import { isPersonal, owesPassword, personalPortalOn } from '../lib/personal-portal.js';
 import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
 import { closedAccountMessage } from '../services/account-closure.js';
+import { isLimitedRole, platformView } from '../lib/platform-policy.js';
 
 export const router = Router();
 
@@ -1377,7 +1378,7 @@ function sendResetLinks(address, ip) {
     console.log('[auth] a password reset was asked for, but no mail transport or PUBLIC_BASE_URL is set, so nothing was sent');
     return;
   }
-  const staff = db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(address);
+  const staff = asActor(db.prepare('SELECT * FROM staff WHERE lower(email) = lower(?)').get(address));
   const person = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(address);
   const minutes = Math.round(RESET_TTL_SECONDS / 60);
 
@@ -1793,6 +1794,9 @@ export function publicUser(u) {
     // Which portal this login belongs in: staff get the reseller/platform
     // console, everyone else the PBX for their account.
     is_staff: !!u.is_staff,
+    // Support, Billing and Read-only only: what the server will let them do,
+    // so the pages offer nothing else. Nobody else's answer has it.
+    ...(u.is_staff && isLimitedRole(u.role) ? { platform: platformView(u.role) } : {}),
     tenant_id: u.tenant_id,
     reseller,
     tenant,

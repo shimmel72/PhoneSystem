@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -62,6 +63,10 @@ router.get(
         sql += ` WHERE u.tenant_id = ?`;
         params = [s.tenantId];
       }
+    } else if (!s.isSuper) {
+      // A role this server does not know, as it will be after going back to an
+      // older version. Everywhere else that is nobody; here it was everybody.
+      sql += ' WHERE 0 = 1';
     }
     if (req.query.tenantId) {
       s.assertTenant(req.query.tenantId);
@@ -266,7 +271,10 @@ router.post(
     if (!can(req.user, 'manage_staff') && !s.isCustomer) {
       throw new HttpError(403, 'Only an administrator can create logins');
     }
-    const body = parse(userSchema, req.body, signInPassword);
+    // Support adds people and never knows anybody's password: one is made here,
+    // goes to the person in their welcome email, and is shown to nobody.
+    const made = req.user.platform_role ? { password: randomBytes(12).toString('base64url') } : {};
+    const body = parse(userSchema, { ...req.body, ...made }, signInPassword);
 
     // Nobody may mint a login more powerful than their own.
     if (RANK[body.role] > RANK[req.user.role]) {

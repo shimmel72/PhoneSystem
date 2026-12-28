@@ -12,6 +12,7 @@ import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { offerDefaultOrbits } from './lib/parking.js';
 import { authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
+import { platformGate } from './middleware/platform-gate.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
 import { providerReport } from './lib/provider-report.js';
@@ -164,7 +165,8 @@ reportPreflight();
   console.log(`[mail] ${mail.describe} -- ${mail.why}`);
 }
 
-const app = express();
+// Exported for test/platform-roles.test.js, as `secured` below is.
+export const app = express();
 // Only the proxies in front of the portal are believed about the visitor's
 // address -- see lib/trust-proxy.js. TRUST_PROXY overrides.
 applyTrustProxy(app);
@@ -487,11 +489,15 @@ app.use(
 );
 
 // Everything below requires a session and carries a tenancy scope.
-const secured = express.Router();
+// Exported for test/platform-roles.test.js, which walks the routes there are.
+export const secured = express.Router();
 // A session with the password behind it and not yet the second factor reaches
 // the /api/auth/mfa routes and nothing here. Without this line the "second"
 // factor is a suggestion: the token issued at step one would already work.
-secured.use(authenticate, requireMfaComplete, attachScope);
+// platformGate holds the platform's Support, Billing and Read-only staff to
+// lib/platform-policy.js, and is not there for anybody else. Before the scope,
+// which has no idea what those roles are.
+secured.use(authenticate, requireMfaComplete, platformGate(secured), attachScope);
 secured.use('/compliance', complianceRoutes);
 // The 911 notice and the service terms: what a person still has to read, and
 // the record of who accepted what. It records; it never refuses anything else

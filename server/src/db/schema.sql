@@ -565,7 +565,10 @@ CREATE TABLE IF NOT EXISTS cluster_leases (
 -- desk phone on a customer account. An administrator *of a customer* still
 -- can -- that is a customer_admin, and they stay in `users`.
 --
--- role: super_admin | reseller_admin | reseller_tech
+-- role: super_admin | reseller_admin | reseller_tech, and three of the
+-- platform's own who may do part of what a super_admin may:
+-- platform_support | platform_billing | platform_readonly. Those are kept as
+-- status 'limited' while on, never 'active' -- lib/platform-policy.js says why.
 CREATE TABLE IF NOT EXISTS staff (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   email          TEXT    NOT NULL UNIQUE,

@@ -95,7 +95,9 @@ export function audit(req, { action, entity = '', entityId = '', tenantId = null
   const row = {
     actor_id: req?.user?.id ?? null,
     actor_email: req?.user?.email ?? 'anonymous',
-    actor_role: req?.user?.role ?? '',
+    // Support, Billing and Read-only carry the platform's standing for the one
+    // request the gate let through; what is written down is who they are.
+    actor_role: req?.user?.platform_role ?? req?.user?.role ?? '',
     reseller_id: req?.user?.reseller_id ?? null,
     tenant_id: tenantId ?? req?.user?.tenant_id ?? null,
     action,
