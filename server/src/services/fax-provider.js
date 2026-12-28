@@ -26,10 +26,11 @@ import { readMedia } from '../lib/media-vault.js';
  *
  * One constraint shapes the whole integration and is easy to miss: Telnyx
  * fetches the document itself, from a URL it can reach over the public
- * internet. It does not accept an upload on the send call. So a portal on a
- * private network has to expose the file somehow, and PUBLIC_BASE_URL is what
- * says where -- without it there is nothing to hand over, and the failure is
- * reported here rather than as a confusing 422 from Telnyx.
+ * internet. (It now also takes an upload on the send call, up to 20 MB, which
+ * this does not use.) So a portal on a private network has to expose the file
+ * somehow, and PUBLIC_BASE_URL is what says where -- without it there is
+ * nothing to hand over, and the failure is reported here rather than as a
+ * confusing 422 from Telnyx.
  */
 class TelnyxFax {
   get name() {
@@ -61,10 +62,12 @@ class TelnyxFax {
       media_url: mediaUrl,
       to,
       from,
-      // Resolution only. The line's header text is not sent: Telnyx has no
-      // field for one, so nothing here prints it on the page. The rules on
-      // identifying the sender (47 CFR 68.318(d)) are met by the document
-      // itself, which has to carry the name, number and date.
+      // Resolution only, and what Telnyx does anyway. The line's header text
+      // is not sent: Telnyx has no field for one, so nothing prints it on the
+      // page. (from_display_name is the caller's name on the far phone's
+      // display, not a line on the page.) The rules on identifying the sender
+      // (47 CFR 68.318(d)) are met by the document itself, which has to carry
+      // the name, number and date.
       ...(header ? { t38_enabled: true, quality: 'high' } : {}),
       // Keeps the image at Telnyx so a failed send can be retried without
       // asking somebody to find the original again.

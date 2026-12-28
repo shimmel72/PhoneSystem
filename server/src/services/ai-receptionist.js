@@ -940,18 +940,21 @@ export async function syncAssistant(id) {
 
     // Switched from a workflow back to a single prompt. An update leaves out
     // conversation_flow, and Telnyx keeps a field an update leaves out -- so
-    // the old workflow would go on answering. Cleared explicitly, and said
-    // plainly if Telnyx will not clear it, because an agent running steps
-    // nobody can see in this portal is worse than a failed push.
+    // the old workflow would go on answering. Telnyx's guide to workflows says
+    // null clears it (its API document does not mention null). Done
+    // explicitly, looked at in the answer, and said plainly if the workflow is
+    // still there, because an agent running steps nobody can see in this
+    // portal is worse than a failed push.
     if (!body.conversation_flow && assistant?.conversation_flow?.nodes?.length) {
       try {
-        await telnyxRequest({
+        const cleared = await telnyxRequest({
           apiKey,
           method: 'POST',
           path: `/ai/assistants/${encodeURIComponent(assistantId)}`,
           body: { conversation_flow: null },
           what: 'the AI receptionist',
         });
+        if (cleared?.conversation_flow?.nodes?.length) throw new Error('Telnyx said yes, and its answer still has the workflow in it.');
       } catch (err) {
         return settleSync(row.id, {
           status: 'failed',

@@ -17,6 +17,13 @@
  *   --buy-number +1...     -- orders exactly that number. Billed monthly
  *                             from then on; it is never bought otherwise.
  *   --sms-to +1...         -- sends one text from --number to that phone.
+ *   --fax-to +1...         -- sends one page from --number to another of your
+ *                             own numbers, and waits to hear how it went.
+ *   --transcribe           -- turns one of the switch's own recorded prompts
+ *                             into words, the way a voicemail is.
+ *
+ * Those last four cost money. Each says what it will do and what it costs,
+ * and does nothing until "yes" is typed.
  *
  * Always read-only and always run: a number search (--area-code picks the
  * area, 512 by default), the CNAM listing of --number when given, the fax
@@ -47,6 +54,10 @@
 // this script runs from the repository root, not from server/.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import readline from 'node:readline';
+import { spawnSync } from 'node:child_process';
+import { toTelnyxEmergencyAddress } from '../server/src/services/telnyx.js';
 import { loadEnv } from './lib/load-env.mjs';
 
 const ENV_FILE = path.join(import.meta.dirname, '..', 'server', '.env');
@@ -130,7 +141,6 @@ if (!KEY) {
 // street address with no suite at all. Pass --unit to exercise one you know
 // exists.
 const ADDRESS = {
-  business_name: 'Skyway Smoke Test',
   street_address: valueOf('--street', '600 Congress Ave'),
   locality: valueOf('--city', 'Austin'),
   administrative_area: valueOf('--state', 'TX'),
@@ -140,6 +150,8 @@ const ADDRESS = {
 const unit = valueOf('--unit', '');
 if (unit) ADDRESS.extended_address = unit;
 const CALLBACK = valueOf('--number', '');
+
+const POLL_MS = Number(process.env.SMOKE_POLL_MS || 3000);
 
 let pass = 0;
 let fail = 0;
@@ -196,11 +208,30 @@ async function step(name, fn) {
   }
 }
 
+/**
+ * Asks before a step that costs money. Only "yes" goes ahead: not an empty
+ * line, and not a script with nobody there to type.
+ */
+let typed;
+async function agreed(what, cost) {
+  console.log(`  ${what}`);
+  console.log(`  Cost: ${cost}`);
+  process.stdout.write('  Type yes to go ahead: ');
+  typed ??= readline.createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+  const { value = '' } = await typed.next();
+  if (!process.stdin.isTTY) console.log('');
+  return value.trim().toLowerCase() === 'yes';
+}
+// Telnyx's published prices when this was written (December 2026). An
+// account on a plan of its own pays its own.
+const PRICED = "Telnyx's list prices of December 2026; your account's may differ";
+
 const missing = (obj, fields) => fields.filter((f) => obj?.[f] === undefined);
 
 console.log(`\nTelnyx smoke test against ${API}`);
 console.log(dim(`  provisioning: ${has('--provision') ? 'yes' : 'no (pass --provision)'}`));
 console.log(dim(`  porting:      ${has('--porting') ? 'yes (draft only)' : 'no (pass --porting)'}`));
+console.log(dim('  costs money:  only what you ask for by name, and each asks again first'));
 
 // ---------------------------------------------------------------- auth ---
 
@@ -248,14 +279,34 @@ if (has('--provision')) {
   console.log('\nE911 — dynamic emergency provisioning (creates, then deletes)');
   let addressId = null;
   let endpointId = null;
+  let geolocation = '';
 
   await step('POST /dynamic_emergency_addresses', async () => {
-    const res = await call('POST', '/dynamic_emergency_addresses', ADDRESS);
+    // As the portal sends it: this one wants the house number by itself.
+    const res = await call('POST', '/dynamic_emergency_addresses', toTelnyxEmergencyAddress({
+      street: ADDRESS.street_address, unit, city: ADDRESS.locality, state: ADDRESS.administrative_area, postal_code: ADDRESS.postal_code, country: 'US',
+    }));
     if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
     addressId = res.payload?.data?.id;
     if (!addressId) return `no data.id in the response; keys: ${Object.keys(res.payload?.data ?? {}).join(', ')}`;
     return true;
   });
+
+  // An endpoint can only be made on an address Telnyx has finished checking.
+  if (addressId) {
+    await step('the address is activated', async () => {
+      for (let tries = 0; ; tries++) {
+        const res = await call('GET', `/dynamic_emergency_addresses/${addressId}`);
+        const status = String(res.payload?.data?.status ?? '').toLowerCase();
+        if (status === 'activated') {
+          geolocation = res.payload.data.sip_geolocation_id ?? '';
+          return true;
+        }
+        if (!res.ok || status === 'rejected' || tries >= 20) return `got ${res.status}, status ${status || '(none)'}`;
+        await new Promise((r) => setTimeout(r, POLL_MS));
+      }
+    });
+  }
 
   if (addressId && !CALLBACK) {
     console.log(dim('  skipping endpoint creation: pass --number +1... (a number on your account)'));
@@ -269,6 +320,9 @@ if (has('--provision')) {
       if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
       const data = res.payload?.data;
       endpointId = data?.id;
+      // Telnyx gives the location's id on the address; the portal takes it
+      // from whichever has it.
+      if (data && !data.sip_geolocation_id && geolocation) data.sip_geolocation_id = geolocation;
       // These two are what the dialplan puts on the INVITE. If they are not
       // here, the whole emergency path is wrong.
       const gaps = missing(data, ['id', 'sip_from_id', 'sip_geolocation_id']);
@@ -415,8 +469,9 @@ if (has('--buy-number')) {
     fail++;
     notes.push('--buy-number: no valid number given, so nothing was bought');
   } else {
-    console.log(`\nPhone numbers — ordering ${BUY} (this is billed, and the number stays on the account)`);
-    await step('POST /number_orders returns an order with per-number status', async () => {
+    console.log(`\nPhone numbers — ordering ${BUY}`);
+    if (!(await agreed(`This orders ${BUY}. It is billed, and it stays on the account until you release it.`, `its monthly price from today, $1.00 or more, and any set-up fee. The portal's number search shows both for this number (${PRICED}).`))) console.log(dim('  Nothing was bought.'));
+    else await step('POST /number_orders returns an order with per-number status', async () => {
       const res = await call('POST', '/number_orders', { phone_numbers: [{ phone_number: BUY }] });
       if (!res.ok) return `got ${res.status}: ${JSON.stringify(res.payload?.errors ?? res.payload).slice(0, 300)}`;
       const data = res.payload?.data;
@@ -479,6 +534,142 @@ if (!FAX_APP) {
   });
 }
 
+// One page, from one of the account's numbers to another. Both have to be on
+// this account: a smoke test does not make a stranger's machine ring.
+if (has('--fax-to')) {
+  const to = valueOf('--fax-to', '');
+  const nothing = (why) => {
+    console.log(red(`  ${why}`));
+    console.log(dim('  Nothing was sent.'));
+    fail++;
+    notes.push(`--fax-to: ${why}`);
+  };
+  console.log('\nFax — one page between two of your own numbers');
+  const own = async (number) => {
+    const res = await call('GET', `/phone_numbers?filter[phone_number]=${encodeURIComponent(number)}`);
+    return res.ok && (res.payload?.data ?? []).some((n) => n.phone_number === number);
+  };
+  if (![CALLBACK, to].every((n) => /^\+1\d{10}$/.test(n)) || CALLBACK === to) nothing('--fax-to needs another number of yours (+1...) and --number for the one to send from.');
+  else if (!FAX_APP) nothing('TELNYX_FAX_CONNECTION_ID is not set, so there is no fax application to send from.');
+  else if (!(await own(CALLBACK)) || !(await own(to))) nothing(`${CALLBACK} and ${to} are not both on this Telnyx account.`);
+  else if (!(await agreed(`This faxes one page from ${CALLBACK} to ${to}. Something must answer ${to} as a fax machine: a fax line in the portal does.`, `about 3 cents: $0.007 to send the page, $0.007 if Telnyx also receives it, and a minute or two of call each way (${PRICED}).`))) {
+    console.log(dim('  Nothing was sent.'));
+  } else {
+    let faxId = '';
+    await step(`POST /faxes sends one page to ${to}`, async () => {
+      // The page goes with the request here. The portal gives Telnyx a link
+      // to fetch instead, which needs a portal Telnyx can reach; everything
+      // after this is the same for both.
+      const form = new FormData();
+      form.append('connection_id', FAX_APP);
+      form.append('from', CALLBACK);
+      form.append('to', to);
+      form.append('contents', new Blob([onePage(['Phone system smoke test', `From ${CALLBACK} to ${to}`, new Date().toUTCString()])], { type: 'application/pdf' }), 'smoke-test.pdf');
+      const res = await fetch(`${API}/faxes`, { method: 'POST', headers: { authorization: `Bearer ${KEY}` }, body: form });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) return `got ${res.status}: ${JSON.stringify(payload?.errors ?? payload).slice(0, 300)}`;
+      // fax-provider.js submit() reads data.id and data.status.
+      const gaps = missing(payload?.data, ['id', 'status']);
+      if (gaps.length) return `missing ${gaps.join(', ')} -- got keys: ${Object.keys(payload?.data ?? {}).join(', ')}`;
+      faxId = payload.data.id;
+      return true;
+    });
+    if (faxId) {
+      await step('GET /faxes/{id} says it was delivered (up to five minutes)', async () => {
+        for (const until = Date.now() + 5 * 60_000; ;) {
+          const res = await call('GET', `/faxes/${encodeURIComponent(faxId)}`);
+          if (!res.ok) return `got ${res.status}`;
+          // check() reads data.status and data.failure_reason.
+          const { status, failure_reason: why } = res.payload?.data ?? {};
+          if (status === 'delivered') return true;
+          if (status === 'failed') return `Telnyx says it failed: ${why || 'no reason given'}. If it is about the call or the far machine, check that ${to} is answered by a fax line.`;
+          if (Date.now() > until) return `still "${status}" after five minutes. Look for fax ${faxId} in the Telnyx portal.`;
+          await new Promise((r) => setTimeout(r, POLL_MS));
+        }
+      });
+    }
+  }
+}
+
+/** A one-page PDF with a few lines on it. */
+function onePage(lines) {
+  const text = `BT /F1 18 Tf 72 700 Td 28 TL ${lines.map((l) => `(${l.replace(/[()\\]/g, ' ')}) Tj T*`).join(' ')} ET`;
+  const parts = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let pdf = '%PDF-1.4\n';
+  const at = parts.map((p, i) => {
+    const start = pdf.length;
+    pdf += `${i + 1} 0 obj\n${p}\nendobj\n`;
+    return start;
+  });
+  const table = pdf.length;
+  pdf += `xref\n0 ${parts.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${parts.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+// ------------------------------------------------------- transcription ---
+
+// A recording Asterisk ships with, so nobody's voicemail leaves the building
+// for a test, and what it says is known.
+const PROMPT = 'cannot-complete-as-dialed';
+
+/** That prompt as a WAV file, from whichever form of it is installed. */
+function promptAsWav(dir) {
+  const roots = [process.env.ASTERISK_SOUNDS_DIR, '/var/lib/asterisk/sounds', '/usr/share/asterisk/sounds'].filter(Boolean).flatMap((d) => [path.join(d, 'en'), path.join(d, 'en_US'), d]);
+  const is = (ext) => roots.map((d) => path.join(d, `${PROMPT}.${ext}`)).find((f) => fs.existsSync(f));
+  const wav = path.join(dir, 'prompt.wav');
+  if (is('wav')) return is('wav');
+  const [ulaw, sln] = [is('ulaw'), is('sln')];
+  if (ulaw || sln) {
+    const sound = fs.readFileSync(ulaw || sln);
+    const bytes = ulaw ? 1 : 2;
+    const head = Buffer.alloc(44);
+    head.write('RIFF', 0); head.writeUInt32LE(36 + sound.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16);
+    head.writeUInt16LE(ulaw ? 7 : 1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(8000, 24); head.writeUInt32LE(8000 * bytes, 28);
+    head.writeUInt16LE(bytes, 32); head.writeUInt16LE(8 * bytes, 34); head.write('data', 36); head.writeUInt32LE(sound.length, 40);
+    fs.writeFileSync(wav, Buffer.concat([head, sound]));
+    return wav;
+  }
+  const gsm = is('gsm');
+  if (!gsm) return '';
+  // Only Asterisk itself is sure to be able to read its own usual format.
+  fs.chmodSync(dir, 0o777);
+  spawnSync('asterisk', ['-rx', `file convert ${gsm} ${wav}`], { stdio: 'ignore', timeout: 15_000 });
+  return fs.existsSync(wav) ? wav : '';
+}
+
+if (has('--transcribe')) {
+  console.log('\nSpeech to text — one of the switch\'s own prompts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-'));
+  try {
+    const wav = promptAsWav(dir);
+    if (!wav) {
+      console.log(red(`  Asterisk's ${PROMPT} prompt was not found, or could not be read. Run this on the phone server, as root.`));
+      console.log(dim('  Nothing was sent.'));
+      fail++;
+      notes.push(`--transcribe: no ${PROMPT} prompt to send`);
+    } else if (!(await agreed('This sends Telnyx a few seconds of a recording Asterisk came with. No call or voicemail of anybody\'s is sent.', `less than one cent: $0.0015 to $0.005 a minute (${PRICED}).`))) {
+      console.log(dim('  Nothing was sent.'));
+    } else {
+      await step('the portal\'s own transcription gets the words back', async () => {
+        // The very code a voicemail goes through, whatever this portal has
+        // been set to use: this is a test of Telnyx.
+        const kept = (process.env.TRANSCRIPTION_PROVIDER || '').toLowerCase() === 'telnyx';
+        if (!kept) for (const name of ['TRANSCRIPTION_MODEL', 'TRANSCRIPTION_API_KEY', 'TRANSCRIPTION_URL']) delete process.env[name];
+        process.env.TRANSCRIPTION_PROVIDER = 'telnyx';
+        process.env.TRANSCRIPTION_URL ||= `${API}/ai/audio/transcriptions`;
+        const { transcriptionProvider } = await import('../server/src/services/transcription.js');
+        const { text } = await transcriptionProvider().transcribe({ path: wav });
+        console.log(dim(`\n      "${text}"`));
+        return /call|complet|dial/i.test(text) ? true : 'words came back, and not the ones in the recording: "your call cannot be completed as dialed"';
+      });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ----------------------------------------------------------------- SMS ---
 
 // Sending a text reaches a real phone, so it happens only with --sms-to and
@@ -506,6 +697,8 @@ if (has('--sms-to')) {
     console.log(dim('  Nothing was sent.'));
     fail++;
     notes.push('--sms-to: missing --number or a valid destination, so nothing was sent');
+  } else if (!(await agreed(`This sends one text from ${CALLBACK} to ${SMS_TO}.`, `about one cent, the carrier's fee included (${PRICED}).`))) {
+    console.log(dim('  Nothing was sent.'));
   } else {
     await step(`POST /messages sends one text to ${SMS_TO}`, async () => {
       const res = await call('POST', '/messages', {
@@ -524,6 +717,8 @@ if (has('--sms-to')) {
 }
 
 // ---------------------------------------------------------------- done ---
+
+process.stdin.destroy();
 
 console.log(`\n${pass} passed, ${fail} ${fail === 1 ? 'mismatch' : 'mismatches'}\n`);
 if (fail) {

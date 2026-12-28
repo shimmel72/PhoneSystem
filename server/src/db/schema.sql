@@ -2495,9 +2495,10 @@ CREATE TABLE IF NOT EXISTS fax_lines (
   -- the switch answers, spends a minute receiving, and has nowhere to put
   -- the result.
   deliver_to    TEXT    NOT NULL DEFAULT '',
-  -- Printed across the top of every page sent, which the FCC requires on a
-  -- fax sent for a commercial purpose (47 CFR 64.1200(a)(4)(iii)): who sent
-  -- it, and a number to reach them on.
+  -- Who the fax is from, for the line across the top of a page. The switch
+  -- gives it to a sending machine when it receives a fax. It is NOT printed on
+  -- faxes sent from the portal: Telnyx has no field for it, so the document
+  -- itself has to say who sent it and on what number.
   header        TEXT    NOT NULL DEFAULT '',
   status        TEXT    NOT NULL DEFAULT 'active',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),

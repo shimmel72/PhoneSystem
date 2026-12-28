@@ -2816,6 +2816,8 @@ npm run telnyx:smoke -- --number +12165550123   # adds that number's caller-name
 npm run telnyx:smoke -- --provision --porting --number +12165550123
 npm run telnyx:smoke -- --number +12165550123 --sms-to +12165550199   # sends one text
 npm run telnyx:smoke -- --buy-number +15125550123                     # BUYS that number
+npm run telnyx:smoke -- --number +12165550123 --fax-to +12165550124   # faxes one page between two of your numbers
+npm run telnyx:smoke -- --transcribe      # turns one of the switch's own prompts into words
 ```
 
 This is what closes the gap between "written against the docs" and "known to
@@ -2828,8 +2830,10 @@ creates a dynamic emergency address and endpoint then deletes both, and
 `--porting` creates a *draft* order then deletes it. **It never confirms a
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do. It
-never buys a number or sends a text unless that exact number is named after
-`--buy-number` or `--sms-to`.
+never buys a number or sends a text or a fax unless that exact number is named
+after `--buy-number`, `--sms-to` or `--fax-to`. Those, and `--transcribe`, cost
+money: each says what it will do and what it costs, and waits for `yes` to be
+typed. A fax goes only to a number that is on the same Telnyx account.
 
 304 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!--
+  A phone signing in: asked for its password, and let in.
+
+  scripts/sip-load-test.mjs runs this. One line of the file it is given is one
+  phone: [field0] the SIP username, [field1] its answer to the password
+  question. The switch keeps the address it was really reached from, so the
+  phones that are going to be rung sign in from the port answer.xml then
+  listens on.
+-->
+<scenario name="a phone signs in">
+  <send retrans="500" start_rtd="signed_in">
+    <![CDATA[
+
+REGISTER sip:[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+Max-Forwards: 70
+From: <sip:[field0]@[remote_ip]>;tag=[pid]r[call_number]
+To: <sip:[field0]@[remote_ip]>
+Call-ID: [call_id]
+CSeq: 1 REGISTER
+Contact: <sip:[field0]@[local_ip]:[local_port];transport=[transport]>
+Expires: 3600
+Content-Length: 0
+
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"></recv>
+  <recv response="401" auth="true"></recv>
+
+  <send retrans="500">
+    <![CDATA[
+
+REGISTER sip:[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+Max-Forwards: 70
+From: <sip:[field0]@[remote_ip]>;tag=[pid]r[call_number]
+To: <sip:[field0]@[remote_ip]>
+Call-ID: [call_id]
+CSeq: 2 REGISTER
+Contact: <sip:[field0]@[local_ip]:[local_port];transport=[transport]>
+Expires: 3600
+[field1]
+Content-Length: 0
+
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"></recv>
+  <recv response="200" rtd="signed_in"></recv>
+</scenario>

@@ -22,6 +22,7 @@ import { startTelnyx, telnyxId } from './helpers/telnyx-stub.js';
  */
 const ID = telnyxId();
 const E164 = '+12165550123';
+const OTHER = '+12165550124';
 const NUMBER = { id: '1293384261075731499', phone_number: E164, status: 'active', connection_id: '123' };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telnyx-contract-'));
 const same = (data) => () => ({ data });
@@ -233,24 +234,30 @@ describe('requests to Telnyx, against its published API document', () => {
   });
 
   test('the smoke test a person runs by hand asks for nothing the document refuses', async () => {
+    telnyx.handlers['GET /phone_numbers'] = ({ search }) => ({ data: [{ ...NUMBER, phone_number: search.get('filter[phone_number]') ?? E164 }] });
+    telnyx.handlers['GET /fax_applications/{id}'] = () => ({ data: { id: '234423' } });
+    telnyx.handlers['POST /addresses/actions/validate'] = ({ body }) => ({ data: { result: body.postal_code === '00000' ? 'invalid' : 'valid', suggested: {}, errors: [] } });
+    telnyx.handlers['POST /ai/audio/transcriptions'] = () => ({ text: 'Your call cannot be completed as dialed.' });
+    const sounds = path.join(dir, 'sounds');
+    fs.mkdirSync(path.join(sounds, 'en'), { recursive: true });
+    fs.writeFileSync(path.join(sounds, 'en', 'cannot-complete-as-dialed.ulaw'), Buffer.alloc(800, 0x7f));
     const run = (args) =>
       new Promise((resolve) => {
         const child = spawn(process.execPath, [path.join(import.meta.dirname, '..', '..', 'scripts', 'telnyx-smoke.mjs'), ...args], {
-          env: { PATH: process.env.PATH, TELNYX_API_URL: telnyx.base, TELNYX_API_KEY: 'test-key', TELNYX_FAX_CONNECTION_ID: '234423' },
+          env: { PATH: process.env.PATH, TELNYX_API_URL: telnyx.base, TELNYX_API_KEY: 'test-key', TELNYX_FAX_CONNECTION_ID: '234423', SMOKE_POLL_MS: '5', ASTERISK_SOUNDS_DIR: sounds },
         });
         let out = '';
         child.stdout.on('data', (c) => (out += c));
         child.stderr.on('data', (c) => (out += c));
         child.on('close', () => resolve(out));
+        child.stdin.end('yes\n'.repeat(4));
       });
     const before = telnyx.refused.length;
-    const out = await run(['--number', E164, '--porting']);
-    // Its address check adds the business name, which the document does not
-    // list. Telnyx has always answered that check, and nothing about 911 is
-    // changed on the strength of a document alone.
-    const wrong = telnyx.refused.slice(before).filter((r) => r.request !== 'POST /addresses/actions/validate');
-    assert.deepEqual(wrong, []);
+    const out = await run(['--number', E164, '--porting', '--provision', '--fax-to', OTHER, '--transcribe', '--sms-to', OTHER]);
+    assert.deepEqual(telnyx.refused.slice(before), []);
+    assert.match(out, / 0 mismatches/, out);
     assert.match(out, /POST \/porting_orders creates a draft/);
+    for (const sent of ['POST /faxes', 'POST /messages', 'POST /ai/audio/transcriptions', 'POST /dynamic_emergency_endpoints']) assert.ok(out.includes('ok') && telnyx.of(sent).length, sent);
     assert.ok(telnyx.of('DELETE /porting_orders/{id}').length > 0, 'and it takes its draft away again');
   });
 });
