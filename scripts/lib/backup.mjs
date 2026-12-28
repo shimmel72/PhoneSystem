@@ -392,6 +392,7 @@ export const ENCRYPTED_COLUMNS = [
   ['devices', 'provisioning_password'],
   ['tenants', 'provisioning_password'],
   ['redirect_accounts', 'access_key'],
+  ['redirect_accounts', 'login_secret'],
   ['push_tokens', 'token'],
   ['voicemail_boxes', 'pin'],
   ['extensions', 'voicemail_pin'],

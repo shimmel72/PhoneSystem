@@ -337,7 +337,7 @@ for (const d of devices) {
   } else if (d.redirect_status === 'blocked') {
     // Not this phone's fault and not fixable on it: the account or the
     // deployment cannot register anything, and the row says which setting.
-    console.log(bad(`nothing on this account can be registered${d.redirect_at ? ` (as of ${d.redirect_at})` : ''}:`));
+    console.log(bad(`it cannot be registered yet${d.redirect_at ? ` (as of ${d.redirect_at})` : ''}:`));
     console.log(note(d.redirect_error || 'no reason recorded'));
     problems++;
   } else {

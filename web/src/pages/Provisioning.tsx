@@ -73,6 +73,8 @@ type Ready = {
   redirect_status: string;
   redirect_error: string;
   redirect_at: string | null;
+  // Why nothing registers this phone by itself, or ''. Poly and Grandstream only.
+  redirect_waits?: string;
   refused_at: string | null;
   refused_reason: string;
 };
@@ -145,7 +147,9 @@ export function Provisioning() {
     success: (res: any) => {
       const n = res?.registered?.length ?? 0;
       const f = res?.failed?.length ?? 0;
-      return f ? `${n} registered, ${f} could not be — see each phone below` : `${n} phone(s) registered`;
+      const left = res?.left_alone?.length ?? 0;
+      const said = f ? `${n} registered, ${f} could not be — see each phone below` : `${n} phone(s) registered`;
+      return left ? `${said}. ${left} already working here, left alone` : said;
     },
   });
 
@@ -350,11 +354,18 @@ export function Provisioning() {
           // account or the deployment means nothing can be registered. Shown
           // in full rather than on hover, because it names one setting that
           // fixes every handset here at once.
-          <Badge tone="warning" title={p.redirect_error}>
-            not set up
-          </Badge>
+          <div>
+            <Badge tone="warning" title={p.redirect_error}>
+              not set up
+            </Badge>
+            {p.redirect_waits && (
+              <p className="mt-1 max-w-[16rem] text-[11px] leading-snug text-slate-500 dark:text-neutral-400">
+                {p.redirect_waits}
+              </p>
+            )}
+          </div>
         ) : p.redirect_status === 'failed' ? (
-          <Badge tone="critical" title={`${p.redirect_error} — retried automatically`}>
+          <Badge tone="critical" title={p.redirect_waits ? p.redirect_error : `${p.redirect_error} — retried automatically`}>
             failed
           </Badge>
         ) : p.redirect_status === 'removed' ? (
@@ -367,6 +378,16 @@ export function Provisioning() {
           >
             removed
           </Badge>
+        ) : canAutoRegister(p.vendor) && p.redirect_waits ? (
+          <div>
+            <span className="text-xs text-slate-400" title={p.redirect_waits}>
+              press Register
+            </span>
+            {/* What came of it, when somebody did. */}
+            {p.redirect_error && (
+              <p className="mt-1 max-w-[16rem] text-[11px] leading-snug text-slate-500 dark:text-neutral-400">{p.redirect_error}</p>
+            )}
+          </div>
         ) : canAutoRegister(p.vendor) ? (
           <span className="text-xs text-slate-400" title="Registered automatically; this one has not been done yet">
             queued
@@ -443,7 +464,21 @@ export function Provisioning() {
                 Deregister
               </Button>
             ) : !canAutoRegister(p.vendor) ? null : (
-              <Button size="sm" variant="secondary" disabled={register.isPending} onClick={() => register.mutate(p)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={register.isPending}
+                // A phone that works is asked about first: Grandstream's cloud
+                // hands a phone that is switched on its new address at once.
+                onClick={() =>
+                  (!(p.redirect_waits && p.provisioned_at) ||
+                    confirm(
+                      `${p.label} already gets its settings here. Registering it only matters if it is ever reset to ` +
+                        'factory settings, and it may restart. Register it?',
+                    )) &&
+                  register.mutate(p)
+                }
+              >
                 {p.redirect_status === 'failed' ? 'Retry' : 'Register'}
               </Button>
             ))}
@@ -631,7 +666,12 @@ export function Provisioning() {
           only -- it is their relationship with the hardware vendor, and a
           customer never sees it. */}
       {mayEdit &&
-        REDIRECT_VENDORS.map((v) => <RedirectAccountCard key={v.vendor} {...v} />)}
+        REDIRECT_VENDORS.filter((v) => isSuper || !v.platform).map((v) => <RedirectAccountCard key={v.vendor} {...v} />)}
+
+      {/* A customer's half of Poly, which only a person can do. */}
+      {isSuper && entered && server?.enabled && redirectVendors.polycom && (
+        <PolyProfileCard key={`poly-${current?.id ?? 'none'}`} params={params} customer={current?.name ?? 'this account'} />
+      )}
 
       {entered && (
         <>
@@ -737,7 +777,26 @@ export function Provisioning() {
  * "client ID and secret" for FDPS. Somebody holding a Fanvil credential should
  * find the field it goes in named the way Fanvil named it.
  */
-const REDIRECT_VENDORS = [
+type RedirectVendor = {
+  vendor: string;
+  title: string;
+  blurb: string;
+  idLabel: string;
+  idPlaceholder: string;
+  secretLabel: string;
+  secretPlaceholder: string;
+  basePlaceholder: string;
+  baseHint: string;
+  /** One account for every customer, set up by a full administrator only. */
+  platform?: boolean;
+  /** What some makers ask for on top of an ID and a secret. */
+  loginLabel?: string;
+  loginPlaceholder?: string;
+  loginHint?: string;
+  passwordLabel?: string;
+};
+
+const REDIRECT_VENDORS: RedirectVendor[] = [
   {
     vendor: 'yealink',
     title: 'Yealink zero-touch (RPS / YMCS)',
@@ -771,9 +830,44 @@ const REDIRECT_VENDORS = [
       'A key issued for the other is refused exactly as though it were wrong, so set this to the ' +
       'server your account is on. Blank uses the EU one.',
   },
-] as const;
-
-type RedirectVendor = (typeof REDIRECT_VENDORS)[number];
+  {
+    vendor: 'polycom',
+    platform: true,
+    title: 'Poly zero-touch (ZTP)',
+    blurb:
+      'Your ZTP API account, which Poly gives out by email and which is not your sign-in to the ZTP console. ' +
+      'One account covers every customer. New Poly phones are then registered as they are added; phones that ' +
+      'are already here are left alone until you press Register on them. Each customer also needs a profile ' +
+      'made once in the ZTP console — open the customer and this page shows what to put in it.',
+    idLabel: 'API user name',
+    idPlaceholder: 'from Poly',
+    secretLabel: 'API password',
+    secretPlaceholder: 'from Poly',
+    loginLabel: 'Company ID',
+    loginPlaceholder: 'from Poly',
+    loginHint: 'Poly calls it the ISP name. Capitals matter.',
+    basePlaceholder: 'https://ztpconsole.polycom.com',
+    baseHint: 'Leave blank unless Poly gave you another address.',
+  },
+  {
+    vendor: 'grandstream',
+    platform: true,
+    title: 'Grandstream zero-touch (GDMS)',
+    blurb:
+      'Your GDMS account with API access. One account covers every customer. New Grandstream phones are then ' +
+      'added to GDMS as they are added here, if their serial number is filled in; phones that are already ' +
+      'here are left alone until you press Register on them.',
+    idLabel: 'API client ID',
+    idPlaceholder: 'from GDMS → API Developer',
+    secretLabel: 'API client secret',
+    secretPlaceholder: 'from GDMS → API Developer',
+    loginLabel: 'GDMS user name',
+    loginPlaceholder: 'the name you sign in to GDMS with',
+    passwordLabel: 'GDMS password',
+    basePlaceholder: 'https://www.gdms.cloud',
+    baseHint: 'Leave blank for the US cloud. For an account in Europe, https://eu.gdms.cloud.',
+  },
+];
 
 /**
  * The vendor account that lets a phone be pointed here without touching it.
@@ -1057,6 +1151,8 @@ function VendorConsole() {
               <Select value={vendor} onChange={(e) => setVendor(e.target.value)} aria-label="Vendor">
                 <option value="fanvil">Fanvil (FDPS)</option>
                 <option value="yealink">Yealink (RPS / YMCS)</option>
+                <option value="polycom">Poly (ZTP)</option>
+                <option value="grandstream">Grandstream (GDMS)</option>
               </Select>
               <Button onClick={() => setShowLinked((v) => !v)}>
                 {showLinked ? 'Only disagreements' : `Show all ${rows.length}`}
@@ -1110,6 +1206,10 @@ function RedirectAccountCard({
   secretPlaceholder,
   basePlaceholder,
   baseHint,
+  loginLabel,
+  loginPlaceholder,
+  loginHint,
+  passwordLabel,
 }: RedirectVendor) {
   const { data, refetch } = useQuery({
     queryKey: ['redirect-account', vendor],
@@ -1125,6 +1225,8 @@ function RedirectAccountCard({
     access_key_id: data?.access_key_id ?? '',
     access_key: '',
     base_url: data?.base_url ?? '',
+    ...(loginLabel ? { login_name: data?.login_name ?? '' } : {}),
+    ...(passwordLabel ? { login_password: '' } : {}),
   };
   const set = (p: any) => setForm({ ...f, ...p });
 
@@ -1134,9 +1236,12 @@ function RedirectAccountCard({
     success: 'Saved',
     onDone: () => {
       setTested(null);
+      // The secrets are kept on the server now, so not here as well.
+      if (loginLabel) setForm(null);
       refetch();
     },
   });
+  const wrong = fieldErrors(save.error);
 
   const test = useAction({
     request: () => post('/provisioning/redirect-account/test', { vendor }),
@@ -1161,17 +1266,47 @@ function RedirectAccountCard({
       <ErrorNote error={save.error ?? test.error} />
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <Field label={idLabel}>
-          <Input value={f.access_key_id} onChange={(e) => set({ access_key_id: e.target.value })} placeholder={idPlaceholder} />
+        <Field label={idLabel} error={wrong.access_key_id}>
+          <Input autoComplete="off" value={f.access_key_id} onChange={(e) => set({ access_key_id: e.target.value })} placeholder={idPlaceholder} />
         </Field>
-        <Field label={secretLabel} hint={data?.configured ? 'A key is stored — leave blank to keep it' : undefined}>
+        <Field
+          label={secretLabel}
+          error={wrong.access_key}
+          hint={data?.configured ? 'A key is stored — leave blank to keep it' : undefined}
+        >
           <Input
             type="password"
+            autoComplete="new-password"
             value={f.access_key}
             onChange={(e) => set({ access_key: e.target.value })}
             placeholder={data?.configured ? '••••••••••••' : secretPlaceholder}
           />
         </Field>
+        {loginLabel && (
+          <Field label={loginLabel} error={wrong.login_name} hint={loginHint}>
+            <Input
+              autoComplete="off"
+              value={f.login_name}
+              onChange={(e) => set({ login_name: e.target.value })}
+              placeholder={loginPlaceholder}
+            />
+          </Field>
+        )}
+        {passwordLabel && (
+          <Field
+            label={passwordLabel}
+            error={wrong.login_password}
+            hint={data?.has_login_secret ? 'Stored in the form Grandstream asks for — leave blank to keep it' : undefined}
+          >
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={f.login_password}
+              onChange={(e) => set({ login_password: e.target.value })}
+              placeholder={data?.has_login_secret ? '••••••••••••' : undefined}
+            />
+          </Field>
+        )}
         <Field label="API base URL" className="sm:col-span-2" hint={baseHint}>
           <Input value={f.base_url} onChange={(e) => set({ base_url: e.target.value })} placeholder={basePlaceholder} />
         </Field>
@@ -1208,6 +1343,127 @@ function RedirectAccountCard({
         <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
           Last test: {data.last_error}
         </p>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * The profile in Poly's console that sends one customer's phones here.
+ *
+ * Poly's API can put a phone under a profile and cannot make one, so this is
+ * the one step nobody can do for the operator. It shows exactly what to type
+ * there, and is told when it is done; until then no Poly phone on the account
+ * is registered, because Poly would not say that the profile is missing.
+ */
+function PolyProfileCard({ params, customer }: { params: any; customer: string }) {
+  const { data, error } = useQuery({
+    queryKey: ['poly-profile', params],
+    queryFn: () => api<any>(`/provisioning/poly-profile${qs(params)}`),
+  });
+  const [name, setName] = useState<string | null>(null);
+  const [password, setPassword] = useState<string | null>(null);
+
+  const fresh: any[] = [['poly-profile'], ['provisioning-status']];
+  const make = useAction({
+    request: () => post(`/provisioning/account-credentials${qs(params)}`, {}),
+    invalidate: fresh,
+    success: 'Login made',
+  });
+  const show = useAction({
+    request: () => api<any>(`/provisioning/account-credentials${qs(params)}`),
+    invalidate: [],
+    onDone: (res: any) => setPassword(res?.password ?? ''),
+  });
+  const save = useAction({
+    request: (ready: boolean) =>
+      put(`/provisioning/poly-profile${qs(params)}`, { name: ready ? typed.trim() : '', login: data?.login }),
+    invalidate: fresh,
+    success: (_res: any, ready: boolean) =>
+      ready ? 'Saved — new Poly phones here are registered by themselves now' : 'Saved',
+    onDone: () => setName(null),
+  });
+
+  if (!data) return error ? <ErrorNote error={error} /> : null;
+  const typed = name ?? (data.name || data.suggested_name || '');
+
+  const line = (label: string, value: string) => (
+    <div className="grid gap-0.5 sm:grid-cols-[10rem_1fr] sm:gap-3">
+      <dt className="text-xs text-slate-500 dark:text-neutral-400">{label}</dt>
+      <dd className="tnum min-w-0 break-all font-mono text-xs text-slate-800 dark:text-neutral-200">{value}</dd>
+    </div>
+  );
+
+  return (
+    <Card className="mb-6 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Poly profile for {customer}</h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Make one profile in Poly&rsquo;s ZTP console with the values below, then say here that it is there. Poly gives
+            the portal no way to make it, or to check it.
+          </p>
+        </div>
+        <Badge tone={data.ready ? 'good' : 'warning'}>
+          {data.ready ? 'made' : data.out_of_date ? 'has the old login' : 'not made yet'}
+        </Badge>
+      </div>
+
+      <ErrorNote error={make.error ?? show.error ?? save.error} />
+
+      {!data.login ? (
+        <div className="mt-4">
+          <p className="mb-3 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            The profile has to hold a login for this customer&rsquo;s phones, and there is none yet.
+          </p>
+          <Button size="sm" variant="primary" disabled={make.isPending} onClick={() => make.mutate(undefined)}>
+            Make the login
+          </Button>
+        </div>
+      ) : (
+        <>
+          {data.out_of_date && (
+            <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+              This customer&rsquo;s login was replaced after the profile was made. Put the new one in the profile, then
+              press the button below.
+            </p>
+          )}
+          <dl className="mt-4 space-y-2.5">
+            {line('Server type', data.server_type)}
+            {line('Server address', data.server_address)}
+            {line('Server user', data.login)}
+            <div className="grid gap-0.5 sm:grid-cols-[10rem_1fr] sm:gap-3">
+              <dt className="text-xs text-slate-500 dark:text-neutral-400">Server password</dt>
+              <dd className="tnum min-w-0 break-all font-mono text-xs text-slate-800 dark:text-neutral-200">
+                {password ?? (
+                  <Button size="sm" disabled={show.isPending} onClick={() => show.mutate(undefined)}>
+                    Show
+                  </Button>
+                )}
+              </dd>
+            </div>
+          </dl>
+          <div className="mt-4">
+            <Field label="Profile name" hint="Exactly as it is in the ZTP console. The name shown here is a suggestion.">
+              <Input value={typed} onChange={(e) => setName(e.target.value)} />
+            </Field>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={save.isPending || !typed.trim() || (data.ready && typed.trim() === data.name)}
+              onClick={() => save.mutate(true)}
+            >
+              The profile is made
+            </Button>
+            {data.name && (
+              <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => save.mutate(false)}>
+                It is gone
+              </Button>
+            )}
+          </div>
+        </>
       )}
     </Card>
   );
@@ -1283,8 +1539,7 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
             <span className="font-medium text-slate-600 dark:text-neutral-300">
               This address is permanent.
             </span>{' '}
-            It is written into the vendor&rsquo;s cloud for every phone registered through RPS or
-            FDPS, and into the handsets themselves by the file they fetch, so it cannot be reissued
+            It is written into the vendor&rsquo;s cloud for every phone registered through one, and into the handsets themselves by the file they fetch, so it cannot be reissued
             or switched off from here — a new one would strand the fleet at sites nobody can reach,
             and nothing would report it until a phone was next reset.
           </p>

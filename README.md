@@ -1437,6 +1437,12 @@ default and says so, rather than carrying on presenting somebody else's
 number. It never blocks the call: refusing to dial because a number moved
 would be a far worse failure.
 
+A **site** can have a caller ID too, for the lines there that have none of
+their own: line, then site, then account (`presentedBy()` in
+`server/src/services/caller-id.js`). Sites are under Directory, with the people
+and phones on each, and a site's address is *offered* as the 911 address of a
+phone put there and never applied by itself: see `docs/directory.md`.
+
 Picking which of the account's numbers your own line shows is self-service,
 the same way call forwarding is. Publishing a listing is not — it writes a
 name into a third-party database under the account's identity, which is the
@@ -1981,7 +1987,8 @@ for an account; a local number sends only once its 10DLC brand and campaign
 are approved, a toll-free number once verified, and every refusal says why.
 STOP/START/HELP are handled, each account has a daily limit, and
 conversations are kept as long as the account chooses. Registration is
-submitted to Telnyx from the portal or recorded by hand. Steps:
+submitted to Telnyx from the portal, toll-free verification forms included, or
+recorded by hand. Steps:
 `docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
 
 ### Opening-hours schedules
@@ -2860,6 +2867,8 @@ npm run telnyx:smoke -- --number +12165550123   # adds that number's caller-name
 npm run telnyx:smoke -- --provision --porting --number +12165550123
 npm run telnyx:smoke -- --number +12165550123 --sms-to +12165550199   # sends one text
 npm run telnyx:smoke -- --buy-number +15125550123                     # BUYS that number
+npm run telnyx:smoke -- --number +12165550123 --fax-to +12165550124   # faxes one page between two of your numbers
+npm run telnyx:smoke -- --transcribe      # turns one of the switch's own prompts into words
 ```
 
 This is what closes the gap between "written against the docs" and "known to
@@ -2872,8 +2881,10 @@ creates a dynamic emergency address and endpoint then deletes both, and
 `--porting` creates a *draft* order then deletes it. **It never confirms a
 porting order** -- confirming files a request with a losing carrier for
 somebody's live numbers, which is not a thing a smoke test gets to do. It
-never buys a number or sends a text unless that exact number is named after
-`--buy-number` or `--sms-to`.
+never buys a number or sends a text or a fax unless that exact number is named
+after `--buy-number`, `--sms-to` or `--fax-to`. Those, and `--transcribe`, cost
+money: each says what it will do and what it costs, and waits for `yes` to be
+typed. A fax goes only to a number that is on the same Telnyx account.
 
 304 tests run against the real HTTP surface with a throwaway database. They
 cover the things that would be expensive to get wrong: cross-tenant reads,
@@ -3085,9 +3096,10 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}`, `POST /routing/ai-receptionists/:id/sync` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
-| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage`, `GET /e911/calls` |
+| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `POST /e911/:deviceId/site-address`, `GET /e911`, `GET /e911/coverage`, `GET /e911/calls` |
 | Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |
 | Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,redeliver,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
+| Sites and the directory | `GET /organisation/directory`, `GET/POST /organisation/sites`, `PUT/DELETE /organisation/sites/:id`, `PUT /organisation/{devices,people}` |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |

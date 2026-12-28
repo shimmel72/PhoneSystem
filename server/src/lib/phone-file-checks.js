@@ -45,6 +45,8 @@ export function checkFile({ read, model = null, expect = {} }) {
   const checks = [];
   const add = (id, result, title, detail, extra = {}) => checks.push({ id, result, title, detail, ...extra });
   const phone = called(model);
+  // The document its settings are looked up in: the model's own, where it has one.
+  const guide = model?.guide ?? SOURCES[read.dialect];
 
   /* ---------------------------------------------- can it be read at all -- */
 
@@ -80,9 +82,9 @@ export function checkFile({ read, model = null, expect = {} }) {
 
   if (model && !model.in_guide && !read.dialect.startsWith('fanvil')) {
     add('guide', 'not_known', `The guide this was checked against does not cover the ${model.name}`,
-      `Names and values were looked up in "${SOURCES[read.dialect].title}", which describes other models of the maker’s. `
+      `Names and values were looked up in "${guide.title}", which describes other models of the maker’s. `
       + 'The same firmware family normally reads the same names, and that has not been confirmed for this one.',
-      { source: SOURCES[read.dialect] });
+      { source: guide });
   }
 
   const unsure = new Map();
@@ -131,7 +133,7 @@ export function checkFile({ read, model = null, expect = {} }) {
   for (const m of fanvil ? [] : misspelt) {
     add('misspelt', 'problem', `${m.name} looks misspelt`,
       `Line ${m.line}: the maker documents "${m.nearest}" and nothing called this. A phone ignores a name it does not know, without saying so.`,
-      { parameters: [m.name], source: SOURCES[read.dialect] });
+      { parameters: [m.name], source: guide });
   }
   if (unknown.length && fanvil) {
     add('unknown', 'not_known', `${unknown.length === 1 ? 'A name' : `${unknown.length} names`} this system has not seen in a Fanvil file`,
@@ -140,7 +142,7 @@ export function checkFile({ read, model = null, expect = {} }) {
   } else if (unknown.length) {
     add('unknown', 'not_known', `${unknown.length === 1 ? 'A setting is' : `${unknown.length} settings are`} not in the maker’s documents`,
       `${list(unknown)}. If the phone does not know a name it ignores it, without saying so.`,
-      { parameters: unknown, source: SOURCES[read.dialect] });
+      { parameters: unknown, source: guide });
   }
   for (const old of replaced) {
     add('replaced', 'warning', `The ${model.name} no longer reads ${old.name}`,
@@ -149,16 +151,16 @@ export function checkFile({ read, model = null, expect = {} }) {
   }
   for (const [why, names] of unsure) {
     add('unconfirmed', 'not_known', `${names.length === 1 ? names[0] : `${names.length} settings`} could not be confirmed`,
-      `${why}${names.length === 1 ? '' : ` (${list(names, 4)})`}`, { parameters: names, source: SOURCES[read.dialect] });
+      `${why}${names.length === 1 ? '' : ` (${list(names, 4)})`}`, { parameters: names, source: guide });
   }
   if (unvalued.length) {
     add('unvalued', 'not_known', `${unvalued.length === 1 ? `The value of ${unvalued[0]} was` : `${unvalued.length} values were`} not checked`,
       `${list(unvalued)}: the name is the maker’s, and what it may be set to is not recorded here.`,
-      { parameters: unvalued, source: SOURCES[read.dialect] });
+      { parameters: unvalued, source: guide });
   }
   if (confirmed) {
     add('settings', 'pass', `${confirmed} settings are documented by the maker${model && !model.in_guide ? ', for other models of its range' : ''}`,
-      'Each is a name the maker publishes, with a value it allows.', { source: SOURCES[read.dialect] });
+      'Each is a name the maker publishes, with a value it allows.', { source: guide });
   }
 
   for (const twice of duplicates(read)) {
@@ -189,11 +191,11 @@ export function checkFile({ read, model = null, expect = {} }) {
 
   /* ----------------------------------------------- what the phone becomes -- */
 
-  const { state, secrets } = interpret(read);
+  const { state, secrets } = interpret(read, { model });
   // The same file with everything unconfirmed taken out. Whatever still reads
   // the same is known from documented settings alone; whatever changes was
   // resting on one that is not, and cannot be called a pass.
-  const { state: firm } = interpret({ ...read, settings: read.settings.filter((s) => !doubtful.has(s.name)) });
+  const { state: firm } = interpret({ ...read, settings: read.settings.filter((s) => !doubtful.has(s.name)) }, { model });
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const good = (id, sure, title, detail) =>
     (sure

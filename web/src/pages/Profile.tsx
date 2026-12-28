@@ -264,6 +264,13 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
     queryKey: ['caller-id-numbers', person.tenant_id],
     queryFn: () => api<any[]>(`/caller-id/numbers?tenantId=${person.tenant_id}`),
   });
+  // What the line shows as things are, which is not only what is chosen here:
+  // its own number, else its site's, else the account's.
+  const { data: shown } = useQuery({
+    queryKey: ['caller-id', { tenantId: person.tenant_id }],
+    queryFn: () => api<{ lines: { extension_id: number; presents: string; source: string; site: string | null; warning: string | null }[] }>(`/caller-id?tenantId=${person.tenant_id}`),
+  });
+  const now = shown?.lines.find((l) => l.extension_id === line.id);
 
   /**
    * The numbers this account holds and has not pointed anywhere.
@@ -304,7 +311,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         // than to the reseller's.
         ...(to === null ? {} : { tenant_id: person.tenant_id }),
       }),
-    invalidate: [['person'], ['dids'], ['caller-id-numbers']],
+    invalidate: [['person'], ['dids'], ['caller-id-numbers'], ['caller-id']],
     success: 'Numbers updated',
   });
   const save = useAction({
@@ -316,7 +323,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         outbound_cid: form.outbound_cid,
         status: form.status,
       } }),
-    invalidate: [['person'], ['extensions'], ['users'], ['devices'], ['e911'], ['e911-coverage']],
+    invalidate: [['person'], ['extensions'], ['caller-id'], ['users'], ['devices'], ['e911'], ['e911-coverage']],
     success: (d: any) => `Saved. ${phonesNote(d?.phones)}`.trim(),
     tone: (d: any) => (d?.phones?.emergency_only?.length ? 'warning' : 'good'),
   });
@@ -439,9 +446,18 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
             <Input value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}
               placeholder={person.account?.timezone ?? 'America/New_York'} />
           </Field>
-          <Field label="Caller ID" hint="What the person they call sees. Only numbers this account holds.">
+          <Field
+            label="Caller ID"
+            hint={[
+              'What the person they call sees. Only numbers this account holds.',
+              now?.presents
+                ? `Now ${phone(now.presents)}, ${now.source === 'extension' ? 'this line’s own' : now.source === 'site' ? `from the site ${now.site}` : 'the account’s'}.`
+                : '',
+              now?.warning ? `${now.warning}.` : '',
+            ].filter(Boolean).join(' ')}
+          >
             <Select value={form.outbound_cid} onChange={(e) => set({ outbound_cid: e.target.value })}>
-              <option value="">Use the account default</option>
+              <option value="">Use the site’s number, or the account’s</option>
               {numbers.map((n: any) => (
                 <option key={n.id} value={n.e164}>
                   {phone(n.e164)}{n.live ? ` — ${n.live}` : ''}

@@ -15,6 +15,10 @@ import {
   ensureBrand, brandGaps, campaignGaps, submitBrand, refreshBrand, setBrandManually, submitCampaign, refreshCampaign,
   setCampaignManually, assignNumber, refreshAssignment, refreshTollFree, telnyxReady, awaitingCode, brandLocked, sendBrandCode, confirmBrandCode,
 } from '../services/tendlc.js';
+import {
+  VOLUMES, TOLLFREE_USE_CASES, REGISTRATION_TYPES, stateName, tollFreeForm, saveTollFreeForm, requestsAtTelnyx, useRequest,
+  sendVerification, deleteRequest,
+} from '../services/tollfree-verification.js';
 import { messagingProfiles, checkMessagingProfile, setMessagingProfile, undoCarrierOptOut } from '../services/messaging-carrier.js';
 
 export const router = Router();
@@ -195,7 +199,7 @@ function setupOf(tenant, req) {
         campaign_id: d.sms_campaign_id ?? null,
         assignment: d.sms_assignment_status,
         messaging_profile: { id: d.messaging_profile_id, checked_at: d.messaging_profile_checked_at },
-        tollfree: { status: d.tollfree_status, reason: d.tollfree_reason, request_id: d.tollfree_request_id, mode: d.tollfree_mode, checked_at: d.tollfree_checked_at },
+        tollfree: { status: d.tollfree_status, reason: d.tollfree_reason, request_id: d.tollfree_request_id, mode: d.tollfree_mode, checked_at: d.tollfree_checked_at, provider_status: d.tollfree_provider_status },
         people: access.all(d.id).map((r) => r.user_id),
         can_send: can.ok,
         reason: can.ok ? '' : can.reason,
@@ -457,6 +461,90 @@ router.put(
   }),
 );
 
+// A toll-free number's verification form. The account's own administrator can
+// fill it in -- it is about their business and their texts -- and the platform
+// sends it, as with the brand.
+
+/** One line of an answer. The boxes are tall, and people press Enter in them. */
+const line = (max = 500) => z.string().max(max * 2).transform((v) => v.replace(/\s+/g, ' ').trim()).pipe(z.string().max(max, `At most ${max} characters`));
+/** A page anybody can open: the carriers' reviewers have no way into a private one. */
+const webPage = line()
+  .refine((v) => {
+    if (v === '') return true;
+    if (!/^https?:\/\//i.test(v) || !URL.canParse(v)) return false;
+    const { hostname } = new URL(v);
+    return hostname.includes('.') && !/^[\d.]+$/.test(hostname);
+  }, 'A web address anybody can open, starting with https://');
+
+const tollFreeSchema = z.object({
+  entity_type: z.enum(ENTITY_TYPES).optional(),
+  business_name: line().optional(),
+  doing_business_as: line().optional(),
+  registration_number: line(60).optional(),
+  registration_type: z.enum(['', ...REGISTRATION_TYPES]).optional(),
+  registration_country: line(2).transform((v) => v.toUpperCase()).pipe(z.string().regex(/^([A-Z]{2})?$/, 'Use the two-letter country code, like US')).optional(),
+  website: webPage.optional(),
+  street: line().optional(),
+  street2: line().optional(),
+  city: line().optional(),
+  state: line().transform(stateName).pipe(z.string().regex(/^(.{3,})?$/, 'Use the full name of the state, like Ohio')).optional(),
+  postal_code: line(20).optional(),
+  contact_first_name: line().optional(),
+  contact_last_name: line().optional(),
+  contact_email: z.string().trim().max(254).email('That is not an email address').or(z.literal('')).optional(),
+  contact_phone: line(40).optional(),
+  volume: z.enum(['', ...VOLUMES]).optional(),
+  use_case: z.enum(['', ...TOLLFREE_USE_CASES]).optional(),
+  use_case_summary: line().optional(),
+  sample_messages: line().optional(),
+  opt_in: line().optional(),
+  opt_in_links: z.array(webPage).max(10, 'At most ten links').transform((v) => v.filter(Boolean)).optional(),
+  opt_in_reply: line().optional(),
+  opt_in_keywords: line().optional(),
+  help_reply: line().optional(),
+  privacy_url: webPage.optional(),
+  terms_url: webPage.optional(),
+  age_gated: z.boolean().optional(),
+  more: line().optional(),
+  provider_name: line().optional(),
+});
+
+/** One of the account's own numbers. A number that has moved away is not. */
+function numberOf(tenant, id) {
+  const did = db.prepare('SELECT * FROM dids WHERE id = ? AND tenant_id = ?').get(Number(id), tenant.id);
+  if (!did) throw new HttpError(404, 'Number not found');
+  return did;
+}
+
+router.get(
+  '/numbers/:id/tollfree-form',
+  wrap(async (req, res) => {
+    const tenant = setupTenant(req);
+    res.json({ data: tollFreeForm(numberOf(tenant, req.params.id), { platform: req.scope.isSuper }) });
+  }),
+);
+
+router.put(
+  '/numbers/:id/tollfree-form',
+  wrap(async (req, res) => {
+    const tenant = setupTenant(req);
+    const did = numberOf(tenant, req.params.id);
+    const { revision, values } = parse(z.object({ revision: z.number().int().min(0).optional(), values: tollFreeSchema }), req.body);
+    if (values.contact_phone) {
+      const p = toE164(values.contact_phone);
+      if (!p.ok) throw new HttpError(422, 'Validation failed', { contact_phone: p.reason });
+      values.contact_phone = p.number;
+    }
+    if (values.registration_type === 'EIN' && values.registration_number && !/^\d{2}-?\d{7}$/.test(values.registration_number)) {
+      throw new HttpError(422, 'Validation failed', { registration_number: 'An EIN is nine digits, like 12-3456789' });
+    }
+    saveTollFreeForm(did, values, { revision, platform: req.scope.isSuper });
+    // The answers are in the form, and have no place in a log line.
+    audit(req, { action: 'texting.tollfree_edited', entity: 'did', entityId: did.id, tenantId: tenant.id, detail: { number: did.e164, fields: Object.keys(values) } });
+    res.json({ data: tollFreeForm(did, { platform: req.scope.isSuper }) });
+  }),
+);
+
 router.get(
   '/opt-outs',
   wrap(async (req, res) => {
@@ -538,6 +626,16 @@ router.get(
   wrap(async (req, res) => {
     platformOnly(req);
     res.json({ data: await messagingProfiles() });
+  }),
+);
+
+/** What Telnyx already holds for a toll-free number, for one that was sent from its own portal. */
+router.get(
+  '/platform/numbers/:id/tollfree-requests',
+  wrap(async (req, res) => {
+    platformOnly(req);
+    const tenant = req.scope.resolveTenant(req);
+    res.json({ data: await requestsAtTelnyx(numberOf(tenant, req.params.id)) });
   }),
 );
 
@@ -625,9 +723,10 @@ router.post(
           `UPDATE dids SET tollfree_request_id = coalesce(?, tollfree_request_id),
                   tollfree_status = coalesce(?, tollfree_status),
                   tollfree_reason = CASE WHEN ? IS NOT NULL THEN ? ELSE tollfree_reason END,
-                  tollfree_mode = CASE WHEN ? IS NOT NULL THEN 'manual' ELSE tollfree_mode END
+                  tollfree_mode = CASE WHEN ? IS NOT NULL THEN 'manual' ELSE tollfree_mode END,
+                  tollfree_provider_status = CASE WHEN ? IS NOT NULL THEN '' ELSE tollfree_provider_status END
             WHERE id = ?`,
-        ).run(body.request_id ?? null, body.status ?? null, body.status ?? null, body.status === 'rejected' ? body.reason : '', body.status ?? null, did.id);
+        ).run(body.request_id ?? null, body.status ?? null, body.status ?? null, body.status === 'rejected' ? body.reason : '', body.status ?? null, body.status ?? null, did.id);
         detail = body;
         break;
       }
@@ -645,6 +744,30 @@ router.post(
       case 'tollfree-refresh':
         did = await refreshTollFree(did);
         detail = { status: did.tollfree_status };
+        break;
+      case 'tollfree-send': {
+        const body = parse(
+          z.object({
+            revision: z.number().int().positive(),
+            checked: z.literal(true, { error: 'Say that you have checked every field' }),
+            verify_token: z.string().trim().max(500).optional(),
+          }),
+          req.body,
+        );
+        const sent = await sendVerification(did, { revision: body.revision, verifyToken: body.verify_token });
+        did = sent.did;
+        detail = { request_id: did.tollfree_request_id, corrected: sent.corrected };
+        break;
+      }
+      case 'tollfree-use': {
+        const body = parse(z.object({ request_id: z.string().trim().min(1).max(100), copy: z.boolean().optional().default(false) }), req.body);
+        did = await useRequest(did, body.request_id, { copy: body.copy });
+        detail = { request_id: did.tollfree_request_id, status: did.tollfree_status, copied: body.copy };
+        break;
+      }
+      case 'tollfree-delete':
+        detail = { request_id: did.tollfree_request_id };
+        did = await deleteRequest(did);
         break;
       default:
         throw new HttpError(404, 'Not found');

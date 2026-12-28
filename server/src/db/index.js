@@ -388,6 +388,16 @@ export const ADDED_COLUMNS = [
   // the same one. NULL on every account that predates this, which is right:
   // only a credential a call minted itself is ever given back.
   ['tenants', 'provisioning_sent_at', 'TEXT'],
+  // The Poly ZTP profile that points at this customer, by the name a person
+  // gave it in Poly's console, and the provisioning login it was made with.
+  // Poly's API can neither make a profile nor show one, so this is somebody's
+  // word that it exists. Empty on every account until then, and no Poly phone
+  // is registered while it is.
+  ['tenants', 'poly_profile', "TEXT NOT NULL DEFAULT ''"],
+  ['tenants', 'poly_profile_login', "TEXT NOT NULL DEFAULT ''"],
+  // What Poly and Grandstream ask for beyond an ID and a secret. See schema.sql.
+  ['redirect_accounts', 'login_name', "TEXT NOT NULL DEFAULT ''"],
+  ['redirect_accounts', 'login_secret', "TEXT NOT NULL DEFAULT ''"],
   // Whether this handset's MAC has been registered with the vendor's
   // redirection service, so a phone shipped to a site nobody can reach still
   // finds its way here. '' means never attempted; the error is kept because
@@ -735,12 +745,26 @@ export const ADDED_COLUMNS = [
   ['resellers', 'logo_updated_at', 'TEXT'],
   ['resellers', 'custom_domain', "TEXT NOT NULL DEFAULT ''"],
   // Sites and departments (G35): where somebody works and which team, for the
-  // company directory and for finding people and phones. Neither has
-  // anything to do with 911, which is set on each phone and nowhere else.
+  // company directory and for finding people and phones. Neither is a 911
+  // address, which is set on each phone and nowhere else.
   ['users', 'site_id', 'INTEGER'],
   ['users', 'department_id', 'INTEGER'],
   ['users', 'job_title', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'site_id', 'INTEGER'],
+  // A site's own caller ID, and its address in the parts a 911 address has.
+  // Empty on every site an update finds, which leaves every call as it was.
+  // The address is never a phone's 911 address by itself: it is offered, and
+  // a person says for each phone whether it is there (services/site-address.js).
+  // site_check is what they last said, or 'ask' from the moment the phone was
+  // put on the site.
+  ['sites', 'caller_id', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'street', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'unit', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'city', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'state', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'postal_code', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'country', "TEXT NOT NULL DEFAULT 'US'"],
+  ['devices', 'site_check', "TEXT NOT NULL DEFAULT ''"],
   // The rest of what the agent at Telnyx can be told -- model, voice,
   // transcription, tools and the rest -- as JSON in Telnyx's shape.
   ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],
@@ -1103,6 +1127,11 @@ export const ADDED_COLUMNS = [
   ['devices', 'hotdesk', 'INTEGER NOT NULL DEFAULT 0'],
   ['devices', 'hotdesk_extension_id', 'INTEGER REFERENCES extensions(id) ON DELETE SET NULL'],
   ['devices', 'hotdesk_signed_in_at', 'TEXT'],
+  // The key positions saved from the Keys screen, comma separated. Grandstream
+  // keys were chosen here for a long time and never sent to the phone, so a
+  // position is only written into its file once somebody has saved it since;
+  // see keysGrandstream. Empty for every phone an update finds.
+  ['devices', 'keys_saved', "TEXT NOT NULL DEFAULT ''"],
   // Test phones (services/test-phones.js): which phone the row stands in for,
   // and when it is taken away again. Empty on every device that is a phone.
   ['devices', 'virtual_phone', "TEXT NOT NULL DEFAULT ''"],
@@ -1124,6 +1153,8 @@ export const ADDED_COLUMNS = [
   ['dids', 'tollfree_request_id', "TEXT NOT NULL DEFAULT ''"],
   ['dids', 'tollfree_mode', "TEXT NOT NULL DEFAULT 'manual'"],
   ['dids', 'tollfree_checked_at', 'TEXT'],
+  // Telnyx's own word for it, as sms_brands keeps the registry's.
+  ['dids', 'tollfree_provider_status', "TEXT NOT NULL DEFAULT ''"],
   // The carrier's answer to "send this number's texts under that campaign".
   ['dids', 'sms_assignment_status', "TEXT NOT NULL DEFAULT ''"],
   // The messaging profile the carrier has the number on, as last read from
@@ -1751,7 +1782,9 @@ function refreshStarterPhoneModels() {
       if (standing !== 'behind') continue; // current: nothing to do; edited: not ours to change
       db.prepare('UPDATE phone_models SET template = ?, notes = ? WHERE id = ?').run(m.template, m.notes, row.id);
       updated++;
-      touched.push(row.id);
+      // A release that only adds something a phone has to ask for sends every
+      // phone the file it had, so there is nothing for anybody to re-read.
+      if (!m.same_file_as?.includes(row.template)) touched.push(row.id);
       console.log(
         `[db] updated the ${m.vendor} ${m.model} provisioning template to the current one` +
           (row.reseller_id === null ? '' : ` (reseller ${row.reseller_id}'s copy)`),
@@ -1760,7 +1793,7 @@ function refreshStarterPhoneModels() {
   }
   // A phone only re-reads its file when told to, so say what is outstanding
   // rather than leaving somebody to wonder why nothing changed on the desk.
-  if (updated) {
+  if (touched.length) {
     const affected = db
       .prepare(
         `SELECT count(*) AS n FROM devices d
@@ -1868,6 +1901,7 @@ function encryptStoredSecrets() {
     // forgets is caught rather than stored in the clear.
     ['tenants', 'provisioning_password'],
     ['redirect_accounts', 'access_key'],
+    ['redirect_accounts', 'login_secret'],
     // Where to knock to wake a mobile app. Presented to Apple or Google on
     // every call, never verified here, so encrypted rather than hashed --
     // and worth encrypting: anyone holding it can make that handset ring.

@@ -19,10 +19,12 @@ screen; the per-phone half only appears when there is a customer to show it for.
 ## The short version
 
 1. **Phone provisioning → Add a phone model**, or use one of the templates
-   that ship with the platform (Yealink T4x/T5x, Yealink T58W, Yealink DECT
-   bases, Yealink conference phones, Fanvil X/XU and older X-S/X-G,
-   Grandstream GRP26xx/GXP21xx, Polycom VVX, Snom D7xx/D8xx, and Cisco
-   6800/7800/8800 on multiplatform firmware). The Snom and Cisco templates
+   that ship with the platform (Yealink T4x/T5x, Yealink T8x, Yealink T58W,
+   Yealink DECT bases, Yealink conference phones, Fanvil X/XU and older
+   X-S/X-G, Grandstream GRP26xx/GXP21xx, Polycom VVX, Poly Edge E, Snom
+   D7xx/D8xx, and Cisco 6800/7800/8800 on multiplatform firmware). The Yealink
+   T8x and Poly Edge E ones were written from the makers' published lists and
+   have not been tried on a real phone. The Snom and Cisco templates
    are new: they set the line, transport, encrypted audio on TLS, voicemail
    number, time server and the phone's own admin password, and nothing else.
    Test one phone of each before provisioning a fleet; each template's notes
@@ -89,8 +91,8 @@ phone in your hand nor access to the network it will live on. DHCP option 66 is
 excellent where you *do* control the network (your own office, a site you
 install), but it is off the table when someone else runs the LAN.
 
-**Yealink and Fanvil redirection are both wired into the portal** (see the next
-two sections). For the others you register the MAC in the vendor's own console
+**Yealink, Fanvil, Poly and Grandstream redirection are wired into the portal**
+(see the next four sections). For the others you register the MAC in the vendor's own console
 by hand, pointing it at this account's provisioning URL.
 
 **Re-read** in the portal is the fourth row. For a phone that is registered and
@@ -351,10 +353,9 @@ the MAC, delete its record, add it again with the serial.
 
 The field appears only for models where it goes somewhere:
 
-- **A make with no redirection service here** (Polycom, Grandstream) is never
-  asked. Those phones provision themselves from the template and have no cloud
-  record for a serial to sit on, so demanding one would block an add for a field
-  nothing reads.
+- **Any other make** is never refused for want of one. Grandstream's cloud does
+  want the serial, but its phones can be set up by hand without it, so the form
+  only says what it is good for. See *Zero-touch with Poly and Grandstream*.
 - **A model whose template is empty or disabled** is never asked. It provisions
   nothing, so the phone is set up by hand and there is no zero-touch flow.
 
@@ -880,6 +881,131 @@ in Fanvil's own words; and the sweep retries whatever did not take.
 
 ---
 
+## Zero-touch with Poly and Grandstream
+
+Poly's service is **ZTP** (Zero Touch Provisioning) and Grandstream's is
+**GDMS** (Grandstream Device Management System). Either way a phone goes from
+the box to the customer's desk and sets itself up when it is plugged in.
+
+They work as the two above do, with four differences:
+
+- **One account of each covers every customer.** Only a full administrator sees
+  the two cards under **Phone provisioning**, or can fill them in. Resellers and
+  customers never handle these keys; their phones use them.
+- **Nothing changes until an account is saved.** With none, Poly and
+  Grandstream phones are set up exactly as before, and nothing says otherwise.
+- **Phones that are already here are left alone.** Saving the account registers
+  no phone that was in the portal before it, and none that already gets its
+  settings here. Those rows say **press Register**. Phones added afterwards are
+  registered as they are added. **Register all** takes in the ones from before,
+  except those that already work.
+- **No phone is given a password of its own.** A Yealink or Fanvil gets one with
+  its registration, and is refused its file without it. These two makes are also
+  set up by hand from the same screen, and would be locked out, so only the
+  account's login is used.
+
+Registering a phone that already works is worth doing only for the day somebody
+resets it to factory settings. Grandstream's cloud may hand it the address at
+once, and it may restart, so the page asks first.
+
+### Poly: one-time setup
+
+1. Ask Poly for a **ZTP API account**, at ztpinfo@polycom.com. It is separate
+   from your sign-in to the ZTP console. They give you a user name, a password
+   and a **company ID** (they may call it the ISP name; capitals matter).
+2. Enter the three under **Phone provisioning → Poly zero-touch (ZTP)**, save,
+   and press **Test connection**.
+
+### Poly: once per customer
+
+Poly's API can put a phone under a *profile*, which holds the address and login
+the phone is given. **It cannot make a profile**: Poly's guide says so. So this
+one step is yours, for each customer with Poly phones:
+
+1. Open the customer. **Phone provisioning** shows **Poly profile for** that
+   customer: server type, server address, server user and server password.
+2. In the ZTP console, make a profile with exactly those.
+3. Back in the portal, check the profile's name and press **The profile is
+   made**.
+
+Until step 3, that customer's new Poly phones say **not set up**, with the
+reason. Poly's API has no way to look at a profile either, so the portal takes
+your word for it. If the customer's provisioning login is ever replaced, the
+card says the profile has the old one, and no more phones are registered until
+it is put right.
+
+`sudo node scripts/poly-ztp.mjs --profiles` lists what each customer's profile
+has to hold, without the password.
+
+### Grandstream: one-time setup
+
+1. In GDMS, apply for **API Developer** access. It gives a **client ID** and a
+   **client secret**.
+2. Enter those two, and your GDMS user name and password, under **Phone
+   provisioning → Grandstream zero-touch (GDMS)**. Grandstream's API asks for
+   all four. The password is not kept: Grandstream takes a value worked out from
+   it, and only that is stored, encrypted. A separate GDMS user for the portal is
+   a good idea.
+3. Leave the address blank for the US cloud, or enter `https://eu.gdms.cloud`.
+   `sudo node scripts/grandstream-gdms.mjs --probe` tries both.
+4. Press **Test connection**. It names the organization and site phones will be
+   added to, which are the ones GDMS marks as default.
+
+There is nothing to make per customer. Each phone needs its **serial number**,
+from the label under it: GDMS checks it against the MAC and refuses a wrong one.
+A phone added without it says **not set up** and registers by itself once the
+number is filled in.
+
+### What the portal writes there, and what it will not touch
+
+At Poly, phones go under a reference such as `skyway-acme-425cebb752`, one per
+customer. In GDMS each phone's device name is the same sort of thing. The end of
+it belongs to the customer's provisioning address, which never changes, so
+renaming a customer loses nothing.
+
+Before changing or deleting anything, the portal reads that name. A phone that
+is there under any other name, because you added it yourself or because it is
+another customer's, is left as it is, whatever serial number is recorded here,
+and the row says so without naming whose it is. If a phone you manage in GDMS or
+ZTP by hand should come here, delete it there; it is then registered within a
+quarter of an hour, or at once with **Register**. The vendor console and the two
+commands below show a full administrator the name it is under.
+
+In GDMS a phone is sent four settings, by the numbers Grandstream's own
+configuration templates give them: P212 (HTTPS), P237 (the address), P1360 and
+P1361 (the login).
+
+### What has not been tried
+
+There was no Poly or Grandstream account and no phone to build this with. It
+follows the makers' own documents, and was tried against stand-ins built from
+them:
+
+- Poly: [ZTP API Developer Guide](https://kaas.hpcloud.hp.com/PROD/v2/renderbinary/9684482/11723551/poly-zero-touch-ztp-product-information/ztp-api-developer-guide)
+- Grandstream: [GDMS API reference](https://doc.grandstream.dev/GDMS-API/EN/) and
+  [GDMS API guide](https://documentation.grandstream.com/knowledge-base/gdms-api-guide/)
+
+So register **one** phone of each make first, reset it to factory settings and
+watch it come up. What the documents leave open:
+
+- **Poly** prints no list of its error codes, only the one for success. The
+  portal goes by the words, and an answer it does not recognise is shown as it
+  came and never taken for a yes. The guide also spells the reference two ways
+  (`account-id`, `accountid`); the first is sent, and the second if that is
+  refused.
+- **Grandstream** does not say whether settings sent to a phone that has never
+  been switched on are waiting for it when it is. If the phone comes up blank
+  though GDMS lists it, that is the thing to look at, in GDMS under the phone's
+  own settings.
+- Which phone models each service accepts is the maker's to say.
+
+If something is refused, the row has the maker's words.
+`sudo node scripts/poly-ztp.mjs --mac <mac>` and
+`sudo node scripts/grandstream-gdms.mjs --mac <mac>` show what this portal and the
+maker each hold for one phone.
+
+---
+
 ## The vendor console
 
 **Phone provisioning → Vendor console**, platform operator only. It reads every
@@ -916,6 +1042,15 @@ is one nobody opens twice:
   simply be in the account that could not be asked. The tile then reads
   **not checked**, with how many phones it cannot speak for.
 - **"Orphans at the vendor"** needs the account to be *listable*. See below.
+
+### Poly and Grandstream
+
+GDMS lists its phones, so both counts work. Only the ones this portal put there
+are shown: a GDMS account may manage others that have nothing to do with it.
+
+Poly has no list. It is asked about each phone the portal says is registered, up
+to two hundred, which finds the ones Poly does not have. Phones Poly holds that
+this portal does not know about cannot be found, and the screen says so.
 
 ### Yealink RPS accounts, and the one inferred path
 
@@ -973,6 +1108,8 @@ use are:
 | `{{park_keys_polycom}}` | An attendant entry per park slot, in Polycom's |
 | `{{keys_yealink}}` | **The whole key wall** — the keys somebody set for this phone, and nothing else. A button nobody touched stays blank. Supersedes `{{park_keys_yealink}}`, which stays for a template that wants the account's whole park orbit written to every handset regardless |
 | `{{keys_polycom}}` | The same in Polycom's attendant syntax |
+| `{{keys_poly_edge}}` | The same for a Poly Edge E, where a parking slot only lights and collects |
+| `{{keys_grandstream}}` | The keys saved for this phone, in the numbers of its exact model. Empty until somebody presses Save on the Keys screen, and empty for a model that is not known |
 | `{{codecs}}` | The device's codecs, comma separated, in preference order — the same list its `allow=` line carries |
 | `{{codecs_yealink}}` | Those codecs as a Yealink codec table, both ways the firmware reads it — by name (`account.1.codec.opus.enable`, V81 and later) and as the phone's own numbered slots (older firmware) — with every other codec turned off |
 | `{{codecs_polycom}}` | Those codecs as `voice.codecPref.*` attributes — chosen ones ranked, the rest zeroed |
@@ -1217,8 +1354,7 @@ asking *every* device on that account for HTTP authentication. Without this
 block those phones are answered 401 for ever, having worked perfectly the day
 before.
 
-The four Yealink starters and the Polycom one carry it. Two do not, and for the
-same reason in different words:
+The five Yealink starters and the two Poly ones carry it. Of the rest:
 
 - **Grandstream** configures by numbered P-value. Every other make here *names*
   the setting, so a name this project has wrong is simply ignored — but a wrong
@@ -1374,7 +1510,8 @@ particularly:
   same across every family. The ones used here are the same in the templates
   Grandstream publishes for the GRP260x, GRP261x to 267x and GXP213x to 217x,
   and include the port, the transport, encrypted audio and the voicemail
-  number. Keys, and where to fetch from next time, are not written.
+  number. The keys are written once somebody saves them, see
+  [below](#line-keys). Where to fetch from next time is not written.
 - **Polycom** names transports `UDPOnly` / `TCPOnly` / `TLS` rather than
   udp/tcp/tls, so the template reads `{{transport_polycom}}`, and says whether
   to offer (`{{srtp_offer_polycom}}`) and insist on
@@ -1635,7 +1772,7 @@ Set them under **Devices -> Keys**. Three kinds:
 |---|---|
 | **Watch a colleague** | Lit when they are busy, flashing when they are ringing. Press to call, or press while flashing to answer their call |
 | **Speed dial** | Dials a number. No lamp -- nothing is watched, so the key never lights |
-| **One parking slot** | Lit when a call is waiting there. Press to collect it |
+| **One parking slot** | Lit when a call is waiting there. Press to collect it. To park a call, transfer it to the park extension |
 
 Key 1 is the phone's own line and is left alone. The account's park orbit
 fills whatever positions are left over, so adding a colleague on key 2 pushes
@@ -1692,15 +1829,17 @@ parked call is a lit button on every desk:
   the whole block along if something else already sits on key 2.
 - **Polycom** — `attendant.resourceList.N` with `type="automata"`. That type
   is the one nobody sets and the one that matters: it tells the phone the
-  thing it is watching is a park orbit, so pressing the key during a call
-  parks *that* call, and pressing a lit key collects one. Without it the key
-  still lights and the one-touch park does not happen.
-- **Grandstream** — no keys are generated, deliberately. A virtual
-  multi-purpose key is configured by numbered `P` value, the numbers differ
-  between the GRP and GXP families, and a guessed one is not rejected: the
-  phone stores it against whatever setting that number happens to be on its
-  firmware. Take the VPK section of Grandstream's own template for your exact
-  model and point one key per slot in `{{park_slots}}` at BLF mode.
+  thing it is watching is a park orbit, so pressing a lit key collects a call.
+  **Do not press an unlit one during a call.** The phone then transfers the
+  call to the slot, and on this switch a slot's number only collects: tried on
+  Asterisk 22, the caller hears that there is no call there and is cut off.
+  Transfer to the park extension (`70`) instead. A Fanvil slot key transfers
+  in the same way.
+- **Poly Edge E** — the same list with `type="normal"`, so a press during a
+  call puts it on hold and dials the slot, and nobody is cut off.
+- **Grandstream** — a slot is a Busy Lamp Field key and parking is a Call Park
+  key pointed at the park extension. Monitored Call Park, the obvious choice
+  for a slot, is not used for the reason given for the Polycom.
 
 A handset has eight to sixteen keys. An orbit with more slots than that still
 works — the extra slots are dialable — but nobody can see them, which is why
@@ -1830,10 +1969,30 @@ element under `<dsskey>` that holds an `<Fkey index="1">`, and compare its name
 with the three above. A fourth spelling is a copy of the template with that
 element's name in place of one of them, and a note here.
 
-**Grandstream keys are not generated.** Same reason as the park keys below:
-a virtual multi-purpose key is set by numbered `P` value, the numbers differ
-between the GRP and GXP families, and a guessed one is not rejected — the
-phone stores it against whatever setting that number happens to be.
+**Grandstream keys** are set by numbered `P` value, and the numbers differ
+from one model to the next. A wrong one is not rejected: the phone stores it
+against whatever setting that number happens to be. So:
+
+- the numbers come from the configuration templates Grandstream publishes, for
+  the GXP2130, 2135, 2140, 2160 and 2170, the GRP2602 to GRP2604 and the GRP2610
+  to GRP2670 (`server/src/data/grandstream-keys.js`). **They have not been tried
+  on a real phone.** Try one phone of each model before saving keys on the rest;
+- a phone is told nothing until its model is known: from what it says when it
+  fetches, or else from the one chosen on the device (*Which one*). The Keys screen says
+  when it is not, and what each position is called on the phone's own page
+  (*VPK 5*, *MPK 1*);
+- **only keys somebody has pressed Save on are sent.** Keys chosen for a
+  Grandstream before the portal could send them stay off the phone, and the
+  Keys screen says which, because by now somebody may have set those keys on the
+  phone by hand. Saving sends them and writes over what is there;
+- a key taken off is written as *None*. A phone that had something of its own
+  on that key does not get it back;
+- answering a flashing colleague's call uses one prefix for the whole account
+  (`**`), written once when there is a lamp to answer;
+- a key that sends tones during a call may also need *Enable sending DTMF via
+  specific MPKs* turned on at the phone;
+- a mailbox watch is a speed dial into the mailbox, with no lamp. Extension
+  boards are not written.
 
 A **night mode** key is the one kind that can be perfectly wired and still
 change nothing: with no after-hours destination chosen, pressing it sets the

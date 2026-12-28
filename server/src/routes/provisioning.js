@@ -24,12 +24,13 @@ import {
   fileName,
 } from '../services/provisioning.js';
 import {
-  redirectDriver, redirectDriverOverride, redirectFailure, vendorUrlProblem } from '../services/redirect-provider.js';
+  gdmsPasswordDigest, redirectDriverOverride, redirectFailure, vendorUrlProblem } from '../services/redirect-provider.js';
 // Minting a phone's provisioning credentials lives beside the automatic
 // registration that also needs it, so both cannot disagree about what the
 // phone was told. See services/device-redirect.js.
 import {
-  REDIRECT_VENDORS, ensureDeviceCredentials, ensureTenantCredentials, modelNeedsSerial,
+  PLATFORM_VENDORS, REDIRECT_VENDORS, credentialsForPhone, driverForAccount, ensureTenantCredentials,
+  leftForAPerson, makerDetails, makerName, makerNeeds, modelNeedsSerial, polyProfileReady, speaksTo,
   markRedirectRemoved, reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
   registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
@@ -37,6 +38,7 @@ import { withRedirectLock } from '../lib/redirect-lock.js';
 import { dialectOf, withoutPasswords } from '../services/virtual-phone.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { phonebookStatus } from '../services/phonebook.js';
+import { grandstreamModelsFor } from '../lib/phone-keys.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
 
 export const router = Router();
@@ -95,6 +97,9 @@ function visibleModels(scope) {
 router.get(
   '/models',
   wrap(async (req, res) => {
+    const gdms = Boolean(
+      db.prepare(`SELECT 1 FROM redirect_accounts WHERE vendor = 'grandstream' AND access_key_id != ''`).get(),
+    );
     res.json({
       // `needs_serial` travels with each model because the Add device form has
       // to know before a device exists, and because it is one rule -- the form
@@ -103,6 +108,11 @@ router.get(
       data: visibleModels(req.scope).map((m) => ({
         ...m,
         needs_serial: modelNeedsSerial(m),
+        // Not refused without one, because a Grandstream can be set up by
+        // hand. But GDMS will not take the phone, so the form says so.
+        zero_touch_serial: gdms && /^grandstream\b/i.test(String(m.vendor).trim()),
+        // The phones one template serves whose keys are different settings.
+        exact_models: grandstreamModelsFor(m),
         // Whether this is still the template this release ships, and whether
         // there is one to go back to. A starter that was edited is never
         // upgraded again -- deliberately, it is the operator's -- so every fix
@@ -840,17 +850,30 @@ function driverForDevice(tenant, vendor) {
   if (test) return { driver: test, account: { vendor, id: null } };
   const account = redirectAccountFor(tenant, vendor);
   if (!account) return { driver: null, account: null };
-  const driver = redirectDriver({
-    vendor: account.vendor,
-    keyId: account.access_key_id,
-    secret: account.access_key ? decrypt(account.access_key) : '',
-    baseUrl: account.base_url,
-  });
-  return { driver, account };
+  return { driver: driverForAccount(account), account };
 }
 
 /** The vendor a device's phone model implies -- lower-cased, first word. */
 const vendorOf = vendorOfDevice;
+
+/**
+ * The two makes whose account is the platform's own are set up by a full
+ * administrator and nobody else. See PLATFORM_VENDORS.
+ */
+function assertMaySetUp(req, vendor) {
+  if (PLATFORM_VENDORS.has(vendor) && !req.scope.isSuper) {
+    throw new HttpError(
+      403,
+      `The ${makerName(vendor)} account is the platform's, one for every customer. Ask a full administrator to set it up.`,
+    );
+  }
+}
+
+/** The make a request names, by the one name it is stored under. */
+const askedVendor = (value, fallback) => {
+  const vendor = String(value || fallback).toLowerCase();
+  return vendor === 'poly' ? 'polycom' : vendor;
+};
 
 /**
  * The redirection account for the caller's book, for the setup screen.
@@ -863,7 +886,8 @@ router.get(
   '/redirect-account',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
-    const vendor = (req.query.vendor || 'yealink').toString().toLowerCase();
+    const vendor = askedVendor(req.query.vendor, 'yealink');
+    assertMaySetUp(req, vendor);
     const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
     const row = db
       .prepare(
@@ -877,6 +901,9 @@ router.get(
             configured: Boolean(row.access_key_id && row.access_key),
             access_key_id: row.access_key_id,
             base_url: row.base_url,
+            ...(PLATFORM_VENDORS.has(vendor)
+              ? { login_name: row.login_name, has_login_secret: Boolean(row.login_secret) }
+              : {}),
             status: row.status,
             last_error: row.last_error,
             last_tested_at: row.last_tested_at,
@@ -891,10 +918,14 @@ const redirectAccountSchema = z.object({
   // REDIRECT_VENDORS rather than written out again: a vendor listed in one
   // place and not the other is a screen offering to register phones with a
   // cloud whose credentials cannot be saved.
-  vendor: z.enum([...REDIRECT_VENDORS]).optional(),
+  vendor: z.preprocess((v) => (v === 'poly' ? 'polycom' : v), z.enum([...REDIRECT_VENDORS]).optional()),
   access_key_id: z.string().optional(),
   access_key: z.string().optional(),
   base_url: z.string().optional(),
+  // Poly's company ID, or the GDMS user name and its password. The password is
+  // turned into what Grandstream's API takes before it is stored, and dropped.
+  login_name: z.string().max(200).optional(),
+  login_password: z.string().max(200).optional(),
 });
 
 /** Saves the vendor account's API credentials. The secret is encrypted. */
@@ -904,6 +935,7 @@ router.put(
   wrap(async (req, res) => {
     const body = parse(redirectAccountSchema, req.body);
     const vendor = body.vendor || 'yealink';
+    assertMaySetUp(req, vendor);
     const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
 
     const existing = db
@@ -924,17 +956,46 @@ router.put(
         ? encrypt(body.access_key)
         : existing?.access_key ?? '';
 
+    // Spaces come along with a pasted ID, and a maker refuses the whole of it.
+    const loginName = PLATFORM_VENDORS.has(vendor) ? (body.login_name ?? existing?.login_name ?? '').trim() : '';
+    const loginSecret = vendor === 'grandstream'
+      ? (body.login_password ? encrypt(gdmsPasswordDigest(body.login_password)) : existing?.login_secret ?? '')
+      : '';
+    if (PLATFORM_VENDORS.has(vendor)) {
+      // All of it or none: with half of it saved every phone would be tried
+      // and refused, for something this form can say now.
+      const has = {
+        access_key_id: (body.access_key_id ?? existing?.access_key_id ?? '').trim(),
+        access_key: secret,
+        login_name: loginName,
+        ...(vendor === 'grandstream' ? { login_password: loginSecret } : {}),
+      };
+      const missing = Object.keys(has).filter((key) => !has[key]);
+      if (missing.length && missing.length < Object.keys(has).length) {
+        const words = 'Fill this in too, or leave every field empty';
+        throw new HttpError(
+          422,
+          `${makerName(vendor)} needs all ${Object.keys(has).length} of these to sign in.`,
+          Object.fromEntries(missing.map((key) => [key, words])),
+        );
+      }
+    }
+
     if (existing) {
       db.prepare(
         `UPDATE redirect_accounts
-            SET access_key_id = ?, access_key = ?, base_url = ?, status = 'unchecked', last_error = ''
+            SET access_key_id = ?, access_key = ?, base_url = ?, login_name = ?, login_secret = ?,
+                status = 'unchecked', last_error = ''
           WHERE id = ?`,
-      ).run(body.access_key_id ?? existing.access_key_id, secret, body.base_url ?? existing.base_url, existing.id);
+      ).run(
+        body.access_key_id ?? existing.access_key_id, secret, body.base_url ?? existing.base_url,
+        loginName, loginSecret, existing.id,
+      );
     } else {
       db.prepare(
-        `INSERT INTO redirect_accounts (reseller_id, vendor, access_key_id, access_key, base_url)
-         VALUES (?,?,?,?,?)`,
-      ).run(resellerId, vendor, body.access_key_id ?? '', secret, body.base_url ?? '');
+        `INSERT INTO redirect_accounts (reseller_id, vendor, access_key_id, access_key, base_url, login_name, login_secret)
+         VALUES (?,?,?,?,?,?,?)`,
+      ).run(resellerId, vendor, body.access_key_id ?? '', secret, body.base_url ?? '', loginName, loginSecret);
     }
     audit(req, {
       action: 'redirect_account.saved',
@@ -959,7 +1020,8 @@ router.post(
   '/redirect-account/test',
   requireRole('reseller_admin'),
   wrap(async (req, res) => {
-    const vendor = (req.body?.vendor || 'yealink').toString().toLowerCase();
+    const vendor = askedVendor(req.body?.vendor, 'yealink');
+    assertMaySetUp(req, vendor);
     const resellerId = req.scope.isSuper ? null : req.scope.resellerId;
     const row = db
       .prepare(
@@ -970,7 +1032,7 @@ router.post(
 
     const driver =
       redirectDriverOverride() ||
-      redirectDriver({ vendor, keyId: row.access_key_id, secret: decrypt(row.access_key), baseUrl: row.base_url });
+      driverForAccount(row);
     if (!driver) throw new HttpError(422, `The portal cannot talk to ${vendor}'s redirection service`);
 
     try {
@@ -986,6 +1048,82 @@ router.post(
       // the request to test them.
       res.json({ data: { ok: false, detail: err.message } });
     }
+  }),
+);
+
+/**
+ * The ZTP profile that sends one customer's Poly phones here.
+ *
+ * Poly's API cannot make one: its guide says so in as many words. A person
+ * makes it in the ZTP console, with this account's address and provisioning
+ * login in it, and then says so here. Until they have, no Poly phone on the
+ * account is registered -- Poly might well accept one against a profile that
+ * does not exist, and the phone would come up blank.
+ *
+ * What it needs is read here, without the password: that has its own route,
+ * /account-credentials, which writes down who read it.
+ */
+const polyProfileFacts = (tenant) => {
+  const { url } = serverInfo(tenant);
+  const at = url ? new URL(url) : null;
+  return {
+    // Named for the login, so a profile made with an old one is not mistaken
+    // for the current one.
+    suggested_name: tenant.provisioning_user,
+    name: tenant.poly_profile,
+    login: tenant.provisioning_user,
+    server_type: at ? at.protocol.replace(':', '').toUpperCase() : '',
+    server_address: at ? `${at.host}${at.pathname}` : '',
+    ready: polyProfileReady(tenant),
+    // Said to exist once, for a login the account no longer has.
+    out_of_date: Boolean(tenant.poly_profile) && !polyProfileReady(tenant),
+  };
+};
+
+router.get(
+  '/poly-profile',
+  wrap(async (req, res) => {
+    assertMaySetUp(req, 'polycom');
+    res.json({ data: polyProfileFacts(req.scope.resolveTenant(req)) });
+  }),
+);
+
+router.put(
+  '/poly-profile',
+  wrap(async (req, res) => {
+    assertMaySetUp(req, 'polycom');
+    const tenant = req.scope.resolveTenant(req);
+    const body = parse(
+      z.object({
+        name: z.string().trim().max(120),
+        // The login the profile was made with, as the page showed it.
+        login: z.string().optional(),
+      }),
+      req.body,
+    );
+    if (body.name) {
+      if (!tenant.provisioning_token) throw new HttpError(422, 'Turn the provisioning URL on for this account first.');
+      if (!tenant.provisioning_user) {
+        throw new HttpError(422, 'Make this account\'s provisioning login first: the profile has to hold it.');
+      }
+      // Replaces one too long for a maker to store, which is a new login too.
+      const creds = ensureTenantCredentials(tenant);
+      if (body.login !== undefined && body.login !== creds.user) {
+        throw new HttpError(409, 'This account\'s provisioning login has changed since the page was opened. Put the new one in the profile first.');
+      }
+      db.prepare('UPDATE tenants SET poly_profile = ?, poly_profile_login = ? WHERE id = ?')
+        .run(body.name, creds.user, tenant.id);
+    } else {
+      db.prepare(`UPDATE tenants SET poly_profile = '', poly_profile_login = '' WHERE id = ?`).run(tenant.id);
+    }
+    audit(req, {
+      action: 'provisioning.poly_profile_saved',
+      entity: 'tenant',
+      entityId: tenant.id,
+      tenantId: tenant.id,
+      detail: { profile: body.name },
+    });
+    res.json({ data: polyProfileFacts(db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id)) });
   }),
 );
 
@@ -1026,9 +1164,9 @@ router.get(
   '/vendor-console',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const vendor = String(req.query.vendor || 'fanvil').toLowerCase();
+    const vendor = askedVendor(req.query.vendor, 'fanvil');
     if (!REDIRECT_VENDORS.has(vendor)) {
-      throw new HttpError(422, `${vendor} has no redirection service the portal can read`);
+      throw new HttpError(422, `${makerName(vendor)} has no redirection service the portal can read`);
     }
 
     // Every account for this make, across the platform. A reseller with its
@@ -1052,7 +1190,7 @@ router.get(
                 d.provisioned_at, d.provisioned_ip, d.provisioned_agent,
                 d.refused_at, d.refused_reason, d.status,
                 m.vendor AS model_vendor, m.model AS model_name,
-                t.name AS tenant_name, s.name AS reseller_name
+                t.name AS tenant_name, s.name AS reseller_name, t.reseller_id
            FROM devices d
            JOIN tenants t ON t.id = d.tenant_id
            LEFT JOIN resellers s ON s.id = t.reseller_id
@@ -1060,7 +1198,8 @@ router.get(
           WHERE d.kind NOT IN ('mobile', 'test_phone') AND d.mac_address != ''
             AND lower(coalesce(m.vendor, d.vendor)) LIKE ?`,
       )
-      .all(`${vendor}%`);
+      // Poly's newer templates say Poly and its older ones Polycom.
+      .all(vendor === 'polycom' ? 'poly%' : `${vendor}%`);
 
     const vendorDevices = [];
     const problems = [];
@@ -1077,7 +1216,7 @@ router.get(
 
     if (!accounts.length) {
       problems.push(
-        `No ${vendor} account is set up anywhere on this platform, so there is nothing to compare `
+        `No ${makerName(vendor)} account is set up anywhere on this platform, so there is nothing to compare `
         + 'against. Add the credentials under Phone provisioning.',
       );
     }
@@ -1085,17 +1224,12 @@ router.get(
     for (const account of accounts) {
       const owner = account.reseller_name ?? 'the platform';
       if (!account.access_key_id) {
-        problems.push(`${owner}: no ${vendor} credentials stored, so its phones cannot be checked.`);
+        problems.push(`${owner}: no ${makerName(vendor)} credentials stored, so its phones cannot be checked.`);
         continue;
       }
       const driver =
         redirectDriverOverride() ||
-        redirectDriver({
-          vendor: account.vendor,
-          keyId: account.access_key_id,
-          secret: account.access_key ? decrypt(account.access_key) : '',
-          baseUrl: account.base_url,
-        });
+        driverForAccount(account);
       // Never throws. One reseller's expired key must not blank the console
       // for every other account on the platform -- which is exactly the
       // failure that would stop somebody opening it at all.
@@ -1107,6 +1241,7 @@ router.get(
         macs: portalRows
           .filter((r) => account.reseller_id === null || r.reseller_id === account.reseller_id)
           .map((r) => r.mac_address),
+        claimed: portalRows.filter((r) => r.redirect_status === 'registered').map((r) => r.mac_address),
       });
       vendorDevices.push(...asked.devices);
       if (asked.error) problems.push(`${owner}: ${asked.error}`);
@@ -1223,10 +1358,10 @@ router.post(
     if (check.problems.length) throw new HttpError(422, check.problems[0], { problems: check.problems });
 
     const vendor = vendorOf(device);
-    if (!REDIRECT_VENDORS.has(vendor)) {
+    if (!speaksTo(vendor, tenant)) {
       throw new HttpError(
         422,
-        `Automatic registration is not available for ${vendor || 'this make'}. Register the MAC in the ` +
+        `Automatic registration is not available for ${makerName(vendor) || 'this make'}. Register the MAC in the ` +
           "vendor's console by hand, pointing it at this account's provisioning URL.",
       );
     }
@@ -1234,9 +1369,12 @@ router.post(
     if (!driver) {
       throw new HttpError(
         422,
-        `No ${vendor} redirection account is set up. Add its API key under Phone provisioning first.`,
+        `No ${makerName(vendor)} redirection account is set up. Add its API key under Phone provisioning first.`,
       );
     }
+
+    const missing = makerNeeds(device, tenant, vendor);
+    if (missing) throw new HttpError(422, missing);
 
     const base = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
     if (!base) throw new HttpError(422, "This portal's public address is not configured (PUBLIC_BASE_URL), so there is no address to send the phone to.");
@@ -1245,7 +1383,7 @@ router.post(
     // it on the RPS server entry, which is one per URL. See
     // ensureTenantCredentials. The handset still gets its own as well.
     const creds = ensureTenantCredentials(tenant);
-    const deviceCreds = ensureDeviceCredentials(device);
+    const deviceCreds = credentialsForPhone(device, vendor);
     const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
 
     try {
@@ -1258,6 +1396,7 @@ router.post(
         // deliberate "make the vendor's record match this one" -- which is
         // most of why somebody presses it. See YmcsRedirect.register.
         replace: device.redirect_status === 'registered',
+        ...makerDetails(device, tenant, vendor),
       });
       // Also what ends a removal: the row leaves `removed` here, on a person's
       // say-so, and the automatic paths pick it up from then on as usual.
@@ -1292,7 +1431,7 @@ router.post(
       });
       throw new HttpError(
         err.status || 502,
-        `${vendor} would not register ${device.label}: ${redirectFailure(err.message, { serial: device.serial_number })}`,
+        `${makerName(vendor)} would not register ${device.label}: ${redirectFailure(err.message, { serial: device.serial_number })}`,
       );
     }
   })),
@@ -1328,10 +1467,10 @@ router.delete(
       // worked, while the vendor went on sending the handset to this
       // account. Whoever asked for a phone to stop being pointed here has
       // to be told when it still is.
-      const why = await removeAtVendor(driver, device.mac_address);
+      const why = await removeAtVendor(driver, device.mac_address, makerDetails(device, tenant, vendor));
       if (why) {
         db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ?')
-          .run(`Could not be removed at ${vendor}: ${why}`.slice(0, 500), device.id);
+          .run(`Could not be removed at ${makerName(vendor)}: ${why}`.slice(0, 500), device.id);
         audit(req, {
           action: 'provisioning.redirect_remove_failed',
           entity: 'device',
@@ -1341,7 +1480,7 @@ router.delete(
         });
         throw new HttpError(
           502,
-          `${vendor} was not told to stop sending ${device.label} here, so it still will: ${why}`,
+          `${makerName(vendor)} was not told to stop sending ${device.label} here, so it still will: ${why}`,
         );
       }
     }
@@ -1357,7 +1496,7 @@ router.delete(
       // about is no longer what the row describes, so nothing is recorded.
       throw new HttpError(
         409,
-        `${device.label} was changed while ${vendor || 'the vendor'} was being asked, so nothing was `
+        `${device.label} was changed while ${makerName(vendor) || 'the vendor'} was being asked, so nothing was `
           + 'marked. Check the phone and deregister it again.',
       );
     }
@@ -1407,20 +1546,36 @@ router.post(
 
     const registered = [];
     const failed = [];
+    const leftAlone = [];
     const registerOne = async (device) => {
       const vendor = vendorOf(device);
-      const { driver } = REDIRECT_VENDORS.has(vendor) ? driverForDevice(tenant, vendor) : { driver: null };
+      const covered = speaksTo(vendor, tenant);
+      const { driver } = covered ? driverForDevice(tenant, vendor) : { driver: null };
+      // A Poly or a Grandstream that already works here is not one of the
+      // phones "register them all" is about: its own button does it, one phone
+      // at a time. See leftForAPerson.
+      if (covered && PLATFORM_VENDORS.has(vendor) && device.provisioned_at && device.redirect_status !== 'registered') {
+        leftAlone.push({ device_id: device.id, label: device.label });
+        return;
+      }
       const check = renderForDevice(device.id);
       if (!driver || check.problems.length) {
         // Only counts as a failure worth naming when this is a phone somebody
         // meant to register -- a make with no driver and no template is just
         // not part of this.
-        if (REDIRECT_VENDORS.has(vendor)) {
+        if (covered) {
           failed.push({ device_id: device.id, label: device.label, error: check.problems[0] || `no ${vendor} account` });
         }
         return;
       }
-      const deviceCreds = ensureDeviceCredentials(device);
+      const missing = makerNeeds(device, tenant, vendor);
+      if (missing) {
+        // On its row as well, where the answer sends people to look.
+        db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ?').run(missing, device.id);
+        failed.push({ device_id: device.id, label: device.label, error: missing });
+        return;
+      }
+      const deviceCreds = credentialsForPhone(device, vendor);
       const model = db.prepare('SELECT model FROM phone_models WHERE id=?').get(device.phone_model_id)?.model;
       try {
         const sent = await registerWithAccountCredentials(driver, tenant.id, creds, {
@@ -1429,6 +1584,7 @@ router.post(
           model,
           serial: device.serial_number || '',
           replace: device.redirect_status === 'registered',
+          ...makerDetails(device, tenant, vendor),
         });
         creds = sent.creds;
         db.prepare(`UPDATE devices SET redirect_status='registered', redirect_error='', redirect_at=datetime('now') WHERE id=?`)
@@ -1470,7 +1626,7 @@ router.post(
       tenantId: tenant.id,
       detail: { registered: registered.length, failed: failed.length },
     });
-    res.json({ data: { registered, failed } });
+    res.json({ data: { registered, failed, ...(leftAlone.length ? { left_alone: leftAlone } : {}) } });
   }),
 );
 
@@ -1662,8 +1818,22 @@ router.get(
     // fleet may have some makes covered and others not.
     const redirect = {};
     for (const vendor of REDIRECT_VENDORS) {
-      redirect[vendor] = Boolean(redirectDriverOverride() || redirectAccountFor(tenant, vendor));
+      redirect[vendor] = PLATFORM_VENDORS.has(vendor)
+        ? speaksTo(vendor, tenant)
+        : Boolean(redirectDriverOverride() || redirectAccountFor(tenant, vendor));
     }
+    // A phone's make is its template's first word, and Poly's are of two kinds.
+    redirect.poly = redirect.polycom;
+    // The phones the portal leaves to a person, so a row does not say "queued"
+    // about one nothing is going to register.
+    const waiting = new Map(
+      files.map((f) => {
+        const vendor = vendorOf(f.device);
+        return [f.device.id, speaksTo(vendor, tenant)
+          ? leftForAPerson(f.device, vendor, redirectAccountFor(tenant, vendor)) || makerNeeds(f.device, tenant, vendor)
+          : ''];
+      }),
+    );
 
     res.json({
       data: {
@@ -1675,6 +1845,8 @@ router.get(
           model: `${f.model.vendor} ${f.model.model}`,
           vendor: String(f.model.vendor).trim().toLowerCase().split(/\s+/)[0],
           registered: Boolean(live.get(f.device.sip_username)?.registered),
+          // Why nothing registers this one by itself, or ''.
+          redirect_waits: waiting.get(f.device.id) ?? '',
           ...publicState(f.device.id),
         })),
         blocked: skipped,

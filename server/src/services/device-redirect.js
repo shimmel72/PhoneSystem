@@ -5,7 +5,7 @@ import { isMadeUpMac } from '../lib/mac.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { withRedirectLock } from '../lib/redirect-lock.js';
 import {
-  normaliseVendorDevice, redirectDriver, redirectDriverOverride, redirectFailure,
+  makerReference, normaliseVendorDevice, redirectDriver, redirectDriverOverride, redirectFailure,
 } from './redirect-provider.js';
 
 /**
@@ -81,7 +81,25 @@ export const REDIRECT_REMOVED = 'removed';
  * elsewhere is a button that says "not available for this make" about a phone
  * the sweep is busy registering.
  */
-export const REDIRECT_VENDORS = new Set(['yealink', 'fanvil']);
+export const REDIRECT_VENDORS = new Set(['yealink', 'fanvil', 'polycom', 'grandstream']);
+
+/**
+ * The two makes the platform signs in to for everybody.
+ *
+ * Yealink and Fanvil give a reseller an API key of its own. Poly's API account
+ * and a GDMS sign-in are the owner's, and one of each covers every customer, so
+ * only a full administrator sets them up.
+ *
+ * They also came later, to a portal whose Poly and Grandstream phones already
+ * worked. So for these two, nothing at all is different until an account is
+ * saved, and saving one does not send the makers the phones that were already
+ * here: see leftForAPerson.
+ */
+export const PLATFORM_VENDORS = new Set(['polycom', 'grandstream']);
+
+/** The make as its maker writes it, for the two whose names the portal shows. */
+const MAKER_NAMES = { polycom: 'Poly', grandstream: 'Grandstream' };
+export const makerName = (vendor) => MAKER_NAMES[vendor] ?? vendor;
 
 /**
  * Vendors whose cloud identifies a handset by more than its MAC.
@@ -135,10 +153,12 @@ export function vendorOfDevice(device) {
   const model = device.phone_model_id
     ? db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)
     : null;
-  return String(model?.vendor || device.vendor || '')
+  const make = String(model?.vendor || device.vendor || '')
     .trim()
     .toLowerCase()
     .split(/\s+/)[0] || '';
+  // The one maker with two names: its older templates say Polycom.
+  return make === 'poly' ? 'polycom' : make;
 }
 
 /** The redirection account that covers this tenant, if one is set up. */
@@ -155,10 +175,112 @@ function accountFor(tenant, vendor) {
 }
 
 /**
+ * Whether the portal has anything to say to this make's cloud for this customer.
+ *
+ * Always, for Yealink and Fanvil: with no key saved that is a thing somebody
+ * has not finished, and the screens say so. For the platform's two makes only
+ * once an account is saved, because without one those phones are set up the way
+ * they always were and nothing is missing.
+ */
+export function speaksTo(vendor, tenant) {
+  if (!REDIRECT_VENDORS.has(vendor)) return false;
+  return !PLATFORM_VENDORS.has(vendor) || Boolean(accountFor(tenant, vendor)?.access_key_id);
+}
+
+/** A live driver for a saved account, its secrets decrypted. */
+export function driverForAccount(account) {
+  return redirectDriver({
+    vendor: account.vendor,
+    keyId: account.access_key_id,
+    secret: account.access_key ? decrypt(account.access_key) : '',
+    baseUrl: account.base_url,
+    loginName: account.login_name,
+    loginSecret: account.login_secret ? decrypt(account.login_secret) : '',
+  });
+}
+
+/**
+ * Why the platform's two makes are not told about a phone until somebody
+ * presses Register. '' when the portal may do it by itself.
+ *
+ * A phone that has fetched its settings here is set up already. One that was
+ * in the portal before the account was saved may be too, with its settings
+ * typed in by hand. GDMS hands new settings to a phone that is online, so
+ * neither is sent there because an API key was saved.
+ *
+ * Once somebody has registered it, it is kept in step like any other.
+ */
+export function leftForAPerson(device, vendor, account) {
+  if (!PLATFORM_VENDORS.has(vendor) || device.redirect_status === 'registered') return '';
+  if (device.provisioned_at) {
+    return `this phone already gets its settings here, so ${makerName(vendor)} is only told about it if somebody presses Register`;
+  }
+  if (account?.created_at && String(device.created_at) < String(account.created_at)) {
+    return `this phone was here before the ${makerName(vendor)} account was, so it is only registered if somebody presses Register`;
+  }
+  return '';
+}
+
+/**
+ * What one of the platform's makes needs that is missing, in a sentence, or ''.
+ *
+ * Asked before anything is sent and before any login is made, by the automatic
+ * paths and the buttons alike.
+ */
+export function makerNeeds(device, tenant, vendor) {
+  if (vendor === 'grandstream' && !String(device.serial_number || '').trim()) {
+    return 'Grandstream registers a phone by its MAC and its serial number, and no serial number is recorded for this '
+      + 'one. It is on the label under the phone. Add it to the phone under Devices.';
+  }
+  if (vendor === 'polycom' && !polyProfileReady(tenant)) {
+    return tenant.poly_profile
+      ? 'This account has a new provisioning login since its Poly ZTP profile was made. Change the login in the '
+        + 'profile, then confirm it again under Phone provisioning.'
+      : 'Poly needs a ZTP profile for this account, and only a person can make one in Poly\'s console. '
+        + 'A full administrator does that once, under Phone provisioning.';
+  }
+  return '';
+}
+
+/**
+ * Whether somebody has said this customer's Poly profile exists, and it holds
+ * the login the account has now.
+ *
+ * Poly's API cannot make a profile, or show one. The portal can only take a
+ * person's word -- so it takes it for one login, and asks again if that login
+ * is replaced.
+ */
+export function polyProfileReady(tenant) {
+  return Boolean(tenant?.poly_profile && tenant.provisioning_user && tenant.poly_profile_login === tenant.provisioning_user);
+}
+
+/** What the platform's two makes are told about a phone beyond the usual. */
+export function makerDetails(device, tenant, vendor) {
+  if (!PLATFORM_VENDORS.has(vendor)) return {};
+  return {
+    reference: makerReference(tenant),
+    ...(vendor === 'polycom' ? { profile: tenant.poly_profile } : { inService: Boolean(device.provisioned_at) }),
+  };
+}
+
+/**
+ * A handset's own download password, where the make's flow gives it one.
+ *
+ * From the moment a phone has one, nothing without it is served. That suits a
+ * maker whose cloud was always in the way. A Poly or a Grandstream may just as
+ * well be set up by hand from the same screen, asking with no password at all,
+ * and would be locked out of its own file -- so for those two none is made, and
+ * the account's, which opens the door without ever closing it, is enough.
+ */
+export function credentialsForPhone(device, vendor) {
+  return PLATFORM_VENDORS.has(vendor) ? { minted: false } : ensureDeviceCredentials(device);
+}
+
+/**
  * Whether this device is one the portal should be registering at all, and if
  * not, why -- so a caller can say so rather than silently doing nothing.
  */
-export function redirectEligibility(deviceId) {
+export function redirectEligibility(deviceId, { explicit = false } = {}) {
   // Two kinds of "no", and they must not be reported the same way.
   //
   // `ordinary` is a device that is not the sort of thing this registers: an
@@ -194,6 +316,11 @@ export function redirectEligibility(deviceId) {
 
   const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(device.tenant_id);
   if (!tenant) return ordinary('the account no longer exists');
+  if (!speaksTo(vendor, tenant)) return ordinary(`no ${makerName(vendor)} account is set up here`);
+  if (!explicit) {
+    const waits = leftForAPerson(device, vendor, accountFor(tenant, vendor));
+    if (waits) return ordinary(waits);
+  }
   if (!tenant.provisioning_token) {
     return blocking('this account has no provisioning URL, so there is nowhere to send the phone. '
       + 'Turn it on under Phone provisioning.');
@@ -210,6 +337,8 @@ export function redirectEligibility(deviceId) {
     return blocking(`no ${vendor} API key is set up, so the portal cannot tell them about this phone. `
       + 'Add it under Phone provisioning.');
   }
+  const missing = makerNeeds(device, tenant, vendor);
+  if (missing) return blocking(missing);
 
   return {
     ok: true,
@@ -526,6 +655,10 @@ export async function registerWithAccountCredentials(driver, tenantId, creds, ar
  * keeping the cloud in step by itself, and that must not undo a removal
  * somebody asked for.
  *
+ * `follow` is an edit that gave a registered phone another MAC: the new one is
+ * the same phone as far as the person is concerned, so it is registered as the
+ * old one was. See leftForAPerson.
+ *
  * Takes its turn for the phone's MAC first -- see lib/redirect-lock.js -- so
  * that it is never part-way through while a Register, a Deregister or a
  * forget for the same MAC is. Everything it decides, it decides from the row
@@ -553,7 +686,7 @@ export async function syncDeviceRedirect(deviceId, options = {}) {
 }
 
 /** The sync itself, for a caller that holds the turn for this phone's MAC. */
-async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {}) {
+async function syncInTurn(deviceId, { reason = 'changed', explicit = false, follow = false } = {}) {
   // Before anything is looked up or recorded. The eligibility check below
   // writes `blocked` on an account that cannot register, and `blocked` is a
   // state the sweep retries -- so a removed phone that was merely edited on a
@@ -571,7 +704,7 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
     }
   }
 
-  const check = redirectEligibility(deviceId);
+  const check = redirectEligibility(deviceId, { explicit: explicit || follow });
   if (!check.ok) {
     // A device with no MAC yet, or a Polycom, is in a perfectly ordinary
     // state and writes no status -- otherwise every softphone in the estate
@@ -585,14 +718,7 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
   }
 
   const { device, tenant, vendor, account, url } = check;
-  const driver =
-    redirectDriverOverride() ||
-    redirectDriver({
-      vendor: account.vendor,
-      keyId: account.access_key_id,
-      secret: account.access_key ? decrypt(account.access_key) : '',
-      baseUrl: account.base_url,
-    });
+  const driver = redirectDriverOverride() || driverForAccount(account);
   if (!driver) return { attempted: false, ok: false, reason: `No redirection service is set up for ${vendor}` };
 
   // The account's credential goes to the vendor -- see ensureTenantCredentials
@@ -600,7 +726,7 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
   // is what the portal hands to an installer and what keeps a phone servable
   // if somebody configures it by hand.
   const creds = ensureTenantCredentials(tenant);
-  const deviceCreds = ensureDeviceCredentials(device);
+  const deviceCreds = credentialsForPhone(device, vendor);
   const model = device.phone_model_id
     ? db.prepare('SELECT model FROM phone_models WHERE id = ?').get(device.phone_model_id)?.model
     : undefined;
@@ -636,6 +762,7 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
       // from the row rather than passed in, so every caller gets it right
       // without having to know the rule.
       replace: device.redirect_status === 'registered',
+      ...makerDetails(device, tenant, vendor),
     });
     if (removedMeanwhile()) {
       // The row stays removed. But this registration may have reached the
@@ -643,7 +770,7 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
       // handset here again -- so it is taken away once more. Harmless if the
       // order was the other way round: a vendor that no longer holds the MAC
       // is a removal that has happened. See removeAtVendor.
-      const why = await removeAtVendor(driver, device.mac_address);
+      const why = await removeAtVendor(driver, device.mac_address, makerDetails(device, tenant, vendor));
       // And one more look, because that took time too. If somebody pressed
       // Register while the MAC was being taken away again, the row now says
       // registered -- and the removal just sent may have reached the vendor
@@ -748,7 +875,10 @@ async function syncInTurn(deviceId, { reason = 'changed', explicit = false } = {
  * thousand phones must not become two thousand calls to a vendor because
  * somebody opened a tab.
  */
-export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 400 } = {}) {
+export async function vendorDevicesFor({ driver, owner = '', macs = [], claimed = macs, limit = 400 } = {}) {
+  if (driver && typeof driver.listDevices !== 'function' && typeof driver.checkMac === 'function') {
+    return askedOneByOne({ driver, owner, macs: claimed });
+  }
   if (typeof driver?.listDevices === 'function') {
     try {
       const rows = await driver.listDevices();
@@ -792,6 +922,46 @@ export async function vendorDevicesFor({ driver, owner = '', macs = [], limit = 
     enumerated: false,
     readable: false,
     error: 'This portal cannot list devices for that make',
+  };
+}
+
+/**
+ * The same for a maker that has no list at all, which is Poly.
+ *
+ * Only about the phones this portal says are registered: those are the ones
+ * whose rows could be wrong, and it is one question each. A few at a time, and
+ * not without end, because somebody is waiting for the page.
+ */
+const ONE_BY_ONE = 200;
+async function askedOneByOne({ driver, owner, macs }) {
+  const asked = macs.slice(0, ONE_BY_ONE);
+  const devices = [];
+  let unsure = macs.length > asked.length ? `only the first ${ONE_BY_ONE} phones were asked about` : '';
+  let stopped = '';
+  const queue = [...asked];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (queue.length && !stopped) {
+      const mac = queue.shift();
+      try {
+        const held = await driver.checkMac(mac);
+        if (held.known) devices.push({ ...normaliseVendorDevice(held.detail ?? {}), mac, account: owner });
+        // Neither a yes nor a no. The phone cannot be called missing on it.
+        else if (!held.absent) unsure = String(held.detail || 'it did not say whether it holds a phone');
+      } catch (err) {
+        unsure = err.message;
+        // It did not answer, or did not accept the login: nor will it for the rest.
+        if (err.details?.retry || err.details?.http_status === 401) stopped = err.message;
+      }
+    }
+  }));
+  const readable = !unsure;
+  return {
+    devices,
+    enumerated: false,
+    readable,
+    error: `${makerName(driver.vendor)} has no list of the phones it holds, so it was asked about each phone this portal says is `
+      + 'registered. Phones it holds that this portal does not know about cannot be found this way.'
+      + (unsure ? ` Not every phone could be settled: ${unsure}.` : ''),
   };
 }
 
@@ -939,6 +1109,11 @@ export function queueForget({ tenantId, vendor, mac }) {
   // A test phone's address was never sent to anybody, so there is nobody to
   // take it back from, and this is the last place that could tell a maker of it.
   if (isMadeUpMac(mac)) return false;
+  // Nor was a phone whose maker the platform has no account with.
+  if (PLATFORM_VENDORS.has(vendor)) {
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    if (!tenant || !speaksTo(vendor, tenant)) return false;
+  }
   db.prepare(
     `INSERT INTO redirect_orphans (tenant_id, vendor, mac) VALUES (?,?,?)
        ON CONFLICT(tenant_id, vendor, mac) DO NOTHING`,
@@ -956,15 +1131,7 @@ function unqueueForget({ tenantId, vendor, mac }) {
 function driverFor(tenant, vendor) {
   const account = accountFor(tenant, vendor);
   if (!account?.access_key_id) return null;
-  return (
-    redirectDriverOverride() ||
-    redirectDriver({
-      vendor: account.vendor,
-      keyId: account.access_key_id,
-      secret: account.access_key ? decrypt(account.access_key) : '',
-      baseUrl: account.base_url,
-    })
-  );
+  return redirectDriverOverride() || driverForAccount(account);
 }
 
 /**
@@ -1000,11 +1167,20 @@ async function forgetInTurn({ tenantId, vendor, mac }) {
   if (!driver) return { attempted: false };
 
   try {
-    await driver.unregister({ mac });
+    const reference = PLATFORM_VENDORS.has(vendor) ? makerReference(tenant) : '';
+    await driver.unregister({ mac, ...(reference ? { reference } : {}) });
     unqueueForget({ tenantId, vendor, mac });
     console.log(`[redirect] ${mac} unregistered`);
     return { attempted: true, ok: true };
   } catch (err) {
+    // The maker holds it, and not because of this account: another customer's
+    // phone with the same MAC typed in, or one the owner added by hand. There
+    // is nothing here to take back, however often it is asked.
+    if (err.details?.not_ours) {
+      unqueueForget({ tenantId, vendor, mac });
+      console.log(`[redirect] ${mac} left where it is: ${err.message}`);
+      return { attempted: true, ok: true, left: true };
+    }
     // Deliberately not thrown. A handset that could not be unregistered is a
     // stale pointer at the vendor; failing the delete over it would leave the
     // portal unable to remove its own record, which is worse. It stays on the
@@ -1045,9 +1221,9 @@ function markForgetFailed({ tenantId, vendor, mac }, why) {
  * leaves the refusal standing -- `known: false` is not enough, because it
  * is also what an answer nobody could read comes out as.
  */
-export async function removeAtVendor(driver, mac) {
+export async function removeAtVendor(driver, mac, { reference } = {}) {
   try {
-    await driver.unregister({ mac });
+    await driver.unregister({ mac, ...(reference ? { reference } : {}) });
     return '';
   } catch (err) {
     if (!err.details?.retry && typeof driver.checkMac === 'function') {
@@ -1097,14 +1273,17 @@ export function markRedirectRemoved(deviceId, { vendorAsked = true, mac, vendor:
   const vendor = vendorOfDevice(device);
   if (mac !== undefined && device.mac_address !== mac) return false;
   if (askedVendor !== undefined && vendor !== askedVendor) return false;
-  const unasked = !vendorAsked && Boolean(device.mac_address) && REDIRECT_VENDORS.has(vendor);
+  // Of the platform's two makes, only a phone they were told about has anything
+  // left there to delete.
+  const unasked = !vendorAsked && Boolean(device.mac_address) && REDIRECT_VENDORS.has(vendor)
+    && (!PLATFORM_VENDORS.has(vendor) || device.redirect_status === 'registered');
   db.prepare(
     `UPDATE devices SET redirect_status = ?, redirect_error = ?, redirect_at = datetime('now')
       WHERE id = ?`,
   ).run(
     REDIRECT_REMOVED,
     unasked
-      ? `${vendor} was not asked to drop this MAC, because no ${vendor} account is set up to ask with. `
+      ? `${makerName(vendor)} was not asked to drop this MAC, because no ${makerName(vendor)} account is set up to ask with. `
         + 'If the MAC is in their console, delete it there.'
       : '',
     device.id,
@@ -1244,18 +1423,25 @@ export async function sweepDeviceRedirects({ limit = 50 } = {}) {
       `SELECT id FROM devices
         WHERE mac_address != '' AND kind NOT IN ('mobile', 'test_phone')
           AND (redirect_status IS NULL OR redirect_status IN ('', 'failed', 'pending', 'blocked'))
-        ORDER BY coalesce(redirect_at, created_at)
-        LIMIT ?`,
+        ORDER BY coalesce(redirect_at, created_at)`,
     )
-    .all(limit);
+    .all();
 
+  let considered = 0;
   let registered = 0;
   let failed = 0;
   for (const row of rows) {
+    if (considered >= limit) break;
+    // Nothing is written on a phone this has nothing to say about, so it stays
+    // among the oldest. Counted, fifty of them were the whole of every pass,
+    // and a new phone behind them was never registered.
+    const check = redirectEligibility(row.id);
+    if (!check.ok && !check.blocking) continue;
+    considered += 1;
     const res = await syncDeviceRedirect(row.id, { reason: 'sweep' });
     if (!res.attempted) continue;
     if (res.ok) registered += 1;
     else failed += 1;
   }
-  return { considered: rows.length, registered, failed };
+  return { considered, registered, failed };
 }

@@ -14,7 +14,7 @@ import { impliedExtensionFor } from '../lib/device-lines.js';
 import { selfProvisions } from '../services/provisioning.js';
 import {
   BUTTON_COUNT, RESERVED_POSITIONS, buttonsFor, fullKeyPlan, isKeyKind, keysFor, kindSpec,
-  keyKindCatalogue, targetsFor, TARGETS, nightProfile,
+  keyKindCatalogue, targetsFor, TARGETS, nightProfile, savedPositions, grandstreamKeyFacts,
 } from '../lib/phone-keys.js';
 import { assertEndpointUser, assertHoldsLine } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
@@ -672,7 +672,10 @@ router.patch(
       // Not `explicit`: an edit is the portal keeping the cloud in step, not
       // somebody asking for this phone to be registered, so it does not undo
       // a removal. The response says so when that is why nothing was sent.
-      redirect = await syncDeviceRedirect(device.id, { reason: 'changed' });
+      redirect = await syncDeviceRedirect(device.id, {
+        reason: 'changed',
+        follow: macChanged && Boolean(before.mac) && device.redirect_status === 'registered',
+      });
     }
 
     // A transport change has to reach the phone over the transport it is on
@@ -886,6 +889,9 @@ router.get(
       // changes nothing: somebody locks up, presses it, sees the lamp light
       // and leaves, and the calls carry on ringing an empty office.
       night: { tenant_id: device.tenant_id, ...nightProfile(device.tenant_id) },
+      // Grandstream only: which model this is, how many keys it has, what the
+      // phone's own page calls each, and which were never sent.
+      grandstream: grandstreamKeyFacts(device, templateOf(device)),
     });
   }),
 );
@@ -979,6 +985,10 @@ router.put(
           key.target_id ?? null,
         );
       }
+      // Every position ever saved, not only the ones in this save: a key taken
+      // off has to be written as empty, or the phone goes on having it.
+      const saved = [...new Set([...savedPositions(device), ...positions])].sort((a, b) => a - b);
+      db.prepare('UPDATE devices SET keys_saved = ? WHERE id = ?').run(saved.join(','), device.id);
     })();
 
     audit(req, {
@@ -995,6 +1005,7 @@ router.put(
     res.json({
       data: keysFor(device.id),
       plan: fullKeyPlan(device.id),
+      grandstream: grandstreamKeyFacts(loadDevice(req), templateOf(device)),
       warning: device.mac_address
         ? 'Saved. The phone picks these up when it next fetches its configuration -- press ' +
           'Re-read on the Provisioning tab, or reboot it.'
@@ -1002,6 +1013,9 @@ router.put(
     });
   }),
 );
+
+const templateOf = (device) =>
+  device.phone_model_id ? db.prepare('SELECT model, template FROM phone_models WHERE id = ?').get(device.phone_model_id) : null;
 
 function loadDevice(req) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(Number(req.params.id));

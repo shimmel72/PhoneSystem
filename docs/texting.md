@@ -15,8 +15,8 @@ its carrier registration is approved.
 
 | Who | What |
 |---|---|
-| **The platform** (super admin, inside the account) | Turns texting on or off for the account; sets its daily limit (default 200 texts in 24 hours); submits the 10DLC brand and campaigns to Telnyx, or records them by hand; attaches numbers to campaigns at Telnyx; records or checks toll-free verification. |
-| **The account administrator** | Fills in the business details (the brand) and what they text about (campaigns); turns texting on per number and picks its campaign; chooses who else may use each number; sets how long conversations are kept (30–3650 days, default 365); can add somebody to the opt-out list. |
+| **The platform** (super admin, inside the account) | Turns texting on or off for the account; sets its daily limit (default 200 texts in 24 hours); submits the 10DLC brand and campaigns to Telnyx, or records them by hand; attaches numbers to campaigns at Telnyx; sends toll-free verification forms, or records and checks one done elsewhere. |
+| **The account administrator** | Fills in the business details (the brand) and what they text about (campaigns); turns texting on per number and picks its campaign; fills in the verification form of a toll-free number; chooses who else may use each number; sets how long conversations are kept (30–3650 days, default 365); can add somebody to the opt-out list. |
 | **People on the account** | Text from the numbers they may use: every number for administrators; for anybody else, numbers they were given, and a number that rings straight to their own line. |
 
 Staff never see an account's conversations, only its set-up.
@@ -162,7 +162,8 @@ Each local number sends under one approved campaign.
   rejected; everything else (`TCR_PENDING`, `TCR_ACCEPTED`, `MNO_PENDING`,
   `MNO_ACCEPTED`…) → pending.
 - Toll-free: `Verified` → approved; `Rejected` → rejected with Telnyx's
-  reason; anything else → pending.
+  reason; anything else → pending. `Waiting For Customer` is pending with the
+  question they asked shown, and the form can be corrected.
 
 **Two ways to register:**
 
@@ -186,12 +187,68 @@ campaign can be registered before that. If the mobile number was wrong, correct
 it and submit the brand again: the registry takes a mobile number only with a
 new registration, which it charges for.
 
-Toll-free verification is submitted in the Telnyx portal; record its request
-id on the number, then *Check at Telnyx* (or record the result by hand).
-
 A brand or campaign that is pending or approved cannot be edited in the
 portal (only a campaign's name). A rejected one can be corrected and
 submitted again.
+
+## Toll-free verification
+
+A toll-free number has no brand and no campaign. The carriers read one form
+about the business and what it texts, and approve or refuse that number, which
+usually takes one to two weeks. It can be started before texting is turned on
+for the number.
+
+1. **Fill in the form.** *Texting → Set-up → Numbers → Fill in the form*, by the
+   account's administrator or the platform. Answers the account has already
+   given are filled in: from the form of another of its toll-free numbers, the
+   business registration, a campaign, the account itself. Each says where it is
+   from. They are suggestions until somebody saves the form.
+2. **Choose a messaging profile** (platform, on the same number). Telnyx takes
+   no form for a number that is on none, and the portal checks this first.
+3. **Send it.** The platform ticks *I have checked every field with the
+   customer* and presses *Save and send to Telnyx*. What is sent is exactly what
+   is on the screen; if somebody else changed the form after it was opened,
+   nothing is sent. Telnyx's guide lists no charge for it.
+4. **The answer** arrives by Telnyx's notice, by *Check status now*, or by the
+   hourly sweep, which rechecks a pending one after six hours. As with 10DLC, a
+   notice is only a prompt: the state is read back from Telnyx.
+5. **Refused, or sent back with a question.** The reason is shown on the number
+   and in the form, to the account as well. Correct what it names and press
+   *Save and send the correction*. The same request is corrected, as Telnyx asks:
+   it is never sent as a second one, and other numbers the request covers stay
+   on it.
+
+A form that is with the carriers, or approved, cannot be changed here.
+Changing an approved one takes the number out of service for texting while it
+is checked again, so that is done in the Telnyx portal.
+
+Before the first form for a number is sent, Telnyx is asked whether it holds a
+request for it already. If it does, nothing is sent, and *Look for it at Telnyx*
+shows what it holds: *Use this one* follows and corrects that request from the
+portal, and can fill in the form from it. This is also what to press if Telnyx
+did not answer when a form was sent. *Delete at Telnyx* takes away a request
+that was refused; the form is kept here.
+
+What carriers refuse most often, and what the form points out before sending:
+sample texts that do not say how to stop or do not name the business, a contact
+email that is not at the website's own domain, and no privacy policy. The legal
+name and EIN must match the public records exactly. The links that show how
+people agree must open for anybody: a sign-up page, or a picture of the paper
+form on the business's own website. The portal does not host such a picture.
+
+A sole proprietor gives their own name as the legal name and needs no
+registration number. Political texting needs a token from Campaign Verify,
+typed in when sending; it is not kept.
+
+One number has one form and one request. A number done in the Telnyx portal can
+still be recorded by hand with *Record verification*. A number that moves to
+another account leaves its form and its request behind.
+
+None of this has been run against a live Telnyx account. It was built from
+Telnyx's published schema and its toll-free guide. The guide and the schema
+disagree on some names of the states; both are understood. Whether Telnyx signs
+its toll-free notices like its others is not stated: if one is refused for its
+signature, the sweep finds the answer within about seven hours.
 
 ## Limits, keeping and the audit trail
 
@@ -209,7 +266,9 @@ submitted again.
   back from Telnyx (`texting.brand_status`, `campaign_status`,
   `assignment_status`, `tollfree_status`, with the registry as the actor),
   `texting.retention_changed`, `texting.brand_code_sent` / `code_confirmed`,
-  `texting.number_profile`, `texting.opt_out_undone`.
+  `texting.number_profile`, `texting.opt_out_undone`, `texting.tollfree_edited`
+  (which fields, not the answers), `texting.number_tollfree_send` / `use` /
+  `delete` / `refresh`.
 - The daily limit counts texts that were sent or are on their way, not ones
   that failed.
 
@@ -227,11 +286,16 @@ POST /api/texting/campaigns       PUT|DELETE /api/texting/campaigns/:id
 PUT  /api/texting/numbers/:id     { texting, campaign_id, people }
 GET|POST /api/texting/opt-outs
 POST /api/texting/brand/code      POST /api/texting/brand/code/confirm  { code }
+GET|PUT /api/texting/numbers/:id/tollfree-form    { revision, values }
 
 PUT  /api/texting/platform                         { enabled, daily_limit }       (platform)
 POST /api/texting/platform/brand/(submit|refresh|manual)                          (platform)
 POST /api/texting/platform/campaigns/:id/(submit|refresh|manual)                  (platform)
 POST /api/texting/platform/numbers/:id/(assign|assignment|tollfree|tollfree-refresh|profile|profile-refresh) (platform)
+POST /api/texting/platform/numbers/:id/tollfree-send  { revision, checked: true, verify_token? }   (platform)
+POST /api/texting/platform/numbers/:id/tollfree-use   { request_id, copy }        (platform)
+POST /api/texting/platform/numbers/:id/tollfree-delete                            (platform)
+GET  /api/texting/platform/numbers/:id/tollfree-requests                          (platform)
 GET  /api/texting/platform/messaging-profiles                                     (platform)
 POST /api/texting/platform/opt-outs/undo           { number }                     (platform)
 
@@ -251,14 +315,15 @@ Staff pass `?tenantId=` for the set-up and platform routes.
   every other text, which gained `direction`, `did_id`, `user_id`,
   `peer_number`, `media_count` and `read_at`. Every existing row is `out`.
 - New tables: `sms_brands`, `sms_campaigns`, `sms_opt_outs`,
-  `sms_number_people`, `sms_media`, `webhook_seen`.
+  `sms_number_people`, `sms_media`, `webhook_seen`, `sms_tollfree_forms`.
 - New columns: `tenants.texting_enabled` (0), `texting_daily_limit` (200),
   `texting_retention_days` (365), `texting_used` (0, set once texting is first turned on); `dids.sms_campaign_id`,
   `sms_assignment_status`, `tollfree_status`, `tollfree_reason`,
-  `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`,
+  `tollfree_request_id`, `tollfree_mode`, `tollfree_checked_at`, `tollfree_provider_status`,
   `messaging_profile_id`, `messaging_profile_checked_at`; `sms_brands.code_sent_at`.
 - Code: `server/src/services/texting.js` (the rules), `services/tendlc.js`
-  (registration), `services/messaging-carrier.js` (messaging profiles, undoing a
+  (registration), `services/tollfree-verification.js` (the toll-free form),
+  `services/messaging-carrier.js` (messaging profiles, undoing a
   mistaken opt-out), `routes/texting.js`, the texting routes at the end of
   `routes/mobile.js`, and `message.received` / `10dlc.*` in
   `routes/webhooks.js`.

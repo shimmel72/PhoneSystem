@@ -21,12 +21,12 @@ export const router = Router();
 
 /**
  * Which handsets can carry a "Sign in" key, by the brand its file is made
- * for. Yealink and Fanvil templates write programmable keys that dial a code;
- * Polycom's key list only carries keys with a lamp, and the Grandstream,
- * Snom and Cisco templates write no programmable keys at all. Every brand can
- * dial the codes.
+ * for. Yealink, Fanvil and Grandstream templates write programmable keys that
+ * dial a code; Polycom's key list only carries keys with a lamp, and the Snom
+ * and Cisco templates write no programmable keys at all. Every brand can dial
+ * the codes.
  */
-const KEY_BRANDS = new Set(['yealink', 'fanvil']);
+const KEY_BRANDS = new Set(['yealink', 'fanvil', 'grandstream']);
 
 function adminTenant(req) {
   const tenant = req.scope.resolveTenant(req);

@@ -1,5 +1,6 @@
 import { CODECS, GRANDSTREAM_VOCODER_P, YEALINK_CODEC_TABLE } from './codecs.js';
 import { effective } from './phone-file-readers.js';
+import { PICKUP_PREFIX_P, grandstreamModel, grandstreamSlots } from '../data/grandstream-keys.js';
 
 /**
  * What a phone would be, having read its file.
@@ -257,7 +258,7 @@ function posixZone(value) {
 /** "Account Active" of accounts 2 to 16; the server, user, sign-in name and password follow it at fixed distances. */
 const GRANDSTREAM_ACCOUNTS = [401, 501, 601, 1701, 1801, 50601, 50701, 50801, 50901, 51001, 51101, 51201, 51301, 51401, 51501];
 
-function grandstream(map, state, secrets) {
+function grandstream(map, state, secrets, model) {
   const get = (p) => map.get(`P${p}`)?.value;
   const line = blankLine(1);
   line.enabled = get(271) === undefined ? null : get(271) === '1';
@@ -296,8 +297,22 @@ function grandstream(map, state, secrets) {
   if (zone) Object.assign(state.clock, { offset_minutes: zone.offset, dst: zone.dst });
   // Its published template gives this as what the phone has when told nothing.
   state.clock.ntp_server = get(30) ?? 'pool.ntp.org';
-  // Which key a P-value belongs to differs by family, so none is read: this
-  // project's template writes none.
+  // Which key a number belongs to differs by model, so none is read for a
+  // phone whose model is not known. Position 1 is its own line.
+  for (const slot of grandstreamSlots(grandstreamModel(model?.name)).slice(1)) {
+    const mode = get(slot.p.mode);
+    const does = Object.entries(slot.modes).find(([, number]) => String(number) === mode)?.[0];
+    if (mode === undefined || does === 'none') continue;
+    state.keys.push({
+      position: slot.position,
+      type: { speed_dial: 'speed_dial', blf: 'blf', call_park: 'park' }[does] ?? 'other',
+      code: `${slot.key} ${mode}`,
+      label: get(slot.p.label) ?? '',
+      target: get(slot.p.value) ?? '',
+      pickup: does === 'blf' ? get(PICKUP_PREFIX_P) ?? '' : '',
+      line: (int(get(slot.p.account)) ?? 0) + 1,
+    });
+  }
   const scheme = { 0: 'tftp', 1: 'http', 2: 'https', 3: 'ftp', 4: 'ftps' }[get(212)];
   if (get(237)) state.fetch.url = /^\w+:\/\//.test(get(237)) || !scheme ? get(237) : `${scheme}://${get(237)}`;
   state.fetch.user = get(1360) ?? '';
@@ -549,10 +564,10 @@ const INTERPRETERS = {
 };
 
 /** See the note at the top. A file the phone would refuse leaves it as it was: blank. */
-export function interpret(read) {
+export function interpret(read, { model = null } = {}) {
   const state = blankState();
   const secrets = { lines: {}, fetch: '', admin: '' };
-  if (read.ok) INTERPRETERS[read.dialect](effective(read), state, secrets);
+  if (read.ok) INTERPRETERS[read.dialect](effective(read), state, secrets, model);
   state.label ||= state.lines[0]?.label || state.lines[0]?.display_name || '';
   state.fetch.has_password = Boolean(secrets.fetch);
   state.admin_password_set = Boolean(secrets.admin);

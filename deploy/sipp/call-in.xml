@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!--
+  A call arriving from the carrier: from outside, on one of the account's own
+  numbers, with no password because the switch knows the carrier by its
+  address.
+
+  [field0] who is calling, [field2] the number they rang. The carrier here is
+  this same machine, at 127.0.0.2. The sound is as in call.xml.
+-->
+<scenario name="a call from the carrier">
+  <send retrans="500" start_rtd="answered">
+    <![CDATA[
+
+INVITE sip:[field2]@[remote_ip]:[remote_port] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+Max-Forwards: 70
+From: <sip:[field0]@[local_ip]>;tag=[pid]c[call_number]
+To: <sip:[field2]@[remote_ip]>
+Call-ID: [call_id]
+CSeq: 1 INVITE
+Contact: <sip:[field0]@[local_ip]:[local_port];transport=[transport]>
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=load 1 1 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio [rtpstream_audio_port] RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+a=sendrecv
+    ]]>
+  </send>
+
+  <recv response="100" optional="true" timeout="20000"></recv>
+  <recv response="180" optional="true" timeout="20000"></recv>
+  <recv response="183" optional="true" timeout="20000"></recv>
+  <recv response="200" rtd="answered" rrs="true" timeout="20000">
+    <!-- Here and not as a step of its own: the switch may ask again at once,
+         and a step in between would not be listening. -->
+    <action>
+      <exec rtp_stream="audio.ulaw,-1,0,PCMU/8000"/>
+    </action>
+  </recv>
+
+  <send>
+    <![CDATA[
+
+ACK [next_url] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+[routes]
+Max-Forwards: 70
+From: <sip:[field0]@[local_ip]>;tag=[pid]c[call_number]
+To: <sip:[field2]@[remote_ip]>[peer_tag_param]
+Call-ID: [call_id]
+CSeq: 1 ACK
+Content-Length: 0
+
+    ]]>
+  </send>
+
+  <!-- Talking: until nothing has been said for as long as -recv_timeout says.
+       The switch may ask again part of the way, to tell the caller whose phone
+       it was that answered. A real phone says yes to that, so this does too. -->
+  <label id="talking"/>
+  <recv request="INVITE" ontimeout="hanging_up"></recv>
+  <send retrans="500">
+    <![CDATA[
+
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: <sip:[local_ip]:[local_port];transport=[transport]>
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=load 1 2 IN IP[local_ip_type] [local_ip]
+s=-
+c=IN IP[media_ip_type] [media_ip]
+t=0 0
+m=audio [rtpstream_audio_port] RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+a=sendrecv
+    ]]>
+  </send>
+  <recv request="ACK" next="talking" timeout="20000"></recv>
+
+  <label id="hanging_up"/>
+  <send retrans="500">
+    <![CDATA[
+
+BYE [next_url] SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+[routes]
+Max-Forwards: 70
+From: <sip:[field0]@[local_ip]>;tag=[pid]c[call_number]
+To: <sip:[field2]@[remote_ip]>[peer_tag_param]
+Call-ID: [call_id]
+CSeq: 2 BYE
+Content-Length: 0
+
+    ]]>
+  </send>
+
+  <recv response="200" timeout="20000"></recv>
+</scenario>

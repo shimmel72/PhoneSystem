@@ -15,6 +15,7 @@ import {
 } from '../components/ui';
 import { DeviceTest } from '../components/test-phone';
 import { SetupCode } from '../components/setup-code';
+import { SiteChecksModal, useSites, type Site, type SiteCheck } from '../components/sites';
 
 /** A device just added, with what the server says about 911 on it. */
 type NewDevice = Device & { e911?: { registered: boolean; warning: string; notice_warning: string } };
@@ -43,6 +44,8 @@ type Device = {
   user_email: string | null;
   extension_number: string | null;
   extension_name: string | null;
+  /** Where the handset stands. It says nothing about where a 911 call sends anybody. */
+  site_id: number | null;
   install_id: string;
   app_seen_at: string | null;
   push_platform: string | null;
@@ -220,6 +223,12 @@ export function Devices() {
   });
   const e911ByDevice = new Map((e911.data ?? []).map((r) => [r.device_id, r]));
 
+  // An account with one office has no sites, and then nothing here speaks of them.
+  const { data: sites = [] } = useSites(params, ready);
+  const siteName = new Map(sites.map((s) => [s.id, s.name]));
+  /** Phones just put on a site whose 911 address nobody has answered for there. */
+  const [asking, setAsking] = useState<{ checks: SiteCheck[]; warning?: string } | null>(null);
+
   useEffect(() => {
     const wanted = Number(searchParams.get('user'));
     if (!wanted || !devices.length) return;
@@ -338,6 +347,7 @@ export function Devices() {
       d.extension_name,
       d.mac_address,
       d.sip_username,
+      d.site_id ? siteName.get(d.site_id) : '',
     ].some((v) => String(v ?? '').toLowerCase().includes(needle));
 
   const rows = devices.filter(
@@ -401,6 +411,11 @@ export function Devices() {
               No registered 911 address
             </p>
           )}
+          {canEdit && e911ByDevice.get(d.id)?.site_check?.may_keep && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400" title={e911ByDevice.get(d.id)?.site_check?.reason}>
+              911 address is not {siteName.get(d.site_id ?? 0) ?? 'its site'}’s
+            </p>
+          )}
         </div>
       ),
     },
@@ -448,6 +463,17 @@ export function Devices() {
           <span className="text-xs text-slate-400 dark:text-neutral-500">shared — takes no calls</span>
         ),
     },
+    ...(sites.length
+      ? [
+          {
+            key: 'site',
+            header: 'Site',
+            render: (d: Device) => (
+              <span className="text-sm">{d.site_id ? siteName.get(d.site_id) ?? '—' : <span className="text-xs text-slate-400 dark:text-neutral-500">none</span>}</span>
+            ),
+          } as Column<Device>,
+        ]
+      : []),
     /**
      * The SIP user, only where somebody has to type it into a phone.
      *
@@ -721,6 +747,8 @@ export function Devices() {
         <DeviceModal
           device={editing}
           params={params}
+          sites={sites}
+          onPlaced={(checks, warning) => setAsking({ checks, warning })}
           e911={editing ? e911ByDevice.get(editing.id) ?? null : null}
           onLocate={
             editing && mayLocate(e911ByDevice.get(editing.id))
@@ -746,6 +774,20 @@ export function Devices() {
             setLocating(row);
           }}
           onClose={() => setJustAdded(null)}
+        />
+      )}
+      {asking && !locating && (
+        <SiteChecksModal
+          checks={asking.checks}
+          warning={asking.warning}
+          onOther={(id) => {
+            const row = e911ByDevice.get(id);
+            if (row) {
+              setAsking(null);
+              setLocating(row);
+            }
+          }}
+          onClose={() => setAsking(null)}
         />
       )}
       {locating && <LocationModal target={locating} onClose={() => setLocating(null)} />}
@@ -918,19 +960,24 @@ function CodecPicker({ value, onChange }: { value: string; onChange: (next: stri
 function DeviceModal({
   device,
   params,
+  sites,
   e911,
   onLocate,
   onCreated,
+  onPlaced,
   onClose,
 }: {
   device: Device | null;
   params: any;
+  sites: Site[];
   /** This device's 911 row, when it is an existing one. */
   e911?: E911Row | null;
   /** Opens its 911 address form; absent when the person looking may not set it. */
   onLocate?: () => void;
   /** Called with a device just added, so the page can ask about its 911 address. */
   onCreated?: (device: NewDevice) => void;
+  /** Called with what has to be asked about 911 once the device is on its site. */
+  onPlaced: (checks: SiteCheck[], warning?: string) => void;
   onClose: () => void;
 }) {
   const { user, canEdit } = useAuth();
@@ -958,6 +1005,8 @@ function DeviceModal({
     },
   );
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+  // Beside the form rather than in it: PATCH /devices does not know of sites.
+  const [site, setSite] = useState(String(device?.site_id ?? ''));
 
   // The transport a new device is issued unless somebody picks another.
   const catalogue = useQuery({
@@ -1013,6 +1062,9 @@ function DeviceModal({
   const chosenModel = phoneModels.find((m: any) => String(m.id) === String(form.phone_model_id));
   const needsSerial = Boolean(chosenModel?.needs_serial);
   const serialVendor = chosenModel?.vendor ?? 'This vendor';
+  // Not refused without it, but the phone then has to be set up by hand.
+  const serialHelps = Boolean(chosenModel?.zero_touch_serial);
+  const exactModels: string[] = chosenModel?.exact_models ?? [];
 
   /**
    * The makes this account can actually auto-provision, from the templates it
@@ -1095,20 +1147,38 @@ function DeviceModal({
             ? (body.vendor || '').trim() || 'Phone'
             : body.label,
       };
+      // Which site it is on is saved by its own request, after the device is:
+      // there is a device to put somewhere only then, and a refusal of one is
+      // not a refusal of the other.
+      const place = async (saved: any, id: number) => {
+        if (readOnly || !sites.length || body.kind === 'test_phone' || site === String(device?.site_id ?? '')) return saved;
+        try {
+          const placed = await put(`/organisation/devices/${id}${qs(params)}`, { site_id: site ? Number(site) : null });
+          return { ...saved, site_checks: (placed as any).site_checks };
+        } catch (err) {
+          return { ...saved, site_error: toastMessage(err) };
+        }
+      };
       // The envelope on an edit, because a transport change comes back with
       // what the phone was told -- see transport_notice in routes/devices.js.
       return device
-        ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true })
+        ? api<any>(`/devices/${device.id}`, { method: 'PATCH', body: payload, envelope: true }).then((r) => place(r, device.id))
         : // The envelope here too: what is wrong with 911 on the new phone is beside `data`.
-          api<any>(`/devices${qs(params)}`, { method: 'POST', body: payload, envelope: true }).then((r) => ({ ...r.data, e911: r.e911 }));
+          api<any>(`/devices${qs(params)}`, { method: 'POST', body: payload, envelope: true }).then((r) => place({ ...r.data, e911: r.e911 }, r.data.id));
     },
-    invalidate: [['devices'], ['extensions'], ['provisioning-status'], ['e911'], ['e911-coverage']],
+    invalidate: [['devices'], ['extensions'], ['provisioning-status'], ['e911'], ['e911-coverage'], ['sites'], ['directory']],
     success: (data: any) =>
-      !device ? 'Device added' : data?.transport_notice?.message ? `Device saved. ${data.transport_notice.message}` : 'Device saved',
-    tone: (data: any) => (data?.transport_notice && !data.transport_notice.sent ? 'warning' : 'good'),
+      [!device ? 'Device added' : data?.transport_notice?.message ? `Device saved. ${data.transport_notice.message}` : 'Device saved', data?.site_error ? `It was not put on the site: ${data.site_error}` : '']
+        .filter(Boolean)
+        .join('. ')
+        .replace(/\.\. /, '. '),
+    tone: (data: any) => (data?.site_error || (data?.transport_notice && !data.transport_notice.sent) ? 'warning' : 'good'),
     onDone: (data: any) => {
       onClose();
-      if (!device && data?.id) onCreated?.(data as NewDevice);
+      // A new phone on a site with an address is asked about once, with that
+      // address offered; any other is asked for one.
+      if (data?.site_checks?.length) onPlaced(data.site_checks, device ? '' : data.e911?.notice_warning);
+      else if (!device && data?.id) onCreated?.(data as NewDevice);
     },
   });
 
@@ -1152,6 +1222,11 @@ function DeviceModal({
                 )}
               </div>
             </div>
+            {canEdit && e911?.site_check && (
+              <p className="mt-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                {e911.site_check.reason} Say whether that is right on the <Link to="/emergency" className="underline underline-offset-2">Emergency (E911)</Link> page.
+              </p>
+            )}
             <p className="mt-2 text-[11px] text-slate-500 dark:text-neutral-400">
               Kept for this device alone, and saved on its own form. Opening it closes this dialog, so save any
               change to the device first.
@@ -1243,6 +1318,23 @@ function DeviceModal({
                     })}
                 </Select>
               </Field>
+
+              {sites.length > 0 && form.kind !== 'test_phone' && (
+                <Field
+                  label="Site"
+                  className="sm:col-span-2"
+                  hint="Where it stands. Its 911 address is not changed by this: you are asked about it once this is saved."
+                >
+                  <Select value={site} onChange={(e) => setSite(e.target.value)}>
+                    <option value="">None</option>
+                    {sites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
 
               {/* Make and model, from the templates this account can use.
                   Choosing them is the whole of setting a phone up to
@@ -1370,6 +1462,23 @@ function DeviceModal({
                   />
                 </Field>
               )}
+              {/* One template, and the keys are different settings on each. */}
+              {exactModels.length > 0 && (
+                <Field
+                  label="Which one"
+                  hint="Its keys are set differently on each model. The phone says which it is when it fetches, so this is only needed before that."
+                >
+                  <Select
+                    value={exactModels.includes(form.model) ? form.model : ''}
+                    onChange={(e) => set({ model: e.target.value || chosenModel.model })}
+                  >
+                    <option value="">Not sure</option>
+                    {exactModels.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
               <Field label="MAC address" hint="The phone asks for a file named after this — it is on the label underneath">
                 <Input value={form.mac_address} onChange={(e) => set({ mac_address: e.target.value })} placeholder="001565abcdef" />
               </Field>
@@ -1395,6 +1504,9 @@ function DeviceModal({
                     ? `${serialVendor} registers a phone by MAC and serial number both. It is on the same `
                       + "sticker underneath, and in the handset's own status menu, where it is called the "
                       + 'Machine ID.'
+                    : serialHelps
+                      ? `Needed for a new phone to set itself up: ${serialVendor} takes it by MAC and serial number both. `
+                        + 'On the same sticker underneath as the MAC.'
                     : 'On the same sticker underneath as the MAC, and in the handset’s own status menu.'
                 }
               >
@@ -1667,6 +1779,15 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
   const kinds: any[] = data?.kinds ?? [];
   const targets: Record<string, any[]> = data?.targets ?? {};
 
+  // Null for every make but Grandstream, whose keys are different settings on
+  // each model: nothing is sent until it is known which one this is.
+  const grandstream: {
+    model: string | null;
+    count: number | null;
+    waiting: number[];
+    places: Record<string, string>;
+  } | null = data?.grandstream ?? null;
+
   const spec = (kind: string) => kinds.find((k) => k.kind === kind);
 
   /**
@@ -1802,6 +1923,11 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
           {focusedSpec.yealink_only ? ' · Yealink handsets only' : ''}.
         </span>
       ) : null}
+      {focused != null && grandstream?.model
+        ? grandstream.places[focused]
+          ? ` ${grandstream.places[focused]} on the phone’s own page.`
+          : ` A ${grandstream.model} has no key ${focused}.`
+        : null}
     </>
   ) : (
     <>
@@ -1880,6 +2006,20 @@ export function KeysModal({ device, onClose }: { device: Device; onClose: () => 
             <p className="mt-1 line-clamp-2 h-8 text-xs leading-4 text-slate-500 dark:text-neutral-400">
               {hint}
             </p>
+
+            {grandstream && !grandstream.model ? (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-500">
+                Which Grandstream this is isn&rsquo;t known, so no keys are sent to it. Edit the phone
+                and choose which one it is, or let it fetch its settings once.
+              </p>
+            ) : grandstream?.waiting.length ? (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-500">
+                {grandstream.waiting.length === 1 ? 'Key' : 'Keys'} {grandstream.waiting.join(', ')}{' '}
+                {grandstream.waiting.length === 1 ? 'was' : 'were'} chosen before keys could be sent to a
+                Grandstream, and {grandstream.waiting.length === 1 ? 'is' : 'are'} not on the phone. Save to
+                send {grandstream.waiting.length === 1 ? 'it' : 'them'}, over anything set there by hand.
+              </p>
+            ) : null}
 
             <div
               className={cx(

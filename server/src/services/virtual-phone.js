@@ -250,12 +250,12 @@ const OUTCOMES = {
  * log. The scheme rule sits outside decideFetch because the endpoint has to
  * apply it before looking anything up, so it is applied here the same way.
  */
-export function dryFetcher({ token, authorization = '', scheme = 'https' }) {
+export function dryFetcher({ token, authorization = '', scheme = 'https', agent = '' }) {
   return async (file) => {
     if (!mayCarryPassword(scheme)) {
       return { status: 403, body: '', outcome: 'plain_http', note: 'The provisioning address is not https, and the answer would contain a SIP password.' };
     }
-    const answer = decideFetch({ token, file, authorization });
+    const answer = decideFetch({ token, file, authorization, agent });
     return {
       status: answer.status,
       body: answer.body,
@@ -396,7 +396,7 @@ async function rehearse({ phone, mac, fetcher, expect, extra = [], ...about }) {
   let secrets = { lines: {}, fetch: '', admin: '' };
   if (read && !boot.problem) {
     checks.push(...checkFile({ read, model: phone, expect }));
-    ({ state, secrets } = interpret(read));
+    ({ state, secrets } = interpret(read, { model: phone }));
   }
 
   const report = {
@@ -489,6 +489,8 @@ export async function rehearseDevice(deviceId, { phone: wanted = null, fetcher =
       token: tenant?.provisioning_token ?? '',
       authorization: basic(presents),
       scheme: url ? new URL(url).protocol.replace(':', '') : 'https',
+      // Tried as a model means asked for by that model.
+      agent: phone.agent,
     }),
     expect: loaded ? expectation({ vars: loaded.vars, transport: device.transport, keys }) : {},
     extra,
@@ -548,6 +550,8 @@ export async function rehearseTemplate({
       // An ampersand and an accent, because that is what breaks files.
       extension_name: 'Zoë & Sam',
       label: 'Sample phone',
+      model: phone.name,
+      keys_saved: plan.map((key) => key.position).join(','),
       transport,
       codecs: parseCodecs(codecs).join(','),
       tenant_name: 'Sample account',

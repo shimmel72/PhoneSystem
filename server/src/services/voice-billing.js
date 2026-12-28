@@ -69,6 +69,15 @@ export function presentableSet(tenantId) {
     .prepare('SELECT * FROM extensions WHERE tenant_id = ?')
     .all(Number(tenantId));
 
+  // Every site's caller ID, whether or not anybody is on the site yet: putting
+  // a person or a phone there makes it the number they show from the next call,
+  // and nobody waits for a carrier's billing method then. And what a line that
+  // comes off a site falls back to, for the same reason. An account whose sites
+  // have no caller ID is as it was.
+  const bySite = db.prepare('SELECT * FROM sites WHERE tenant_id = ?').all(Number(tenantId)).filter((s) => s.caller_id);
+  for (const site of bySite) add(site.caller_id);
+  if (bySite.length) add(presentedBy(null, tenant).e164);
+
   // An account with no lines yet still has a default, and will have lines
   // later. Asking with a null extension gets the fallback answer, which is
   // what a line created tomorrow would present before anybody configures it.

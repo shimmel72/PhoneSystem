@@ -13,12 +13,15 @@ import {
   Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DEVICE_KINDS, LocationModal, type E911Row } from '../components/e911';
+import { SiteCheckList, type SiteCheck } from '../components/sites';
 
 /** One device and its 911 address, as GET /e911 gives it. */
 type Location = E911Row;
 
 type Coverage = {
   tenant_id: number;
+  /** Phones put on a site, and not yet said to be at its address or not. Absent for a plain user. */
+  site_checks?: SiteCheck[];
   /** The account is cancelled: no service, and its registrations are still held by the carrier. */
   account_cancelled?: boolean;
   cancelled_registrations?: number;
@@ -760,6 +763,10 @@ export function Emergency() {
 
           <DarkPhones params={params} ready={ready && canRegister} />
 
+          {/* Kept on the page once shown, so that what became of the last
+              answer can still be read after the list is empty. */}
+          <SiteQuestions checks={coverage.site_checks ?? []} onOther={(id) => setEditing(locations.find((l) => l.device_id === id) ?? null)} />
+
           {(missing > 0 || !coverage.emergency_notify || callbackGaps.length > 0) && (
             <Card className="mb-6 border-amber-300 dark:border-amber-800">
               <CardHeader
@@ -897,6 +904,35 @@ type Leftover = {
   tried_at: string | null;
   created_at: string;
 };
+
+/**
+ * Phones that are on a site and at another 911 address, or at none.
+ *
+ * Most of these are covered, which is why they need a list: a phone carried
+ * from one office to the next has a registration that is live and sends
+ * responders to the office it left. Nothing here is put right by itself, and
+ * there is no button for all of them: each address is somebody's word.
+ */
+function SiteQuestions({ checks, onOther }: { checks: SiteCheck[]; onOther: (deviceId: number) => void }) {
+  const [seen, setSeen] = useState(false);
+  if (checks.length && !seen) setSeen(true);
+  if (!checks.length && !seen) return null;
+  return (
+    <Card className={cx('mb-6', checks.length > 0 && 'border-amber-300 dark:border-amber-800')}>
+      <CardHeader
+        title="Phones on a site"
+        subtitle={
+          checks.length
+            ? 'Say for each one whether it is at its site’s address. Until then it keeps the 911 address it has, and responders go there.'
+            : 'Every phone on a site has been answered for.'
+        }
+      />
+      <div className="max-h-[32rem] overflow-y-auto px-5 py-4">
+        <SiteCheckList checks={checks} onOther={onOther} />
+      </div>
+    </Card>
+  );
+}
 
 /**
  * 911 registrations the carrier still holds for devices that have been

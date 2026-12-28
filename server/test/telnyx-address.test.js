@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { toTelnyxAddress } from '../src/services/telnyx.js';
+import { emergencyProvider, toTelnyxAddress } from '../src/services/telnyx.js';
 
 /**
  * The address payload sent to Telnyx for E911.
@@ -55,5 +55,26 @@ describe('the address payload for E911', () => {
   test('the country defaults to US and is upper-cased', () => {
     assert.equal(toTelnyxAddress(base).country_code, 'US');
     assert.equal(toTelnyxAddress({ ...base, country: 'ca' }).country_code, 'CA');
+  });
+});
+
+describe('what Telnyx says is wrong with an address', () => {
+  test('is given in words: the page lists each, and an object there took the page away', async (t) => {
+    const { E911_PROVIDER, TELNYX_API_KEY } = process.env;
+    Object.assign(process.env, { E911_PROVIDER: 'telnyx', TELNYX_API_KEY: 'scratch' });
+    t.after(() => {
+      for (const [k, v] of Object.entries({ E911_PROVIDER, TELNYX_API_KEY })) v === undefined ? delete process.env[k] : (process.env[k] = v);
+    });
+    let answer;
+    t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ data: answer }), { status: 200 }));
+    answer = {
+      result: 'invalid',
+      errors: [{ code: '10015', title: 'Bad Request', detail: 'The postal code is not in Ohio' }, { message: 'is required', source: { pointer: '/locality' } }, { title: 'Unknown street' }, 'plain', {}],
+    };
+    const said = await emergencyProvider().validateAddress(base);
+    assert.equal(said.valid, false);
+    assert.deepEqual(said.errors, ['The postal code is not in Ohio', 'is required', 'Unknown street', 'plain', 'not accepted']);
+    answer = { result: 'valid' };
+    assert.deepEqual((await emergencyProvider().validateAddress(base)).errors, []);
   });
 });

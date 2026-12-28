@@ -362,6 +362,13 @@ describe('the AI receptionist and Telnyx', () => {
     const refused = await m.syncAssistant(50);
     assert.equal(refused.status, 'failed');
     assert.match(refused.error, /Telnyx kept the workflow/);
+
+    // A yes that did nothing is no better than a refusal.
+    restore();
+    stubTelnyx((c) => (c.method === 'POST' ? [200, { id: 'asst-wf', conversation_flow: flow() }] : [404, {}]));
+    const ignored = await m.syncAssistant(50);
+    assert.equal(ignored.status, 'failed');
+    assert.match(ignored.error, /Telnyx kept the workflow.*still has the workflow in it/);
   });
 
   // -------------------------------------------------- our own templates ---

@@ -5,6 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction } from '../lib/hooks';
 import { SharedContactsCard, type SharedContact } from '../components/shared-contacts';
+import { SitesCard, type Site } from '../components/sites';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select } from '../components/ui';
 
 /**
@@ -13,8 +14,9 @@ import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, L
  *
  * Everyone on the account can read it. Administrators also keep the list of
  * sites and departments here and place people on them. None of it changes
- * how calls are routed, and a site is never a 911 address -- that is set on
- * each phone, under Emergency.
+ * where a call goes. A site can have a number its lines show, and an address
+ * that is offered for the phones put there; the 911 address itself is each
+ * phone's own (components/sites.tsx).
  */
 
 type Person = {
@@ -29,7 +31,6 @@ type Person = {
   extensions: string[];
   direct_numbers: string[];
 };
-type Site = { id: number; name: string; address: string; main_number: string; notes: string; people: number; phones: number };
 type Dept = { id: number; name: string; main_number: string; people: number };
 type Directory = { people: Person[]; contacts?: SharedContact[]; sites: Site[]; departments: Dept[] };
 
@@ -124,8 +125,8 @@ export function DirectoryPage() {
           <SharedContactsCard contacts={data.contacts ?? []} search={search} canEdit={canEdit} params={params} queryKey={key} />
           {canEdit && (
             <div className="grid gap-6 lg:grid-cols-2">
-              <GroupCard kind="sites" title="Sites" subtitle="Your offices. For finding people and phones; a phone's 911 address is set on the phone." rows={data.sites} params={params} queryKey={key} />
-              <GroupCard kind="departments" title="Departments" subtitle="Your teams, for grouping the directory." rows={data.departments} params={params} queryKey={key} />
+              <SitesCard sites={data.sites} params={params} />
+              <DepartmentsCard rows={data.departments} params={params} queryKey={key} />
             </div>
           )}
           {editing && <PersonModal person={editing} data={data} params={params} queryKey={key} onClose={() => setEditing(null)} />}
@@ -150,7 +151,8 @@ function PersonModal({ person, data, params, queryKey, onClose }: { person: Pers
         department_id: form.department_id === '' ? null : Number(form.department_id),
         job_title: form.job_title,
       }),
-    invalidate: [queryKey],
+    // Their line may show another number from here on.
+    invalidate: [queryKey, ['sites'], ['extensions'], ['caller-id']],
     success: 'Saved',
     onDone: onClose,
   });
@@ -160,7 +162,7 @@ function PersonModal({ person, data, params, queryKey, onClose }: { person: Pers
         <Field label="Job title">
           <Input value={form.job_title} onChange={(e) => setForm({ ...form, job_title: e.target.value })} />
         </Field>
-        <Field label="Site">
+        <Field label="Site" hint="Their calls show the site’s number, unless their line has one of its own. Their phones stay on the site each is on.">
           <Select value={form.site_id} onChange={(e) => setForm({ ...form, site_id: e.target.value })}>
             <option value="">None</option>
             {data.sites.map((s) => (
@@ -194,48 +196,28 @@ function PersonModal({ person, data, params, queryKey, onClose }: { person: Pers
   );
 }
 
-function GroupCard({
-  kind,
-  title,
-  subtitle,
-  rows,
-  params,
-  queryKey,
-}: {
-  kind: 'sites' | 'departments';
-  title: string;
-  subtitle: string;
-  rows: (Site | Dept)[];
-  params: Record<string, any>;
-  queryKey: any[];
-}) {
+function DepartmentsCard({ rows, params, queryKey }: { rows: Dept[]; params: Record<string, any>; queryKey: any[] }) {
   const [name, setName] = useState('');
-  const [address, setAddress] = useState('');
   const add = useAction({
-    request: () => post(`/organisation/${kind}${qs(params)}`, kind === 'sites' ? { name, address } : { name }),
+    request: () => post(`/organisation/departments${qs(params)}`, { name }),
     invalidate: [queryKey],
     success: 'Added',
-    onDone: () => {
-      setName('');
-      setAddress('');
-    },
+    onDone: () => setName(''),
   });
   const remove = useAction({
-    request: (id: number) => del(`/organisation/${kind}/${id}${qs(params)}`),
+    request: (id: number) => del(`/organisation/departments/${id}${qs(params)}`),
     invalidate: [queryKey],
     success: 'Removed; the people on it are now on none',
   });
   return (
     <Card>
-      <CardHeader title={title} subtitle={subtitle} />
+      <CardHeader title="Departments" subtitle="Your teams, for grouping the directory." />
       <div className="space-y-3 p-5">
         {rows.map((r) => (
           <div key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-medium text-slate-800 dark:text-neutral-100">{r.name}</span>
-            {'address' in r && r.address && <span className="text-xs text-slate-500 dark:text-neutral-400">{r.address}</span>}
             <Badge>
               {r.people} {r.people === 1 ? 'person' : 'people'}
-              {'phones' in r ? ` · ${r.phones} phone${r.phones === 1 ? '' : 's'}` : ''}
             </Badge>
             <Button size="sm" variant="ghost" className="ml-auto" onClick={() => remove.mutate(r.id)}>
               Remove
@@ -246,11 +228,6 @@ function GroupCard({
           <Field label="Name" className="flex-1">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          {kind === 'sites' && (
-            <Field label="Address (for people to read)" className="flex-1">
-              <Input value={address} onChange={(e) => setAddress(e.target.value)} />
-            </Field>
-          )}
           <Button variant="primary" disabled={!name.trim() || add.isPending} onClick={() => add.mutate(undefined)}>
             Add
           </Button>

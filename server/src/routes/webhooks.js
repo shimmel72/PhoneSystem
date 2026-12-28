@@ -6,7 +6,7 @@ import { applyStatus, followCarrier, recordEvent, reportOf, isClosed } from '../
 import { reconcileForCarrierEvent } from '../services/number-sync.js';
 import { recordReceipt, fromTelnyxDeliveryStatus } from '../services/sms.js';
 import { receiveText, firstSighting } from '../services/texting.js';
-import { handleRegistrationEvent } from '../services/tendlc.js';
+import { handleRegistrationEvent, TOLLFREE_EVENT } from '../services/tendlc.js';
 import { paymentProcessor, ProcessorError } from '../services/payment-processor.js';
 import { handleProcessorEvent } from '../services/payments.js';
 
@@ -92,7 +92,7 @@ router.post(
           break;
         }
         default:
-          if (/^10dlc\./.test(event ?? '')) {
+          if (/^10dlc\./.test(event ?? '') || TOLLFREE_EVENT.test(event ?? '')) {
             handleRegistrationEvent(event, record);
             break;
           }

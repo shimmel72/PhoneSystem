@@ -88,6 +88,7 @@ export function problems(schema, value, at = '', { answer = false, loose = false
     if (schema.minimum !== undefined && value < schema.minimum) out.push(`${here} is below ${schema.minimum}`);
     if (schema.maximum !== undefined && value > schema.maximum) out.push(`${here} is above ${schema.maximum}`);
   }
+  if (actual === 'array' && schema.minItems !== undefined && value.length < schema.minItems) out.push(`${here} needs at least ${schema.minItems}`);
   if (actual === 'array' && schema.items) value.forEach((v, i) => out.push(...problems(schema.items, v, `${here}/${i}`, { answer })));
   if (actual === 'object') {
     const { props, required, open } = flatten(schema);

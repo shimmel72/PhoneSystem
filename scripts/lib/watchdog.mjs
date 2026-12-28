@@ -594,9 +594,12 @@ const unreachable = (status) => /^(Unavail|Unreachable)/i.test(status);
  * are trunk-<id>; the hand-installed emergency route is telnyx-emergency-aor
  * (deploy/asterisk/pjsip-emergency.conf). The AI receptionist's provider is
  * neither a phone nor the carrier.
+ *
+ * Those names and no others: a phone's begins with its account's, and there are
+ * accounts called "Emergency Vet Clinic".
  */
-const emergencyAor = (aor) => /emergency/i.test(aor);
-const carrierAor = (aor) => /^trunk-\d+$/.test(aor) || emergencyAor(aor);
+const emergencyAor = (aor) => /^telnyx-emergency(?:-aor)?$/i.test(aor);
+export const carrierAor = (aor) => /^trunk-\d+$/.test(aor) || emergencyAor(aor);
 const providerAor = (aor) => aor === 'ai-agent';
 
 /**

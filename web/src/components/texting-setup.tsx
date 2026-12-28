@@ -8,6 +8,7 @@ import { phone as fmtPhone, dateTime } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, Select, Toggle, type Tone,
 } from './ui';
+import { TollFreeModal } from './tollfree-form';
 
 /**
  * Setting up business texting for an account: which numbers text and who
@@ -52,7 +53,7 @@ type NumberRow = {
   campaign_id: number | null;
   assignment: string;
   messaging_profile: { id: string; checked_at: string | null };
-  tollfree: { status: State; reason: string; request_id: string; mode: string; checked_at: string | null };
+  tollfree: { status: State; reason: string; request_id: string; mode: string; checked_at: string | null; provider_status: string };
   people: number[];
   can_send: boolean;
   reason: string;
@@ -485,6 +486,7 @@ function Numbers({ data, q, keyOf }: Props) {
   const [people, setPeople] = useState<NumberRow | null>(null);
   const [tollFree, setTollFree] = useState<NumberRow | null>(null);
   const [profile, setProfile] = useState<NumberRow | null>(null);
+  const [form, setForm] = useState<number | null>(null);
   const change = useAction({
     request: ({ id, body }: { id: number; body: Record<string, unknown> }) => put(q(`/numbers/${id}`), body),
     invalidate: [keyOf, ['texting']],
@@ -517,6 +519,24 @@ function Numbers({ data, q, keyOf }: Props) {
                   n.can_send ? <Badge tone="good">Can send</Badge> : <Badge tone="critical">Cannot send yet</Badge>
                 )}
               </div>
+              {n.kind === 'toll_free' && (
+                // Shown whether or not texting is on for the number yet: it
+                // takes a week or two, and is worth starting before.
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    Toll-free verification: <StateBadge state={n.tollfree.status} />
+                    {n.tollfree.provider_status && <span className="text-xs text-slate-500 dark:text-neutral-400">Telnyx says: {n.tollfree.provider_status}</span>}
+                    <Button size="sm" onClick={() => setForm(n.id)}>
+                      {n.tollfree.status === 'approved' || (n.tollfree.status === 'pending' && !n.tollfree.reason) ? 'View the form' : n.tollfree.status === 'not_started' ? 'Fill in the form' : 'Correct the form'}
+                    </Button>
+                  </div>
+                  {n.tollfree.reason && (
+                    <p className={n.tollfree.status === 'rejected' ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'}>
+                      {n.tollfree.status === 'rejected' ? 'Rejected' : 'Sent back with a question'}: {n.tollfree.reason}
+                    </p>
+                  )}
+                </div>
+              )}
               {n.texting && (
                 <div className="flex flex-wrap items-center gap-3">
                   {n.kind === 'local' ? (
@@ -529,26 +549,21 @@ function Numbers({ data, q, keyOf }: Props) {
                         {data.campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} ({STATE_WORDS[c.status][0].toLowerCase()})</option>)}
                       </Select>
                     </Field>
-                  ) : (
-                    <span className="flex items-center gap-2">
-                      Toll-free verification: <StateBadge state={n.tollfree.status} />
-                      {n.tollfree.request_id && <span className="text-xs text-slate-500 dark:text-neutral-400">request {n.tollfree.request_id}</span>}
-                    </span>
-                  )}
+                  ) : null}
                   <Button size="sm" variant="ghost" onClick={() => setPeople(n)}>
                     People ({n.people.length})
                   </Button>
                   {n.kind === 'local' && n.assignment && <span className="text-xs text-slate-500 dark:text-neutral-400">At the carrier: {n.assignment}</span>}
                 </div>
               )}
-              {n.texting && !n.can_send && <p className="text-red-700 dark:text-red-300">{n.reason}</p>}
+              {n.texting && !n.can_send && !(n.kind === 'toll_free' && n.tollfree.status === 'rejected') && <p className="text-red-700 dark:text-red-300">{n.reason}</p>}
               {n.texting && n.messaging_profile.checked_at && !n.messaging_profile.id && (
                 <p className="text-red-700 dark:text-red-300">
                   On no messaging profile at the carrier, so nothing sent from it goes out.
                   {data.is_platform ? ' Choose one below.' : ' Your provider has to choose one.'}
                 </p>
               )}
-              {n.texting && data.is_platform && (
+              {(n.texting || n.kind === 'toll_free') && data.is_platform && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
                   <Button size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => setProfile(n)}>Messaging profile</Button>
@@ -575,6 +590,9 @@ function Numbers({ data, q, keyOf }: Props) {
       <div className="px-5 pb-4"><ErrorNote error={change.error ?? platform.error} /></div>
       {people && <PeopleModal data={data} q={q} keyOf={keyOf} number={people} onClose={() => setPeople(null)} />}
       {profile && <ProfileModal q={q} keyOf={keyOf} number={profile} onClose={() => setProfile(null)} />}
+      {form !== null && (
+        <TollFreeModal didId={form} platform={data.is_platform} telnyxReady={data.telnyx_ready} q={q} keyOf={keyOf} onClose={() => setForm(null)} />
+      )}
       {tollFree && (
         <ManualModal
           what="Toll-free verification"

@@ -362,7 +362,8 @@ router.get('/:token/:file', (req, res) => {
   if (!assertEncrypted(req, res)) return;
 
   const { token, file } = req.params;
-  const answer = decideFetch({ token, file, authorization: req.get('authorization'), visitor: true });
+  const agent = String(req.get('user-agent') ?? '').slice(0, 200);
+  const answer = decideFetch({ token, file, authorization: req.get('authorization'), visitor: true, agent });
 
   // What the visit leaves behind, before the answer goes out.
   //
@@ -381,7 +382,7 @@ router.get('/:token/:file', (req, res) => {
         WHERE id = ?`,
     ).run(
       req.ip || '',
-      String(req.get('user-agent') ?? '').slice(0, 200),
+      agent,
       answer.fetched,
     );
   }

@@ -26,6 +26,9 @@ import { HttpError } from '../lib/http.js';
 
 const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
 
+/** Which field of the request an error is about, in either of the ways Telnyx says it. */
+const fieldOf = (e) => String(e?.field ?? e?.source?.pointer ?? '').split('/').filter((p) => p && !/^\d+$/.test(p) && p !== 'body').shift() ?? '';
+
 /**
  * One request to Telnyx.
  *
@@ -49,10 +52,13 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
-  const payload = await res.json().catch(() => ({}));
+  // A bare `null` says as much as a page that is no JSON at all.
+  const payload = (await res.json().catch(() => ({}))) ?? {};
   if (!res.ok) {
     const detail =
-      payload?.errors?.map((e) => e.detail || e.title).filter(Boolean).join('; ') ||
+      payload?.errors?.map((e) => e.detail || e.title || (e.message ? [fieldOf(e), e.message].filter(Boolean).join(': ') : '')).filter(Boolean).join('; ') ||
+      // Its messaging service answers some refusals without the list.
+      (typeof payload?.detail === 'string' && payload.detail) ||
       `Telnyx returned ${res.status}`;
     const err = new HttpError(res.status === 422 ? 422 : 502, detail);
     // The status we *serve* is not the status Telnyx sent -- a 404 from them
@@ -67,7 +73,7 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     // STOP and a number that is on no messaging profile (services/texting.js).
     err.providerCodes = (payload?.errors ?? []).map((e) => String(e.code ?? '')).filter(Boolean);
     err.providerErrors = (payload?.errors ?? []).map((e) => ({
-      code: String(e.code ?? ''), title: String(e.title ?? ''), detail: String(e.detail ?? ''),
+      code: String(e.code ?? ''), title: String(e.title ?? ''), detail: String(e.detail ?? e.message ?? ''), field: fieldOf(e),
     }));
     throw err;
   }
@@ -171,7 +177,9 @@ class TelnyxEmergency {
       // Telnyx normalises to the postal/MSAG form; showing the customer what
       // it corrected theirs to is how they learn it is right.
       suggested: data?.suggested ? fromTelnyxAddress(data.suggested) : null,
-      errors: data?.errors ?? [],
+      // In words. Telnyx sends an object for each, and the address form, which
+      // lists them, cannot show one: the page went blank instead.
+      errors: (data?.errors ?? []).map((e) => (typeof e === 'string' ? e : e?.detail || e?.message || e?.description || e?.title || 'not accepted')),
     };
   }
 

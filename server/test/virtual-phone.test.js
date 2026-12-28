@@ -68,7 +68,8 @@ describe('every shipped template on every model it claims', () => {
   const EXPECTED_WARNINGS = {
     Yealink: ['codecs_model'],
     Polycom: ['codecs_model', 'keys_missing'],
-    Grandstream: ['next_fetch', 'keys_missing'],
+    Poly: ['keys_missing'],
+    Grandstream: ['next_fetch'],
     Fanvil: ['keys_missing'],
     Snom: ['next_fetch', 'keys_missing'],
     Cisco: ['next_fetch', 'keys_missing'],
@@ -124,6 +125,32 @@ describe('every shipped template on every model it claims', () => {
     }
   });
 
+  test('a Poly Edge E is checked against its own guide, and every setting is in it', () => {
+    const edges = reports.filter((r) => r.phone.vendor === 'Poly');
+    assert.equal(edges.length, 18);
+    for (const r of edges) {
+      assert.match(found(r, 'settings', 'pass').source.title, /Poly Edge E/, r.phone.id);
+      assert.equal(found(r, 'unconfirmed'), undefined, r.phone.id);
+      assert.deepEqual(r.state.keys.map((k) => k.target), ['1002', '701', '1004'], r.phone.id);
+      // An automata slot, pressed in a call, transfers it to a number that only collects.
+      assert.ok(r.state.keys.every((k) => k.code === 'normal'), r.phone.id);
+    }
+  });
+
+  test('a Yealink T8x is told its keys, and nothing only old firmware read', () => {
+    const t8 = reports.filter((r) => /^T8/.test(r.phone.name));
+    assert.equal(t8.length, 8);
+    for (const r of t8) assert.equal(r.state.keys.length, 4, r.phone.id);
+    assert.doesNotMatch(starter('Yealink', 'T8x').template, /sip_server_host|sip_server_port|account\.1\.transport =|V80/);
+  });
+
+  test('a Grandstream is told every key, in its own model’s numbers', () => {
+    for (const r of reports.filter((x) => x.phone.vendor === 'Grandstream')) {
+      assert.deepEqual(r.state.keys.map((k) => [k.position, k.target, k.type]),
+        [[2, '1002', 'blf'], [3, '1003', 'speed_dial'], [4, '701', 'blf'], [5, '1004', 'blf']], r.phone.id);
+    }
+  });
+
   test('a zone with no clock changes, and one level with UTC', async () => {
     for (const zone of ['Asia/Kolkata', 'Europe/London', 'America/Phoenix', 'Australia/Sydney']) {
       for (const r of await rehearseAll({ zone, transports: ['transport-udp'] })) {
@@ -148,7 +175,9 @@ describe('it finds what is wrong', () => {
   test('the releases before this one, which is how these faults were found', async () => {
     const last = (vendor, start) => {
       const m = starter(vendor, start);
-      return { ...m, template: m.supersedes.at(-1) };
+      // The last one whose file was missing something: the one after it for a
+      // Grandstream only made room for keys.
+      return { ...m, template: m.supersedes.at(vendor === 'Grandstream' ? -2 : -1) };
     };
     for (const [m, phone] of [[last('Yealink', 'T4x'), 'T54W'], [last('Yealink', 'DECT'), 'W70B'], [last('Yealink', 'Conference'), 'CP920']]) {
       const tls = await rehearseTemplate({ ...m, phone, transport: 'transport-tls' });

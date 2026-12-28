@@ -131,7 +131,7 @@ export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
   'sold_seats', 'max_subscriptions', 'subscriptions_held', 'subscribed_users', 'contract_start',
   'contract_term_months', 'contract_renews_on', 'contract_renew_months', 'contract_state', 'contract_ends_on',
   'contract_days_left', 'provisioning_token', 'provisioning_user',
-  'provisioning_password', 'telnyx_connection_id',
+  'provisioning_password', 'poly_profile', 'poly_profile_login', 'telnyx_connection_id',
 ]);
 
 /**

@@ -1034,6 +1034,11 @@ CREATE TABLE IF NOT EXISTS redirect_accounts (
   -- The API base, because the vendor runs regional clouds and a key issued in
   -- one is refused in another. Blank means "use the driver's default".
   base_url       TEXT    NOT NULL DEFAULT '',
+  -- What two makers ask for beyond that pair. Poly: the company ID it gives
+  -- with the API account. Grandstream: the GDMS user name, and what its API
+  -- takes in place of that user's password (encrypted).
+  login_name     TEXT    NOT NULL DEFAULT '',
+  login_secret   TEXT    NOT NULL DEFAULT '',          -- encrypted
   -- What the last Test connection found, so the screen can say whether these
   -- credentials actually work rather than only that they are filled in.
   status         TEXT    NOT NULL DEFAULT 'unchecked', -- unchecked | ok | error
@@ -2490,9 +2495,10 @@ CREATE TABLE IF NOT EXISTS fax_lines (
   -- the switch answers, spends a minute receiving, and has nowhere to put
   -- the result.
   deliver_to    TEXT    NOT NULL DEFAULT '',
-  -- Printed across the top of every page sent, which the FCC requires on a
-  -- fax sent for a commercial purpose (47 CFR 64.1200(a)(4)(iii)): who sent
-  -- it, and a number to reach them on.
+  -- Who the fax is from, for the line across the top of a page. The switch
+  -- gives it to a sending machine when it receives a fax. It is NOT printed on
+  -- faxes sent from the portal: Telnyx has no field for it, so the document
+  -- itself has to say who sent it and on what number.
   header        TEXT    NOT NULL DEFAULT '',
   status        TEXT    NOT NULL DEFAULT 'active',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -3879,9 +3885,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, id);
 
--- An account's offices and teams (G35). Labels for the directory and for
--- finding people and phones. A site's address is for people to read; it is
--- never a 911 address, which belongs to each phone (devices) alone.
+-- An account's offices and teams (G35), for the directory, for finding people
+-- and phones, and for the number a site's calls show (caller_id, added with the
+-- parts of its address in db/index.js). A site's address is offered for a
+-- phone put there and is never its 911 address until a person has said so for
+-- that phone: a 911 address belongs to each phone (devices) alone.
 CREATE TABLE IF NOT EXISTS sites (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -3996,6 +4004,25 @@ CREATE TABLE IF NOT EXISTS sms_campaigns (
   updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_sms_campaigns_tenant ON sms_campaigns(tenant_id);
+
+-- The form a toll-free number is verified with
+-- (services/tollfree-verification.js): one per number, and the account's that
+-- wrote it. `details` is the answers, by the names that service gives them;
+-- `sent_details` is what Telnyx was last sent. Where the request stands is on
+-- the number itself (dids.tollfree_status), which is what a send is checked
+-- against. `revision` goes up with each save, so that what is sent is what
+-- the person sending was looking at.
+CREATE TABLE IF NOT EXISTS sms_tollfree_forms (
+  did_id          INTEGER PRIMARY KEY REFERENCES dids(id) ON DELETE CASCADE,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  details         TEXT    NOT NULL DEFAULT '{}',
+  revision        INTEGER NOT NULL DEFAULT 1,
+  sent_details    TEXT    NOT NULL DEFAULT '{}',
+  sent_at         TEXT,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sms_tollfree_forms_tenant ON sms_tollfree_forms(tenant_id);
 
 -- Somebody who texted STOP to one of the account's numbers. Per account,
 -- not per number: a person who asked a business to stop texting them asked

@@ -285,8 +285,9 @@ describe('what gets registered, and what is left alone', () => {
     const id = makeDevice({ mac: '0004f2000001', model: POLYCOM });
     const res = await svc.syncDeviceRedirect(id);
     assert.equal(res.attempted, false);
-    assert.match(res.reason, /polycom/i);
+    assert.match(res.reason, /no Poly account/);
     assert.equal(stub.calls.length, 0);
+    assert.equal(rowOf(id).redirect_status, '', 'and nothing is written on a phone that needs nothing');
   });
 
   test('an account with no provisioning URL is refused, and says so on the row', async () => {

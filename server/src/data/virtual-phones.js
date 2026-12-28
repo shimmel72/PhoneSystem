@@ -1,4 +1,5 @@
 import { SOURCES } from './phone-parameters.js';
+import { grandstreamKeyCount } from './grandstream-keys.js';
 
 /**
  * The phones that can be pretended to be.
@@ -33,6 +34,8 @@ const T58 = 'Yealink T58W / T58W Pro';
 const DECT = 'Yealink DECT bases — W60B / W70B / W80B / W90B';
 const CP = 'Yealink Conference phones — CP920 / CP925 / CP935W / CP960 / CP965';
 const VVX = 'Polycom VVX series';
+const EDGE = 'Poly Edge E series';
+const T8X = 'Yealink T8x series';
 const GS = 'Grandstream GRP26xx / GXP21xx';
 const FANVIL = 'Fanvil X / XU series';
 const FANVIL_OLD = 'Fanvil X-S / X-G series (older firmware)';
@@ -60,16 +63,17 @@ const yealink = (starter, name, { keys = null, lines = null, common = null, opus
   source: guide ? SOURCES.yealink : SOURCES.yealink_compare,
 });
 
-/* Grandstream: accounts and line keys as its own guides count them, and P-values from the
-   template it publishes for each family. */
-const grandstream = (name, keys, family, lines = null) => ({
+/* Grandstream: accounts as its own guides count them, every key it has a setting for (the
+   pages behind the first, and the separate ones), and P-values from the template it
+   publishes for each family. */
+const grandstream = (name, family, lines = null) => ({
   id: id('grandstream', name),
   vendor: 'Grandstream',
   name,
   starter: GS,
   dialect: 'grandstream',
   lines,
-  line_keys: keys,
+  line_keys: grandstreamKeyCount(name),
   codecs: ['opus', 'g722', 'ulaw', 'alaw', 'g729', 'g726', 'ilbc'],
   agent: `Grandstream Model HW ${name} SW 1.0.11.64 DevId 000b82000000`,
   agent_documented: false,
@@ -99,6 +103,26 @@ const polycom = (name, codecs, guide = true, lines = null) => ({
   in_guide: guide,
   boot: { kind: 'polycom' },
   source: SOURCES.polycom,
+});
+
+/* Poly Edge E: registrations from the administrator guide's table of them. "All systems"
+   in its codec table. Its keys fill from the same list of up to 50 watched numbers. */
+const edge = (name, lines) => ({
+  id: id('poly', `Edge ${name}`),
+  vendor: 'Poly',
+  name: `Edge ${name}`,
+  starter: EDGE,
+  dialect: 'polycom',
+  lines,
+  line_keys: null,
+  watched_keys: 50,
+  codecs: ['g722', 'ulaw', 'alaw', 'g729', 'ilbc', 'opus'],
+  agent: `FileTransport PolyEdge-Edge_${name}-UA/8.5.0.0000 Type/Application`,
+  agent_documented: false,
+  in_guide: true,
+  guide: SOURCES.poly_edge,
+  boot: { kind: 'polycom' },
+  source: SOURCES.poly_edge_admin,
 });
 
 /* Fanvil: the V64's manual counts its lines. Nothing was found for the rest. */
@@ -177,6 +201,12 @@ export const VIRTUAL_PHONES = [
   yealink(T4X, 'T53W', { keys: 21, lines: 12, common: 95, opus: true, firmware: '96.84.0.20' }),
   yealink(T4X, 'T54W', { keys: 27, lines: 16, common: 96, opus: true, firmware: '96.84.0.20' }),
   yealink(T4X, 'T57W', { keys: 29, lines: 16, common: 97, opus: true, firmware: '96.84.0.20' }),
+  // Accounts from the T85W's and T87W's datasheets, keys from Yealink's table of
+  // them. Newer than the guide the setting names were checked against.
+  yealink(T8X, 'T85W', { keys: 60, lines: 16, guide: false, firmware: '192.86.0.20' }),
+  yealink(T8X, 'T87W', { keys: 84, lines: 16, guide: false, firmware: '192.86.0.20' }),
+  yealink(T8X, 'T88W', { keys: 84, guide: false, firmware: '192.87.0.5' }),
+  yealink(T8X, 'T88V', { keys: 84, guide: false, firmware: '192.87.0.5' }),
   yealink(T58, 'T58W', { keys: 27, guide: false, firmware: '150.86.0.20' }),
   yealink(DECT, 'W60B', { keys: 0, guide: false, firmware: '77.85.0.20' }),
   yealink(DECT, 'W70B', { keys: 0, guide: false, firmware: '146.85.0.20' }),
@@ -186,21 +216,21 @@ export const VIRTUAL_PHONES = [
   yealink(CP, 'CP925', { keys: 0, guide: false, firmware: '148.86.0.20' }),
   yealink(CP, 'CP965', { keys: 0, guide: false, firmware: '143.86.0.20' }),
 
-  grandstream('GRP2602', null, 'grp260x'),
-  grandstream('GRP2604', null, 'grp260x'),
-  grandstream('GRP2612', 4, 'grp261x', 4),
-  grandstream('GRP2613', 6, 'grp261x', 4),
-  grandstream('GRP2614', 4, 'grp261x', 12),
-  grandstream('GRP2615', 10, 'grp261x', 16),
-  grandstream('GRP2616', 6, 'grp261x', 16),
-  grandstream('GRP2624', 8, 'grp261x', 12),
-  grandstream('GRP2634', 8, 'grp261x', 12),
-  grandstream('GRP2650', 14, 'grp261x', 16),
-  grandstream('GXP2130', 3, 'gxp213x', 3),
-  grandstream('GXP2135', 8, 'gxp213x', 4),
-  grandstream('GXP2140', 4, 'gxp213x', 4),
-  grandstream('GXP2160', 6, 'gxp213x', 6),
-  grandstream('GXP2170', 12, 'gxp213x', 6),
+  grandstream('GRP2602', 'grp260x'),
+  grandstream('GRP2604', 'grp260x'),
+  grandstream('GRP2612', 'grp261x', 4),
+  grandstream('GRP2613', 'grp261x', 4),
+  grandstream('GRP2614', 'grp261x', 12),
+  grandstream('GRP2615', 'grp261x', 16),
+  grandstream('GRP2616', 'grp261x', 16),
+  grandstream('GRP2624', 'grp261x', 12),
+  grandstream('GRP2634', 'grp261x', 12),
+  grandstream('GRP2650', 'grp261x', 16),
+  grandstream('GXP2130', 'gxp213x', 3),
+  grandstream('GXP2135', 'gxp213x', 4),
+  grandstream('GXP2140', 'gxp213x', 4),
+  grandstream('GXP2160', 'gxp213x', 6),
+  grandstream('GXP2170', 'gxp213x', 6),
 
   polycom('VVX 201', ['g722', 'ulaw', 'alaw', 'g729', 'ilbc'], true, 2),
   polycom('VVX 301', ['g722', 'ulaw', 'alaw', 'g729', 'ilbc'], true, 6),
@@ -212,6 +242,16 @@ export const VIRTUAL_PHONES = [
   polycom('VVX 250', null, false),
   polycom('VVX 350', null, false),
   polycom('VVX 450', null, false),
+
+  edge('E100', 8),
+  edge('E220', 16),
+  edge('E300', 32),
+  edge('E320', 32),
+  edge('E350', 32),
+  edge('E400', 34),
+  edge('E450', 34),
+  edge('E500', 34),
+  edge('E550', 34),
 
   fanvil('X303', FANVIL, 'fanvil'),
   fanvil('X3U', FANVIL, 'fanvil'),
