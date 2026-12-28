@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  api, goToSignIn, holdPage, leaveIfOver, onSessionOver, phoneBusy, qs, sessionOver, staysForRingBack, stillSignedIn, untilSignedOut,
+  api, askAboutSession, goToSignIn, holdPage, leaveIfOver, onSessionOver, phoneBusy, qs, sessionOver, staysForRingBack, stillSignedIn, untilSignedOut,
 } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { cleanDial, isEmergency } from '../lib/dial';
@@ -73,6 +73,9 @@ export type CallState = {
   /** To 911 or 933, or one that came in when 911 may be ringing back. */
   emergency: boolean;
 };
+
+/** The call in progress, and a second one that is ringing or on hold beside it. */
+type Calls = { call: CallState | null; waiting: CallState | null };
 
 type Ctx = {
   status: SoftphoneStatus | undefined;
@@ -153,6 +156,7 @@ function makeRinger() {
   };
   return {
     start() {
+      if (timer !== null) return;
       try {
         ctx = ctx ?? new AudioContext();
         void ctx.resume();
@@ -176,7 +180,9 @@ function remoteOf(session: any): { remote: string; remoteName: string } {
 
 /**
  * Runs the phone. Renders its children unchanged; the call panel is
- * <SoftphoneDock />, placed by the layout.
+ * <SoftphoneDock />, placed by the layout. Above every page a signed-in person
+ * can come to (App.tsx), the ones without the layout too: taken down for a
+ * moment, it hangs up.
  */
 export function SoftphoneProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
@@ -187,8 +193,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
 
   const [line, setLine] = useState<LineState>('off');
   const [lineError, setLineError] = useState('');
-  const [call, setCall] = useState<CallState | null>(null);
-  const [waiting, setWaiting] = useState<CallState | null>(null);
+  const [calls, setCalls] = useState<Calls>({ call: null, waiting: null });
+  const { call, waiting } = calls;
 
   const uaRef = useRef<any>(null);
   const sessionRef = useRef<any>(null);
@@ -207,18 +213,30 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   const configRef = useRef<SoftphoneConfig | null>(null);
   configRef.current = status?.config ?? null;
 
-  const playRemote = useCallback((pc: RTCPeerConnection) => {
-    const attach = () => {
-      const stream = new MediaStream();
-      pc.getReceivers().forEach((r) => r.track && stream.addTrack(r.track));
-      if (audioRef.current) {
-        audioRef.current.srcObject = stream;
-        void audioRef.current.play().catch(() => undefined);
-      }
-    };
-    pc.addEventListener('track', attach);
-    attach();
+  /** What the person hears: the call in progress, and never the one on hold. */
+  const playRemote = useCallback((session: any) => {
+    const pc: RTCPeerConnection | undefined = session?.connection;
+    if (!pc || sessionRef.current !== session || !audioRef.current) return;
+    const stream = new MediaStream();
+    pc.getReceivers().forEach((r) => r.track && stream.addTrack(r.track));
+    audioRef.current.srcObject = stream;
+    void audioRef.current.play().catch(() => undefined);
   }, []);
+
+  /**
+   * The call in progress is over and another is ringing or on hold beside it:
+   * that one is the call now. Without this a caller on hold, or 911, would have
+   * nothing on the page to be picked up again or ended with.
+   */
+  const promote = useCallback(() => {
+    const next = waitingRef.current;
+    if (!next || sessionRef.current) return;
+    sessionRef.current = next;
+    waitingRef.current = null;
+    setCalls((c) => ({ call: c.waiting, waiting: null }));
+    if (next.isEstablished()) playRemote(next);
+    else ringer.start();
+  }, [playRemote, ringer]);
 
   const watch = useCallback(
     (session: any, direction: 'in' | 'out', target: string, asWaiting = false) => {
@@ -238,19 +256,22 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       };
       const update = (patch: Partial<CallState>) => {
         const apply = (c: CallState | null) => (c && c.id === id ? { ...c, ...patch } : c);
-        setCall(apply);
-        setWaiting(apply);
+        setCalls((c) => ({ call: apply(c.call), waiting: apply(c.waiting) }));
       };
       if (asWaiting) {
         waitingRef.current = session;
-        setWaiting(initial);
+        setCalls((c) => ({ ...c, waiting: initial }));
       } else {
         sessionRef.current = session;
-        setCall(initial);
+        setCalls((c) => ({ ...c, call: initial }));
       }
       if (initial.emergency) emergencies.current.add(session);
-      if (session.connection) playRemote(session.connection);
-      session.on('peerconnection', (e: any) => playRemote(e.peerconnection));
+      const listen = (pc: RTCPeerConnection) => {
+        pc.addEventListener('track', () => playRemote(session));
+        playRemote(session);
+      };
+      if (session.connection) listen(session.connection);
+      session.on('peerconnection', (e: any) => listen(e.peerconnection));
       // The browser gathers its network addresses before the call is offered,
       // and by default waits for every STUN and TURN server it was given to
       // answer. One that never answers -- a relay that is down, a firewall
@@ -271,7 +292,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       session.on('accepted', () => update({ phase: 'up', startedAt: Date.now() }));
       session.on('confirmed', () => {
         update({ phase: 'up' });
-        if (session.connection) playRemote(session.connection);
+        playRemote(session);
       });
       session.on('hold', () => update({ held: true }));
       session.on('unhold', () => update({ held: false }));
@@ -288,18 +309,22 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         const reason = e?.cause && e.cause !== 'Terminated' && e.cause !== 'Bye' ? String(e.cause) : '';
         if (waitingRef.current === session) {
           waitingRef.current = null;
-          setWaiting(null);
+          setCalls((c) => ({ ...c, waiting: null }));
           return;
         }
         if (sessionRef.current === session) sessionRef.current = null;
+        if (waitingRef.current) {
+          promote();
+          return;
+        }
         update({ phase: 'ended', endedReason: reason });
         // Left on the panel briefly, so "Busy" or "Rejected" is read rather than flashed.
-        window.setTimeout(() => setCall((c) => (c && c.id === id ? null : c)), reason ? 4000 : READ_MS);
+        window.setTimeout(() => setCalls((c) => (c.call?.id === id ? { ...c, call: null } : c)), reason ? 4000 : READ_MS);
       };
       session.on('ended', finish);
       session.on('failed', finish);
     },
-    [playRemote, ringer, ringBack],
+    [playRemote, promote, ringer, ringBack],
   );
 
   // What holds this page when the session is over (lib/api.ts).
@@ -451,7 +476,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     if (!running) return;
     const t = window.setInterval(() => {
       leaveIfOver();
-      void api('/auth/me', { background: true }).catch(() => undefined);
+      void askAboutSession({ background: true });
     }, CHECK_MS);
     return () => window.clearInterval(t);
   }, [running]);
@@ -510,6 +535,16 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     [watch],
   );
 
+  /** The call in progress is put on hold, and the one beside it becomes the call. */
+  const change = (next: any, current: any) => {
+    sessionRef.current = next;
+    waitingRef.current = current ?? null;
+    setCalls((c) => ({ call: c.waiting, waiting: c.call && { ...c.call, held: true } }));
+  };
+
+  /** The keys pressed during a call, in the order they were pressed. */
+  const keys = useRef(Promise.resolve());
+
   const ctx: Ctx = {
     status,
     line,
@@ -531,18 +566,11 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       sessionRef.current?.terminate({ status_code: 486, reason_phrase: 'Busy Here' });
     },
     answerWaiting: () => {
-      // The call in progress is put on hold, and the waiting one becomes the call.
       ringer.stop();
-      const current = sessionRef.current;
       const next = waitingRef.current;
       if (!next) return;
-      current?.hold?.();
-      sessionRef.current = next;
-      waitingRef.current = current ?? null;
-      setCall((c) => {
-        setWaiting(c ? { ...c, held: true } : null);
-        return waiting;
-      });
+      sessionRef.current?.hold?.();
+      change(next, sessionRef.current);
       next.answer(media());
     },
     declineWaiting: () => {
@@ -563,16 +591,22 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     },
     dtmf: (tone: string) => {
       if (!/^[0-9*#]$/.test(tone)) return;
-      // * and # begin the switch's own transfer keys, which call a number.
-      if (sessionOver() && !/^[0-9]$/.test(tone) && !(call?.emergency && call.direction === 'out')) {
-        setLineError(ONLY_911);
-        return;
-      }
-      try {
-        sessionRef.current?.sendDTMF(tone, { transportType: 'RFC2833' });
-      } catch {
-        // Not yet answered: nothing to send to.
-      }
+      const session = sessionRef.current;
+      const send = () => {
+        try {
+          if (sessionRef.current === session) session?.sendDTMF(tone, { transportType: 'RFC2833' });
+        } catch {
+          // Not yet answered: nothing to send to.
+        }
+      };
+      // * and # begin the switch's own transfer keys, which call a number, so they
+      // are asked about like any other way of calling one. The keys after them
+      // wait, or a code would arrive in another order.
+      if (call?.emergency && call.direction === 'out') return send();
+      keys.current = keys.current.then(async () => {
+        if (/^[0-9]$/.test(tone) || (await stillSignedIn())) send();
+        else setLineError(ONLY_911);
+      });
     },
     transfer: (raw: string) => {
       const cfg = configRef.current;

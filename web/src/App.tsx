@@ -5,6 +5,7 @@ import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 import { AcknowledgementGate } from './components/Acknowledgement';
+import { SoftphoneDock, SoftphoneProvider } from './components/softphone';
 import { useDocumentBrand } from './components/Brand';
 
 import { Login } from './pages/Login';
@@ -98,14 +99,20 @@ export function App() {
   const canEdit = user.role !== 'customer_user';
 
   return (
+    // Around every route, because the browser's Back button can lead to any of
+    // them during a call. Another person's phone is another one.
+    <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
     <Routes>
-      <Route path="/q/:token" element={<PublicQuote />} />
-      {/* Kept on the signed-in side too: somebody already holding a session
-          may still be following a link for a *different* account, and
-          redirecting them home would silently drop it. */}
-      <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
-      <Route path="/status" element={<StatusPage />} />
+      {/* Without the shell, and still with the call that is up. */}
+      <Route element={<><Outlet /><SoftphoneDock /></>}>
+        <Route path="/q/:token" element={<PublicQuote />} />
+        {/* Kept on the signed-in side too: somebody already holding a session
+            may still be following a link for a *different* account, and
+            redirecting them home would silently drop it. */}
+        <Route path="/set-password" element={<SetPassword />} />
+        <Route path="/status" element={<StatusPage />} />
+      </Route>
       {/* Where a new tab lands to become one customer's phone system. Outside
           the shell: the shell decides its nav by whether an account is
           entered, and this is the moment that changes. */}
@@ -206,6 +213,7 @@ export function App() {
       </Route>
       </Route>
     </Routes>
+    </SoftphoneProvider>
   );
 }
 

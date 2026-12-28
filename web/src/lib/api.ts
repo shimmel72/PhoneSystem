@@ -141,6 +141,14 @@ const told = new Set<() => void>();
 /** The session this page is showing. Other tabs share the stored one, and may take it away or change it. */
 let mine = typeof localStorage === 'undefined' ? null : getToken();
 
+/**
+ * The session this page asks with: its own, whatever another tab has stored
+ * since. That one may be another person's, or have only the password behind it,
+ * and what the server says of it says nothing about this page. A page that was
+ * signed out and has stayed for its phone asks with nothing.
+ */
+export const pageToken = () => mine ?? (over ? null : getToken());
+
 const kept = (by: PhoneBusy[]) => phone().some((what) => by.includes(what));
 const tell = () => told.forEach((listener) => listener());
 const signInPage = () => location.pathname.startsWith('/login');
@@ -219,11 +227,9 @@ export function endSession(why = '') {
  * must not leave somebody looking at a console they pressed "sign out" on.
  */
 export function forgetSession() {
-  // Never the session somebody else has since stored from another tab.
-  if (mine && getToken() === mine) {
-    api('/auth/logout', { method: 'POST' }).catch(() => {});
-    setToken(null);
-  }
+  if (mine) api('/auth/logout', { method: 'POST' }).catch(() => {});
+  // Never the session that has since been stored from another tab.
+  if (mine && getToken() === mine) setToken(null);
   mine = null;
 }
 
@@ -239,6 +245,12 @@ function carryOnWith(token: string) {
   forgetWhyEnded();
   startAfresh();
 }
+/** Signed in all the way here: this is the stored session, also where another tab took it away meanwhile. */
+export const keepSession = () => {
+  if (mine) setToken(mine);
+};
+/** False once a half-finished sign-in here has been refused for good, and the password is asked for again. */
+export const hasSession = () => mine !== null;
 
 /** Who a session belongs to. Read for comparing only; the server decides what it opens. */
 function accountOf(token: string | null) {
@@ -288,15 +300,23 @@ export async function sessionChangedElsewhere() {
 }
 
 /**
+ * Asks the server about this page's session, and acts on the answer. Of a route
+ * that needs the second step of signing in: /auth/me answers without it.
+ */
+export async function askAboutSession(options: Options = {}): Promise<void> {
+  if (getToken()) await sessionChangedElsewhere();
+  // api() has acted on a refusal by the time it gets here.
+  if (!over || options.background) await api('/softphone', options).catch(() => undefined);
+}
+
+/**
  * Whether the person at this page is signed in, asked before the browser phone
  * calls anybody but 911 for them: the phone is on the switch and would go on
  * working without. No answer counts as yes, so that a portal that is restarting
  * does not stop the phones.
  */
 export async function stillSignedIn(): Promise<boolean> {
-  if (!over) {
-    await Promise.race([api('/auth/me').catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);
-  }
+  if (!over) await Promise.race([askAboutSession(), new Promise((r) => setTimeout(r, 3000))]);
   return !over;
 }
 
@@ -406,9 +426,7 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
   // The page is only still here for its call. Another person may have signed in
   // in another tab since, and nothing may be asked in their name.
   if (over && !background) throw isOver();
-  // A timer goes on asking about the session this page is showing, so that the
-  // answer is what became of that one.
-  const token = background && (over || !getToken()) ? mine : getToken();
+  const token = pageToken();
 
   const res = await fetch(`/api${path}`, {
     method,
@@ -429,13 +447,17 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
       // A mistyped code or password: the session is as it was, and the server's
       // own words say what was wrong.
       if (refusal.session === 'kept') throw said;
-      // About a session this page is not showing: the one before it, or one that
-      // another tab is still signing in with.
+      // About the session before the one this page is showing now.
       if (token && token !== mine) throw said;
       if (background && ![...ENDED_BY_SOMEBODY, 'signed_out'].includes(refusal.session)) throw said;
-      // Not one that another tab has stored since this was asked.
+      // The same person may be signed in again from another tab. Then the page
+      // goes on with that session.
+      if (getToken()) await sessionChangedElsewhere();
+      if (token && token !== mine) throw said;
+      // Not one that another tab has stored.
       if (getToken() === token) setToken(null);
-      if (background && getToken() && !over) throw said;
+      // The sign-in form starts again, with nothing.
+      if (signInPage()) mine = null;
       // The first one refused says why. The ones after it were sent with nothing.
       if (token && !signInPage()) keepWhyEnded(refusal.error);
       endSession(refusal.session);
@@ -494,7 +516,7 @@ export async function apiPage<T = any>(
  */
 export async function download(path: string, fallbackName: string) {
   const res = await fetch(`/api${path}`, {
-    headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}), ...viewingResellerHeader() },
+    headers: { ...(pageToken() ? { authorization: `Bearer ${pageToken()}` } : {}), ...viewingResellerHeader() },
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));

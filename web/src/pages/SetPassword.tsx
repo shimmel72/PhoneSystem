@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, phoneBusy } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
 import { SignInBrand, type OwnBrand } from '../components/Brand';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
@@ -68,6 +68,8 @@ export function SetPassword() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // It may sign another person in here, whose phone takes the place of this one.
+    if (phoneBusy('911')) return setError(new Error('There is a 911 call on this page. Set the password when it is over.'));
     setBusy(true);
     setError(null);
     try {
@@ -84,7 +86,7 @@ export function SetPassword() {
         // link was sent to and chosen a password, sending them to a sign-in
         // form to type it again is a step that only ever loses people.
         adopt(res.token, res.user);
-        navigate('/');
+        navigate('/', { replace: true });
       } else {
         // A phone account cannot use the portal, and a token it can do nothing
         // with is worse than none: it would land them on a screen that refuses

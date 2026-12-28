@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, forgetSession, isTransient, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
+  api, forgetSession, isTransient, keepSession, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
   setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
@@ -260,10 +260,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // A texted code, on a login that has to have an app and has none:
         // the app is set up next, and nobody is signed in until it is.
         if (res.mfa) return { next: res.mfa, methods: [], reason: res.mfa_reason ?? '' };
+        keepSession();
         arrive(res.user);
         return { next: 'done', methods: [], reason: '' };
       },
       completeMfaEnrolment(next: User) {
+        keepSession();
         arrive(next);
       },
       /**

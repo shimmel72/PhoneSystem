@@ -181,6 +181,12 @@ test('a refusal says what became of the session, and a wrong code is not the end
   assert.equal(await why(first), 'revoked');
   db.prepare("UPDATE sessions SET last_seen_at = datetime('now', '-61 minutes') WHERE rowid = (SELECT MAX(rowid) FROM sessions)").run();
   assert.equal(await why(second), 'idle');
+  // Ended by somebody after it ran out: a page still open on it is told that,
+  // because a browser phone stays connected for the one and not for the other.
+  const third = await whole();
+  assert.equal((await post('/auth/sessions/end-others', third)).status, 200);
+  assert.equal(await why(second), 'revoked');
+  assert.equal(await why(out), 'signed_out');
   assert.equal(await why(''), 'none');
   assert.equal(await why('not.a.token'), 'expired');
 });

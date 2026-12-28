@@ -33,9 +33,10 @@ async function page(signedIn = DANA) {
   Object.defineProperty(globalThis, 'sessionStorage', { value: area, configurable: true });
   globalThis.location = { pathname: '/devices', href: '/devices' };
   globalThis.fetch = async (url, { headers }) => {
-    asked.push({ url, token: headers.authorization?.slice(7), background: headers['x-background'] === '1' });
+    const sent = headers.authorization?.slice(7);
+    asked.push({ url, token: sent, background: headers['x-background'] === '1' });
     if (answer === null) throw new TypeError('fetch failed');
-    const [status, body] = answer(url);
+    const [status, body] = answer(url, sent);
     return new Response(JSON.stringify(body), { status });
   };
   return import(`${API}?page=${(count += 1)}`);
@@ -199,21 +200,102 @@ test('from a page that was held, anybody can sign in without loading it again', 
 test('a session another tab has stored since is neither signed out nor ended from here', async () => {
   store.set('phonesystem.token', token(8));
   web.forgetSession();
-  assert.deepEqual(asked, []);
+  assert.deepEqual(asked.map((a) => [a.url, a.token]), [['/api/auth/logout', DANA]], 'its own is');
   assert.equal(web.getToken(), token(8));
 
   // Refused while somebody is half way through signing in in the other tab.
   web = await page();
-  store.set('phonesystem.token', token(7, 2));
-  answer = over('none');
+  store.set('phonesystem.token', HALF);
+  answer = halfAnd(over('idle'));
   await assert.rejects(web.api('/devices'));
-  assert.ok(!left() && !web.sessionOver());
-  assert.equal(web.getToken(), token(7, 2));
+  assert.ok(left());
+  assert.equal(web.getToken(), HALF);
+});
+
+// The password typed in another tab, and not the code: that session is stored,
+// and says nothing about this page's.
+const HALF = token(7, 2);
+const halfAnd = (own) => (url, sent) => {
+  if (sent !== HALF) return own(url);
+  return url === '/api/auth/me' ? [200, { user: {} }] : [401, { error: 'Finish signing in with your authenticator app' }];
+};
+
+test('with half a sign-in in another tab, the page goes on asking about its own session', async () => {
+  store.set('phonesystem.token', HALF);
+  answer = halfAnd(() => [200, { data: ['mine'] }]);
+  assert.deepEqual(await web.api('/devices'), ['mine']);
+  assert.equal(await web.stillSignedIn(), true);
+
+  // Ran out: nobody but 911 is called, whether or not 911 may ring back.
+  for (const [phone, stays] of [[[], false], [['callback'], true]]) {
+    web = await page();
+    web.holdPage(() => phone);
+    store.set('phonesystem.token', HALF);
+    answer = halfAnd(over('idle'));
+    assert.equal(await web.stillSignedIn(), false);
+    assert.equal(!left(), stays);
+    assert.equal(web.getToken(), HALF, 'and the other tab can finish');
+  }
+
+  // Ended by somebody, before or after it ran out: the timer ends the page.
+  for (const first of ['', 'idle']) {
+    for (const why of BY_SOMEBODY) {
+      web = await page();
+      web.holdPage(() => ['callback']);
+      store.set('phonesystem.token', HALF);
+      if (first) {
+        answer = halfAnd(over(first));
+        await web.askAboutSession({ background: true });
+        assert.ok(!left() && !web.sessionOver(), 'time alone ends nothing by itself');
+        assert.equal(await web.stillSignedIn(), false);
+      }
+      answer = halfAnd(() => [['disabled', 'closed'].includes(why) ? 403 : 401, { error: why, session: why }]);
+      await web.askAboutSession({ background: true });
+      assert.ok(left() && web.sessionOver(), `${first} ${why}`);
+      assert.equal(web.whyEnded(), why);
+    }
+  }
+});
+
+test('a session finished in another tab is found by the question itself', async () => {
+  store.set('phonesystem.token', HALF);
+  answer = (url, sent) => (sent === HALF ? [200, { data: {} }] : over('revoked')());
+  assert.equal(await web.stillSignedIn(), true);
+  assert.ok(!left());
+  await web.api('/devices');
+  assert.equal(asked.at(-1).token, HALF);
+});
+
+test('a page that was signed out and stays for its call asks nothing with the next person’s session', async () => {
+  web.holdPage(() => ['911']);
+  web.forgetSession();
+  web.leavePage(() => {});
+  store.set('phonesystem.token', token(8));
+  answer = over('none');
+  await assert.rejects(web.api('/softphone', { background: true }));
+  assert.equal(asked.at(-1).token, undefined);
+  assert.equal(web.getToken(), token(8));
+});
+
+test('half signed in here, what another tab does to the stored session is put right at the end', async () => {
+  web.setToken(HALF);
+  store.delete('phonesystem.token');
+  assert.ok(web.hasSession());
+  answer = () => [200, { data: {} }];
+  await web.api('/auth/mfa/verify', { method: 'POST', body: { code: '123456' } });
+  assert.equal(asked.at(-1).token, HALF);
+  web.keepSession();
+  assert.equal(web.getToken(), HALF);
+
+  globalThis.location.pathname = '/login';
+  answer = over('idle');
+  await assert.rejects(web.api('/auth/mfa/verify', { method: 'POST', body: { code: '123456' } }));
+  assert.ok(!web.hasSession(), 'too old: from the password again');
 });
 
 test('before the phone calls anybody but 911, the server is asked whether the person is signed in', async () => {
   assert.equal(await web.stillSignedIn(), true);
-  assert.deepEqual(asked, [{ url: '/api/auth/me', token: DANA, background: false }]);
+  assert.deepEqual(asked, [{ url: '/api/softphone', token: DANA, background: false }]);
   answer = () => [502, {}];
   assert.equal(await web.stillSignedIn(), true, 'a portal that is restarting does not stop the phones');
   answer = null;
@@ -304,13 +386,24 @@ test('the pages use it', () => {
   assert.match(phone, /const disconnect = useCallback\(\(\) => \{[^}]*?if \(phoneBusy\('911'\)\) return;/);
   assert.match(phone, /if \(isEmergency\(target\) \|\| \(await stillSignedIn\(\)\)\) go\(\);/);
   assert.equal(phone.match(/void ifAllowed\(target, \(\) =>/g).length, 2);
+  assert.match(phone, /void askAboutSession\(\{ background: true \}\)/);
   assert.equal(phone.match(/uaRef\.current\.call\(|\.refer\(/g).length, 2, 'a new way of calling a number has to go through ifAllowed');
   assert.match(read('pages/Phone.tsx'), /<Button disabled=\{phone\.onEmergency\} onClick=\{phone\.disconnect\}>Disconnect/);
   assert.match(read('pages/Phone.tsx'), /\{!config && phone\.call && \(/);
   assert.match(read('pages/Login.tsx'), /useState\(whyEnded\)/);
   assert.match(read('lib/auth.tsx'), /forgetSession\(\);\s+return leavePage\(\(\) => \{\s+arrive\(null\);\s+startAfresh\(\);/);
   assert.match(read('lib/auth.tsx'), /addEventListener\('storage', changed\)/);
+  // For somebody signed in, Back must not come to a page that takes the phone
+  // down: the phone is around every route, and signing in leaves no /login behind.
+  const app = read('App.tsx');
+  assert.match(app, /<SoftphoneProvider key=\{[^\n]*user\.id\}`\}>\s*<Routes>[\s\S]*<\/Routes>\s*<\/SoftphoneProvider>/);
+  assert.match(app, /<Route element=\{<><Outlet \/><SoftphoneDock \/><\/>\}>\s*<Route path="\/q\/:token"/);
+  for (const f of ['pages/Login.tsx', 'pages/SetPassword.tsx']) {
+    assert.ok(!/navigate\('\/'\)/.test(read(f)) && read(f).includes("navigate('/', { replace: true })"), f);
+  }
+  assert.match(read('pages/SetPassword.tsx'), /if \(phoneBusy\('911'\)\) return setError/);
   const layout = read('components/Layout.tsx');
+  assert.ok(!layout.includes('<SoftphoneProvider'));
   assert.match(layout, /phoneBusy\('callback'\) && !phoneBusy\('911'\) \? setAsking\(true\) : leave\(\)/);
   assert.match(layout, /if \(logout\(\)\) navigate\('\/login'\)/);
   assert.equal(layout.match(/logout\(\)/g).length, 1);

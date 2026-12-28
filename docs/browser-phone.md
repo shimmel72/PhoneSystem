@@ -39,7 +39,8 @@ the **Devices** page stays off until it is switched back on there.
 - Keypad tones during a call, for menus and voicemail.
 - Blind transfer to an extension or a phone number.
 - Call waiting: a second call shows with **Answer, hold this one** or
-  **Decline**; a third gets busy.
+  **Decline**; a third gets busy. When one of the two ends, the other is the call,
+  to be resumed or hung up.
 - It shows on the **Devices** page under the person's name, as a
   "Browser phone", and on their own page it is shown as included with their
   service rather than as a handset on the plan (like the mobile app).
@@ -50,14 +51,17 @@ the **Devices** page stays off until it is switched back on there.
 - A session ended by somebody (*End my other sessions*, a changed password, a reset
   authenticator, a login or an account that was switched off) disconnects it within
   two minutes, or at the next click, and ends an ordinary call. The sign-in page
-  says why.
+  says why. That holds for a session that had run out before, too.
 - A session that only ran out leaves the phone connected until the next click in the
   portal, so somebody waiting for calls goes on getting them. During a call the page
   stays until the call is over.
 - **Once the session has ended it calls 911 and 933 and nobody else**, and says so.
-  Before any other number, and before a transfer, it asks the portal whether the
-  person is still signed in. When the portal does not answer within three seconds,
-  the call goes out.
+  Before any other number, before a transfer, and before * and # on the keypad,
+  which start the switch's own transfers, it asks the portal whether the person is
+  still signed in. When the portal does not answer within three seconds, the call
+  goes out.
+- What counts is the page's own session. Somebody typing the email and password in
+  another tab, and not the code, changes nothing here.
 
 A 911 call, and the half hour after one, are different: see below.
 
@@ -89,7 +93,10 @@ phone or the office.
   here or in another tab, or by an administrator. The session ends at once; the page
   shows the browser phone and nothing else, and goes when the call is over.
   **Disconnect** cannot be pressed and the call cannot be transferred. What ends it
-  is **Hang up**, or closing the page, which the browser asks about first.
+  is **Hang up**, or closing the page, which the browser asks about first. The
+  browser's **Back** button goes back through the portal with the call still up.
+  A 911 call that was put on hold to answer another is the call again when the
+  other one ends.
 - 911 is known however it is typed: 911, 9911, +911, +1911, with dashes, or with
   *67 in front, which is left out. The same for 933.
 - **For 30 minutes after a 911 call the dispatcher can ring back.** Any call that
@@ -266,7 +273,12 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   On an ended session 911, 9911 and 933 went out, and other numbers, a transfer and
   the switch's own transfer keys did not. Signing in from such a page by password,
   with two steps, by company sign-in (the provider was made up) and after a welcome
-  link worked, as the same person and as another.
+  link worked, as the same person and as another. With half a sign-in in another tab
+  it called 911 and nobody else, and an administrator ending the sessions or
+  switching the login off ended the phone. **Back** during a 911 call kept it, and a
+  911 call held for a second caller was resumed and hung up.
+- Which call the buttons work on, and what the phone may call:
+  `server/test/browser-phone.test.js`.
 - The media relay: `server/test/turn-installer.test.js`, and calls from a browser
   that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
   password the portal made: sound both ways through coturn 4.19.2 over UDP, over

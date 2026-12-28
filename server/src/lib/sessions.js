@@ -181,11 +181,21 @@ export function endSession(id, reason = 'signed_out') {
   ).run(reason, String(id));
 }
 
-/** Ends every live session for one account. Used when a password changes. */
+/**
+ * Ends every live session for one account. Used when a password changes.
+ *
+ * One that had run out already is from now on one that was ended, too. A page
+ * whose session ran out keeps its browser phone connected for half an hour after
+ * a 911 call, and one that somebody ended does not (web/src/lib/api.ts).
+ */
 export function endAllSessions({ actor, actorId, reason = 'revoked', except = null }) {
   db.prepare(
     `UPDATE sessions SET ended_at = datetime('now'), ended_reason = ?
       WHERE actor = ? AND actor_id = ? AND ended_at IS NULL AND id IS NOT ?`,
+  ).run(reason, actor, actorId, except);
+  db.prepare(
+    `UPDATE sessions SET ended_reason = ?
+      WHERE actor = ? AND actor_id = ? AND ended_reason IN ('idle', 'expired') AND ended_at > datetime('now', '-1 day') AND id IS NOT ?`,
   ).run(reason, actor, actorId, except);
 }
 

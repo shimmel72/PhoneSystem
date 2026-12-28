@@ -9,7 +9,7 @@ import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
 import { MaintenanceBanner } from './maintenance';
-import { SoftphoneDock, SoftphoneProvider, useSoftphone, useSoftphoneStatus } from './softphone';
+import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
 import { useQuery } from '@tanstack/react-query';
 import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
 import { Phone } from '../pages/Phone';
@@ -278,7 +278,7 @@ export function Layout() {
     .filter((s) => s.items.length);
 
   return (
-    <SoftphoneProvider>
+    <>
     <div className="flex min-h-screen">
       <a
         href="#main"
@@ -522,7 +522,7 @@ export function Layout() {
     </div>
     {/* A browser phone call in the corner of every page but its own. */}
     <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
-    </SoftphoneProvider>
+    </>
   );
 }
 

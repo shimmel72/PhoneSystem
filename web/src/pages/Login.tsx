@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, forgetWhyEnded, getToken, whyEnded } from '../lib/api';
+import { api, forgetWhyEnded, hasSession, whyEnded } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { setPageTitle } from '../lib/title';
@@ -32,6 +32,8 @@ const SSO_ERRORS: Record<string, string> = {
 export function Login() {
   useEffect(() => setPageTitle('Sign in'), []);
   const { login, verifyMfa } = useAuth();
+  // Always in place of this page: to somebody signed in, Back would come to it
+  // and only be sent on again.
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -162,7 +164,7 @@ export function Login() {
       .then((res) => {
         setMethods(res.methods);
         setReason(res.reason);
-        if (res.next === 'done') navigate('/');
+        if (res.next === 'done') navigate('/', { replace: true });
         else setStep(res.next);
       })
       .catch(setError)
@@ -179,7 +181,7 @@ export function Login() {
       const res = await login(creds?.email ?? email, creds?.password ?? password);
       setMethods(res.methods);
       setReason(res.reason);
-      if (res.next === 'done') navigate('/');
+      if (res.next === 'done') navigate('/', { replace: true });
       else setStep(res.next);
     } catch (err) {
       setError(err);
@@ -194,7 +196,7 @@ export function Login() {
     setError(null);
     try {
       const res = await verifyMfa(code.trim(), remember);
-      if (res.next === 'done') return navigate('/');
+      if (res.next === 'done') return navigate('/', { replace: true });
       setReason(res.reason);
       setCode('');
       setStep(res.next);
@@ -202,7 +204,7 @@ export function Login() {
       setError(err);
       setCode('');
       // Half signed in for too long, so no code will do: back to the password.
-      if (!getToken()) setStep('password');
+      if (!hasSession()) setStep('password');
     } finally {
       setBusy(false);
     }
@@ -226,7 +228,7 @@ export function Login() {
     } catch (err) {
       setError(err);
       setTexted('');
-      if (!getToken()) setStep('password');
+      if (!hasSession()) setStep('password');
     } finally {
       setSending(false);
     }
@@ -319,7 +321,7 @@ export function Login() {
             </form>
           ) : step === 'enrol' ? (
             <MfaEnrolment
-              onDone={() => navigate('/')}
+              onDone={() => navigate('/', { replace: true })}
               // The server's own words for why, not this page's guess at
               // them. The sentence that used to be hardcoded here talked
               // about health information, which stopped being the reason
