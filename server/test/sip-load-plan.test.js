@@ -75,6 +75,9 @@ describe('whether anybody is using the switch', () => {
     assert.match(inUse({ switches: one, ask: ask(contacts('acme-1001/sip:acme-1001@198.51.100.4:5060 0a1b2c3d4e Avail 12.3')) }), /^1 phone is signed in/);
     assert.match(inUse({ switches: one, ask: ask(contacts('acme-1001/sip:acme-1001@198.51.100.4:5060 0a1b2c3d4e Avail 12.3', 'acme-1002/sip:acme-1002@198.51.100.4:5061 0a1b2c3d4f Unavail nan')) }), /^2 phones are signed in/);
   });
+  test('one of the portal’s own test phones stops it as a real phone does: somebody is trying a call', () => {
+    assert.match(inUse({ switches: one, ask: ask(contacts('acme-test-k3v9qz/sip:acme-test-k3v9qz@127.0.0.1:40112 0a1b2c3d4e Avail 0.4')) }), /^1 phone is signed in/);
+  });
   test('the carrier, the 911 route and the AI provider are not phones', () => {
     const ours = contacts('trunk-1/sip:sip.telnyx.com:5060 0a1b2c3d4e Avail 9', 'telnyx-emergency-aor/sip:sip.telnyx.com:5060 0a1b2c3d4f Avail 9', 'ai-agent/sip:sip.telnyx.com:5061 0a1b2c3d50 Avail 9');
     assert.equal(inUse({ switches: one, ask: ask(ours) }), '');

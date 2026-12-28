@@ -185,6 +185,11 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     db.exec('DELETE FROM cdrs');
     records.length = 0;
     legs.clear();
+    // One of them at an office whose calls show a number of its own.
+    const office = db.prepare("INSERT INTO sites (tenant_id, name, caller_id) VALUES (?, 'Akron', '+12125552004')").run(T).lastInsertRowid;
+    db.prepare('UPDATE users SET site_id = ? WHERE id = (SELECT user_id FROM extensions WHERE id = ?)').run(office, ids.line[1002]);
+    pbx.put('extensions.conf', [render.renderDialplan(T), render.renderOutbound(), render.renderFromPstn()].join('\n').replaceAll('TrySystem(', 'NoOp('));
+    pbx.cli('dialplan reload');
     const phone = (name) => pbx.phone({ user: `${slugOf(T)}-${name}`, password: 'scratch-Secret-1', domain: `${slugOf(T)}.example.com`, reply: () => ({ status: 200, reason: 'OK', body: sdp('127.0.0.1') }) });
     const desk = await phone('desk');
     await phone('p1003');
@@ -253,6 +258,9 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     assert.equal(report.counts.matched, 16, said);
     assert.equal(report.totals.carrier.calls, 15, said);
     assert.equal(report.totals.ours.calls, 15, said);
+    const shown = (to) => [...legs.values()].find((l) => l.to.endsWith(to)).from;
+    assert.equal(shown('8005550123'), '+12125552004', said);
+    assert.equal(shown('911'), '+12125552001', 'a number that rings whoever called 911');
     // Every one under a number of the account's, whoever it was shown as from.
     assert.ok(report.numbers.every((n) => n.known), JSON.stringify(report.numbers));
   });

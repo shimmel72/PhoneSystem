@@ -31,6 +31,7 @@ const render = await import('../src/services/asterisk.js');
 const { presentedBy } = await import('../src/services/caller-id.js');
 const { presentableSet } = await import('../src/services/voice-billing.js');
 const { emergencyCallback } = await import('../src/services/e911.js');
+const { shellEscapes } = await import('../src/lib/config-tripwire.js');
 
 const [T, OTHER] = [1, 11];
 const [ACCOUNT, AKRON, TOLEDO, OWN] = ['+12125551001', '+13305550100', '+14195550100', '+16145550100'];
@@ -123,18 +124,41 @@ describe('which number a line shows', () => {
     db.prepare('UPDATE tenants SET default_outbound_cid = ? WHERE id = ?').run(ACCOUNT, T);
   });
 
-  test('only the caller ID section of the account changes; nothing that places a 911 call does', () => {
+  /** Everybody and every phone put on a site, and what that changed in the files: the caller ID section alone. */
+  const onlyTheCallerIdChanges = (before) => {
     const [akron, toledo] = [site(T, 'Akron; Ohio (main)', AKRON), site(T, 'Toledo', TOLEDO)];
     db.prepare('UPDATE users SET site_id = ? WHERE tenant_id = ?').run(akron, T);
     db.prepare('UPDATE devices SET site_id = ? WHERE tenant_id = ?').run(toledo, T);
     const sections = (text) => new Map(text.split(/^(?=\[)/m).map((s) => [/^\[[^\]]+\]/.exec(s)?.[0] ?? '', s]));
     const now = files();
-    assert.notDeepEqual(now, untouched);
+    assert.notDeepEqual(now, before);
     now.forEach((text, i) => {
-      const [was, is] = [sections(untouched[i]), sections(text)];
+      const [was, is] = [sections(before[i]), sections(text)];
       assert.deepEqual([...is.keys()], [...was.keys()]);
       for (const [name, body] of is) if (name !== `[cid-${T}]`) assert.equal(body, was.get(name), name);
     });
+  };
+
+  test('nor with a mobile that has to press 1 and the key that pauses a recording', () => {
+    const line = ids[T].line[1002];
+    const was = db.prepare('SELECT * FROM extensions WHERE id = ?').get(line);
+    const kept = db.prepare('SELECT * FROM recording_settings WHERE tenant_id = ?').get(T);
+    db.prepare("UPDATE extensions SET simring_to = '+13105550177', followme_to = '+13105550177', forward_confirm = 1 WHERE id = ?").run(line);
+    db.prepare("UPDATE recording_settings SET mode = 'all', pause_allowed = 1, pause_code = '*7' WHERE tenant_id = ?").run(T);
+    try {
+      const before = files();
+      assert.match(before.join('\n'), /fwdask-1/);
+      assert.match(before.join('\n'), /recpause/);
+      onlyTheCallerIdChanges(before);
+      assert.deepEqual(files().flatMap(shellEscapes), []);
+    } finally {
+      db.prepare('UPDATE extensions SET simring_to = ?, followme_to = ?, forward_confirm = ? WHERE id = ?').run(was.simring_to, was.followme_to, was.forward_confirm, line);
+      db.prepare('UPDATE recording_settings SET mode = ?, pause_allowed = ?, pause_code = ? WHERE tenant_id = ?').run(kept.mode, kept.pause_allowed, kept.pause_code, T);
+    }
+  });
+
+  test('only the caller ID section of the account changes; nothing that places a 911 call does', () => {
+    onlyTheCallerIdChanges(untouched);
     // The number a dispatcher rings back is still chosen by who answers it.
     for (const n of [1002, 'desk']) {
       const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(ids[T].phone[n]);

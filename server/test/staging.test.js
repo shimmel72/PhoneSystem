@@ -36,6 +36,9 @@ before(() => {
   db.prepare("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://customer.example/hook', 'enc:v1:x', 'call.completed')").run(tenant);
   db.prepare("INSERT INTO tenant_sso (tenant_id, client_secret, enabled) VALUES (?, 'enc:v1:x', 1)").run(tenant);
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id) VALUES ('yealink', 'K')").run();
+  // The two makers whose account is the platform's own, and a phone still to be taken off one.
+  db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id, access_key, login_name, login_secret) VALUES ('polycom', 'K', 'enc:v1:x', 'Company', ''), ('grandstream', 'K', 'enc:v1:x', 'user', 'enc:v1:x')").run();
+  db.prepare("INSERT INTO redirect_orphans (tenant_id, vendor, mac) SELECT min(id), 'grandstream', '000b82aabbcc' FROM tenants").run();
   db.prepare('UPDATE tenants SET autopay = 1 WHERE id = ?').run(tenant);
   db.prepare("INSERT INTO platform_settings (key, value) VALUES ('log_shipping', '{\"on\":true}'), ('log_shipping_secret', 'enc:v1:x')").run();
   db.prepare("INSERT INTO platform_settings (key, value) VALUES ('probe_outside_did', '1'), ('probe_remote_from', '203.0.113.9'), ('probe_remote_word', 'x')").run();
@@ -68,7 +71,7 @@ test('a restored backup is not safe, and it is said', () => {
   const r = run(['check']);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /NOT SAFE/);
-  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/]) assert.match(r.stdout, line);
+  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /3 phone maker account\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/]) assert.match(r.stdout, line);
   assert.doesNotMatch(r.stdout, /live-TELNYX_API_KEY/, 'names, not values');
 });
 
@@ -101,7 +104,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.doesNotMatch(r.stdout, /live-/);
   assert.equal(fs.existsSync(path.join(dir, 'server', '.env.from-backup-2026')), false);
   const now = settings();
-  for (const secret of ['TELNYX_API_KEY', 'SMTP_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'AMI_PASSWORD', 'APNS_KEY', 'ALERT_WEBHOOK_URL', 'ALERT_SMS', 'ALERT_EMAIL', 'BACKUP_OFFSITE_RSYNC', 'WATCHDOG_PING_URL']) {
+  for (const secret of ['TELNYX_API_KEY', 'SMTP_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'AMI_PASSWORD', 'APNS_KEY', 'ALERT_WEBHOOK_URL', 'ALERT_SMS', 'ALERT_EMAIL', 'BACKUP_OFFSITE_RSYNC', 'WATCHDOG_PING_URL', 'POLY_ZTP_BASE_URL', 'GRANDSTREAM_GDMS_BASE_URL']) {
     assert.equal(now[secret], undefined, secret);
   }
   assert.notEqual(now.JWT_SECRET, 'live-JWT_SECRET');
@@ -113,7 +116,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   const db = new Database(dbFile, { readonly: true });
   assert.equal(db.prepare("SELECT count(*) AS n FROM trunks WHERE password != '' OR status != 'disabled'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM webhook_endpoints WHERE enabled = 1').get().n, 0);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM redirect_accounts').get().n, 0);
+  for (const table of ['redirect_accounts', 'redirect_orphans']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
   assert.equal(db.prepare('SELECT count(*) AS n FROM tenants WHERE autopay = 1').get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);

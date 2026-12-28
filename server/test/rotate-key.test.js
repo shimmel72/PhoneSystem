@@ -44,8 +44,9 @@ function deployment() {
   fs.mkdirSync(p('data/recordings/2026/12'), { recursive: true });
   fs.mkdirSync(p('bin'));
   const base = { ...process.env };
-  delete base.NODE_PATH;
-  delete base.SECRET_KEY;
+  // Folders named where the tests are started from would be used instead of
+  // the ones this deployment's own settings file names.
+  for (const name of ['NODE_PATH', 'SECRET_KEY', 'DB_PATH', 'RECORDINGS_DIR', 'VOICEMAIL_DIR', 'FAX_DIR']) delete base[name];
   execFileSync(process.execPath, ['src/db/seed.js', '--force'], {
     cwd: ROOT,
     env: { ...base, DB_PATH: p('data/db.sqlite') },
@@ -158,7 +159,10 @@ describe('rotating the encryption key', () => {
           ),
         );
       inServer(`[f.storeTaxForm(1, { kind: 'w9', legal_name: 'N', id_type: 'ein', tax_id: '123456789', signed_on: '2026-11-02', buffer: Buffer.from('%PDF-1.4 form') }),
-        p.savePayoutDetails(1, { method: 'ach', account_name: 'N', bank_name: 'B', routing_number: '021000021', account_number: '000123454417', contact_email: 'a@b.example' }, { byPlatform: true })]`);
+        p.savePayoutDetails(1, { method: 'ach', account_name: 'N', bank_name: 'B', routing_number: '021000021', account_number: '000123454417', contact_email: 'a@b.example' }, { byPlatform: true }),
+        // And what signs in to a phone maker's cloud.
+        (await import('./src/lib/secrets.js')).encrypt('MAKER-LOGIN')].map((v, i) => i === 2
+          && db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id, access_key, login_name, login_secret) VALUES ('grandstream', 'K', ?, 'user', ?)").run(v, v))`);
 
       const r = d.run('--yes');
       assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -184,6 +188,10 @@ describe('rotating the encryption key', () => {
       assert.equal(opened, plain[0][1]);
       const reseller = inServer(`[p.accountNumber(1, p.detailsInForce(1).id).account_number, f.openTaxForm(1, 1).tax_id, f.openTaxForm(1, 1).buffer.toString()]`);
       assert.deepEqual(reseller, ['000123454417', '12-3456789', '%PDF-1.4 form']);
+      assert.deepEqual(
+        inServer(`await (async () => { const { decrypt } = await import('./src/lib/secrets.js'); const a = db.prepare("SELECT * FROM redirect_accounts WHERE vendor = 'grandstream'").get(); return [a.access_key, a.login_secret].map(decrypt); })()`),
+        ['MAKER-LOGIN', 'MAKER-LOGIN'],
+      );
     } finally {
       d.done();
     }

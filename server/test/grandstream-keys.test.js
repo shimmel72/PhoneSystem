@@ -174,6 +174,23 @@ describe('from the Keys screen to the phone', () => {
     assert.match(swapped, /<P1371>10<\/P1371>/);
   });
 
+  test('the company directory and the keys are both sent, and neither changes the other', async () => {
+    const keysOnly = await file(NAMED);
+    const directory = (on) => portal.inDb(`db.prepare('UPDATE tenants SET phonebook = ? WHERE id = ?').run(${on}, ${ids.account})`);
+    directory(1);
+    const both = await file(NAMED);
+    directory(0);
+    const names = (text) => readPhoneFile('grandstream', text).settings.map((s) => s.name);
+    assert.deepEqual(readPhoneFile('grandstream', both).errors, []);
+    const added = names(both).filter((n) => !names(keysOnly).includes(n));
+    assert.deepEqual(added.sort(), ['P330', 'P331', 'P332', 'P333']);
+    assert.equal(names(both).filter((n) => ['P1365', 'P1467'].includes(n)).length, 2);
+    // A key's number is never one of the directory's, on any model.
+    const used = Object.keys(GRANDSTREAM_KEY_MODELS).flatMap((m) => grandstreamSlots(m).flatMap((s) => Object.values(s.p)));
+    assert.deepEqual(used.filter((p) => added.includes(`P${p}`)), []);
+    assert.equal(await file(NAMED), keysOnly);
+  });
+
   test('taking one off empties it on the phone', async () => {
     assert.equal((await save([dials(5, '5551230001')])).status, 200);
     assert.match(await file(NAMED), /<P1365>-1<\/P1365><P1366>0<\/P1366><P1467><\/P1467><P1468><\/P1468>/);
