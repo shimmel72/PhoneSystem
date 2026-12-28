@@ -369,6 +369,14 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   it called 911 and nobody else, and an administrator ending the sessions or
   switching the login off ended the phone. **Back** during a 911 call kept it, and a
   911 call held for a second caller was resumed and hung up.
+  A session that ended while a caller and a colleague were both on the line: the two
+  could not be put through and nobody else could be called, going back to the caller
+  worked with sound both ways, and a caller put beside 911 could be left with it.
+  After a reload the page still knew of the 911 call, and somebody else signing in in
+  another tab did not take the phone from it during the half hour.
+- The same for somebody who only has a phone, on their own web page: the first
+  password; 911, 933 and a call back during a sign-out, the time limit and **Back**;
+  911 while an administrator switched the web page off or reset the password.
 - Which call the buttons work on, and what the phone may call:
   `server/test/browser-phone.test.js`.
 - The media relay: `server/test/turn-installer.test.js`, and calls from a browser
