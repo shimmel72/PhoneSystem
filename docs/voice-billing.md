@@ -179,6 +179,9 @@ Things to know when reading it:
   never carried their calls. The result says how many calls that was.
 - **911 and other short numbers are not compared.** They are counted and left
   out; the Emergency page is where those calls are.
+- **The platform's own test calls** out by the carrier and back in are on nobody's
+  call history. They are left out, and a line says how many there were and what
+  they cost.
 - **Incoming calls are not compared on price.** We file them at no cost, so
   the difference would be the whole bill.
 - **It refuses rather than guesses.** If Telnyx does not send a whole day, or a

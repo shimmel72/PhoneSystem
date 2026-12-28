@@ -72,8 +72,9 @@ It does three things, each of which would be enough:
   payments to none, and email to files in a folder. The sign-in secret is new,
   so nobody signed in to the live portal is signed in here.
 - **The database**: trunks are switched off and their passwords removed; webhooks
-  are off; phone maker accounts, app registrations, company sign-in keys and API
-  keys are removed; automatic payment and the copy of the activity log are off.
+  are off; phone maker accounts, app registrations, company sign-in keys, API
+  keys and codes for setting up a softphone are removed; automatic payment, the
+  copy of the activity log and the test calls that go outside are off.
   A line at the top of every page says that this is a copy.
 - **systemd** refuses the portal's services every address but this machine's own.
   A login that somebody adds later still reaches nobody.

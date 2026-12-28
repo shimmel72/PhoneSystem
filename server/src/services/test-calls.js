@@ -96,6 +96,19 @@ export function testCallSettings() {
   };
 }
 
+/** The longest an outside test can last, on either side of the carrier. */
+export const OUTSIDE_SECONDS = 45;
+
+/**
+ * Every number the outside test has ever rung, for whoever reads the carrier's
+ * records of a month in which it was changed or turned off.
+ */
+export const numbersTested = () =>
+  db.prepare(
+    `SELECT id, e164, tenant_id FROM dids WHERE id = ?
+        OR id IN (SELECT json_extract(detail, '$.outside.did_id') FROM audit_log WHERE action = 'test_calls.changed' AND json_valid(detail))`,
+  ).all(Number(platformSetting('probe_outside_did')) || 0);
+
 /**
  * The password of either account. Worked out from the server's own key and
  * not stored: there is nothing to steal, back up or change when the key is
@@ -212,7 +225,7 @@ export const renderProbeDialplan = whileGenerating(() => {
       ` same => n,GotoIf($[0\${MADE} >= ${OUTSIDE_CAP}]?enough)`,
       ` same => n,Set(DB(${PROBE}/outside)=\${TODAY}-$[0\${MADE} + 1])`,
       ' same => n,Set(GROUP(portalprobe)=out)',
-      ' same => n,Set(TIMEOUT(absolute)=45)',
+      ` same => n,Set(TIMEOUT(absolute)=${OUTSIDE_SECONDS})`,
       ` same => n,Set(CALLERID(num)=${outside.from})`,
       ' same => n,Set(CALLERID(name)=)',
       ` same => n,Dial(PJSIP/${sent(outside.did.e164)}@${trunk},20)`,

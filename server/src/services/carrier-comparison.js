@@ -5,6 +5,7 @@ import { telnyxRequest } from './telnyx.js';
 import { outboundTrunkFor, serviceDialTarget } from './asterisk.js';
 import { paidCosts, pricedAsRungFrom } from './rating.js';
 import { countsAsOutside } from './spend-guard.js';
+import { numbersTested, OUTSIDE_SECONDS } from './test-calls.js';
 import { platformAlertEmail } from './ceiling-alerts.js';
 import { carrierComparisonEmail } from './email-templates.js';
 import { mailer } from './mailer.js';
@@ -465,6 +466,12 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
   const missed = [];
   const sentOn = perhapsSentOn(theirsOnly.filter((y) => y.billed > 0 || y.cents > 0), unsaid, owner);
   const maybe = [];
+  // The platform's own test calls, out by the carrier and back in, are on no
+  // account's history on purpose (services/test-calls.js). Between two numbers
+  // of one account, to the one that is tested, and over in seconds.
+  const tested = new Set(numbersTested().map((d) => plain(d.e164)));
+  const isTest = (y) => tested.has(y.to) && y.seconds <= OUTSIDE_SECONDS && owner.has(y.from) && owner.get(y.from) === owner.get(y.to);
+  const tests = [];
   const strangers = new Map();
   for (const y of theirsOnly) {
     file(y, ourNumber(y), addTheirs);
@@ -474,6 +481,10 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
     // Nor does a toll-free number or a public service, and a caller sent on to
     // one by a menu has no number for it on the record.
     if (y.cents <= 0 && y.direction === 'outbound' && !countsAsOutside(`+${y.to}`)) continue;
+    if (isTest(y)) {
+      tests.push(y);
+      continue;
+    }
     if (sentOn.has(y)) {
       maybe.push(y);
       continue;
@@ -560,6 +571,7 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
         .sort((a, b) => b.carrier.cents - a.carrier.cents || b.ours.calls - a.ours.calls),
       notes: [
         ...(maybe.length ? [`${count(maybe.length, 'call')} Telnyx charged for (${dollars(maybe.reduce((n, y) => n + y.cents, 0))}) may be ${maybe.length === 1 ? 'a caller' : 'callers'} sent on to an outside number by a menu, a queue or a group. That was not written on the record before ${noted.slice(0, 10)}, so ${maybe.length === 1 ? 'it is' : 'they are'} not counted as unbilled.`] : []),
+        ...(tests.length ? [`${count(tests.length, 'record')} (${dollars(tests.reduce((n, y) => n + y.cents, 0))}) ${tests.length === 1 ? 'is' : 'are'} of the platform’s own test calls, which go on nobody’s call history.`] : []),
         ...(elsewhere.length ? [`Left out, because their own trunk is not with Telnyx: ${elsewhere.join(', ')}.`] : []),
         ...(notNumbers ? [`${count(notNumbers, 'Telnyx record')} for something other than a phone number, such as a receptionist’s address, ${notNumbers === 1 ? 'was' : 'were'} not compared.`] : []),
         ...(unread ? [`${count(unread, 'Telnyx record')} had no time or direction and ${unread === 1 ? 'was' : 'were'} not compared.`] : []),

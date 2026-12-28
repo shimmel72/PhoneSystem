@@ -88,7 +88,11 @@ export function envProblems(env) {
 }
 
 const has = (db, table) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
-const SETTINGS = ['log_shipping', 'log_shipping_secret', 'amazon_mail_topic'];
+const SETTINGS = [
+  'log_shipping', 'log_shipping_secret', 'amazon_mail_topic',
+  // The test call out by the carrier, and the machine elsewhere that makes one.
+  'probe_outside_did', 'probe_remote_from', 'probe_remote_word',
+];
 
 /**
  * Everything in the database that reaches out by itself, or holds a key to
@@ -107,6 +111,7 @@ const REACHES_OUT = [
   ['push_tokens', 'mobile app(s) that could be rung', '1 = 1', 'DELETE FROM push_tokens'],
   ['tenant_sso', 'company sign-in(s) with a key', "enabled = 1 OR client_secret != ''", "UPDATE tenant_sso SET enabled = 0, client_secret = ''"],
   ['api_keys', 'API key(s) that open this copy too', '1 = 1', 'DELETE FROM api_keys'],
+  ['setup_codes', 'code(s) for setting up a softphone that work on this copy too', '1 = 1', 'DELETE FROM setup_codes'],
 ];
 
 export function databaseProblems(db) {
@@ -122,7 +127,7 @@ export function databaseProblems(db) {
   }
   if (has(db, 'platform_settings')) {
     const { n } = db.prepare(`SELECT count(*) AS n FROM platform_settings WHERE value != '' AND key IN (${SETTINGS.map(() => '?').join(',')})`).get(...SETTINGS);
-    if (n) out.push('the activity log, or returned mail, is connected to an outside system');
+    if (n) out.push('the activity log, returned mail or the test calls are connected to something outside');
   }
   return out;
 }

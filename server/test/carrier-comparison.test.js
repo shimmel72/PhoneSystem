@@ -204,6 +204,27 @@ describe('what does not match', () => {
     assert.ok(!/Elsewhere/.test(csv));
   });
 
+  test('the platform’s own test calls are a note, and nothing else to that number is', async () => {
+    const did = db.prepare("SELECT id FROM dids WHERE e164 = '+12165550100'").get().id;
+    db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status) VALUES (1,1,'+12165550101','active')").run();
+    // Out by the carrier and back in, from the account's other number; a week
+    // after, the tests were turned off.
+    for (const direction of ['outbound', 'inbound']) {
+      theirs({ when: '2026-11-05 03:00:00', direction, cli: '+12165550101', cld: '+12165550100', call_sec: 9 });
+    }
+    assert.deepEqual(keys(await run()), ['carrier_only'], 'nobody turned them on');
+    db.prepare("INSERT INTO audit_log (actor_email, action, entity, detail) VALUES ('ops', 'test_calls.changed', 'platform', ?)").run(JSON.stringify({ outside: { did_id: did, per_day: 1 } }));
+    db.prepare("INSERT INTO audit_log (actor_email, action, entity, detail) VALUES ('ops', 'test_calls.changed', 'platform', ?)").run(JSON.stringify({ outside: null }));
+    const quiet = await run();
+    assert.deepEqual(keys(quiet), []);
+    assert.equal(quiet.row.report.counts.carrier_only, 0);
+    assert.match(quiet.row.report.notes.join(' '), /2 records \(\$0\.01\) are of the platform’s own test calls/);
+
+    theirs({ when: '2026-11-06 10:00:00', direction: 'inbound', cli: '+13035550111', cld: '+12165550100', call_sec: 9 });
+    theirs({ when: '2026-11-07 10:00:00', cli: '+12165550101', cld: '+12165550100', call_sec: 300, billed_sec: 300 });
+    assert.equal((await run()).row.report.counts.carrier_only, 2);
+    db.exec("DELETE FROM audit_log; DELETE FROM dids WHERE e164 = '+12165550101'");
+  });
   test('a call too far apart in time is not the same call', async () => {
     ours({ when: '2026-11-05 10:00:00' });
     theirs({ when: '2026-11-05 10:05:00' });
