@@ -107,6 +107,22 @@ function lately911() {
 /** Whether a call that began then began while a dispatcher might be ringing back about this one. */
 const inTime = (emergency, began) => began >= emergency.placed - 10_000 && began <= emergency.last + CALL_BACK_MINUTES * 60_000;
 
+/**
+ * Whether a call from outside that began then, to that number or ringing those
+ * lines, may be a dispatcher ringing back. For something that is about to tell
+ * others of the call, which has no channels to look at, only what is known of it.
+ */
+export function mayBeDispatcher({ tenantId, began, number = '', lineIds = [], lines = [] }) {
+  return lately911().some((call) => {
+    if (call.tenant_id !== Number(tenantId) || !inTime(call, began)) return false;
+    if (lastTen(call.callback_number).length < 10 || numbersOf(call).has(lastTen(number))) return true;
+    const own = db
+      .prepare('SELECT e.id, e.number FROM extensions e JOIN devices d ON e.id IN (d.extension_id, d.hotdesk_extension_id) WHERE d.id = ? AND e.tenant_id = d.tenant_id')
+      .all(call.device_id);
+    return own.some((e) => lineIds.includes(e.id) || lines.includes(String(e.number)));
+  });
+}
+
 /** Whether anybody on this account has just called 911. */
 export const justCalled911 = (tenantId, now = Date.now()) =>
   lately911().some((call) => call.tenant_id === Number(tenantId) && inTime(call, now));

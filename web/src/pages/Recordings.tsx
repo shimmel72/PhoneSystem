@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import { api, apiPage, getToken, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantScope } from '../lib/tenant';
@@ -115,6 +116,21 @@ export function Recordings() {
   });
   const [playing, setPlaying] = useState<Recording | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+
+  // One recording by its address, as a webhook gives it: /recordings?id=12.
+  const [search, setSearch] = useSearchParams();
+  const linked = Number(search.get('id')) || null;
+  const { data: one, error: notThere } = useQuery({
+    queryKey: ['recording', linked],
+    queryFn: () => api<Recording>(`/recordings/${linked}`),
+    enabled: linked !== null,
+    retry: false,
+  });
+  const shown = playing ?? (linked && one?.playable ? one : null);
+  const close = () => {
+    setPlaying(null);
+    if (linked) setSearch({}, { replace: true });
+  };
 
   const isPlainUser = user?.role === 'customer_user';
   const query = { ...params, ...filters };
@@ -298,6 +314,12 @@ export function Recordings() {
         }
       />
 
+      {linked && (notThere || (one && !one.playable)) && (
+        <p role="status" className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+          {one?.denial_reason ?? 'The recording this link is about is not here: it was deleted, or it is not yours to hear.'}
+        </p>
+      )}
+
       {!isPlainUser && summary && (
         <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
           <StatTile
@@ -480,7 +502,7 @@ export function Recordings() {
             : ' Your provider cannot listen to these unless you grant it in the settings above.')}
       </p>
 
-      {playing && <PlayerModal recording={playing} onClose={() => setPlaying(null)} />}
+      {shown && <PlayerModal key={shown.id} recording={shown} onClose={close} />}
       {showSettings && settings && (
         <SettingsModal settings={settings} onClose={() => setShowSettings(false)} />
       )}

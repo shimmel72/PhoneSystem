@@ -37,7 +37,7 @@ const SWEEP_MS = 60_000;
 const PUBLIC = SERVICE_NUMBERS.filter((s) => s.handling === 'first').map((s) => s.number);
 const PUBLIC_FORM = new RegExp(`^(?:\\+1?)?(?:${PUBLIC.join('|')})$`);
 /** 911 and the others, as the switch answers them. Not 1911, which is an extension. */
-const isPublic = (number) => PUBLIC_FORM.test(String(number ?? '').trim());
+export const isPublic = (number) => PUBLIC_FORM.test(String(number ?? '').trim());
 
 /** The name in PJSIP/<name>-0000001f, or '' for anything else. */
 const endpointOf = (channel) => /^PJSIP\/(.+)-[0-9a-f]+$/i.exec(String(channel ?? ''))?.[1] ?? '';
@@ -70,10 +70,13 @@ export class CallWatch {
   #findPhone;
   #findShared;
   #listeners = new Set();
+  #lineListeners = new Set();
   #calls = new Map(); // every Linkedid it has had -> the call
   #channels = new Map(); // Uniqueid -> a channel that is there
   #gone = new Map(); // Uniqueid -> one that hung up a moment ago
   #people = new Map(); // person -> { tenantId, up: Set of channels, rings: Set }
+  #lost = new Map(); // the Linkedid of a call that was up when the switch was lost -> when that was
+  #primedAt = 0;
   #turn = 0;
   #swept = 0;
 
@@ -92,6 +95,33 @@ export class CallWatch {
   onChange(fn) {
     this.#listeners.add(fn);
     return () => this.#listeners.delete(fn);
+  }
+
+  /**
+   * fn({ what, call, tenantId, lineId, line, personId, fromNumber, fromName,
+   * to, direction, at }) when a line starts to ring and when it is answered:
+   * `what` is 'ringing' or 'answered'. Once for a line however many phones it
+   * has, and again only if it is rung again after having been answered.
+   *
+   * Only of a call heard from its beginning. After a restart nobody can say
+   * whether it was told of before. Answers how to stop.
+   */
+  onLine(fn) {
+    this.#lineListeners.add(fn);
+    return () => this.#lineListeners.delete(fn);
+  }
+
+  /**
+   * Whether a call may still be going on: one that is, or one that was when the
+   * switch was lost and that nobody has been able to ask about since.
+   */
+  mayBeUp(linkedid) {
+    return Boolean(this.#calls.get(linkedid)?.channels.size) || this.#lost.has(linkedid);
+  }
+
+  /** When the switch last said what was up, in milliseconds; 0 where it has not yet. */
+  get primedAt() {
+    return this.#primedAt;
   }
 
   /** What is going on for one person now. */
@@ -139,6 +169,7 @@ export class CallWatch {
         this.#rung(e, touched);
         break;
       case 'DialEnd':
+        if (e.DialStatus === 'ANSWER') this.#lineSays('answered', this.#channels.get(e.DestUniqueid)?.ring);
         this.#ringOver(this.#channels.get(e.DestUniqueid), touched);
         if (e.Channel && e.DialStatus === 'ANSWER' && this.#isSomebody(e.DestChannel)) this.#answered(this.#callOf(e));
         break;
@@ -159,6 +190,8 @@ export class CallWatch {
    */
   prime(rows) {
     const touched = new Set();
+    this.#primedAt = this.#now();
+    this.#lost.clear();
     // Not one that hung up while the list was on its way.
     const up = (rows ?? []).filter((row) => row.Uniqueid && !this.#channels.has(row.Uniqueid) && !this.#gone.has(row.Uniqueid));
     const found = up.map((row) => this.#appear(row, { whole: false }, touched));
@@ -177,6 +210,7 @@ export class CallWatch {
       p.up.clear();
       p.rings.clear();
     }
+    for (const [id, call] of this.#calls) if (call.channels.size) this.#lost.set(id, this.#now());
     this.#calls.clear();
     this.#channels.clear();
     this.#tell(touched);
@@ -260,6 +294,8 @@ export class CallWatch {
       // The person this phone is a sign of. A test phone is a sign of nobody.
       personId: phone && phone.kind !== 'test_phone' ? phone.person_id : null,
       up: false, ring: null, turn: ++this.#turn,
+      // The number this channel began by dialling: of a caller from outside, the account's own.
+      dialled: whole ? said(e.Exten) : '',
     };
     channel.call.channels.add(channel);
     this.#channels.set(channel.id, channel);
@@ -280,7 +316,10 @@ export class CallWatch {
     // Picked up is taken, whatever happens to the caller in the moment before the
     // two are connected. And picked up on one phone it is no longer a call for the
     // others of the line, though the switch takes a moment to tell them.
-    if (channel.ring) this.#answered(channel.call);
+    if (channel.ring) {
+      this.#lineSays('answered', channel.ring);
+      this.#answered(channel.call);
+    }
     for (const phone of [...(channel.ring?.phones ?? [])]) this.#ringOver(phone, touched);
     if (channel.up) return;
     channel.up = true;
@@ -333,6 +372,8 @@ export class CallWatch {
         via: this.#shared(phone.tenant_id, dialled),
         quiet: call.quiet || isPublic(number) || /^e911-(?:alert|say)-/.test(context),
         whole: Boolean(from?.whole),
+        to: from?.dialled ?? '',
+        said: '',
         turn: 0,
         phones: new Set(),
       };
@@ -347,7 +388,26 @@ export class CallWatch {
     if (!ring.phones.size) ring.at = new Date(this.#now()).toISOString();
     ring.phones.add(channel);
     channel.ring = ring;
+    // The portal's own test phone is not somebody being called.
+    if (phone.kind !== 'test_phone') this.#lineSays('ringing', ring);
     this.#showRing(ring, touched);
+  }
+
+  /** Tells whoever listens for lines, once for each thing a line does. */
+  #lineSays(what, ring) {
+    if (!ring || ring.said === what || !ring.whole || ring.quiet || ring.call.quiet) return;
+    // Taken on the test phone, which nobody was told is ringing.
+    if (what === 'answered' && ring.said !== 'ringing') return;
+    ring.said = what;
+    const { tenantId, lineId, line, personId, fromNumber, fromName, to, direction } = ring;
+    const told = { what, call: ring.call.id, tenantId, lineId, line, personId, fromNumber, fromName, to, direction, at: new Date(this.#now()).toISOString() };
+    for (const fn of this.#lineListeners) {
+      try {
+        fn(told);
+      } catch (err) {
+        console.error(`[calls] somebody listening for ringing lines failed: ${err.message}`);
+      }
+    }
   }
 
   #shared(tenantId, number) {
@@ -441,6 +501,7 @@ export class CallWatch {
     if (now - this.#swept < SWEEP_MS) return;
     this.#swept = now;
     for (const [id, was] of this.#gone) if (now - was.at > REMEMBER_MS) this.#gone.delete(id);
+    for (const [id, at] of this.#lost) if (now - at > FORGET_AFTER_MS) this.#lost.delete(id);
     const touched = new Set();
     for (const call of new Set(this.#calls.values())) {
       if (now - call.at < FORGET_AFTER_MS) continue;

@@ -3864,6 +3864,20 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints (
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
 
+-- Call records gathering into one call, for whoever is told of each call once
+-- (services/connectors/calls.js). A row is a call, by the number the switch
+-- gives everything that belongs together, and is written only for an account
+-- that asked. Times are in milliseconds. Kept two days after it was told.
+CREATE TABLE IF NOT EXISTS connector_calls (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  call_key    TEXT    NOT NULL,
+  first_id    INTEGER NOT NULL,              -- the first of its rows in cdrs
+  last_row_at INTEGER NOT NULL,              -- when the latest of them was found
+  done        INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (tenant_id, call_key)
+);
+
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint_id   INTEGER NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,

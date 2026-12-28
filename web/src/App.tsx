@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Link, Navigate, Outlet, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from './lib/auth';
+import { afterSignIn, cameFor } from './lib/after-sign-in';
 import { mayOpen } from './lib/may';
 import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
@@ -65,6 +66,13 @@ import { Texting } from './pages/Texting';
 import { HotDesks } from './pages/HotDesks';
 import { OpeningHours } from './pages/OpeningHours';
 
+/** To the sign-in form, remembering the recording a link was about. */
+function ToSignIn() {
+  const { pathname, search } = useLocation();
+  cameFor(pathname + search);
+  return <Navigate to="/login" replace />;
+}
+
 export function App() {
   const { user, loading, isPlatform } = useAuth();
   // The tab's title and icon follow the brand the operator chose, if any.
@@ -92,7 +100,7 @@ export function App() {
         {/* Open only when the operator has opened sign-up; the page says so otherwise. */}
         <Route path="/signup" element={<Signup />} />
         <Route path="/status" element={<StatusPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }
@@ -105,7 +113,7 @@ export function App() {
       <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
       {user.password_due ? <><ChoosePassword /><SoftphoneDock /></> : (
       <Routes>
-        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/login" element={<Navigate to={afterSignIn()} replace />} />
         <Route element={<><Outlet /><SoftphoneDock /></>}>
           <Route path="/q/:token" element={<PublicQuote />} />
           <Route path="/set-password" element={<SetPassword />} />
@@ -137,7 +145,7 @@ export function App() {
     // them during a call. Another person's phone is another one.
     <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
     <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/login" element={<Navigate to={afterSignIn()} replace />} />
       {/* Without the shell, and still with the call that is up. */}
       <Route element={<><Outlet /><SoftphoneDock /></>}>
         <Route path="/q/:token" element={<PublicQuote />} />

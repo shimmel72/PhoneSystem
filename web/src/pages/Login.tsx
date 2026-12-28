@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, hasSession, saidWhyEnded, whyEnded } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
+import { afterSignIn } from '../lib/after-sign-in';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { setPageTitle } from '../lib/title';
 import { MfaEnrolment } from '../components/MfaEnrolment';
@@ -166,7 +167,7 @@ export function Login() {
         setEnded('');
         setMethods(res.methods);
         setReason(res.reason);
-        if (res.next === 'done') navigate('/', { replace: true });
+        if (res.next === 'done') navigate(afterSignIn(), { replace: true });
         else setStep(res.next);
       })
       .catch(setError)
@@ -184,7 +185,7 @@ export function Login() {
       setEnded('');
       setMethods(res.methods);
       setReason(res.reason);
-      if (res.next === 'done') navigate('/', { replace: true });
+      if (res.next === 'done') navigate(afterSignIn(), { replace: true });
       else setStep(res.next);
     } catch (err) {
       setError(err);
@@ -199,7 +200,7 @@ export function Login() {
     setError(null);
     try {
       const res = await verifyMfa(code.trim(), remember);
-      if (res.next === 'done') return navigate('/', { replace: true });
+      if (res.next === 'done') return navigate(afterSignIn(), { replace: true });
       setReason(res.reason);
       setCode('');
       setStep(res.next);
@@ -324,7 +325,7 @@ export function Login() {
             </form>
           ) : step === 'enrol' ? (
             <MfaEnrolment
-              onDone={() => navigate('/', { replace: true })}
+              onDone={() => navigate(afterSignIn(), { replace: true })}
               // The server's own words for why, not this page's guess at
               // them. The sentence that used to be hardcoded here talked
               // about health information, which stopped being the reason

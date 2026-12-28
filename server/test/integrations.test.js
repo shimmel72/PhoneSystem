@@ -218,6 +218,22 @@ describe('webhooks', () => {
     assert.equal(JSON.parse(received[0].body).event, 'test');
   });
 
+  test('offered with the first two events; more are ticked, and the words of texts, later', async () => {
+    const page = (await as(ADMIN, '/integrations')).body.data;
+    assert.deepEqual(page.events.filter((e) => e.usual).map((e) => e.key), ['call.completed', 'voicemail.received']);
+    assert.ok(page.events.every((e) => e.label && e.hint));
+    assert.equal(page.webhooks.find((w) => w.id === hook.id).include_words, false);
+    const put = (body, who = ADMIN) => as(who, `/integrations/webhooks/${hook.id}`, { method: 'PUT', body });
+    assert.equal((await put({ events: ['text.everything'] })).status, 422);
+    assert.equal((await put({ include_words: true }, 'admin@sunrise.demo.com')).status, 404);
+    const more = await put({ events: ['call.completed', 'voicemail.received', 'text.received'], include_words: true });
+    assert.deepEqual([more.body.data.events.length, more.body.data.include_words], [3, true], more.text);
+    // What is not said stays as it is.
+    assert.equal((await put({ enabled: true })).body.data.include_words, true);
+    const back = await put({ events: ['call.completed', 'voicemail.received'], include_words: false });
+    assert.deepEqual([back.body.data.events, back.body.data.include_words], [['call.completed', 'voicemail.received'], false]);
+  });
+
   test("a finished call is sent to its own account's webhook only, signed", async () => {
     received.length = 0;
     await tick(); // settles the cursors

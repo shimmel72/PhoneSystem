@@ -135,7 +135,10 @@ export function record({
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(tenant_id, path) DO UPDATE SET
          cdr_id       = coalesce(excluded.cdr_id, recordings.cdr_id),
-         duration     = excluded.duration,
+         -- The switch writes several records of one call and the last is of the
+         -- call as a whole, with no time talked: an answered call from outside
+         -- was listed as a recording of no length.
+         duration     = max(recordings.duration, excluded.duration),
          bytes        = excluded.bytes,
          sha256       = excluded.sha256,
          status       = excluded.status,

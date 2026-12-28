@@ -29,17 +29,19 @@ type Hook = {
   id: number;
   url: string;
   events: string[];
+  include_words: boolean;
   enabled: boolean;
   failures: number;
   disabled_reason: string;
 };
+type Happening = { key: string; label: string; hint: string; usual: boolean };
 type Data = {
   available: boolean;
   checked?: boolean;
   can_make_keys: boolean;
   keys: Key[];
   webhooks: Hook[];
-  events: { key: string; label: string }[];
+  events: Happening[];
   areas: { path: string; write: boolean }[];
 };
 type Delivery = { id: number; event: string; status: string; attempts: number; response_code: number | null; error: string; created_at: string };
@@ -191,13 +193,47 @@ function KeysCard({ data, params, queryKey }: { data: Data; params: Record<strin
   );
 }
 
+/** What a webhook is told of. The same to add one and to change one. */
+function Events({ all, events, words, onChange }: {
+  all: Happening[]; events: string[]; words: boolean; onChange: (events: string[], words: boolean) => void;
+}) {
+  const texts = events.some((e) => e.startsWith('text.'));
+  return (
+    <fieldset className="space-y-3">
+      <legend className="mb-2 text-xs font-medium text-slate-600 dark:text-neutral-300">What it is told of</legend>
+      <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+        {all.map((e) => (
+          <div key={e.key}>
+            <Toggle
+              checked={events.includes(e.key)}
+              label={e.label}
+              // In the order of the list, whatever they were ticked in.
+              onChange={(v) => onChange(all.map((x) => x.key).filter((k) => (k === e.key ? v : events.includes(k))), words)}
+            />
+            <p className="mt-0.5 pl-[2.875rem] text-xs text-slate-500 dark:text-neutral-400">{e.hint}</p>
+          </div>
+        ))}
+      </div>
+      {texts && (
+        <div>
+          <Toggle checked={words} label="Include the words of texts" onChange={(v) => onChange(events, v)} />
+          <p className="mt-0.5 pl-[2.875rem] text-xs text-slate-500 dark:text-neutral-400">
+            Copies what people wrote to your own system. It cannot be deleted there from here.
+          </p>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 function WebhooksCard({ data, params, queryKey }: { data: Data; params: Record<string, any>; queryKey: any[] }) {
   const [url, setUrl] = useState('');
-  const [events, setEvents] = useState<string[]>(data.events.map((e) => e.key));
+  const [events, setEvents] = useState<string[]>(data.events.filter((e) => e.usual).map((e) => e.key));
+  const [words, setWords] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const create = useAction({
-    request: () => post(`/integrations/webhooks${qs(params)}`, { url, events }),
+    request: () => post(`/integrations/webhooks${qs(params)}`, { url, events, ...(words ? { include_words: true } : {}) }),
     invalidate: [queryKey],
     success: 'Webhook added',
     onDone: (d: any) => {
@@ -210,27 +246,18 @@ function WebhooksCard({ data, params, queryKey }: { data: Data; params: Record<s
     <Card className="lg:col-span-2">
       <CardHeader
         title="Webhooks"
-        subtitle="Have your own system told when a call ends or a voicemail arrives. Each message is signed so you can tell it came from here."
+        subtitle="Have your own system told of calls, voicemail, texts, faxes and recordings as they happen. Each message is signed so you can tell it came from here."
       />
       <div className="space-y-4 p-5">
         {secret && <ShownOnce label="The signing secret for this webhook." value={secret} onClose={() => setSecret(null)} />}
         {data.webhooks.map((h) => (
-          <HookRow key={h.id} hook={h} params={params} queryKey={queryKey} open={open === h.id} onOpen={() => setOpen(open === h.id ? null : h.id)} onSecret={setSecret} />
+          <HookRow key={h.id} hook={h} all={data.events} params={params} queryKey={queryKey} open={open === h.id} onOpen={() => setOpen(open === h.id ? null : h.id)} onSecret={setSecret} />
         ))}
         {may('POST /api/integrations/webhooks') && <div className="space-y-3 rounded-lg border border-dashed border-slate-300 p-3 dark:border-neutral-700">
           <Field label="Address (https)" hint="Your system's address. It must be on the public internet.">
             <Input value={url} placeholder="https://example.com/phone-events" onChange={(e) => setUrl(e.target.value)} />
           </Field>
-          <div className="flex flex-wrap gap-4">
-            {data.events.map((e) => (
-              <Toggle
-                key={e.key}
-                checked={events.includes(e.key)}
-                label={e.label}
-                onChange={(v) => setEvents(v ? [...events, e.key] : events.filter((x) => x !== e.key))}
-              />
-            ))}
-          </div>
+          <Events all={data.events} events={events} words={words} onChange={(e, w) => { setEvents(e); setWords(w && e.some((x) => x.startsWith('text.'))); }} />
           <Button needs="POST /api/integrations/webhooks" variant="primary" disabled={!url.trim() || !events.length || create.isPending} onClick={() => create.mutate(undefined)}>
             Add webhook
           </Button>
@@ -243,6 +270,7 @@ function WebhooksCard({ data, params, queryKey }: { data: Data; params: Record<s
 
 function HookRow({
   hook,
+  all,
   params,
   queryKey,
   open,
@@ -250,6 +278,7 @@ function HookRow({
   onSecret,
 }: {
   hook: Hook;
+  all: Happening[];
   params: Record<string, any>;
   queryKey: any[];
   open: boolean;
@@ -266,6 +295,13 @@ function HookRow({
     request: (enabled: boolean) => put(`${base}${qs(params)}`, { enabled }),
     invalidate: [queryKey],
     success: (_d, v) => (v ? 'Webhook on' : 'Webhook off'),
+  });
+  const [editing, setEditing] = useState<{ events: string[]; words: boolean } | null>(null);
+  const save = useAction({
+    request: () => put(`${base}${qs(params)}`, { events: editing?.events, include_words: editing?.words }),
+    invalidate: [queryKey],
+    success: 'Saved. It is told of these from now on.',
+    onDone: () => setEditing(null),
   });
   const test = useAction({
     request: () => post(`${base}/test${qs(params)}`),
@@ -292,7 +328,7 @@ function HookRow({
         <Badge tone={hook.enabled ? 'good' : 'neutral'}>{hook.enabled ? 'On' : 'Off'}</Badge>
         {hook.failures > 0 && <Badge tone="warning">{hook.failures} failed in a row</Badge>}
       </div>
-      <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{hook.events.join(', ')}</p>
+      <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">{hook.events.join(', ')}{hook.include_words ? ', with the words of texts' : ''}</p>
       {hook.disabled_reason && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{hook.disabled_reason}</p>}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button needs="POST /api/integrations/webhooks/:id/test" size="sm" disabled={test.isPending} onClick={() => test.mutate(undefined)}>
@@ -300,6 +336,9 @@ function HookRow({
         </Button>
         <Button needs="PUT /api/integrations/webhooks/:id" size="sm" onClick={() => toggle.mutate(!hook.enabled)}>
           {hook.enabled ? 'Switch off' : 'Switch on'}
+        </Button>
+        <Button needs="PUT /api/integrations/webhooks/:id" size="sm" onClick={() => setEditing(editing ? null : { events: hook.events, words: hook.include_words })}>
+          {editing ? 'Cancel' : 'Change events'}
         </Button>
         <Button needs="GET /api/integrations/webhooks/:id/deliveries" size="sm" onClick={onOpen}>
           {open ? 'Hide deliveries' : 'Recent deliveries'}
@@ -311,6 +350,15 @@ function HookRow({
           Remove
         </Button>
       </div>
+      {editing && (
+        <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800">
+          <Events all={all} events={editing.events} words={editing.words} onChange={(events, words) => setEditing({ events, words: words && events.some((x) => x.startsWith('text.')) })} />
+          <Button variant="primary" size="sm" disabled={!editing.events.length || save.isPending} onClick={() => save.mutate(undefined)}>
+            Save events
+          </Button>
+          {save.error && <ErrorNote error={save.error} />}
+        </div>
+      )}
       {open && (
         <div className="mt-3 text-xs">
           {deliveries.data?.length ? (

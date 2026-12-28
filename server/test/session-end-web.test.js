@@ -422,7 +422,7 @@ test('911 and 933 are known in every form people type', () => {
   assert.equal(cleanDial('+1 (310) 555-0100'), '+13105550100');
 });
 
-test('the pages use it', () => {
+test('the pages use it', async () => {
   const read = (f) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'src', f), 'utf8');
   const phone = read('components/softphone.tsx');
   assert.match(phone, /holdPage\(\(\) => \{/);
@@ -460,9 +460,17 @@ test('the pages use it', () => {
   const personal = app.slice(app.indexOf("if (user.role === 'customer_user')"), app.indexOf('const isAdmin'));
   assert.match(personal, /<SoftphoneProvider key=\{[^\n]*user\.id\}`\}>\s*\{user\.password_due \? <><ChoosePassword \/><SoftphoneDock \/><\/> : \(\s*<Routes>/);
   assert.match(personal, /<Route element=\{<><Outlet \/><SoftphoneDock \/><\/>\}>\s*<Route path="\/q\/:token"/);
-  for (const f of ['pages/Login.tsx', 'pages/SetPassword.tsx']) {
-    assert.ok(!/navigate\('\/'\)/.test(read(f)) && read(f).includes("navigate('/', { replace: true })"), f);
+  for (const [f, to] of [['pages/Login.tsx', 'afterSignIn()'], ['pages/SetPassword.tsx', "'/'"]]) {
+    const went = read(f).match(/navigate\([^\n]*/g);
+    assert.ok(went.length && went.every((n) => n.startsWith(`navigate(${to}, { replace: true })`)), `${f}: ${went}`);
   }
+  // Where that is: the recording a link was about, and otherwise the front page.
+  const { cameFor, afterSignIn } = await import(path.join(import.meta.dirname, '..', '..', 'web', 'src', 'lib', 'after-sign-in.ts'));
+  for (const [address, to] of [['/recordings?id=12', '/recordings?id=12'], ['/calls', '/'], ['/recordings?id=12', '/recordings?id=12'], ['//evil.example/recordings?id=1', '/'], ['/recordings?id=1&x=//evil', '/'], ['/', '/']]) {
+    cameFor(address);
+    assert.equal(afterSignIn(), to, address);
+  }
+  assert.equal(app.match(/<Route path="\/login" element=\{<Navigate to=\{afterSignIn\(\)\} replace \/>\} \/>/g).length, 2);
   assert.match(read('pages/SetPassword.tsx'), /if \(phoneBusy\('911'\)\) return setError/);
   const layout = read('components/Layout.tsx');
   assert.ok(!layout.includes('<SoftphoneProvider'));

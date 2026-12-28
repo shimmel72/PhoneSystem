@@ -8,7 +8,10 @@ import { decrypt, encrypt } from '../lib/secrets.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
 import { privateAddress, publicLookup } from '../lib/public-address.js';
 import { carriesPhi } from '../lib/phi.js';
-import { leaderOnly } from '../lib/cluster.js';
+import { isLeader, leaderOnly } from '../lib/cluster.js';
+import { callWatch, isPublic } from './call-watch.js';
+import { endedCalls, neverTold, skipCalls, startCalls } from './connectors/calls.js';
+import { mayBeDispatcher } from './protected-calls.js';
 
 /**
  * Webhooks: the portal telling an account's own system that something
@@ -19,6 +22,9 @@ import { leaderOnly } from '../lib/cluster.js';
  * to the code that writes them. That keeps the call path and the switch's
  * configuration exactly as they were, and an account with no webhook costs
  * one indexed query per table per run.
+ *
+ * A phone that rings is the exception, because it is news for seconds: that
+ * is heard from services/call-watch.js and sent at once, beside the queue.
  *
  * Each delivery is signed with the endpoint's own secret, retried with
  * growing gaps for about a day, and given up after that. An endpoint that
@@ -33,7 +39,28 @@ import { leaderOnly } from '../lib/cluster.js';
 export const EVENTS = {
   'call.completed': 'A call ended (answered or not)',
   'voicemail.received': 'A new voicemail was left',
+  'call.ended': 'A whole call ended (once per call)',
+  'call.ringing': 'A line starts ringing',
+  'call.answered': 'A line answers',
+  'text.received': 'A text arrived',
+  'text.sent': 'A text was sent',
+  'fax.received': 'A fax arrived',
+  'recording.ready': 'A recording is ready',
 };
+/** What the page says under each. */
+export const EVENT_HINTS = {
+  'call.completed': 'Several per call when a call rings more than one phone. For one per call choose A whole call ended.',
+  'voicemail.received': 'About half a minute after the message was left.',
+  'call.ended': 'For calls with somebody outside, about half a minute after it is over: answered, voicemail or missed, and by whom.',
+  'call.ringing': 'At once, for every line that rings: a group of four is four of these.',
+  'call.answered': 'At once, with the line that picked up.',
+  'text.received': 'On your texting numbers. Without the words, unless you include them below.',
+  'text.sent': 'On your texting numbers, from a person or an automatic reply.',
+  'fax.received': 'Who sent it, to which number, and how many pages. Not the fax itself.',
+  'recording.ready': 'With a link to it in the portal, which asks for a sign-in. Never the audio.',
+};
+/** The two there were at first, and what a new webhook is offered. */
+export const DEFAULT_EVENTS = ['call.completed', 'voicemail.received'];
 export const MAX_ENDPOINTS = 5;
 const BACKOFF_MINUTES = [1, 5, 30, 120, 360, 720]; // then given up: about 20 hours in all
 const DISABLE_AFTER = 50;
@@ -74,6 +101,7 @@ export const shownEndpoint = (e) => ({
   id: e.id,
   url: e.url,
   events: String(e.events ?? '').split(',').filter(Boolean),
+  include_words: Boolean(e.include_words),
   enabled: Boolean(e.enabled),
   failures: e.failures,
   disabled_reason: e.disabled_reason,
@@ -91,13 +119,13 @@ export function endpointFor(tenantId, id) {
   return e;
 }
 
-export function createEndpoint({ tenantId, url, events, by }) {
+export function createEndpoint({ tenantId, url, events, includeWords = false, by }) {
   const n = db.prepare('SELECT COUNT(*) AS n FROM webhook_endpoints WHERE tenant_id = ?').get(tenantId).n;
   if (n >= MAX_ENDPOINTS) throw new HttpError(409, `An account can have ${MAX_ENDPOINTS} webhooks.`);
   const secret = newSecret();
   const id = db
-    .prepare('INSERT INTO webhook_endpoints (tenant_id, url, secret, events, created_by) VALUES (?, ?, ?, ?, ?)')
-    .run(tenantId, url, encrypt(secret), events.join(','), by).lastInsertRowid;
+    .prepare('INSERT INTO webhook_endpoints (tenant_id, url, secret, events, include_words, created_by) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(tenantId, url, encrypt(secret), events.join(','), includeWords ? 1 : 0, by).lastInsertRowid;
   // Nothing that happened before the webhook existed is sent to it.
   ensureCursors();
   return { ...shownEndpoint(endpointFor(tenantId, id)), secret };
@@ -117,7 +145,10 @@ export function deliveriesFor(endpointId, limit = 50) {
 /**
  * Where each source is read from. `row` turns a stored row into what the
  * account is told: no recording, no transcript, no audio -- the account can
- * fetch those with the portal or an API key if it wants them.
+ * fetch those with the portal or an API key if it wants them. The words of a
+ * text are there only for a webhook on which somebody ticked that.
+ *
+ * `ready` says that a row is as it will stay; the ones after it wait with it.
  */
 const SOURCES = [
   {
@@ -156,7 +187,65 @@ const SOURCES = [
       received_at: r.received_at,
     }),
   },
+  {
+    event: (r) => (r.direction === 'in' ? 'text.received' : 'text.sent'),
+    events: ['text.received', 'text.sent'],
+    table: 'sms_messages',
+    cursor: 'webhook_cursor_texts',
+    // One that is on its way to the carrier has not been sent yet.
+    ready: (r) => r.purpose !== 'texting' || r.status !== 'queued' || age(r.created_at) > 2 * 60_000,
+    // The other texts in the table are the portal's own: sign-in codes, notices.
+    send: (r) => r.purpose === 'texting' && r.tenant_id !== null && !['queued', 'failed'].includes(r.status) && !isPublic(r.peer_number),
+    row: (r, e) => ({
+      id: r.id,
+      number: r.direction === 'in' ? r.to_number : r.from_number,
+      peer: r.peer_number || (r.direction === 'in' ? r.from_number : r.to_number),
+      at: iso(r.sent_at || r.created_at),
+      has_media: r.media_count > 0,
+      ...(e.include_words ? { body: r.body } : {}),
+    }),
+    words: (e) => Boolean(e.include_words),
+  },
+  {
+    event: 'fax.received',
+    table: 'fax_messages',
+    cursor: 'webhook_cursor_faxes',
+    send: (r) => r.direction === 'inbound' && r.status === 'received' && age(r.created_at) < DAY_MS,
+    row: (r) => ({ id: r.id, from: r.from_number, to: r.to_number, pages: r.pages, at: iso(r.created_at) }),
+  },
+  {
+    event: 'recording.ready',
+    table: 'recordings',
+    cursor: 'webhook_cursor_recordings',
+    // Each record of the call says again how long the recording is.
+    settle: "AND created_at <= datetime('now', '-30 seconds')",
+    // A call nobody took can leave a file with nothing in it.
+    send: (r) => r.status === 'stored' && r.duration > 0 && age(r.started_at) < DAY_MS && !ofEmergency(r),
+    row: (r) => ({
+      id: r.id,
+      call_id: callIdOf(r),
+      duration_seconds: r.duration,
+      at: iso(r.started_at),
+      link: portalPage(`/recordings?id=${r.id}`),
+    }),
+  },
 ];
+
+const DAY_MS = 24 * 3_600_000;
+const utc = (value) => (/[TZ]/.test(String(value)) ? Date.parse(value) : Date.parse(`${String(value).replace(' ', 'T')}Z`));
+const age = (value) => Date.now() - utc(value);
+const iso = (value) => (Number.isFinite(utc(value)) ? new Date(utc(value)).toISOString() : '');
+const portalPage = (page) => {
+  const base = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  return base ? `${base}${page}` : '';
+};
+/** The call a recording is of, by the number `call.ended` gives it. */
+const callIdOf = (r) => (r.cdr_id && db.prepare('SELECT linkedid FROM cdrs WHERE id = ?').get(r.cdr_id)?.linkedid) || r.uniqueid;
+const ofEmergency = (r) =>
+  neverTold({
+    tenantId: r.tenant_id, from: r.src, to: r.dst, uniqueids: [r.uniqueid, callIdOf(r)],
+    inbound: r.direction === 'inbound', began: utc(r.started_at), lines: [r.extension_number].filter(Boolean),
+  });
 
 /** Starts each cursor at "now" the first time, so a new webhook gets no backlog. */
 function ensureCursors() {
@@ -166,7 +255,16 @@ function ensureCursors() {
       setPlatformSetting(s.cursor, String(max), 'webhooks');
     }
   }
+  startCalls();
 }
+
+/** One message, as it is stored: whole and encrypted where it carries somebody's words. */
+function messageFor(e, { event, eventId, data, sealed = false }) {
+  const text = JSON.stringify({ id: eventId, event, created_at: new Date().toISOString(), account_id: e.tenant_id, data });
+  return sealed ? encrypt(text) : text;
+}
+
+const wants = (e, event) => e.events.split(',').includes(event);
 
 /** Turns new rows into deliveries for the endpoints that asked for them. */
 export function collect() {
@@ -180,35 +278,120 @@ export function collect() {
       const max = db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM ${s.table}`).get().m;
       if (String(max) !== platformSetting(s.cursor)) setPlatformSetting(s.cursor, String(max), 'webhooks');
     }
+    skipCalls();
     return 0;
   }
   const insert = db.prepare(
-    'INSERT INTO webhook_deliveries (endpoint_id, tenant_id, event, event_id, payload) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO webhook_deliveries (endpoint_id, tenant_id, event, event_id, payload, sealed) VALUES (?, ?, ?, ?, ?, ?)',
   );
   let queued = 0;
   for (const s of SOURCES) {
-    const wanting = endpoints.filter((e) => e.events.split(',').includes(s.event));
+    const wanting = endpoints.filter((e) => (s.events ?? [s.event]).some((event) => wants(e, event)));
     const from = Number(platformSetting(s.cursor)) || 0;
     // A voicemail is left for half a minute first (settle), so the caller
     // details the switch writes beside it are there before it is sent.
-    const rows = db
+    const found = db
       .prepare(`SELECT * FROM ${s.table} WHERE id > ? ${s.settle ?? ''} ORDER BY id LIMIT ?`)
       .all(from, BATCH);
+    const wait = s.ready ? found.findIndex((r) => !s.ready(r)) : -1;
+    const rows = wait < 0 ? found : found.slice(0, wait);
     if (!rows.length) continue;
     db.transaction(() => {
       for (const r of rows) {
         if (s.send && !s.send(r)) continue;
-        for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id)) {
-          const eventId = `evt_${s.event.split('.')[0]}_${r.id}`;
-          const payload = JSON.stringify({ id: eventId, event: s.event, created_at: new Date().toISOString(), account_id: r.tenant_id, data: s.row(r) });
-          insert.run(e.id, e.tenant_id, s.event, eventId, payload);
+        const event = typeof s.event === 'function' ? s.event(r) : s.event;
+        const eventId = `evt_${event.split('.')[0]}_${r.id}`;
+        for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id && wants(x, event))) {
+          const sealed = Boolean(s.words?.(e));
+          insert.run(e.id, e.tenant_id, event, eventId, messageFor(e, { event, eventId, data: s.row(r, e), sealed }), sealed ? 1 : 0);
           queued++;
         }
       }
       setPlatformSetting(s.cursor, String(rows.at(-1).id), 'webhooks');
     })();
   }
+  const forCalls = endpoints.filter((e) => wants(e, 'call.ended'));
+  if (!forCalls.length) skipCalls();
+  else {
+    endedCalls(forCalls.map((e) => e.tenant_id), (tenantId, call, lastRowAt) => {
+      const eventId = `evt_ended_${call.call_id}`;
+      for (const e of forCalls.filter((x) => x.tenant_id === tenantId && utc(x.created_at) <= lastRowAt)) {
+        insert.run(e.id, tenantId, 'call.ended', eventId, messageFor(e, { event: 'call.ended', eventId, data: call }), 0);
+        queued++;
+      }
+    });
+  }
   return queued;
+}
+
+// ------------------------------------------------------------ as it rings ---
+
+/** After this, that a phone is ringing is of no use to anybody. */
+const LIVE_FOR_S = 30;
+const LIVE_RETRY_S = 5;
+/** To one receiver at a time, so that a busy morning does not flood it. */
+const LIVE_AT_ONCE = 5;
+const live = new Map(); // endpoint -> { sending, waiting: [delivery ids] }
+
+/**
+ * A line starts to ring, or is answered. Heard on the switch's own connection,
+ * so nothing is looked up until that event has been dealt with.
+ */
+function lineSaid(told) {
+  setImmediate(() => {
+    try {
+      tellLine(told);
+    } catch (err) {
+      console.error(`[webhooks] a ringing phone could not be told of: ${err.message}`);
+    }
+  });
+}
+
+export function tellLine({ what, call, tenantId, lineId, line, personId, fromNumber, fromName, to, direction, at }) {
+  const event = `call.${what}`;
+  const wanting = db.prepare('SELECT * FROM webhook_endpoints WHERE tenant_id = ? AND enabled = 1').all(tenantId).filter((e) => wants(e, event));
+  // On the leader only, as everything else here; and nothing of an account that holds health information.
+  if (!wanting.length || !isLeader() || carriesPhi(tenantId)) return [];
+  if (direction === 'inbound' && mayBeDispatcher({ tenantId, began: Date.parse(at), number: to, lineIds: [lineId] })) return [];
+  const person = personId ? db.prepare('SELECT name FROM users WHERE id = ? AND tenant_id = ?').get(personId, tenantId)?.name ?? '' : '';
+  const eventId = `evt_${what}_${call}_${line}_${Date.parse(at)}`;
+  const data = { call_id: call, line, person, direction, from: fromNumber, from_name: fromName, to, at };
+  const ids = wanting.map((e) =>
+    db
+      .prepare(
+        `INSERT INTO webhook_deliveries (endpoint_id, tenant_id, event, event_id, payload, expires_at)
+         VALUES (?, ?, ?, ?, ?, datetime(?, '+${LIVE_FOR_S} seconds'))`,
+      )
+      .run(e.id, tenantId, event, eventId, messageFor(e, { event, eventId, data }), at).lastInsertRowid);
+  ids.forEach((id, i) => sendSoon(wanting[i].id, id));
+  return ids;
+}
+
+/** Sent beside the queue: a receiver that is slow for one message holds up no ringing phone of another account. */
+function sendSoon(endpointId, id) {
+  const q = live.get(endpointId) ?? { sending: 0, waiting: [] };
+  live.set(endpointId, q);
+  q.waiting.push(id);
+  const next = async () => {
+    if (q.sending >= LIVE_AT_ONCE) return;
+    const due = q.waiting.shift();
+    if (due === undefined) {
+      if (!q.sending) live.delete(endpointId);
+      return;
+    }
+    q.sending++;
+    try {
+      await deliverOne(due);
+      const again = db.prepare("SELECT 1 FROM webhook_deliveries WHERE id = ? AND status = 'pending'").get(due);
+      if (again) setTimeout(() => sendSoon(endpointId, due), LIVE_RETRY_S * 1000 + 100).unref?.();
+    } catch (err) {
+      console.error(`[webhooks] ${err.message}`);
+    } finally {
+      q.sending--;
+      next();
+    }
+  };
+  next();
 }
 
 /** A test message, sent through the same queue. */
@@ -296,13 +479,21 @@ function claim(where, args, limit) {
     .all(...args, limit);
 }
 
+/** Somebody's words are kept until they are sent or given up, and no longer. */
+const KEPT = "CASE WHEN sealed = 1 THEN '' ELSE payload END";
+
 async function sendOne(d) {
   const e = db.prepare('SELECT * FROM webhook_endpoints WHERE id = ?').get(d.endpoint_id);
   if (!e) return false;
   // Queued before the account started holding health information: dropped,
   // not sent.
   if (carriesPhi(e.tenant_id)) {
-    db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: the account now holds health information' WHERE id = ?").run(d.id);
+    db.prepare(`UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: the account now holds health information', payload = ${KEPT} WHERE id = ?`).run(d.id);
+    return false;
+  }
+  const isLive = d.expires_at !== null;
+  if (isLive && utc(d.expires_at) < Date.now()) {
+    db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: too late to be of use' WHERE id = ?").run(d.id);
     return false;
   }
   const ts = Math.floor(Date.now() / 1000);
@@ -310,11 +501,12 @@ async function sendOne(d) {
   let code = null;
   let error = '';
   try {
-    const res = await post(e.url, d.payload, {
+    const body = d.sealed ? decrypt(d.payload) : d.payload;
+    const res = await post(e.url, body, {
       'user-agent': 'PhoneSystem-Webhooks/1',
       'x-webhook-id': d.event_id,
       'x-webhook-event': d.event,
-      'x-webhook-signature': signature(decrypt(e.secret), ts, d.payload),
+      'x-webhook-signature': signature(decrypt(e.secret), ts, body),
     });
     code = res.status;
     ok = code >= 200 && code < 300;
@@ -324,14 +516,21 @@ async function sendOne(d) {
   }
   const attempts = d.attempts + 1;
   if (ok) {
-    db.prepare("UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, response_code = ?, error = '', delivered_at = datetime('now') WHERE id = ?").run(attempts, code, d.id);
+    db.prepare(`UPDATE webhook_deliveries SET status = 'delivered', attempts = ?, response_code = ?, error = '', delivered_at = datetime('now'), payload = ${KEPT} WHERE id = ?`).run(attempts, code, d.id);
     if (d.event !== 'test') db.prepare("UPDATE webhook_endpoints SET failures = 0, last_success_at = datetime('now') WHERE id = ?").run(e.id);
     return true;
+  }
+  if (isLive) {
+    // Once more in a moment, and then never: and it is not counted against the
+    // webhook, which a receiver too slow for this may otherwise be fine with.
+    db.prepare(`UPDATE webhook_deliveries SET status = ?, attempts = ?, response_code = ?, error = ?, next_attempt_at = datetime('now', '+${LIVE_RETRY_S} seconds') WHERE id = ?`)
+      .run(attempts < 2 ? 'pending' : 'failed', attempts, code, error, d.id);
+    return false;
   }
   const wait = BACKOFF_MINUTES[attempts - 1];
   // A test is tried once: whoever pressed the button is watching for the answer.
   if (wait === undefined || d.event === 'test') {
-    db.prepare("UPDATE webhook_deliveries SET status = 'failed', attempts = ?, response_code = ?, error = ? WHERE id = ?").run(attempts, code, error, d.id);
+    db.prepare(`UPDATE webhook_deliveries SET status = 'failed', attempts = ?, response_code = ?, error = ?, payload = ${KEPT} WHERE id = ?`).run(attempts, code, error, d.id);
   } else {
     db.prepare(`UPDATE webhook_deliveries SET status = 'pending', attempts = ?, response_code = ?, error = ?, next_attempt_at = datetime('now', '+${wait} minutes') WHERE id = ?`).run(attempts, code, error, d.id);
   }
@@ -349,7 +548,7 @@ async function sendOne(d) {
 /** Stops a webhook, and drops what was waiting for it. */
 export function switchOff(endpointId, reason = '') {
   db.prepare("UPDATE webhook_endpoints SET enabled = 0, disabled_reason = ?, updated_at = datetime('now') WHERE id = ?").run(reason, endpointId);
-  db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'The webhook was switched off' WHERE endpoint_id = ? AND status IN ('pending', 'sending') AND event != 'test'").run(endpointId);
+  db.prepare(`UPDATE webhook_deliveries SET status = 'failed', error = 'The webhook was switched off', payload = ${KEPT} WHERE endpoint_id = ? AND status IN ('pending', 'sending') AND event != 'test'`).run(endpointId);
 }
 
 /**
@@ -359,7 +558,8 @@ export function switchOff(endpointId, reason = '') {
 export async function deliver({ limit = 200 } = {}) {
   const started = Date.now();
   let sent = 0;
-  const rows = claim('', [], limit);
+  // A ringing phone is sent by itself (sendSoon); here only to say it was too late.
+  const rows = claim("AND (d.expires_at IS NULL OR d.expires_at < datetime('now'))", [], limit);
   const byEndpoint = new Map();
   for (const d of rows) byEndpoint.set(d.endpoint_id, [...(byEndpoint.get(d.endpoint_id) ?? []), d]);
   await Promise.all(
@@ -393,6 +593,7 @@ export async function tick() {
 export function startWebhookWorker() {
   // On the leader only: two nodes would each send every event.
   const run = leaderOnly('webhooks', tick);
+  callWatch.onLine(lineSaid);
   const timer = setInterval(() => {
     run().catch((err) => console.error(`[webhooks] ${err.message}`));
   }, 15_000);

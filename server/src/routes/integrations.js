@@ -8,7 +8,9 @@ import { encrypt } from '../lib/secrets.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { AREAS, createKey, keysFor, revokeKey } from '../services/api-keys.js';
 import {
+  DEFAULT_EVENTS,
   EVENTS,
+  EVENT_HINTS,
   createEndpoint,
   deliverOne,
   deliveriesFor,
@@ -61,7 +63,7 @@ router.get(
         can_make_keys: !req.user.is_staff && req.user.role === 'customer_admin' && req.user.tenant_id === tenant.id,
         keys: keysFor(tenant.id),
         webhooks: endpointsFor(tenant.id),
-        events: Object.entries(EVENTS).map(([key, label]) => ({ key, label })),
+        events: Object.entries(EVENTS).map(([key, label]) => ({ key, label, hint: EVENT_HINTS[key] ?? '', usual: DEFAULT_EVENTS.includes(key) })),
         areas: AREAS.map((a) => ({ path: a.path, write: a.write })),
       },
     });
@@ -114,9 +116,9 @@ router.post(
   wrap(async (req, res) => {
     const tenant = account(req);
     assertAllowed(tenant);
-    const body = parse(z.object({ url, events: eventList }), req.body ?? {});
-    const made = createEndpoint({ tenantId: tenant.id, url: body.url, events: [...new Set(body.events)], by: req.user.email });
-    audit(req, { action: 'webhook.created', entity: 'webhook', entityId: made.id, tenantId: tenant.id, detail: { url: made.url, events: made.events } });
+    const body = parse(z.object({ url, events: eventList, include_words: z.boolean().optional() }), req.body ?? {});
+    const made = createEndpoint({ tenantId: tenant.id, url: body.url, events: [...new Set(body.events)], includeWords: Boolean(body.include_words), by: req.user.email });
+    audit(req, { action: 'webhook.created', entity: 'webhook', entityId: made.id, tenantId: tenant.id, detail: { url: made.url, events: made.events, ...(made.include_words ? { include_words: true } : {}) } });
     res.status(201).json({ data: made });
   }),
 );
@@ -126,16 +128,17 @@ router.put(
   wrap(async (req, res) => {
     const tenant = account(req);
     const e = endpointFor(tenant.id, req.params.id);
-    const body = parse(z.object({ url: url.optional(), events: eventList.optional(), enabled: z.boolean().optional() }), req.body ?? {});
+    const body = parse(z.object({ url: url.optional(), events: eventList.optional(), include_words: z.boolean().optional(), enabled: z.boolean().optional() }), req.body ?? {});
     if (body.enabled) assertAllowed(tenant);
     if (body.enabled === false && e.enabled) switchOff(e.id, '');
     db.prepare(
-      `UPDATE webhook_endpoints SET url = ?, events = ?, enabled = ?, failures = CASE WHEN ? THEN 0 ELSE failures END,
+      `UPDATE webhook_endpoints SET url = ?, events = ?, include_words = ?, enabled = ?, failures = CASE WHEN ? THEN 0 ELSE failures END,
          disabled_reason = CASE WHEN ? THEN '' ELSE disabled_reason END,
          last_success_at = CASE WHEN ? THEN datetime('now') ELSE last_success_at END, updated_at = datetime('now') WHERE id = ?`,
     ).run(
       body.url ?? e.url,
       body.events ? [...new Set(body.events)].join(',') : e.events,
+      body.include_words === undefined ? e.include_words : body.include_words ? 1 : 0,
       body.enabled === undefined ? e.enabled : body.enabled ? 1 : 0,
       body.enabled ? 1 : 0,
       body.enabled ? 1 : 0,
