@@ -170,6 +170,7 @@ const plant = (portal) =>
     run("INSERT INTO account_contacts (tenant_id, name, phone, notes) VALUES (?, '${CONTACT}', '+12165550188', '${CONTACT}')", t.id);
     run("INSERT INTO shared_contacts (tenant_id, name, number) VALUES (?, '${CONTACT}', '+12165550188')", t.id);
     run("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://hooks.example/${SECRET}url', ?, '[]')", t.id, S('hook'));
+    const slack = run("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'slack', '#front-desk', ?)", t.id, S('slack'));
     run("INSERT INTO sms_brands (tenant_id, company_name, ein) VALUES (?, 'Acme', '${SECRET}ein')", t.id);
     run("INSERT INTO reseller_payout_details (reseller_id, method, account_name, routing_number, account_number, account_last4, contact_email) VALUES (1, 'ach', 'Payee', '${SECRET}rtn', ?, '1234', 'pay@example.com')", S('bank'));
     run("INSERT INTO tenant_kyc (tenant_id, id_type, id_value, id_last4) VALUES (?, 'ein', ?, '6789')", t.id, S('kyc'));
@@ -186,7 +187,7 @@ const plant = (portal) =>
       '/conferences': room, '/support/requests': request, '/billing/invoices': at('invoices'), '/billing/payments': at('payments'), '/billing/payouts/statements': at('reseller_statements', '1=1'),
       '/porting': at('port_orders'), '/quotes': at('quotes', '1=1'), '/resellers': 1, resource: 'ring-groups', '/routing/ring-groups': at('ring_groups'), '/routing/ivrs': at('ivrs'),
       '/routing/paging-groups': at('paging_groups'), slug: 'master-service-agreement', '/provisioning/devices': at('devices', "tenant_id = ? AND kind = 'desk_phone'"), '/voicemail': 1, userId: at('users'), extensionId: at('extensions'), kind: 'unavailable',
-      '/platform/rate-decks': at('rate_decks', '1=1'),
+      '/connectors': slack, provider: 'slack', '/platform/rate-decks': at('rate_decks', '1=1'),
     };`);
 
 describe('what counts as a secret', () => {

@@ -1213,6 +1213,30 @@ export function callsStoppedEmail({ to, name = '', account = '', support = '', b
   };
 }
 
+/** To an account's administrators, when a service they connected takes no more notices (services/connectors/). */
+export function connectionStoppedEmail({ to, account = '', service, name = '', link = '', support = '', brand = PLATFORM_BRAND }) {
+  const subject = `Notices to ${service} have stopped`;
+  const what = `${service} no longer takes notices from your phone system${name ? ` for ${name}` : ''}, so nobody there is told of missed calls, voicemail, texts or faxes. Usually the channel was archived or deleted, or our app was removed in ${service}.`;
+  const act = `To start them again, open Settings, then Integrations, and connect the channel again. If you have mended it in ${service}, press Send a test there instead: when it arrives, notices go on. What happened in between is not sent later. It is in the portal as always.`;
+  const lines = ['Hello,', '', what, '', act, ...(link ? ['', link] : []), ...(support ? ['', `Questions: ${support}`] : [])];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: `Calls are not affected. ${service} is not told of them.`,
+      eyebrow: 'Integrations',
+      tone: 'warning',
+      title: `${service} is not told any more`,
+      context: account,
+      body: [greeting(''), p(escapeHtml(what)), p(escapeHtml(act)), ...(link ? [button(link, 'Open Integrations', { color: brand.color })] : [])].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
 /**
  * To an account's administrators, when switching off a login or a line left
  * phones that make emergency calls only.

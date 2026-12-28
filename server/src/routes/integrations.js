@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
 import { carriesPhi } from '../lib/phi.js';
 import { encrypt } from '../lib/secrets.js';
-import { requireCustomerAdmin } from './extensions.js';
 import { AREAS, createKey, keysFor, revokeKey } from '../services/api-keys.js';
 import {
   DEFAULT_EVENTS,
@@ -35,20 +35,7 @@ import {
  */
 export const router = Router();
 
-function account(req) {
-  const tenant = req.scope.resolveTenant(req);
-  requireCustomerAdmin(req);
-  return tenant;
-}
-
-function assertAllowed(tenant) {
-  if (carriesPhi(tenant.id)) {
-    throw new HttpError(403, 'API keys and webhooks are not available on an account that holds health information.');
-  }
-  if (tenant.calling_restricted && tenant.restricted_by === 'signup') {
-    throw new HttpError(403, 'API keys and webhooks can be set up once your account has been checked.');
-  }
-}
+const assertAllowed = (tenant) => mayLeave(tenant, 'API keys and webhooks');
 
 router.get(
   '/',
@@ -57,10 +44,10 @@ router.get(
     res.json({
       data: {
         available: !carriesPhi(tenant.id),
-        checked: !(tenant.calling_restricted && tenant.restricted_by === 'signup'),
+        checked: !unchecked(tenant),
         // Only one of the account's own administrators can make a key: a key
         // acts as the person who made it, and staff act across accounts.
-        can_make_keys: !req.user.is_staff && req.user.role === 'customer_admin' && req.user.tenant_id === tenant.id,
+        can_make_keys: isOwnAdministrator(req, tenant),
         keys: keysFor(tenant.id),
         webhooks: endpointsFor(tenant.id),
         events: Object.entries(EVENTS).map(([key, label]) => ({ key, label, hint: EVENT_HINTS[key] ?? '', usual: DEFAULT_EVENTS.includes(key) })),
@@ -83,7 +70,7 @@ router.post(
   wrap(async (req, res) => {
     const tenant = account(req);
     assertAllowed(tenant);
-    if (req.user.is_staff || req.user.role !== 'customer_admin' || req.user.tenant_id !== tenant.id) {
+    if (!isOwnAdministrator(req, tenant)) {
       throw new HttpError(403, "Only one of the account's own administrators can make an API key. It acts as them.");
     }
     const body = parse(keySchema, req.body ?? {});

@@ -23,6 +23,7 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Voicemail** | 90 days after it is listened to, by default; unheard messages are never swept | Per mailbox / account |
 | **Faxes** | Kept until the account sets a fax retention | Account's fax settings |
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
+| **Notices to a connected Slack channel** | The names and numbers until it is sent, three days at most; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
 | **911 calls, 933 tests, acceptances of the 911 notice and terms** | Never deleted, even by a purge: evidence the rules ask the provider to keep | — |
 | **Backups** | The newest of each of the last 14 days (then weekly copies where a second place is set up) | [backup-restore.md](backup-restore.md) |

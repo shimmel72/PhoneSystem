@@ -138,6 +138,9 @@ export const SKIP_PATHS = [
   '/platform/call-traces',
   '/maintenance',
   '/platform/log-shipping',
+  // Who else is told of a call, once it is over.
+  '/connectors',
+  '/platform/connectors',
 ];
 
 /** For tests and the doctor: what has happened so far. */

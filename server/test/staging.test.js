@@ -35,6 +35,9 @@ before(() => {
   const tenant = db.prepare("SELECT id FROM tenants LIMIT 1").get().id;
   db.prepare("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://customer.example/hook', 'enc:v1:x', 'call.completed')").run(tenant);
   db.prepare("INSERT INTO tenant_sso (tenant_id, client_secret, enabled) VALUES (?, 'enc:v1:x', 1)").run(tenant);
+  db.prepare("INSERT INTO connector_apps (provider, enabled, client_id, client_secret) VALUES ('slack', 1, 'c', 'enc:v1:x')").run();
+  const slack = db.prepare("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'slack', '#front-desk', 'enc:v1:x')").run(tenant).lastInsertRowid;
+  db.prepare("INSERT INTO connector_jobs (connection_id, tenant_id, kind, dedupe) VALUES (?, ?, 'missed', 'x')").run(slack, tenant);
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id) VALUES ('yealink', 'K')").run();
   db.prepare('UPDATE tenants SET autopay = 1 WHERE id = ?').run(tenant);
   db.prepare("INSERT INTO platform_settings (key, value) VALUES ('log_shipping', '{\"on\":true}'), ('log_shipping_secret', 'enc:v1:x')").run();
@@ -68,7 +71,7 @@ test('a restored backup is not safe, and it is said', () => {
   const r = run(['check']);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /NOT SAFE/);
-  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/]) assert.match(r.stdout, line);
+  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /connected service\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/]) assert.match(r.stdout, line);
   assert.doesNotMatch(r.stdout, /live-TELNYX_API_KEY/, 'names, not values');
 });
 
@@ -114,6 +117,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.equal(db.prepare("SELECT count(*) AS n FROM trunks WHERE password != '' OR status != 'disabled'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM webhook_endpoints WHERE enabled = 1').get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM redirect_accounts').get().n, 0);
+  assert.equal(db.prepare("SELECT (SELECT count(*) FROM connections) + (SELECT count(*) FROM connector_jobs) + (SELECT count(*) FROM connector_apps WHERE enabled = 1 OR client_secret != '') AS n").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM tenants WHERE autopay = 1').get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);

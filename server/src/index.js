@@ -105,6 +105,7 @@ import { router as signupRoutes } from './routes/signup.js';
 import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as integrationRoutes } from './routes/integrations.js';
+import { platformRouter as connectorAppRoutes, publicRouter as connectorPublicRoutes, router as connectorRoutes } from './routes/connectors.js';
 import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
@@ -121,6 +122,7 @@ import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
+import { startConnectorWorker, sweepConnectors } from './services/connectors/jobs.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { manifestFor, shellFor } from './lib/brand-page.js';
@@ -458,6 +460,8 @@ app.use('/api/signup', signupRoutes);
 // through it is open (limited inside); setting it up needs a session.
 app.use('/api/sso/config', ssoConfigRoutes);
 app.use('/api/sso', ssoRoutes);
+// The way to a service somebody is connecting, and the way back.
+app.use('/api/connectors', connectorPublicRoutes);
 // The public status page: a 404 until the operator turns it on.
 app.use('/api/status', statusPublicRoutes);
 
@@ -559,6 +563,7 @@ secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
 secured.use('/platform/filings', filingRoutes);
 secured.use('/platform/call-traces', callTraceRoutes);
 secured.use('/platform/log-shipping', logShippingRoutes);
+secured.use('/platform/connectors', connectorAppRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
@@ -571,6 +576,7 @@ secured.use('/reseller-programme', resellerProgrammeRoutes);
 // Support requests from customers, the staff queue, and the help articles.
 secured.use('/support', supportRoutes);
 secured.use('/integrations', integrationRoutes);
+secured.use('/connectors', connectorRoutes);
 secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
 // The browser phone: a person's own WebRTC device, for calling from the portal.
@@ -721,6 +727,11 @@ function runRetentionSweep() {
     pruneRateLimits();
   } catch (err) {
     console.error(`[throttle] prune failed: ${err.message}`);
+  }
+  try {
+    sweepConnectors();
+  } catch (err) {
+    console.error(`[connectors] prune failed: ${err.message}`);
   }
   try {
     // The SMS outbox and the second-factor codes, on the same timer for the
@@ -932,6 +943,7 @@ const server = app.listen(PORT, () => {
   // Webhooks: finds new calls and voicemails and sends them to the accounts
   // that asked. Does nothing for an account with no webhook.
   startWebhookWorker();
+  startConnectorWorker();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

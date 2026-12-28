@@ -2008,6 +2008,14 @@ in, and its address and callback number never change. Repeated wrong PINs
 lock the extension for 30 minutes. Steps: `docs/deploy-centos10.md` §9.13;
 everything else: [docs/hot-desking.md](docs/hot-desking.md).
 
+### Slack
+
+A customer can have a Slack channel told of missed calls, voicemail, texts and
+faxes: who and when, never what was said or written, and nothing of 911, 933,
+988 or 711. No page mentions it until you have registered an app at Slack and
+put its client ID and secret under **Settings → System**.
+[docs/integrations.md](docs/integrations.md).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

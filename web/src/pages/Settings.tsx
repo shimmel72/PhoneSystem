@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, setToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
@@ -17,6 +18,7 @@ import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
+import { ConnectedServicesCard, ConnectorAppsCard } from '../components/connected-services';
 import { MediaLibrary } from '../components/media-picker';
 import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
@@ -72,7 +74,9 @@ export function Settings() {
     { id: 'system', label: 'System', show: !isPlainUser },
   ].filter((t) => t.show);
 
-  const [tab, setTab] = useState('you');
+  // Named in the address by what sends somebody here: an email, a service they come back from.
+  const [address] = useSearchParams();
+  const [tab, setTab] = useState(address.get('tab') ?? 'you');
   // The account tabs disappear when a reseller steps out of a customer. Left
   // on one of them the page would render nothing at all, which reads as a
   // broken screen rather than as a tab that no longer applies.
@@ -211,7 +215,12 @@ export function Settings() {
         )}
 
         {/* API keys and webhooks: the account's own administrators', or staff to revoke. */}
-        {active === 'integrations' && tenant && <IntegrationsCard params={params} />}
+        {active === 'integrations' && tenant && (
+          <>
+            {may('GET /api/connectors') && <ConnectedServicesCard key={`${tenant.id}`} params={params} />}
+            <IntegrationsCard params={params} />
+          </>
+        )}
 
         {active === 'branding' && (isSuper ? <PlatformBrandingCard /> : <BrandingCard />)}
 
@@ -224,6 +233,7 @@ export function Settings() {
             {isPlatform && may('GET /api/system/mail/returned') && <ReturnedMailCard />}
             {isPlatform && <SwitchCard />}
             {isSuper && <PlatformOptionsCard />}
+            {isSuper && <ConnectorAppsCard />}
             {(isSuper || user?.role === 'reseller_admin') && <MaintenanceCard />}
 
             {tenantId && may('GET /api/system/config/:kind') && (

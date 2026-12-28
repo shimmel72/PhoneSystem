@@ -1,16 +1,16 @@
 import crypto from 'node:crypto';
-import http from 'node:http';
 import net from 'node:net';
-import https from 'node:https';
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
-import { privateAddress, publicLookup } from '../lib/public-address.js';
+import { privateAddress } from '../lib/public-address.js';
 import { carriesPhi } from '../lib/phi.js';
 import { isLeader, leaderOnly } from '../lib/cluster.js';
 import { callWatch, isPublic } from './call-watch.js';
 import { endedCalls, neverTold, skipCalls, startCalls } from './connectors/calls.js';
+import { post, testing } from './connectors/http.js';
+import { noticeTakers } from './connectors/notices.js';
 import { mayBeDispatcher } from './protected-calls.js';
 
 /**
@@ -65,9 +65,6 @@ export const MAX_ENDPOINTS = 5;
 const BACKOFF_MINUTES = [1, 5, 30, 120, 360, 720]; // then given up: about 20 hours in all
 const DISABLE_AFTER = 50;
 const BATCH = 200;
-
-/** Off a production server only, so the tests' receiver on this machine can be reached. */
-const testing = () => Boolean(process.env.WEBHOOK_ALLOW_PRIVATE_FOR_TESTS) && process.env.NODE_ENV !== 'production';
 
 /** Whether an address can be used, as a sentence when it cannot. */
 export function urlProblem(raw) {
@@ -176,7 +173,9 @@ const SOURCES = [
     // indexed again as a new row, and a mailbox indexed for the first time
     // finds every old message -- neither is "a voicemail was left".
     settle: "AND created_at <= datetime('now', '-30 seconds')",
-    send: (r) => r.folder === 'INBOX' && Date.parse(`${String(r.received_at).replace(' ', 'T')}Z`) >= Date.now() - 6 * 3600_000,
+    // The time is written with a T and a Z by whatever finds the message in the
+    // switch's folder: every real one.
+    send: (r) => r.folder === 'INBOX' && age(r.received_at) <= 6 * 3600_000 && !leftByEmergency(r),
     row: (r) => ({
       id: r.id,
       mailbox_id: r.box_id,
@@ -247,8 +246,14 @@ const ofEmergency = (r) =>
     inbound: r.direction === 'inbound', began: utc(r.started_at), lines: [r.extension_number].filter(Boolean),
   });
 
+/** A dispatcher who rang back and reached the mailbox, or 988. */
+const leftByEmergency = (m) => {
+  const line = db.prepare('SELECT e.number FROM voicemail_boxes b JOIN extensions e ON e.id = b.extension_id WHERE b.id = ? AND b.tenant_id = ?').get(m.box_id, m.tenant_id)?.number;
+  return neverTold({ tenantId: m.tenant_id, from: m.caller_id_num, to: m.called_number, inbound: true, began: utc(m.received_at), lines: [line].filter(Boolean) });
+};
+
 /** Starts each cursor at "now" the first time, so a new webhook gets no backlog. */
-function ensureCursors() {
+export function ensureCursors() {
   for (const s of SOURCES) {
     if (platformSetting(s.cursor) === '') {
       const max = db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM ${s.table}`).get().m;
@@ -266,11 +271,18 @@ function messageFor(e, { event, eventId, data, sealed = false }) {
 
 const wants = (e, event) => e.events.split(',').includes(event);
 
-/** Turns new rows into deliveries for the endpoints that asked for them. */
+/**
+ * Turns new rows into deliveries for the endpoints that asked for them, and
+ * into notices for connected services (services/connectors/notices.js), which
+ * are asked for here because an event can be read from a cursor only once.
+ */
 export function collect() {
   // An account that has since started carrying health information is sent
   // nothing: caller numbers and times are part of a patient's record.
-  const endpoints = db.prepare('SELECT * FROM webhook_endpoints WHERE enabled = 1').all().filter((e) => !carriesPhi(e.tenant_id));
+  const endpoints = [
+    ...db.prepare('SELECT * FROM webhook_endpoints WHERE enabled = 1').all().filter((e) => !carriesPhi(e.tenant_id)),
+    ...noticeTakers(),
+  ];
   ensureCursors();
   if (!endpoints.length) {
     // Keep the cursors at the end so switching one on later sends nothing old.
@@ -302,6 +314,10 @@ export function collect() {
         const event = typeof s.event === 'function' ? s.event(r) : s.event;
         const eventId = `evt_${event.split('.')[0]}_${r.id}`;
         for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id && wants(x, event))) {
+          if (e.take) {
+            e.take(event, eventId, r);
+            continue;
+          }
           const sealed = Boolean(s.words?.(e));
           insert.run(e.id, e.tenant_id, event, eventId, messageFor(e, { event, eventId, data: s.row(r, e), sealed }), sealed ? 1 : 0);
           queued++;
@@ -316,6 +332,10 @@ export function collect() {
     endedCalls(forCalls.map((e) => e.tenant_id), (tenantId, call, lastRowAt) => {
       const eventId = `evt_ended_${call.call_id}`;
       for (const e of forCalls.filter((x) => x.tenant_id === tenantId && utc(x.created_at) <= lastRowAt)) {
+        if (e.take) {
+          e.take('call.ended', eventId, call);
+          continue;
+        }
         insert.run(e.id, tenantId, 'call.ended', eventId, messageFor(e, { event: 'call.ended', eventId, data: call }), 0);
         queued++;
       }
@@ -405,60 +425,7 @@ export function queueTest(endpoint) {
 
 // --------------------------------------------------------------- sending ---
 
-const DEADLINE_MS = 10_000;
 const RUN_LIMIT_MS = 60_000;
-
-/**
- * One POST. Resolves to { status } or rejects with a short reason.
- *
- * The deadline is for the whole request: node's own timeout is only for
- * silence, and a receiver that sends one byte every few seconds would
- * otherwise hold a delivery open for hours. The address connected to is
- * checked again once connected, which covers an address typed as a number
- * (no lookup happens for those).
- */
-function post(url, body, headers) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const lib = u.protocol === 'https:' ? https : http;
-    let settled = false;
-    const done = (fn, v) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(v);
-    };
-    const req = lib.request(
-      u,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
-        ...(testing() ? {} : { lookup: publicLookup }),
-      },
-      (res) => {
-        // Nothing the receiver says is kept beyond its status.
-        res.resume();
-        res.on('error', () => {});
-        done(resolve, { status: res.statusCode });
-        req.destroy();
-      },
-    );
-    const timer = setTimeout(() => {
-      req.destroy();
-      done(reject, new Error('No answer within 10 seconds'));
-    }, DEADLINE_MS);
-    req.on('socket', (socket) => {
-      socket.once('connect', () => {
-        if (!testing() && privateAddress(socket.remoteAddress)) {
-          req.destroy();
-          done(reject, new Error('The address is not on the public internet'));
-        }
-      });
-    });
-    req.on('error', (err) => done(reject, new Error(err.code === 'EPRIVATEADDRESS' ? 'The address is not on the public internet' : err.code || err.message)));
-    req.end(body);
-  });
-}
 
 /**
  * Takes rows to send, so that no other run (another node, the test button)

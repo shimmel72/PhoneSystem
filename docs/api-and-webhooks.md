@@ -11,6 +11,9 @@ Each customer account can connect its own systems to the phone system:
 Nothing changes for an account that does not use them. Nothing needs to be
 set on the server.
 
+No system of their own, only a Slack channel to tell? That needs neither:
+[integrations.md](integrations.md).
+
 ## Where
 
 **Settings → Integrations**, for the account's administrators. Your staff
@@ -150,7 +153,8 @@ is right about it. Calls between extensions are sent too, with `direction`
 None of the events after the first two are sent for a call or text to or from
 911, 933, 988 or 711. For an hour after somebody calls 911, calls in to that
 line and its numbers are left out as well, because one of them may be the
-dispatcher ringing back. `call.completed` is sent for all of them, as before.
+dispatcher ringing back. That goes for a voicemail (`voicemail.received`) too.
+`call.completed` is sent for all of them, as before.
 
 ### The words of a text
 

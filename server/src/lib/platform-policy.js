@@ -549,6 +549,8 @@ export const POLICY = {
   'GET /api/platform/log-shipping': 'F',
   'PUT /api/platform/log-shipping': 'F',
   'POST /api/platform/log-shipping/test': 'F',
+  'GET /api/platform/connectors': 'F',
+  'PUT /api/platform/connectors/:provider': 'F',
   'GET /api/platform/trunks': 'SR',
   'POST /api/platform/trunks': 'F',
   'PATCH /api/platform/trunks/:id': 'F',
@@ -660,6 +662,16 @@ export const POLICY = {
   'POST /api/integrations/webhooks/:id/test': 'S',
   'GET /api/integrations/webhooks/:id/deliveries': 'F',
   'DELETE /api/integrations/webhooks/:id': 'F',
+
+  // connected services
+  'GET /api/connectors': 'SR',
+  'POST /api/connectors/:provider/start': 'F',
+  'POST /api/connectors/:provider/address': 'F',
+  'PUT /api/connectors/:id': 'F',
+  'DELETE /api/connectors/:id': 'S',
+  'POST /api/connectors/:id/test': 'F',
+  'GET /api/connectors/:id/activity': 'F',
+  'POST /api/connectors/:id/activity/:job/retry': 'F',
 
   // organisation
   'GET /api/organisation/sites': 'SR',
@@ -933,6 +945,8 @@ export const OUTSIDE_THE_GATE = new Set([
   'GET /api/sso/start',
   'GET /api/sso/callback',
   'POST /api/sso/exchange',
+  'GET /api/connectors/go',
+  'GET /api/connectors/callback',
   'GET /api/status',
   'GET /prov/_check',
   'GET /prov/:token/:file',

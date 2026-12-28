@@ -108,6 +108,7 @@ describe('an account’s data', () => {
                                VALUES (1,1,'INV-1','2026-11-01','2026-12-01','open',2500,2500,'2026-12-20')\`).run().lastInsertRowid;
       db.prepare("INSERT INTO invoice_items (invoice_id,kind,description,quantity,unit_cents,amount_cents,wholesale_cents) VALUES (?,'plan','Std',1,2500,2500,1234)").run(inv);
       db.prepare("INSERT INTO payments (tenant_id,invoice_id,amount_cents,method) VALUES (1,?,1000,'check')").run(inv);
+      db.prepare("INSERT INTO connections (tenant_id,provider,name,credential,settings) VALUES (1,'slack','#front-desk','SLACK-SECRET-ADDRESS','{\\"events\\":[\\"missed\\"]}'),(2,'slack','#theirs','x','{}')").run();
     `);
     proc = await startServer({
       cwd: SERVER,
@@ -147,7 +148,7 @@ describe('an account’s data', () => {
     assert.match(res.headers.get('content-disposition'), /attachment; filename="acme-data-\d{4}-\d{2}-\d{2}\.zip"/);
     const files = unzip(res.buf);
     assert.deepEqual(Object.keys(files).sort(), [
-      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
+      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'connected-services.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
       'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'users.csv',
     ]);
     assert.equal(JSON.parse(files['account.json']).name, 'Acme');
@@ -155,6 +156,8 @@ describe('an account’s data', () => {
     assert.match(files['devices.csv'], /acme-desk/);
     assert.match(files['call-records.csv'], /c-1/);
     assert.doesNotMatch(files['call-records.csv'], /c-other/, 'another account’s call is in the export');
+    assert.match(files['connected-services.csv'], /Slack,#front-desk,,missed,every number and line/);
+    assert.doesNotMatch(files['connected-services.csv'], /#theirs/);
     assert.match(files['invoices.csv'], /INV-1/);
     assert.match(files['payments.csv'], /check/);
     assert.match(files['README.txt'], /Not included: passwords/);
@@ -163,7 +166,7 @@ describe('an account’s data', () => {
   test('it carries no passwords, secrets, credentials or wholesale cost', async () => {
     const files = unzip((await api('/tenants/1/export.zip', { token: tokens.admin, raw: true })).buf);
     const all = Object.values(files).join('\n');
-    for (const secret of ['SIP-SECRET-PASS', 'MFA-SECRET-VALUE', 'prov-SECRET-token', '$2a$', '$2b$', '4321']) {
+    for (const secret of ['SIP-SECRET-PASS', 'SLACK-SECRET-ADDRESS', 'MFA-SECRET-VALUE', 'prov-SECRET-token', '$2a$', '$2b$', '4321']) {
       assert.ok(!all.includes(secret), `${secret} is in the export`);
     }
     assert.doesNotMatch(files['numbers.csv'], /wholesale|\b77\b/);

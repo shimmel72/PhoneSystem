@@ -117,6 +117,20 @@ describe('a webhook from before', () => {
   });
 });
 
+test('a voicemail is told whichever way its time is written: real ones have a T and a Z', async () => {
+  hook(OURS, ['voicemail.received']);
+  const box = db.prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = ? LIMIT 1').get(OURS).id;
+  const put = db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, received_at, created_at) VALUES (?, ?, 'INBOX', ?, ?, ?, datetime('now', '-40 seconds'))");
+  const at = Date.now() - 60_000;
+  put.run(OURS, box, '3105550101', 'a', stamp(at));
+  put.run(OURS, box, '3105550102', 'b', new Date(at).toISOString());
+  put.run(OURS, box, '988', 'd', new Date(at).toISOString());
+  put.run(OURS, box, '3105550103', 'c', new Date(at - 7 * 3600_000).toISOString());
+  hooks.collect();
+  await hooks.deliver();
+  assert.deepEqual(got.map((g) => g.data.from), ['3105550101', '3105550102']);
+});
+
 describe('a whole call, once', () => {
   test('a group of phones: who answered, and the talk of that phone only', () => {
     const key = records([
