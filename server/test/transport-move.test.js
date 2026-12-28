@@ -225,6 +225,82 @@ describe('the order', () => {
     assert.ok(!both());
   });
 
+  test('one whose template is changed keeps both, or is put back with the reason when the template cannot hold them', async () => {
+    const [a, b] = [add(), add()];
+    for (const d of [a, b]) { pbx.signIn(d); put(d); }
+    await pass();
+    await through(a);
+    for (let i = 0; i < 3 && row(b).status !== 'sent'; i++) await pass();
+    await through(b);
+    const says = (d, name) => new RegExp(`^${name.replaceAll('.', '\\.')} = (.*)$`, 'm').exec(renderForDevice(d.id).body)?.[1];
+    const either = (d) => renderPjsipConf(1).split(/^(?=\[)/m).some((s) => s.startsWith(`[${d.sip_username}]\ntype=endpoint`) && /^media_encryption_optimistic=yes$/m.test(s));
+    db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = ?').run(model('T8x%'), a.id);
+    await pass();
+    assert.deepEqual([row(a).status, says(a, 'account.1.sip_server.2.transport_type'), either(a)], ['moved', '0', true]);
+    assert.equal((await moves.overview(account(1))).phones.find((p) => p.device_id === a.id).status, 'moved');
+
+    // b was put back by a person, and has not read that when its template is changed.
+    noteFetched(b.id, 'both');
+    moves.putBack(req(), account(1), b.id);
+    db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = ?').run(model('T8x%'), b.id);
+    await pass();
+    assert.deepEqual([row(b)?.status, either(b)], ['put_back', true], 'the switch still takes it where it is');
+
+    // No room for two: its old connection, at once, and never no file.
+    const own = Number(db.prepare(`INSERT INTO phone_models (vendor, model, file_pattern, format, template, status)
+      SELECT vendor, 'Two lines', file_pattern, format, template || char(10) || 'account.2.enable = 1', 'active' FROM phone_models WHERE id = ?`).run(T4).lastInsertRowid);
+    db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = ?').run(own, a.id);
+    assert.equal(moves.takenBackBy(own), 1);
+    noteFetched(a.id, 'both');
+    for (const busy of [null, a.sip_username, null]) {
+      // During a call as well, and after it, it is the same file.
+      pbx.busy = busy;
+      asterisk().onThePhone = () => Boolean(busy);
+      const file = renderForDevice(a.id);
+      assert.deepEqual([file.problems, says(a, 'account.1.sip_server.1.transport_type'), says(a, 'account.1.srtp_encryption')], [[], '0', '0']);
+      noteFetched(a.id, file.stage);
+    }
+    delete asterisk().onThePhone;
+    await pass();
+    assert.deepEqual([row(a).status, row(a).open], ['put_back', 1]);
+    assert.match(row(a).note, /template was changed/);
+    assert.equal(db.prepare('SELECT transport FROM devices WHERE id = ?').get(a.id).transport, 'transport-udp');
+    assert.equal(moves.takenBackBy(own), 0);
+  });
+
+  test('an account whose provisioning address is taken away has nothing put back for it', async () => {
+    const d = add();
+    pbx.signIn(d);
+    put(d);
+    await pass();
+    await through(d);
+    const { provisioning_token: token } = account(1);
+    db.prepare("UPDATE tenants SET provisioning_token = '' WHERE id = 1").run();
+    try {
+      await pass();
+      assert.equal(row(d).status, 'moved', 'its phones read nothing any more, and have both');
+    } finally {
+      db.prepare('UPDATE tenants SET provisioning_token = ? WHERE id = 1').run(token);
+    }
+  });
+
+  test('one still being prepared when its template is changed is told nothing', async () => {
+    const d = add();
+    pbx.signIn(d);
+    put(d);
+    await pass();
+    assert.equal(row(d).status, 'preparing');
+    const was = db.prepare('SELECT template FROM phone_models WHERE id = ?').get(T4).template;
+    db.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(`${was}\naccount.2.enable = 1\n`, T4);
+    try {
+      await pass();
+      await pass();
+    } finally {
+      db.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(was, T4);
+    }
+    assert.deepEqual([pbx.told, row(d)], [[], undefined]);
+  });
+
   test('a phone put back is followed until it has answered the switch where it is now', async () => {
     const d = add();
     pbx.signIn(d);
@@ -445,6 +521,28 @@ describe('who may ask, on a running portal', () => {
     assert.equal((await as(ADMIN, `/devices/${desk.id}`, { transport: 'transport-udp', label: 'Front' }, 'PATCH')).status, 200);
     assert.equal((await as(ADMIN, `${BASE}/${desk.id}/put-back`, {})).status, 409);
   });
+});
+
+test('whoever saves a template that takes phones off their encrypted connection is told, and nobody else is', async () => {
+  const portal = await demoPortal({ prefix: 'transport-move-template-' });
+  try {
+    const before = portal.inDb(`const m = db.prepare("SELECT * FROM phone_models WHERE vendor = 'Yealink' AND model LIKE 'T4x%' AND reseller_id IS NULL").get();
+      const d = db.prepare("SELECT * FROM devices WHERE tenant_id = 1 AND kind = 'desk_phone' AND status = 'active' ORDER BY id").get();
+      db.prepare("UPDATE tenants SET provisioning_token = ? WHERE id = 1").run('ef'.repeat(16));
+      db.prepare("UPDATE devices SET transport = 'transport-tls', phone_model_id = ?, mac_address = '805ec1aaaaaa' WHERE id = ?").run(m.id, d.id);
+      db.prepare("INSERT INTO transport_moves (device_id, tenant_id, phone_model_id, mac_address, from_transport, status, open, on_tls) VALUES (?, 1, ?, '805ec1aaaaaa', 'transport-udp', 'moved', 1, 1)").run(d.id, m.id); return { ...m, device: d.id };`);
+    const token = await portal.login(SUPER);
+    const save = async (template) => (await portal.call(`/provisioning/models/${before.id}`, { token, method: 'PATCH', body: { template } })).body.data;
+    assert.equal('encryption_put_back' in await save(`${before.template}\n# a note`), false);
+    assert.equal((await save(`${before.template}\naccount.2.enable = 1`)).encryption_put_back, 1);
+    // A new password for it, and it has a file with that in it.
+    assert.equal((await portal.call(`/devices/${before.device}/regenerate-secret`, { token: await portal.login(ADMIN), method: 'POST', body: {} })).status, 200);
+    const file = await portal.call(`/provisioning/devices/${before.device}`, { token });
+    assert.equal(file.status, 200, JSON.stringify(file.body));
+    assert.match(file.body.data.body, /^account\.1\.sip_server\.1\.transport_type = 0$/m);
+  } finally {
+    await portal.stop();
+  }
 });
 
 test('a switch that cannot say yet how a call sounds is asked again, and one that never says is not guessed for', async () => {

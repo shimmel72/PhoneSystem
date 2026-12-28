@@ -1637,7 +1637,12 @@ function ModelModal({
     request: (body: any) =>
       model ? patch(`/provisioning/models/${model.id}`, body) : post('/provisioning/models', body),
     invalidate: [['phone-models']],
-    success: model ? 'Template saved' : 'Phone model added',
+    success: (d: any) => {
+      const back = d?.encryption_put_back;
+      if (back) return `Template saved. It cannot hold two connections, so ${back === 1 ? 'one phone' : `${back} phones`} moved to an encrypted connection will go back to the old one`;
+      return model ? 'Template saved' : 'Phone model added';
+    },
+    tone: (d: any) => (d?.encryption_put_back ? 'warning' : 'good'),
     onDone: onClose,
   });
 

@@ -33,8 +33,9 @@ import { switchHosts } from './test-phones.js';
  *              goes on taking it either way, so the day the encrypted one is
  *              closed to it, it is on its old one, and 911 goes out from it
  *   put_back   what it had before, because it was not on the encrypted one for
- *              ten minutes, at first or on any later day, or because somebody
- *              said so
+ *              ten minutes, at first or on any later day, because its template
+ *              was changed to one that cannot hold two connections, or because
+ *              somebody said so
  *
  * No step is taken on a guess. Every pass asks the switch how the phone stands,
  * and one that cannot ask decides nothing, so a portal or a switch that was
@@ -110,7 +111,7 @@ const PHONES = `
     FROM devices d
     LEFT JOIN phone_models m    ON m.id = d.phone_model_id
     LEFT JOIN extensions e      ON e.id = d.extension_id
-    LEFT JOIN transport_moves v ON v.device_id = d.id AND v.mac_address = d.mac_address AND v.phone_model_id IS d.phone_model_id
+    LEFT JOIN transport_moves v ON v.device_id = d.id AND v.mac_address = d.mac_address
    WHERE d.kind NOT IN ('${TEST_PHONE}', 'mobile', 'webrtc')`;
 
 /**
@@ -284,6 +285,18 @@ function goBack(row, note, by) {
 const held = (device, driver = asterisk()) => Boolean(driver.onThePhone?.(device.sip_username)) || justCalled911(device.tenant_id);
 askBeforeChanging((device) => held(device));
 
+const TOLD = ['sent', 'checking', 'moved'];
+const NO_ROOM = 'Its template was changed to one that cannot hold two connections.';
+const noRoom = (row) => renderForDevice(row.device_id, { stage: 'both' }).no_room === true;
+/** The template each phone was last found to have room in, so that hundreds of files are not built at every pass. */
+const roomIn = new Map();
+
+/** How many phones a template, as it stands now, takes back to their old connection. */
+export const takenBackBy = (modelId) => db
+  .prepare(`SELECT v.*, d.mac_address = v.mac_address AS same_handset FROM transport_moves v JOIN devices d ON d.id = v.device_id WHERE d.phone_model_id = ? AND v.status IN ('${TOLD.join("', '")}')`)
+  .all(modelId)
+  .filter((row) => row.same_handset && noRoom(row)).length;
+
 /** When this process first got an answer about each phone, without a gap since. */
 const watched = new Map();
 
@@ -414,7 +427,7 @@ function startNext({ driver, now }) {
     }
     if (busy() >= LIMITS.at_once) break;
     const d = db.prepare(`${PHONES} AND d.id = ?`).get(row.device_id);
-    if (!d || !sameHandset(row, d) || whyNot(d, now) || d.transport !== row.from_transport) {
+    if (!d || !sameHandset(row, d) || row.phone_model_id !== d.phone_model_id || whyNot(d, now) || d.transport !== row.from_transport) {
       takeOff(row, 'It changed while it was waiting. Look at it and start it again.');
       started += 1;
       continue;
@@ -461,12 +474,21 @@ function settled(row, driver) {
 }
 
 async function pass({ driver = asterisk(), now = Date.now(), ready } = {}) {
-  const rows = db.prepare(`SELECT v.*, d.sip_username, d.mac_address = v.mac_address AND d.phone_model_id IS v.phone_model_id AS same_handset FROM transport_moves v JOIN devices d ON d.id = v.device_id WHERE v.status IN ('waiting', 'preparing', 'sent', 'checking') OR v.open = 1`).all();
+  const rows = db.prepare(`SELECT v.*, d.sip_username, d.mac_address = v.mac_address AS same_handset, t.provisioning_token || m.template AS template FROM transport_moves v JOIN devices d ON d.id = v.device_id JOIN tenants t ON t.id = d.tenant_id LEFT JOIN phone_models m ON m.id = d.phone_model_id WHERE v.status IN ('waiting', 'preparing', 'sent', 'checking') OR v.open = 1`).all();
   if (!rows.length || !driver.phoneConnections) return;
   listen(driver);
   if (driver.connected === false) {
     watched.clear();
     return;
+  }
+  for (const row of rows) {
+    if (!row.same_handset || ['waiting', 'put_back'].includes(row.status) || roomIn.get(row.device_id) === row.template) continue;
+    if (noRoom(row)) {
+      // The file it gets is that of its old connection already.
+      if (row.status === 'preparing') takeOff(row, NO_ROOM);
+      else goBack(row, NO_ROOM);
+      configurationTouched();
+    } else roomIn.set(row.device_id, row.template);
   }
   const certificate = ready ?? (rows.some((r) => ['waiting', 'preparing'].includes(r.status)) ? await certificateReady() : { ok: false });
   for (const row of rows) if (row.status !== 'waiting' && !settled(row, driver)) await tend(row, { driver, now, ready: certificate });

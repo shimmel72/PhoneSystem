@@ -48,7 +48,7 @@ export function openEndpoints(tenantId) {
     rows = db
       .prepare(
         `SELECT m.* FROM transport_moves m JOIN devices d ON d.id = m.device_id
-          WHERE m.tenant_id = ? AND m.open = 1 AND d.mac_address = m.mac_address AND d.phone_model_id IS m.phone_model_id`,
+          WHERE m.tenant_id = ? AND m.open = 1 AND d.mac_address = m.mac_address`,
       )
       .all(tenantId);
   } catch (err) {
@@ -62,9 +62,22 @@ export function openEndpoints(tenantId) {
 
 export const moveOf = (deviceId) => db.prepare(`${ROW} WHERE device_id = ?`).get(Number(deviceId)) ?? null;
 
-/** A phone swapped for another, or given another template, is not the one that was moved. */
-export const sameHandset = (row, device) =>
-  Boolean(row) && row.mac_address === device.mac_address && row.phone_model_id === device.phone_model_id;
+/**
+ * A phone swapped for another is not the one that was moved. One that was only
+ * given another template is: it has both connections in it, and may be on either.
+ */
+export const sameHandset = (row, device) => Boolean(row) && row.mac_address === device.mac_address;
+
+/**
+ * The connection the file with one in it is for: the phone's old one, also
+ * while the phone is still counted as being on the new one. That is so for the
+ * moment between a template losing its room for two and the phone being put
+ * back for it.
+ */
+export function oneConnection(device) {
+  const row = moveOf(device.id);
+  return row && HAS_BOTH.includes(row.status) ? row.from_transport : device.transport;
+}
 
 /**
  * Which file a phone gets: 'both' connections, or the 'one' the device is on

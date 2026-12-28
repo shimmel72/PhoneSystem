@@ -391,6 +391,65 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     await soonRings(phone, 20_000);
   });
 
+  test('a moved phone whose template loses its room for two connections is never left without a file: 911 goes out, with a new password too', async () => {
+    const template = db.prepare('SELECT template FROM phone_models WHERE id = ?').get(MODEL).template;
+    const edits = [`${template}\naccount.2.enable = 1\n`, `${template}\naccount.1.outbound_proxy_enable = 1\n`, `${template}\naccount.1.sip_server.1.expires = 60\n`];
+    try {
+      for (const [i, edited] of edits.entries()) {
+        const phone = await desk();
+        await moved(phone);
+        db.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(edited, MODEL);
+        db.prepare('UPDATE devices SET sip_password = ? WHERE id = ?').run(`scratch-Secret-new-${i}`, phone.device.id);
+        await until('the switch to have the new password', () => applied.text.includes(`scratch-Secret-new-${i}`));
+        // Before the portal has looked, and as it comes out of a factory reset the second time.
+        if (i === 1) phone.settings = undefined;
+        phone.unplug();
+        assert.equal(await phone.plugIn(), 'udp', `it has a file, and the old connection in it (${i})`);
+        assert.equal(phone.settings['account.1.password'], `scratch-Secret-new-${i}`);
+        await reaches911(phone, 'its file read, before the portal has looked');
+        await reaches(phone, 'put_back');
+        assert.match(row(phone).note, /template/);
+        assert.equal(device(phone).transport, 'transport-udp', 'and is not counted as encrypted');
+        const listed = (await moves.overview(tenant)).phones.find((p) => p.device_id === phone.device.id);
+        assert.deepEqual([listed.status, listed.note], ['put_back', row(phone).note]);
+        await settles(phone);
+        await until('the switch to be as it was', () => !endpoint(phone).encrypts);
+        await reaches911(phone, 'put back');
+        await soonRings(phone, 20_000);
+        phone.unplug();
+        db.prepare('DELETE FROM transport_moves').run();
+        db.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(template, MODEL);
+      }
+    } finally {
+      db.prepare('UPDATE phone_models SET template = ? WHERE id = ?').run(template, MODEL);
+    }
+  });
+
+  test('a moved phone given another template keeps its old connection in reserve: it calls 911 and rings when the encrypted one closes', async () => {
+    const T8 = db.prepare("SELECT id FROM phone_models WHERE vendor = 'Yealink' AND model LIKE 'T8x%' AND reseller_id IS NULL").get().id;
+    const phone = await desk();
+    await moved(phone);
+    db.prepare('UPDATE devices SET phone_model_id = ? WHERE id = ?').run(T8, phone.device.id);
+    for (let i = 0; i < 3; i++) await moves.sweepMoves();
+    assert.deepEqual([row(phone)?.status, row(phone)?.open], ['moved', 1]);
+    phone.unplug();
+    assert.equal(await phone.plugIn(), 'tls');
+    assert.equal(phone.settings['account.1.sip_server.2.transport_type'], '0');
+    await reaches911(phone, 'on its new template');
+    phone.blocked = true;
+    phone.unplug();
+    assert.equal(await phone.connect(), 'udp');
+    await reaches911(phone, 'fallen back');
+    const timer = setInterval(() => moves.sweepMoves(), 5000);
+    try {
+      await soonRings(phone, 25_000);
+    } finally {
+      clearInterval(timer);
+    }
+    assert.equal(device(phone).transport, 'transport-udp');
+    assert.equal((await moves.overview(tenant)).phones.find((p) => p.device_id === phone.device.id).status, 'sent');
+  });
+
   test('a phone put back by a person rings again within seconds', async () => {
     const phone = await desk();
     await moved(phone);

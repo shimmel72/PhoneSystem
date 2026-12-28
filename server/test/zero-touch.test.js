@@ -145,6 +145,36 @@ describe('Poly ZTP', () => {
     }
   });
 
+  test('nor in a spelling of its own: entities by number, base64, a sentence the password itself ends', async () => {
+    const p = cloud.password;
+    const by = (fn) => [...p].map((c) => (/[a-z0-9]/i.test(c) ? c : fn(c.charCodeAt(0)))).join('');
+    const spelled = [
+      p.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;'),
+      by((n) => `&#${n};`), by((n) => `&#0${n};`), by((n) => `&#x${n.toString(16)};`), by((n) => `&amp;#${n};`),
+      by((n) => `\\u00${n.toString(16).toUpperCase()}`), by((n) => `\\x${n.toString(16)}`), by((n) => `%${n.toString(16)}`),
+      ...['', 'u', 'us'].map((before) => Buffer.from(`${before}${p}`).toString('base64')),
+    ];
+    // Of base64, what does not change with what stands beside it.
+    const telling = /pw|cHc|B3J|wdy|inb.{0,12}ound/;
+    for (const word of [...spelled, p]) {
+      for (const body of [
+        `<html>bad value ${word} here</html>`,
+        `<response><status ErrorCode='9' ErrorMessage="bad value ${word} here"/></response>`,
+        `<response><status ErrorCode='9' ErrorMessage='bad value ${word} here'/></response>`,
+      ]) {
+        cloud.broken = { status: 200, body };
+        await assert.rejects(poly.test(), (err) => !telling.test(JSON.stringify([err.message, err.details])) || assert.fail(`${body}: ${err.message}`));
+      }
+    }
+    // One as long as a maker's token can be.
+    const long = `${'pw+/'.repeat(1000)}=`;
+    cloud.broken = { status: 200, body: `<response><status ErrorCode="9" ErrorMessage="bad value ${long}, ${encodeURIComponent(long)}."/></response>` };
+    await assert.rejects(new PolyZtp({ keyId: cloud.user, secret: long, companyId: cloud.company, baseUrl: cloud.base }).test(), /: bad value <redacted>, <redacted>\.$/);
+    // What is not the password is still said.
+    cloud.broken = { status: 200, body: '<response><status ErrorCode="9" ErrorMessage="Company is suspended"/></response>' };
+    await assert.rejects(poly.test(), /Company is suspended/);
+  });
+
   test('nothing in what is kept for diagnosis is the password', async () => {
     await poly.register(phone);
     assert.match(poly.lastRequest.body, /password="<redacted>"/);

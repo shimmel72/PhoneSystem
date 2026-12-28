@@ -249,6 +249,30 @@ export function redactForTrace(text) {
 }
 
 /**
+ * A secret in any spelling an answer may have it in, character by character:
+ * as it is, behind a backslash, or as an entity (named, decimal or hex, with
+ * any zeros in front, escaped once more or not), \\u or per cent. A web server
+ * has its own idea of which to use, and mixes them.
+ */
+function anySpelling(plain) {
+  const named = { '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' };
+  const each = [...plain].map((c) => {
+    const hex = c.codePointAt(0).toString(16);
+    const bytes = [...Buffer.from(c)].map((b) => `%(?:25)*${b.toString(16).padStart(2, '0')}`).join('');
+    const itself = c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+    return `(?:&(?:amp;)*(?:#0*${c.codePointAt(0)}|#x0*${hex}${named[c] ? `|${named[c]}` : ''});|\\\\+[ux]0*${hex}|${bytes}${c === ' ' ? '|\\+' : ''}|\\\\*${itself})`;
+  });
+  return new RegExp(each.join(''), 'gi');
+}
+
+/** What is the same in base64 whatever stands before and after it, for each way it can fall. */
+const inBase64 = (plain) => [0, 1, 2].flatMap((shift) => {
+  const bytes = Buffer.concat([Buffer.alloc(shift), Buffer.from(plain)]);
+  const text = bytes.toString('base64').slice(Math.ceil((shift * 4) / 3), Math.floor((bytes.length * 4) / 3));
+  return [text, text.replaceAll('+', '-').replaceAll('/', '_')];
+});
+
+/**
  * The same, for a maker's own words on their way to a person, and with the
  * secrets themselves struck out wherever they stand.
  *
@@ -265,8 +289,9 @@ function withoutSecrets(text, secrets) {
     const plain = String(secret ?? '');
     // Too short to be told from an ordinary word.
     if (plain.length < 4) continue;
-    const written = [plain, xmlText(plain), JSON.stringify(plain).slice(1, -1), encodeURIComponent(plain), new URLSearchParams({ x: plain }).toString().slice(2)];
-    for (const w of new Set(written)) out = out.replaceAll(w, '<redacted>');
+    // A token is longer than a pattern can be, and has little in it to escape.
+    if (plain.length <= 200) out = out.replace(anySpelling(plain), '<redacted>');
+    for (const w of [plain, xmlText(plain), encodeURIComponent(plain), ...inBase64(plain)]) out = out.replaceAll(w, '<redacted>');
   }
   return redactForTrace(out);
 }
@@ -1894,13 +1919,16 @@ export class PolyZtp {
         502,
         res.status === 401 || res.status === 403
           ? `Poly refused the API user name or password (HTTP ${res.status})`
-          : `Poly's answer was not one its guide describes (HTTP ${res.status}): ${this.#clean(text).replace(/\s+/g, ' ').slice(0, 120)}`,
+          // Not what it said, which may be the request, password and all. That is in the trace.
+          : `Poly's answer was not one its guide describes (HTTP ${res.status})`,
         { http_status: res.status, path: command, retry: res.status >= 500 },
       );
     }
     if (!/^0+$/.test(code)) {
       const number = this.#clean(code).slice(0, 40);
-      const said = this.#clean(xmlAttribute(text, 'status', 'ErrorMessage') || `code ${number}`).trim();
+      // Before it is taken out of the answer as well: a quote mark in the
+      // password would end the sentence there, with half of it said.
+      const said = this.#clean(xmlAttribute(this.#clean(text), 'status', 'ErrorMessage') || `code ${number}`).trim();
       throw new HttpError(502, `Poly refused ${command}: ${said}`, {
         vendor_code: number, http_status: res.status, path: command, said,
       });
@@ -2178,9 +2206,10 @@ export class GrandstreamGdms {
       if (json === null || typeof json !== 'object') throw new Error('not an answer');
       return { res, json };
     } catch {
+      // As with Poly: what it said is in the trace.
       throw new HttpError(
         502,
-        `Grandstream's answer could not be read (HTTP ${res.status}): ${this.#clean(text).replace(/\s+/g, ' ').slice(0, 120)}`,
+        `Grandstream's answer could not be read (HTTP ${res.status})`,
         { http_status: res.status, path, retry: res.status >= 500 },
       );
     }

@@ -821,8 +821,8 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS transport_moves (
   device_id      INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
   tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  phone_model_id INTEGER,                      -- the template it was started with
   -- The handset this is about: a row is not for the one that replaces it.
-  phone_model_id INTEGER,
   mac_address    TEXT    NOT NULL DEFAULT '',
   from_transport TEXT    NOT NULL,             -- what it had, and goes back to
   -- waiting   chosen, and nothing done yet

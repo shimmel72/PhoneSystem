@@ -28,7 +28,7 @@ import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 import { withPhonebook } from './phonebook.js';
-import { moveOf, stageFor, withStandby } from '../lib/transport-stage.js';
+import { moveOf, oneConnection, stageFor, withStandby } from '../lib/transport-stage.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -495,6 +495,7 @@ export function deviceVariables(deviceId, { agent = '', stage: wanted } = {}) {
   // A phone being moved to TLS, once it is to be told: lib/transport-stage.js.
   const stage = wanted ?? stageFor(device);
   if (stage === 'both') Object.assign(device, { was_transport: wanted ? device.transport : moveOf(device.id).from_transport, transport: 'transport-tls', srtp_offered: true });
+  else if (stage === 'one') device.transport = oneConnection(device);
 
   const registrar = registrarHost();
   // Whose clock the phone shows: the person's own zone if they have set
@@ -895,11 +896,16 @@ export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
   });
   if (stage) {
     const second = withStandby(body, { stage, from: device.was_transport, server: vars.server });
-    // Only where the template was changed under a phone moved from here. Its file
-    // would name the encrypted connection and nothing else, so it gets none and
-    // keeps what it has, which works.
+    // A template with no room for two connections: changed under a phone that
+    // was moved, or a phone somebody is asking about. The first gets the
+    // ordinary file for its old connection, which the switch takes from it
+    // still, and is put back at the next pass. Never no file: with a new
+    // password, or out of a factory reset, that is a phone with no 911. Nor a
+    // file with the encrypted connection and nothing else.
     if (!second && stage === 'both') {
-      return { device, model, problems: ['This phone was moved to an encrypted connection from here, and its template no longer has the lines that takes. Put it back under Phone provisioning, Encryption.'] };
+      if (!wanted) return renderForDevice(deviceId, { agent, stage: 'one' });
+      // With no address to fetch from it is that, and not the template, which is short of a line.
+      return { device, model, no_room: Boolean(vars.provisioning_url), problems: ['Its template has no room for a second connection.'] };
     }
     body = second ?? body;
   }

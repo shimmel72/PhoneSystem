@@ -65,6 +65,12 @@ switch being told, usually a few seconds and at most about twenty.
   reason, and the account's phones still waiting are not started. Start it again
   when the reason has gone. Usually a firewall blocks port 5061, or the phone's
   firmware does not know the certificate's authority.
+- Changing the phone's template keeps all of this. If the new one, or an edit of
+  the one it has, cannot hold two connections (it has a second line, an outbound
+  proxy or a second server of its own), the phone is put back by itself, the
+  list says why, and whoever saved the edit is told how many phones it was.
+- Another handset in its place, with another MAC address, is a new phone: it
+  gets the encrypted connection and nothing in reserve.
 - A phone that has gone quiet is marked in red. Go and look at it: switched on
   again it uses its old connection.
 - *Put back* undoes it, for a phone on its way or one that was moved. *Start no
