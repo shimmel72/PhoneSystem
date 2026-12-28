@@ -118,7 +118,9 @@ phone or the office.
   phone disconnects when it ends. The same if the person's session ends during
   one: the page goes to the sign-in form after the call, not during it. **Sign
   out** pressed during one waits for the end of the call as well, and says so,
-  and **Disconnect** cannot be pressed. What ends it is **Hang up**, or closing
+  and **Disconnect** cannot be pressed. Nor can **Connect**, during any call: the
+  phone system can refuse the browser phone in the middle of one, which leaves
+  the call up, and connecting again would end it. What ends it is **Hang up**, or closing
   the page, which the browser asks about first.
 - 911 is known however it is typed: 911, 9911, +911, +1911, with dashes, or with
   *67 in front, which is left out. The same for 933.

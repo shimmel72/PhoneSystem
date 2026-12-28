@@ -24,3 +24,6 @@ export function cleanDial(raw: string): string {
 
 /** Whether this is a call to 911, or to 933, which tests it. */
 export const isEmergency = (typed: string) => EMERGENCY.test(cleanDial(typed));
+
+/** Whether it is the second of those: nobody is to be told they are on a 911 call while they test their address. */
+export const isTestCall = (typed: string) => isEmergency(typed) && cleanDial(typed).endsWith('933');

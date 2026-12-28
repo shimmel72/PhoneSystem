@@ -42,6 +42,8 @@ export function Phone() {
   const config = status.config;
   const ready = phone.line === 'ready';
   const busy = Boolean(phone.call && phone.call.phase !== 'ended');
+  // The switch can turn the phone's registration down while it has a call up.
+  const callGoesOn = !ready && phone.line !== 'connecting' && (busy || Boolean(phone.waiting));
   const connect = () => {
     if (!config) return;
     if (!config.notice.accepted) setNoticeOpen(true);
@@ -136,13 +138,15 @@ export function Phone() {
                   {phone.line === 'connecting' || phone.line === 'ready' ? (
                     <Button disabled={phone.onEmergency} onClick={phone.disconnect}>Disconnect</Button>
                   ) : (
-                    <Button variant="primary" onClick={connect}>
+                    <Button variant="primary" disabled={phone.onEmergency || callGoesOn} onClick={connect}>
                       {phone.line === 'elsewhere' || phone.line === 'moved' ? 'Use it here' : 'Connect'}
                     </Button>
                   )}
                   <p className="text-xs text-slate-500 dark:text-neutral-400">
-                    {phone.onEmergency
-                      ? 'You are on a 911 call. The phone can be disconnected when it is over.'
+                    {callGoesOn
+                      ? `You are on a ${phone.emergencyCall || 'call'}, and it is still up. The phone can be connected again when it is over.`
+                      : phone.onEmergency
+                      ? `You are on a ${phone.emergencyCall}. The phone can be disconnected when it is over.`
                       : phone.line === 'ready'
                       ? 'It rings on every page of the portal, and connects again by itself after a reload, until you disconnect it.'
                       : 'Once connected it stays so in this browser, whenever the portal is open, until you disconnect it.'}
@@ -170,7 +174,7 @@ export function Phone() {
                     <Button type="submit" variant="primary" disabled={!ready || busy || !cleanDial(number)}>Call</Button>
                     <Button type="button" disabled={!number} onClick={() => setNumber((n) => n.slice(0, -1))}>Delete</Button>
                   </div>
-                  {!ready && <p className="text-xs text-slate-500 dark:text-neutral-400">Connect first to make or take calls.</p>}
+                  {!ready && !callGoesOn && <p className="text-xs text-slate-500 dark:text-neutral-400">Connect first to make or take calls.</p>}
                 </form>
               </div>
             </Card>

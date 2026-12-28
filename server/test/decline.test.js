@@ -118,8 +118,16 @@ describe('a declined call goes to its failover', () => {
     const h = ctx(plan, 'declined-1');
     assert.match(h, /GotoIf\(\$\["\$\{HANGUPCAUSE\}" != "17" & "\$\{HANGUPCAUSE\}" != "21"\]\?done\)/);
     assert.match(h, /GotoIf\(\$\["\$\{SHARED\(DECLINED,\$\{DECLINE_CALLER\}\)\}" != ""\]\?done\)/);
+    const up = h.indexOf('CHANNEL(state))}" = "Up"]?done)');
+    assert.ok(up > 0 && up < h.indexOf('ChannelRedirect('), 'and not where one of the others has answered');
     assert.ok(h.indexOf('Set(SHARED(DECLINED,${DECLINE_CALLER})=${CHANNEL})') < h.indexOf('ChannelRedirect('), 'marked before it moves the caller');
     assert.match(h, /ChannelRedirect\(\$\{DECLINE_CALLER\},\$\{DECLINE_GOTO\}\)/);
+  });
+
+  test('the phone behind an app’s leg is not watched: the leg is, by the caller’s own Dial', () => {
+    const declpre = ctx(asterisk.renderDialplan(1), 'declpre-1');
+    const skip = declpre.indexOf('GotoIf($["${APP_BEHIND}" != ""]?done)');
+    assert.ok(skip > 0 && skip < declpre.indexOf('hangup_handler_push)=declined-1'));
   });
 
   test('the whole plan still passes the tripwire', async () => {

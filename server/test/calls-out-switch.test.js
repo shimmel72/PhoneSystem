@@ -80,6 +80,24 @@ describe('the files the switch is given', () => {
     assert.match(section(plan, 'page-headers-1'), /Gosub\(redirpre-1,s,1\)/);
   });
 
+  test('a call a carrier has just brought in is looked for on the way out, and never on the way to 911', () => {
+    let looked = 0;
+    for (const t of ACCOUNTS) {
+      const own = section(render.renderDialplan(t), `tenant-${t}`);
+      for (const entry of own.split(/^(?=exten => )/m)) {
+        const [, number] = /^exten => ([^,]+),1,/.exec(entry) ?? [];
+        if (!number) continue;
+        const checks = entry.includes(`?stray-${t},`);
+        if (/(?:911|933|988|711)$/.test(number)) assert.equal(checks, false, `${number} on account ${t}`);
+        if (/Goto\(outbound,/.test(entry) && !/(?:911|933|988|711)$/.test(number)) {
+          assert.ok(checks && entry.indexOf('?stray-') < entry.indexOf('CALL_DIRECTION=outbound'), `${number} on account ${t}`);
+          looked++;
+        }
+      }
+    }
+    assert.ok(looked > 8, String(looked));
+  });
+
   test('only what is before a semicolon is dialled', () => {
     assert.match(section(render.renderOutbound(), 'outbound-tenant-11'), /^exten => _\+X\.,1,Set\(DIALNUM=\$\{FILTER\(0-9\+\*#,\$\{CUT\(EXTEN,\\;,1\)\}\)\}\)$/m);
   });
@@ -357,6 +375,45 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     await until('the refusal', () => /Executing \[intl@outbound-tenant-1:1\]/.test(pbx.log().slice(from)));
     assert.deepEqual(sent(), []);
     if (!abroad.ended) await abroad.bye();
+    await quiet();
+  });
+
+  test('a call in on an account’s own trunk for a number that is not in the portal does not go back out', async () => {
+    answers = (name, address) => yes(address);
+    db.prepare('DELETE FROM cdrs').run();
+    got = [];
+    const rung = [];
+    for (const t of [CLOSED, OPEN]) {
+      for (const user of ['+13105550177', '3105550177']) {
+        const caller = await pbx.sip({ address: `127.0.0.${70 + t}`, user });
+        for (const to of ['+12165559999', '12165559999', '2165559999', '01144201234567', '+44201234567', '311', '*6712165559999', '*67+12165559999']) {
+          rung.push(caller.dial(to).then(({ status }) => [status, `${user} to ${to} on account ${t}`]));
+        }
+      }
+    }
+    // All at once: each is told in words that the number is not in service.
+    for (const [status, which] of await Promise.all(rung)) assert.equal(status, 404, which);
+    await quiet();
+    assert.deepEqual(sent(), []);
+    // On the page as a call that came in and was not answered.
+    // Theirs only: the last of the test before this one can still be being written.
+    const rows = await until('the records', () => { const r = db.prepare("SELECT * FROM cdrs WHERE src LIKE '%3105550177'").all(); return r.length >= rung.length && r; });
+    for (const r of rows) assert.deepEqual([r.direction, r.disposition === 'ANSWERED', r.billsec], ['inbound', false, 0], r.dst);
+    assert.ok(rows.some((r) => r.tenant_id === OPEN && r.dst === '+12165559999' && r.src === '+13105550177'));
+
+    // Somebody a phone here is talking to, on a leg that never had a direction
+    // (an outside number behind a key of the menu), and is passed on: that is a call out.
+    const desk = await phone(CLOSED, 'p1002');
+    const placed = await desk.dial('700');
+    await until('the menu', () => /WaitExten|Background/.test(pbx.log().split('Executing [700@').at(-1)));
+    await new Promise((r) => setTimeout(r, 500));
+    await placed.call.press('8');
+    await leaves('the first call', CLOSED);
+    await until('the two to be joined', () => /2\s+(basic|simple_bridge)/.test(pbx.cli('bridge show all')));
+    got = [];
+    assert.equal(await placed.call.transfer('3105550188'), 202);
+    await until('the second', () => sent().includes(`${CLOSED} +13105550188`));
+    pbx.cli('channel request hangup all');
     await quiet();
   });
 

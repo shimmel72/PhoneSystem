@@ -4197,6 +4197,20 @@ function renderRedirected(tenant) {
  * carrying the caller's 17 with them, do not redirect a second time. It is
  * cleared before every such Dial, so a caller moved on to another
  * destination can be declined there too.
+ *
+ * An answered call is never taken away. An app that said busy just as the desk
+ * phone was picked up did that, for two reasons:
+ *
+ * The phone behind an app's leg (APP_BEHIND) is rung by a second Dial, going
+ * on beside the caller's own, which can be answered halfway through whatever
+ * this does. So only the legs of the caller's own Dial are watched, where the
+ * handler runs inside that Dial. The app's refusal ends its leg with the same
+ * cause, and that leg is one of them.
+ *
+ * And a leg the Dial ends because another was answered can still say 17: the
+ * phone's own busy, arriving in that moment, takes the place of "answered
+ * elsewhere". So the handler looks whether any leg is up (DECLINE_LEGS), which
+ * one is from the moment the Dial has seen it answered.
  */
 function renderDeclined(tenant) {
   const pauseKey = pauseKeyOn(settingsFor(tenant.id));
@@ -4207,14 +4221,21 @@ function renderDeclined(tenant) {
     ' same => n,GotoIf($["${DECLINE_CALLER}" = ""]?done)',
     // After that line, so a phone rung to say somebody dialled 911 has no key.
     ...pauseKey,
+    ' same => n,GotoIf($["${APP_BEHIND}" != ""]?done)',
     ` same => n,Set(CHANNEL(hangup_handler_push)=declined-${tenant.id},s,1)`,
+    ' same => n,Set(SHARED(DECLINE_LEGS,${DECLINE_CALLER})=${CHANNEL}&${SHARED(DECLINE_LEGS,${DECLINE_CALLER})})',
     ' same => n(done),Return()',
     '',
     `[declined-${tenant.id}]`,
     '; A called leg has ended. Declined (486 = cause 17, 603 = cause 21): move the caller on.',
     'exten => s,1,GotoIf($["${HANGUPCAUSE}" != "17" & "${HANGUPCAUSE}" != "21"]?done)',
     ' same => n,GotoIf($["${SHARED(DECLINED,${DECLINE_CALLER})}" != ""]?done)',
-    ' same => n,Set(SHARED(DECLINED,${DECLINE_CALLER})=${CHANNEL})',
+    ' same => n,Set(LEGS=${SHARED(DECLINE_LEGS,${DECLINE_CALLER})})',
+    ' same => n(leg),GotoIf($["${LEGS}" = ""]?nobody)',
+    ' same => n,GotoIf($["${IMPORT(${CUT(LEGS,&,1)},CHANNEL(state))}" = "Up"]?done)',
+    ' same => n,Set(LEGS=${CUT(LEGS,&,2-)})',
+    ' same => n,Goto(leg)',
+    ' same => n(nobody),Set(SHARED(DECLINED,${DECLINE_CALLER})=${CHANNEL})',
     ' same => n,Verbose(2,${CHANNEL} declined the call (cause ${HANGUPCAUSE}) -- ${DECLINE_CALLER} goes to ${DECLINE_GOTO})',
     ' same => n,ChannelRedirect(${DECLINE_CALLER},${DECLINE_GOTO})',
     ' same => n(done),Return()',
@@ -4336,6 +4357,7 @@ const declineAware = (tenant, number) => [
   ...pauseKeyOn(settingsFor(tenant.id)),
   legsFor(),
   ' same => n,Set(SHARED(DECLINED)=)',
+  ' same => n,Set(SHARED(DECLINE_LEGS)=)',
   ' same => n,Set(__DECLINE_CALLER=${CHANNEL})',
   ` same => n,Set(__DECLINE_GOTO=tenant-${tenant.id},${number},declined)`,
 ];
@@ -5058,6 +5080,8 @@ function renderAppLegs(tenant, lines) {
       L.push(
         `exten => ${app.id},1,NoOp(${line.number}: ringing ${app.sip} once it has registered)`,
         ' same => n,Set(PWTRY=0)',
+        // For the phone rung below and nobody after it: its refusal is this leg's to pass on (renderDeclined).
+        ' same => n,Set(_APP_BEHIND=1)',
         ` same => n(poll),GotoIf($["\${DEVICE_STATE(PJSIP/${app.sip})}"!="UNAVAILABLE"]?up)`,
         ' same => n,Set(PWTRY=$[${PWTRY} + 1])',
         ` same => n,GotoIf($[\${PWTRY} >= ${ticks}]?gaveup)`,
@@ -9733,6 +9757,48 @@ function renderCallerId(tenant) {
  */
 const ANYBODY = '_[+0-9A-Za-z].';
 
+const STRAY_CONTEXT = (tenantId) => `stray-${Number(tenantId)}`;
+const ownTrunks = (tenantId) => db.prepare("SELECT id FROM trunks WHERE owner_type = 'tenant' AND owner_id = ? ORDER BY id").all(tenantId);
+
+/**
+ * In front of every outside pattern: a call the carrier has just brought in is
+ * not one to send back out.
+ *
+ * An account's own trunk delivers into the account's own context, where these
+ * patterns are. A number still pointed here by the carrier and not in the
+ * portal, taken away or not added yet, matched one of them, and the call went
+ * out again on the account's bill. Where the carrier brought that one back as
+ * well, one caller took every line the account has.
+ *
+ * Only a call that has done nothing but arrive. One that came in by a number
+ * of the account's has a direction; so has the far end of a call out; and
+ * somebody one of the phones passed on, or the far end of a forward, was
+ * talking to someone and is up. All of those go on being sent where they were.
+ */
+const strayFromTrunk = (tenant) =>
+  ownTrunks(tenant.id).map(
+    (t) =>
+      ` same => n,GotoIf($["\${CALL_DIRECTION}" = "" & "\${CHANNEL(endpoint)}" = "${trunkId(t)}" & "\${CHANNEL(state)}" != "Up"]?${STRAY_CONTEXT(tenant.id)},\${EXTEN},1)`,
+  );
+
+/** What that caller hears, as [from-pstn] says it, but without answering: nobody pays to be told. */
+function renderStray(tenant) {
+  if (!ownTrunks(tenant.id).length) return [];
+  return [
+    `[${STRAY_CONTEXT(tenant.id)}]`,
+    "; A call in on the account's own trunk, for a number that is not in the portal.",
+    'exten => _[*+0-9].,1,NoOp(Inbound ${EXTEN} on ${CHANNEL(endpoint)} matches no number on this account)',
+    ' same => n,Set(__CALL_DIRECTION=inbound)',
+    ' same => n,Set(CDR(direction)=inbound)',
+    keepDialled('${EXTEN}'),
+    ' same => n,Progress()',
+    ' same => n,Playback(ss-noservice,noanswer)',
+    // 1, "no such number", which is what the carrier has to be told to stop.
+    ' same => n,Hangup(1)',
+    '',
+  ];
+}
+
 /** A number or a pattern with *67 in front of it. */
 const withHideCode = (dialled) => (dialled.startsWith('_') ? `_${FEATURE_CODES.hide_number}${dialled.slice(1)}` : `${FEATURE_CODES.hide_number}${dialled}`);
 
@@ -11660,6 +11726,7 @@ function renderDialplanUnguarded(tenantId) {
     const number = hidden ? '${EXTEN:3}' : '${EXTEN}';
     L.push(
       `exten => ${hidden ? withHideCode(pattern) : pattern},1,NoOp(Outbound ${number} from \${CHANNEL(endpoint)}${hidden ? ', number not shown' : ''})`,
+      ...strayFromTrunk(tenant),
       ' same => n,Set(__CALL_DIRECTION=outbound)',
       // The same fact, recorded where the CDR can carry it. CALL_DIRECTION is
       // a channel variable and channel variables do not reach cdr_manager --
@@ -11784,6 +11851,7 @@ function renderDialplanUnguarded(tenantId) {
   L.push(...renderEmergencyOnly(tenant, answered), ...emergencyBack);
   L.push(...renderCallerId(tenant));
   L.push(...renderHiddenNumber(tenant));
+  L.push(...renderStray(tenant));
   L.push(...renderRecording(tenant));
   L.push(...renderVoicemail(tenant));
   L.push(...renderParkTimeout(tenant));

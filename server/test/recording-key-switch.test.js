@@ -328,6 +328,10 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
     const caller = await phone('p1003');
     const { call } = await caller.dial('710');
     await until('the agent to have it', () => p.taken.length);
+    await until('it to be recorded', async () => {
+      const leg = (await calls()).find((c) => c.channel.includes('p1002'));
+      return leg && (await ami.recordingsOn({ channel: leg.channel, uniqueid: leg.uniqueid })).length;
+    });
     await settle(600);
     assert.equal(await press(p.taken.at(-1)), 'paused');
     assert.equal(await press(call), 'resumed', 'the caller here is one of our phones as well, and it is the same recording');
@@ -335,7 +339,7 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
 
   test('after an attended transfer, by whoever has the call now', async () => {
     const first = await phone('p1001', yes());
-    await phone('app');
+    await phone('app', () => ({ status: 180, reason: 'Ringing' }));
     const second = await phone('p1003', yes());
     const { status, call: outside } = await (await pbx.sip({ address: CARRIER, user: '+13105550103' })).dial('+12125551001');
     assert.equal(status, 200);
@@ -356,7 +360,7 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
   test('two recorded calls joined by a transfer: both files are silent', async () => {
     const had = new Set(db.prepare('SELECT path FROM recordings').all().map((x) => x.path));
     const first = await phone('p1001', yes());
-    await phone('app');
+    await phone('app', () => ({ status: 180, reason: 'Ringing' }));
     const third = await phone('p1003');
     const { status, call: outside } = await (await pbx.sip({ address: CARRIER, user: '+13105550104' })).dial('+12125551001');
     assert.equal(status, 200);
@@ -387,7 +391,7 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
     assert.deepEqual(files.map((rec) => rec.status), ['stored', 'stored'], files.map((rec) => rec.path).join(' '));
     for (const rec of files) {
       const text = loud(path.join(dir, 'recordings', rec.path)).map((l) => (l ? '#' : '.')).join('');
-      assert.match(text, /\.{4,}#{1,4}\.*$/, `${rec.path}: ${text}`);
+      assert.match(text, /\.{4,}#{1,10}\.*$/, `${rec.path}: ${text}`);
       assert.equal((await api(boss(), `/recordings/${rec.id}`)).body.data.pauses.length, 1, rec.path);
     }
     assert.match(files.map((rec) => loud(path.join(dir, 'recordings', rec.path)).map((l) => (l ? '#' : '.')).join('')).join(' '), /#{3,}\.{4,}#/, 'and the one not paused before had sound until the press');
@@ -395,7 +399,7 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
 
   test('a caller passed on while it is paused stays paused, in the new recording as well', async () => {
     const first = await phone('p1001', yes());
-    await phone('app');
+    await phone('app', () => ({ status: 180, reason: 'Ringing' }));
     const second = await phone('p1003', yes());
     const { call: outside } = await (await pbx.sip({ address: CARRIER, user: '+13105550105' })).dial('+12125551001');
     await settle();

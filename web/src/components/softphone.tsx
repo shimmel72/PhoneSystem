@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, holdPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { cleanDial, isEmergency } from '../lib/dial';
+import { cleanDial, isEmergency, isTestCall } from '../lib/dial';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
 
@@ -94,6 +94,9 @@ type Ctx = {
   silent: boolean;
   /** A 911 or 933 call is up here. Nothing on the page ends it but Hang up. */
   onEmergency: boolean;
+  /** What that call is, for a sentence: "911 call", or "911 test call" for 933. Empty without one. */
+  emergencyCall: string;
+  /** Nothing while a call is up: connecting again would end it. */
   connect: () => Promise<void>;
   /** Nothing while a 911 call is up. */
   disconnect: () => void;
@@ -635,6 +638,10 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   const connect = useCallback(async () => {
     const cfg = configRef.current;
     if (!cfg || line === 'connecting' || line === 'ready') return;
+    // A phone that was refused can have a call up all the same: the switch turned
+    // the registration down in the middle of it. Below, that phone is stopped, and
+    // the call with it, and it could be one to 911.
+    if (emergencyUp.current || sessionRef.current || waitingRef.current) return;
     // One that was refused is still there, and would keep a new one from starting.
     if (uaRef.current) stop();
     if (!cfg.sip.ws_uri) {
@@ -816,6 +823,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   // people on it. Both wait, and happen as soon as that call is over.
   const onEmergency = Boolean((call?.emergency && call.phase !== 'ended') || waiting?.emergency);
   emergencyUp.current = onEmergency;
+  const emergencyCall = !onEmergency ? '' : isTestCall((call?.emergency && call.phase !== 'ended' ? call : waiting)?.remote ?? '') ? '911 test call' : '911 call';
   useEffect(() => {
     if (!onEmergency) return;
     holdPage(true);
@@ -895,6 +903,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     note,
     silent,
     onEmergency,
+    emergencyCall,
     connect,
     disconnect,
     dial,
@@ -1247,6 +1256,14 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Under the header, once Sign out was pressed during a call to 911 or 933. */
+export function SignOutWaits() {
+  const phone = useSoftphone();
+  return (
+    <>You are on a {phone?.emergencyCall || '911 call'}, and signing out would end it. You will be signed out as soon as the call is over.</>
   );
 }
 

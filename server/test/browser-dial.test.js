@@ -24,7 +24,7 @@ const page = async (file) => {
   const js = ts.transpileModule(source, { compilerOptions: { module: 'ESNext', target: 'ES2022' } }).outputText;
   return import(`data:text/javascript,${encodeURIComponent(js)}`);
 };
-const { cleanDial, isEmergency } = await page('dial.ts');
+const { cleanDial, isEmergency, isTestCall } = await page('dial.ts');
 const { db, migrate } = await import('../src/db/index.js');
 const { renderDialplan } = await import('../src/services/asterisk.js');
 
@@ -52,6 +52,9 @@ test('every number the switch answers as 911 or 933, the page knows for one, and
 test('as people type it', () => {
   for (const typed of ['9-1-1', ' 911 ', '9 911', '+1 (911)', '*67 911', '*6 7 9-1-1', '*67*67 911', '*67+1 911']) assert.ok(isEmergency(typed), typed);
   for (const typed of ['1911', '91', '9111', '2125550911', '*67', '', '988', '*78']) assert.ok(!isEmergency(typed), typed);
+  // A test is not called a 911 call, nor a 911 call a test.
+  for (const typed of ['933', '+1 933', '*67 933']) assert.ok(isTestCall(typed), typed);
+  for (const typed of ['911', '9911', '+1911', '3105550933', '1933', '']) assert.ok(!isTestCall(typed), typed);
   assert.equal(cleanDial('*67 (310) 555-0100'), '*673105550100');
   assert.equal(cleanDial('*67*67 +1 310 555 0100'), '*67+13105550100');
   assert.equal(cleanDial('+1 (310) 555-0100'), '+13105550100');
@@ -96,4 +99,17 @@ test('signing out, or a session that has ended, waits for a 911 call; and why it
   await soon();
   assert.equal(place.href, '/login');
   assert.equal(whyEnded(), why);
+});
+
+test('neither Connect nor Disconnect stops the phone before looking for a 911 call', () => {
+  // Pressed on a real one in a browser when this was written. The switch can
+  // refuse the phone in the middle of a call, and Connect is offered then.
+  const read = (file) => fs.readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8');
+  const phone = read('components/softphone.tsx');
+  for (const [name, ends] of [['connect', 'stop();'], ['disconnect', 'drop();']]) {
+    const start = phone.indexOf(`const ${name} = useCallback(`);
+    const looks = phone.indexOf('if (emergencyUp.current', start);
+    assert.ok(start > 0 && looks > start && looks < phone.indexOf(ends, start), name);
+  }
+  assert.match(read('pages/Phone.tsx'), /disabled=\{phone\.onEmergency \|\| callGoesOn\} onClick=\{connect\}/);
 });
