@@ -131,7 +131,7 @@ export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
   'sold_seats', 'max_subscriptions', 'subscriptions_held', 'subscribed_users', 'contract_start',
   'contract_term_months', 'contract_renews_on', 'contract_renew_months', 'contract_state', 'contract_ends_on',
   'contract_days_left', 'provisioning_token', 'provisioning_user',
-  'provisioning_password', 'poly_profile', 'poly_profile_login', 'telnyx_connection_id',
+  'provisioning_password', 'telnyx_connection_id',
 ]);
 
 /**
@@ -147,6 +147,16 @@ export function withoutSpendLimit(row) {
     toll_blocked_reason: _why, toll_limit_cents: _tollCents, toll_limit_minutes: _tollMinutes, toll_auto_block: _tollBlock, toll_unblocked_on: _tollOn,
     ...rest
   } = row;
+  return rest;
+}
+
+/**
+ * An account record without what its profile is called in the platform's own
+ * Poly console, which is the operator's label and nobody else's.
+ */
+export function withoutPolyProfile(req, row) {
+  if (!row || req.scope.isSuper) return row;
+  const { poly_profile: _name, poly_profile_login: _login, ...rest } = row;
   return rest;
 }
 

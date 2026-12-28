@@ -410,6 +410,12 @@ and, on the first run after upgrading, every phone that predates any of this.
 Fifty at a time, so a large estate works through in minutes rather than firing
 a few hundred calls at Yealink at once.
 
+It leaves out a Yealink or Fanvil that already gets its settings here without a
+password of its own, because somebody typed the address into it. Registering
+gives a phone a password, and that one would be refused its own settings until
+it was reset. Its row says **press Register**, and the button says the same
+before it does anything.
+
 **Register** is still on the phone's row, for an operator who does not want to
 wait for the next sweep. **Register all** does the account in one go.
 

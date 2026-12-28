@@ -69,7 +69,8 @@ What stays as it was:
   their site's, not the desk's.
 - A call a line forwards to an outside number shows what that line shows. A
   menu that sends a caller to an outside number shows the account's: a menu is
-  on no site.
+  on no site. So does a call that somebody passes straight on to an outside
+  number; one they talk to first and then join shows their site's.
 - Texts are sent from the number somebody was given to text from.
 
 A person's page (**Users**, then the person) says under Caller ID which number

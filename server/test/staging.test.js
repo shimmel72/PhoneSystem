@@ -39,7 +39,7 @@ before(() => {
   // The two makers whose account is the platform's own, and a phone still to be taken off one.
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id, access_key, login_name, login_secret) VALUES ('polycom', 'K', 'enc:v1:x', 'Company', ''), ('grandstream', 'K', 'enc:v1:x', 'user', 'enc:v1:x')").run();
   db.prepare("INSERT INTO redirect_orphans (tenant_id, vendor, mac) SELECT min(id), 'grandstream', '000b82aabbcc' FROM tenants").run();
-  db.prepare('UPDATE tenants SET autopay = 1 WHERE id = ?').run(tenant);
+  db.prepare("UPDATE tenants SET autopay = 1, poly_profile = 'Office phones', poly_profile_login = 'prov-x' WHERE id = ?").run(tenant);
   db.prepare("INSERT INTO platform_settings (key, value) VALUES ('log_shipping', '{\"on\":true}'), ('log_shipping_secret', 'enc:v1:x')").run();
   db.prepare("INSERT INTO platform_settings (key, value) VALUES ('probe_outside_did', '1'), ('probe_remote_from', '203.0.113.9'), ('probe_remote_word', 'x')").run();
   db.prepare("INSERT INTO setup_codes (tenant_id, device_id, code_hash, expires_at) SELECT tenant_id, id, 'x', datetime('now', '+1 hour') FROM devices LIMIT 1").run();
@@ -117,7 +117,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.equal(db.prepare("SELECT count(*) AS n FROM trunks WHERE password != '' OR status != 'disabled'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM webhook_endpoints WHERE enabled = 1').get().n, 0);
   for (const table of ['redirect_accounts', 'redirect_orphans']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM tenants WHERE autopay = 1').get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM tenants WHERE autopay = 1 OR poly_profile != '' OR poly_profile_login != ''").get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);
   assert.ok(db.prepare('SELECT count(*) AS n FROM tenants').get().n, 'the customers are still there');

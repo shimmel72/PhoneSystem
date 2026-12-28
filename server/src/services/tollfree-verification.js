@@ -483,6 +483,12 @@ export async function sendVerification(given, { revision, verifyToken = '' }) {
         // a list with only this one would take the others off it.
         phoneNumbers: request.phoneNumbers.map((p) => ({ phoneNumber: p.phoneNumber })), verifyToken,
       }));
+      // Written down as sent, a correction that never arrived would lock the
+      // form and look as if the carriers had it.
+      const known = [did.tollfree_request_id, request.id].map((v) => String(v ?? '').toLowerCase());
+      if (!answer?.id || !known.includes(String(answer.id).toLowerCase())) {
+        throw new HttpError(424, 'Telnyx did not say that it took the correction: its answer could not be read. Nothing was changed here. Use “Check status now” to see where the request stands before sending again.');
+      }
     } else {
       // Telnyx refuses a number that is on no messaging profile, and says so
       // in words that do not help. It is the commonest mistake there is.

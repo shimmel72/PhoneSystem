@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { requireRole, requireCapability, can } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
+import { withoutPolyProfile } from '../lib/own-lines.js';
 import {
   generateInvoice,
   payInvoice,
@@ -653,7 +654,7 @@ router.get(
     // Money recorded on it before payments kept what a bill did not need:
     // still there, doing nothing, for whoever bills the account to rescue.
     const stranded_cents = strandedOn(invoice);
-    res.json({ data: { ...invoice, items, surcharges, payments, tenant, reseller, billed_by, usage_records, credit_cents, stranded_cents } });
+    res.json({ data: { ...invoice, items, surcharges, payments, tenant: withoutPolyProfile(req, tenant), reseller, billed_by, usage_records, credit_cents, stranded_cents } });
   }),
 );
 

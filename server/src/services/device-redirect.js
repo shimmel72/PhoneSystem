@@ -222,6 +222,22 @@ export function leftForAPerson(device, vendor, account) {
 }
 
 /**
+ * Why the sweep does not register this Yealink or Fanvil, or ''.
+ *
+ * Registering makes the phone a download password (credentialsForPhone), and
+ * from then on it is refused without it. One that was set up by hand and
+ * fetches its settings with none has no way to learn it short of a factory
+ * reset, so it would quietly stop getting changes, and nobody asked for that.
+ * A person who presses Register is told so first.
+ */
+export function heldFromSweep(device, vendor) {
+  if (PLATFORM_VENDORS.has(vendor) || !REDIRECT_VENDORS.has(vendor)) return '';
+  if (!device.provisioned_at || device.provisioning_user || ['registered', REDIRECT_REMOVED].includes(device.redirect_status)) return '';
+  return 'this phone already gets its settings here, without a password of its own. Registering it gives it one, '
+    + 'so it is only done if somebody presses Register';
+}
+
+/**
  * What one of the platform's makes needs that is missing, in a sentence, or ''.
  *
  * Asked before anything is sent and before any login is made, by the automatic
@@ -1416,6 +1432,9 @@ export async function drainForgotten({ limit = 50 } = {}) {
  * own: a redirect somebody took away is not one that "did not take". The list
  * below names what is retried rather than what is not, so a status added later
  * is left alone until somebody decides it should not be.
+ *
+ * So is a phone that already works and that registering would lock out of its
+ * own settings: see heldFromSweep.
  */
 export async function sweepDeviceRedirects({ limit = 50 } = {}) {
   const rows = db
@@ -1437,6 +1456,14 @@ export async function sweepDeviceRedirects({ limit = 50 } = {}) {
     // and a new phone behind them was never registered.
     const check = redirectEligibility(row.id);
     if (!check.ok && !check.blocking) continue;
+    if (check.ok && heldFromSweep(check.device, check.vendor)) {
+      // What stood in the way of the whole account no longer does, and its row
+      // would go on saying so.
+      if (check.device.redirect_status === 'blocked') {
+        db.prepare("UPDATE devices SET redirect_status = '', redirect_error = '' WHERE id = ? AND redirect_status = 'blocked'").run(row.id);
+      }
+      continue;
+    }
     considered += 1;
     const res = await syncDeviceRedirect(row.id, { reason: 'sweep' });
     if (!res.attempted) continue;

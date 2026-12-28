@@ -6,6 +6,7 @@ import { requireRole } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { newPassword, NEW_PASSWORD_MIN, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
+import { withoutPolyProfile } from '../lib/own-lines.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { resellerAgreement, resellerEarnings } from '../services/billing.js';
@@ -50,7 +51,8 @@ router.get(
     const reseller = req.scope.assertReseller(req.params.id);
     const tenants = db
       .prepare('SELECT * FROM tenants WHERE reseller_id = ? ORDER BY name')
-      .all(reseller.id);
+      .all(reseller.id)
+      .map((t) => withoutPolyProfile(req, t));
     /**
      * Who can sign in as this reseller.
      *

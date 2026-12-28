@@ -30,7 +30,7 @@ import {
 // phone was told. See services/device-redirect.js.
 import {
   PLATFORM_VENDORS, REDIRECT_VENDORS, credentialsForPhone, driverForAccount, ensureTenantCredentials,
-  leftForAPerson, makerDetails, makerName, makerNeeds, modelNeedsSerial, polyProfileReady, speaksTo,
+  heldFromSweep, leftForAPerson, makerDetails, makerName, makerNeeds, modelNeedsSerial, polyProfileReady, speaksTo,
   markRedirectRemoved, reconcileVendorDevices, vendorDevicesFor, vendorOfDevice,
   registerWithAccountCredentials, releaseTenantCredentials, removeAtVendor,
 } from '../services/device-redirect.js';
@@ -1829,9 +1829,10 @@ router.get(
     const waiting = new Map(
       files.map((f) => {
         const vendor = vendorOf(f.device);
-        return [f.device.id, speaksTo(vendor, tenant)
+        const held = redirect[vendor] ? heldFromSweep(f.device, vendor) : '';
+        return [f.device.id, held || (speaksTo(vendor, tenant)
           ? leftForAPerson(f.device, vendor, redirectAccountFor(tenant, vendor)) || makerNeeds(f.device, tenant, vendor)
-          : ''];
+          : '')];
       }),
     );
 

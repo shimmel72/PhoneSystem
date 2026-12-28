@@ -1883,8 +1883,10 @@ export class PolyZtp {
     this.sent = 0;
   }
 
+  // The user name and the company ID with it: they are the platform's own, and
+  // the reader may be a customer.
   #clean(text) {
-    return withoutSecrets(text, [this.secret]);
+    return withoutSecrets(text, [this.secret, this.keyId, this.companyId]);
   }
 
   /** One command. Resolves with the answer's text, or throws Poly's own words. */
@@ -2182,8 +2184,10 @@ export class GrandstreamGdms {
     this.place = null;
   }
 
+  // The client ID and the user name with it, which is somebody's email address:
+  // a refused sign-in often names one of them, and the reader may be a customer.
   #clean(text) {
-    return withoutSecrets(text, [this.secret, this.passwordDigest, this.token, this.signature, this.handing]);
+    return withoutSecrets(text, [this.secret, this.passwordDigest, this.token, this.signature, this.handing, this.userName, this.keyId]);
   }
 
   async #send(url, init, path) {

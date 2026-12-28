@@ -6,7 +6,7 @@ import { outboundCeiling } from '../lib/outbound-ceiling.js';
 import { requireRole, requireCapability } from '../middleware/auth.js';
 import { HttpError, wrap, parse, optionalId, signInPassword } from '../lib/http.js';
 import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
-import { tenantForPlainUser, withoutSpendLimit } from '../lib/own-lines.js';
+import { tenantForPlainUser, withoutPolyProfile, withoutSpendLimit } from '../lib/own-lines.js';
 import { audit } from '../lib/audit.js';
 import { subscriptionsHeld } from '../lib/service.js';
 import { numberProvider } from '../services/number-provider.js';
@@ -56,8 +56,12 @@ export const router = Router();
  * customer the note is about. So are why its calling was restricted and who
  * restricted it; that it is restricted, and since when, they see. Everything
  * else on the row reads as before.
+ *
+ * Whoever it is shown to, only the operator is given the name of its Poly
+ * profile.
  */
-function asSeenBy(req, row) {
+function asSeenBy(req, account) {
+  const row = withoutPolyProfile(req, account);
   if (!row || !req.scope.isCustomer) return row;
   const {
     cancel_reason: _reason, cancelled_by: _by, restricted_reason: _why, restricted_by: _who, ...rest
@@ -512,7 +516,7 @@ router.post(
       // Re-read: the trunk may have just written the carrier connection onto
       // the account, and returning the row from before that shows an empty
       // connection field on a customer that has one.
-      data: db.prepare('SELECT * FROM tenants WHERE id=?').get(id),
+      data: asSeenBy(req, db.prepare('SELECT * FROM tenants WHERE id=?').get(id)),
       trunk: trunk.trunk
         ? {
             id: trunk.trunk.id,
@@ -552,7 +556,7 @@ router.post(
         detail: { connection_id: result.id, host: result.host, port: result.port },
       });
     }
-    res.json({ data: db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id), created: result.created });
+    res.json({ data: asSeenBy(req, db.prepare('SELECT * FROM tenants WHERE id=?').get(tenant.id)), created: result.created });
   }),
 );
 
@@ -841,7 +845,7 @@ router.post(
     });
 
     res.json({
-      data: after,
+      data: asSeenBy(req, after),
       closure: {
         ...closure,
         effective_date: effective,
@@ -892,7 +896,7 @@ router.post(
     const after = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenant.id);
     const closure = closureSummary(after);
     res.json({
-      data: after,
+      data: asSeenBy(req, after),
       closure: { numbers_kept: closure.numbers_kept, e911_registered: closure.e911_registered },
     });
   }),

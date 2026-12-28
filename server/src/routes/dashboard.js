@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { wrap } from '../lib/http.js';
-import { ownCallsFilter, isPlainUser, tenantForPlainUser, withoutSpendLimit } from '../lib/own-lines.js';
+import { ownCallsFilter, isPlainUser, tenantForPlainUser, withoutPolyProfile, withoutSpendLimit } from '../lib/own-lines.js';
 import { callCostFor } from '../lib/call-cost.js';
 import { realDevices } from '../lib/ring-set.js';
 import { asterisk } from '../services/asterisk.js';
@@ -308,7 +308,7 @@ async function customerDashboard(tenantId, req) {
 
   return {
     scope: 'customer',
-    tenant: req.scope.isCustomer ? withoutSpendLimit(tenantForPlainUser(req, tenant)) : tenant,
+    tenant: withoutPolyProfile(req, req.scope.isCustomer ? withoutSpendLimit(tenantForPlainUser(req, tenant)) : tenant),
     usage,
     today,
     calls,

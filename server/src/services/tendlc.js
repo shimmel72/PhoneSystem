@@ -422,7 +422,14 @@ export async function refreshTollFree(did) {
   if (!isTollFree(did.e164)) throw new HttpError(422, 'That is not a toll-free number');
   if (!did.tollfree_request_id) throw new HttpError(422, 'Enter the verification request id first');
   if (!telnyxReady()) throw new HttpError(503, 'This platform has no Telnyx API key, so it cannot ask Telnyx.');
-  const res = await call('GET', `/messaging_tollfree/verification/requests/${encodeURIComponent(did.tollfree_request_id)}`);
+  let res;
+  try {
+    res = await call('GET', `/messaging_tollfree/verification/requests/${encodeURIComponent(did.tollfree_request_id)}`);
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    // 424 as in tollfree-verification.js: a web server in front replaces a 502 with its own page.
+    throw new HttpError(424, `${err?.name === 'TimeoutError' ? 'Telnyx did not answer in time.' : 'Could not reach Telnyx.'} Nothing was changed. Try again in a minute.`);
+  }
   return applyTollFree(did, res);
 }
 

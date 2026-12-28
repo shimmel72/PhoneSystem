@@ -145,6 +145,16 @@ describe('Poly ZTP', () => {
     }
   });
 
+  test('nor whose account it is: the user name and the company ID are left out', async () => {
+    cloud.broken = { status: 200, body: `<response><status ErrorCode="9" ErrorMessage="user ${cloud.user} of ${cloud.company} may not do this"/></response>` };
+    for (const ask of [() => poly.register(phone), () => poly.test()]) {
+      await assert.rejects(ask(), (err) => {
+        assert.match(err.message, /user <redacted> of <redacted> may not do this/);
+        return ![cloud.user, cloud.company].some((w) => JSON.stringify([err.message, err.details]).includes(w));
+      });
+    }
+  });
+
   test('nor in a spelling of its own: entities by number, base64, a sentence the password itself ends', async () => {
     const p = cloud.password;
     const by = (fn) => [...p].map((c) => (/[a-z0-9]/i.test(c) ? c : fn(c.charCodeAt(0)))).join('');
@@ -297,6 +307,24 @@ describe('Grandstream GDMS', () => {
             return true;
           });
         }
+      }
+    }
+  });
+
+  test('nor who the account belongs to, when a refused sign-in names them', async () => {
+    for (const answer of [
+      { error: 'invalid_client', error_description: `No client with requested id: ${cloud.clientId}` },
+      { retCode: 5, msg: `${cloud.user} is locked` },
+      { error: `unknown user ${encodeURIComponent(cloud.user)}` },
+    ]) {
+      cloud.instead = () => JSON.stringify(answer);
+      for (const ask of [() => driver().register(phone), () => driver().unregister(phone), () => driver().test()]) {
+        await assert.rejects(ask(), (err) => {
+          const text = JSON.stringify([err.message, err.details ?? null]);
+          for (const w of [cloud.clientId, cloud.user, encodeURIComponent(cloud.user)]) assert.ok(!text.includes(w), `${w} in ${text}`);
+          assert.match(err.message, /refused the sign-in: .*<redacted>/);
+          return true;
+        });
       }
     }
   });
@@ -615,6 +643,34 @@ describe('in the portal', () => {
     assert.equal((await log(adminToken)).length, 1);
     assert.doesNotMatch(JSON.stringify(await log(adminToken)), /Acme phones/);
     assert.equal((await log(adminToken, '&q=Acme%20phones')).length, 0);
+    // Nor on the account's own record, wherever that is read or answered with.
+    const of = await inDb(`db.prepare("INSERT INTO staff (email, name, password_hash, role, reseller_id, can_price) SELECT 'tech@northwind.demo.com', 'T', password_hash, 'reseller_tech', reseller_id, 1 FROM staff WHERE email = 'admin@northwind.demo.com'").run();
+      return { reseller: db.prepare('SELECT reseller_id AS id FROM tenants WHERE id = ${acme}').get().id,
+        invoice: db.prepare('SELECT id FROM invoices WHERE tenant_id = ${acme} LIMIT 1').get().id };`);
+    const resellerToken = await portal.login('admin@northwind.demo.com');
+    const techToken = await portal.login('tech@northwind.demo.com');
+    const account = ['/tenants', `/tenants/${acme}`, `/dashboard?tenantId=${acme}`, `/billing/invoices/${of.invoice}`];
+    const read = [
+      [adminToken, account], [await portal.login(USER), account.slice(0, 3)],
+      [techToken, account], [resellerToken, [...account, `/resellers/${of.reseller}`]],
+    ];
+    for (const [token, paths] of read) {
+      for (const p of paths) {
+        const res = await get(p, token);
+        assert.equal(res.status, 200, `${p}: ${res.text}`);
+        assert.doesNotMatch(res.text, /poly_profile|Acme phones/, p);
+      }
+    }
+    const saved = await send('PATCH', `/tenants/${acme}`, { phone: '+12165550100' }, resellerToken);
+    assert.equal(saved.status, 200, saved.text);
+    assert.doesNotMatch(saved.text, /poly_profile/);
+    for (const step of ['cancel', 'reactivate']) {
+      const id = await inDb(`return db.prepare("SELECT id FROM tenants WHERE reseller_id = ${of.reseller} AND id != ${acme} ORDER BY id LIMIT 1").get().id;`);
+      const res = await send('POST', `/tenants/${id}/${step}`, step === 'cancel' ? { reason: 'Test' } : {}, resellerToken);
+      assert.equal(res.status, 200, res.text);
+      assert.doesNotMatch(res.text, /poly_profile/, step);
+    }
+    assert.equal((await get(`/tenants/${acme}`)).body.data.poly_profile, 'Acme phones', 'the operator still reads it');
 
     // A new login makes the profile an old one, and that is noticed.
     await send('DELETE', `/provisioning/account-credentials?tenantId=${acme}`);
@@ -637,6 +693,20 @@ describe('in the portal', () => {
     assert.equal(one.status, 200, one.text);
     assert.equal(poly.phones.has('0004f2000001'), true);
     assert.equal((await row(oldPoly)).provisioning_user, '', 'and it can still fetch as it always did');
+  });
+
+  test('a Yealink set up by hand is not called "queued" when nothing will register it', async () => {
+    // The account is there only while this looks: no address of theirs is asked.
+    const waits = await inDb(`const reseller = db.prepare('SELECT reseller_id AS id FROM tenants WHERE id = ${acme}').get().id;
+      db.prepare("INSERT INTO redirect_accounts (reseller_id, vendor, access_key_id, access_key) VALUES (?, 'yealink', 'K', '')").run(reseller);
+      const model = db.prepare("SELECT id FROM phone_models WHERE vendor = 'Yealink' AND template != '' LIMIT 1").get().id;
+      const add = db.prepare("INSERT INTO devices (tenant_id,extension_id,label,kind,mac_address,phone_model_id,sip_username,sip_password,provisioned_at) SELECT tenant_id, id, 'Desk', 'desk_phone', ?, ?, ?, 'x', ? FROM extensions WHERE tenant_id = ${acme} ORDER BY id LIMIT 1");
+      return [add.run('001565cc9901', model, 'zt-y1', '2026-01-01 00:00:00'), add.run('001565cc9902', model, 'zt-y2', null)].map((r) => Number(r.lastInsertRowid));`);
+    const { ready } = (await get('/provisioning/status', adminToken)).body.data;
+    const [used, fresh] = waits.map((id) => ready.find((p) => p.device_id === id));
+    await inDb(`db.prepare("DELETE FROM devices WHERE mac_address LIKE '001565cc99%'").run(); db.prepare("DELETE FROM redirect_accounts WHERE vendor = 'yealink'").run();`);
+    assert.match(used.redirect_waits, /only done if somebody presses Register/);
+    assert.equal(fresh.redirect_waits, '');
   });
 
   test('what is told about a phone somebody else has names nobody, and the wrong answer is nowhere', async () => {

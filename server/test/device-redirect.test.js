@@ -582,6 +582,45 @@ describe('when the vendor will not play', () => {
     await svc.sweepDeviceRedirects();
     assert.equal(rowOf(id).redirect_status, 'registered');
   });
+
+  test('a phone in use that was set up by hand is not locked out of its own settings', async () => {
+    // Registering makes a phone a password, and it is refused without it from
+    // then on. This one asks with none, and nobody pressed anything. Behind
+    // fifty the sweep can do nothing for, which used to keep it from ever
+    // getting there.
+    const others = [];
+    for (let i = 0; i < 50; i += 1) others.push(makeDevice({ mac: `0004f25000${String(i).padStart(2, '0')}`, model: POLYCOM }));
+    db.prepare(`UPDATE devices SET created_at = '2020-01-01 00:00:00' WHERE id IN (${others.join(',')})`).run();
+    const inUse = makeDevice({ mac: '001565cc0010' });
+    const stuck = makeDevice({ mac: '001565cc0011' });
+    const failed = makeDevice({ mac: '001565cc0012' });
+    const hasOne = makeDevice({ mac: '001565cc0013' });
+    const fresh = makeDevice({ mac: '001565cc0014' });
+    db.prepare(`UPDATE devices SET provisioned_at = datetime('now') WHERE id IN (${[inUse, stuck, failed, hasOne].join(',')})`).run();
+    db.prepare("UPDATE devices SET redirect_status = 'blocked', redirect_error = 'no yealink API key is set up' WHERE id = ?").run(stuck);
+    db.prepare("UPDATE devices SET redirect_status = 'failed', redirect_error = 'busy' WHERE id = ?").run(failed);
+    db.prepare("UPDATE devices SET provisioning_user = 'u', provisioning_password = ? WHERE id = ?").run(encryptFor('its own'), hasOne);
+
+    for (let pass = 0; pass < 3; pass += 1) await svc.sweepDeviceRedirects();
+    for (const id of [inUse, stuck, failed]) {
+      const d = rowOf(id);
+      assert.equal(stub.registered(d.mac_address).length, 0, d.mac_address);
+      assert.equal(d.provisioning_user, '', 'and it can fetch as it always did');
+      assert.match(svc.heldFromSweep(d, 'yealink'), /presses Register/);
+    }
+    // What the row says is still true of it.
+    assert.deepEqual([rowOf(stuck).redirect_status, rowOf(stuck).redirect_error], ['', '']);
+    assert.equal(rowOf(failed).redirect_error, 'busy');
+    // One that has a password already loses nothing, and a new one is the
+    // reason there is a sweep.
+    assert.equal(rowOf(hasOne).redirect_status, 'registered');
+    assert.equal(rowOf(fresh).redirect_status, 'registered');
+
+    // And a person who presses Register gets what they asked for.
+    assert.equal((await svc.syncDeviceRedirect(inUse, { explicit: true })).ok, true);
+    assert.ok(rowOf(inUse).provisioning_user);
+    assert.equal(svc.heldFromSweep(rowOf(inUse), 'yealink'), '');
+  });
 });
 
 describe('forgetting a MAC', () => {

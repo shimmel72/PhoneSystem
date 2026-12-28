@@ -286,6 +286,31 @@ describe('what the carriers answer', () => {
     assert.deepEqual(carrier.refused, []);
   });
 
+  test('a correction is sent only when Telnyx says that it has it', async () => {
+    const id = row(ids.free).tollfree_request_id;
+    Object.assign(held.get(id), { verificationStatus: 'Rejected', reason: 'Still not described' });
+    assert.equal((await act(ids.free, 'tollfree-refresh')).status, 200);
+    assert.equal((await save(ids.free, { more: 'Described on the order page' })).status, 200);
+    const sentAs = () => portal.inDb(`return db.prepare('SELECT sent_at, sent_details FROM sms_tollfree_forms WHERE did_id = ${ids.free}').get()`);
+    portal.inDb(`db.prepare("UPDATE sms_tollfree_forms SET sent_at = '2020-01-01 00:00:00' WHERE did_id = ${ids.free}").run()`);
+    const was = sentAs();
+    for (const answer of [null, {}, [], '<html>maintenance</html>', { ...held.get(id), id: null }, { ...held.get(id), id: telnyxId() }]) {
+      unreadable = { [CORRECT]: answer };
+      const r = await send(ids.free).finally(() => { unreadable = null; });
+      assert.equal(r.status, 424, `${JSON.stringify(answer)}: ${r.text}`);
+      assert.match(r.body.error, /did not say that it took the correction/);
+      const now = row(ids.free);
+      assert.deepEqual([now.tollfree_status, now.tollfree_reason, now.tollfree_request_id], ['rejected', 'Still not described', id]);
+      assert.deepEqual(sentAs(), was);
+      const seen = (await form(ids.free)).body.data;
+      assert.equal(seen.locked, '', 'and it can be sent again');
+      assert.ok(seen.changed.includes('more'));
+    }
+    const good = await send(ids.free);
+    assert.equal(good.status, 200, good.text);
+    assert.equal(row(ids.free).tollfree_status, 'pending');
+  });
+
   test('a form sent back with a question can be answered', async () => {
     const id = row(ids.free).tollfree_request_id;
     Object.assign(held.get(id), { verificationStatus: 'Waiting For Customer', reason: 'Which website shows the form?' });
@@ -460,4 +485,15 @@ test('the activity log says who did what, and not what the form says', async () 
     assert.ok(actions.has(a), a);
   }
   assert.doesNotMatch(JSON.stringify(log), /12-3456789/);
+});
+
+test('asking where a request stands says so when Telnyx cannot be reached', async () => {
+  portal.inDb(`db.prepare("UPDATE dids SET tollfree_request_id = '${telnyxId()}' WHERE id = ${ids.second}").run()`);
+  const before = row(ids.second);
+  // Last in this file: the stand-in does not come back.
+  await carrier.stop();
+  const r = await act(ids.second, 'tollfree-refresh');
+  assert.equal(r.status, 424, r.text);
+  assert.match(r.body.error, /Could not reach Telnyx\. Nothing was changed/);
+  assert.deepEqual(row(ids.second), before);
 });

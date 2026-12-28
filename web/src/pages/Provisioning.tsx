@@ -473,8 +473,11 @@ export function Provisioning() {
                 onClick={() =>
                   (!(p.redirect_waits && p.provisioned_at) ||
                     confirm(
-                      `${p.label} already gets its settings here. Registering it only matters if it is ever reset to ` +
-                        'factory settings, and it may restart. Register it?',
+                      ['yealink', 'fanvil'].includes(p.vendor)
+                        ? `${p.label} already gets its settings here without a password. Registering it gives it one, ` +
+                            'and it gets no more changes from here until it is reset to factory settings. Register it?'
+                        : `${p.label} already gets its settings here. Registering it only matters if it is ever reset to ` +
+                            'factory settings, and it may restart. Register it?',
                     )) &&
                   register.mutate(p)
                 }

@@ -136,6 +136,8 @@ export function cleanDatabase(db) {
   db.transaction(() => {
     for (const [table, , , sql] of REACHES_OUT) if (has(db, table)) db.prepare(sql).run();
     if (db.prepare('PRAGMA table_info(tenants)').all().some((c) => c.name === 'autopay')) db.prepare('UPDATE tenants SET autopay = 0 WHERE autopay = 1').run();
+    // What the platform's own Poly console calls each account.
+    if (db.prepare('PRAGMA table_info(tenants)').all().some((c) => c.name === 'poly_profile_login')) db.prepare("UPDATE tenants SET poly_profile = '', poly_profile_login = ''").run();
     if (has(db, 'platform_settings')) db.prepare(`DELETE FROM platform_settings WHERE key IN (${SETTINGS.map(() => '?').join(',')})`).run(...SETTINGS);
     // Said at the top of every page and on the sign-in page, so that nobody
     // mistakes it for the live one.
