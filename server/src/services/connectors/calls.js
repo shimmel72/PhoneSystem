@@ -132,14 +132,23 @@ const messageLeft = (tenantId, from, started, ended) =>
 export function callsOfMessage(m) {
   const around = "tenant_id = @tenant AND calldate BETWEEN datetime(@at, '-12 hours') AND datetime(@at, '+5 seconds')";
   const asked = { tenant: m.tenant_id, at: m.received_at };
-  const recordsOf = db.prepare(`SELECT * FROM cdrs WHERE ${around} AND (linkedid = @key OR (linkedid = '' AND uniqueid = @key)) ORDER BY calldate, id`);
-  return db
+  // Read once for all of the calls: a busy account has many up at a time.
+  const records = db
     .prepare(
-      `SELECT DISTINCT COALESCE(NULLIF(linkedid, ''), uniqueid) AS key FROM cdrs
-        WHERE ${around} AND unixepoch(calldate) + duration >= unixepoch(@at) - 5`,
+      `SELECT *, COALESCE(NULLIF(linkedid, ''), uniqueid) AS key FROM cdrs
+        WHERE ${around} AND COALESCE(NULLIF(linkedid, ''), uniqueid) IN (
+          SELECT COALESCE(NULLIF(linkedid, ''), uniqueid) FROM cdrs
+           WHERE ${around} AND unixepoch(calldate) + duration >= unixepoch(@at) - 5)
+        ORDER BY calldate, id`,
     )
-    .all(asked)
-    .map(({ key }) => asItBegan(key, recordsOf.all({ ...asked, key })))
+    .all(asked);
+  const calls = new Map();
+  for (const { key, ...r } of records) {
+    if (!calls.has(key)) calls.set(key, []);
+    calls.get(key).push(r);
+  }
+  return [...calls]
+    .map(([key, rows]) => asItBegan(key, rows))
     .filter((call) => call?.real.some((r) => sameCaller(r.src, m.caller_id_num)));
 }
 

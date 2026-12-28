@@ -158,7 +158,8 @@ None of the events after the first two are sent for a call or text to or from
 line and its numbers are left out as well, because one of them may be the
 dispatcher ringing back. That goes for a voicemail (`voicemail.received`) too,
 in whichever mailbox it was left; if the call records do not say which number was
-rung, or the caller sent no number, no voicemail of that hour is sent. A call
+rung, or the caller sent no number, no voicemail of that hour is sent. A colleague
+passing such a message on later does not send it either. A call
 that was already up when its line called 911 can have `call.ringing` and
 `call.answered` and no `call.ended`, so do not wait for one.
 `call.completed` is sent for all of them, as before.

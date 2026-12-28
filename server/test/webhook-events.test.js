@@ -139,7 +139,23 @@ describe('a voicemail as the switch leaves it, which does not say what number wa
     const box = shared
       ? db.prepare("INSERT INTO voicemail_boxes (tenant_id, mailbox, name) VALUES (?, ?, 'Sales Team')").run(tenant, `6${(serial += 1)}`).lastInsertRowid
       : db.prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = ?').get(tenant, mailbox).id;
-    db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, received_at, created_at) VALUES (?, ?, 'INBOX', ?, ?, ?, datetime('now', '-40 seconds'))").run(tenant, box, name, `m${(serial += 1)}`, new Date(at).toISOString());
+    const id = db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, sha256, received_at, created_at) VALUES (?, ?, 'INBOX', ?, ?, ?, ?, datetime('now', '-40 seconds'))").run(tenant, box, name, `m${(serial += 1)}`, `sha${serial}`, new Date(at).toISOString()).lastInsertRowid;
+    return { id, tenant };
+  };
+  /** What the portal writes when a colleague passes a message on: a copy, dated now. */
+  const passOn = ({ id, tenant }) => {
+    const to = db.prepare("SELECT id FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = '1002'").get(tenant).id;
+    const copy = db.prepare(`INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, sha256, forwarded_by, received_at, created_at)
+      SELECT tenant_id, ?, 'INBOX', caller_id_num, ?, sha256, 'A colleague', ?, datetime('now', '-40 seconds') FROM voicemail_messages WHERE id = ?`).run(to, `m${(serial += 1)}`, new Date(at).toISOString(), id).lastInsertRowid;
+    return { id: copy, tenant };
+  };
+  /** All that has happened, so many hours ago instead. */
+  const earlier = (hours) => {
+    db.prepare('UPDATE emergency_calls SET at = datetime(at, ?)').run(`-${hours} hours`);
+    db.prepare('UPDATE cdrs SET calldate = datetime(calldate, ?)').run(`-${hours} hours`);
+    for (const m of db.prepare('SELECT id, received_at FROM voicemail_messages').all()) {
+      db.prepare('UPDATE voicemail_messages SET received_at = ? WHERE id = ?').run(new Date(Date.parse(m.received_at) - hours * 3600_000).toISOString(), m.id);
+    }
   };
   const told = async () => {
     got.length = 0;
@@ -193,6 +209,59 @@ describe('a voicemail as the switch leaves it, which does not say what number wa
     left({ shared: true, recorded: false });
     assert.deepEqual(await told(), [[CALLER, '']]);
   });
+
+  test('that came from a dispatcher is not told when a colleague passes it on, hours or days later', async () => {
+    hook(OURS, ['voicemail.received']);
+    for (const hours of [2, 72]) {
+      called911();
+      const theirs = left({ shared: true, rang: ['1002', '1003'] });
+      const unsure = left({ from: '+13105550106', mailbox: '1003', recorded: false });
+      const customers = left({ from: '+13105550105', to: '+12165550199', mailbox: '1003', rang: ['1003'] });
+      assert.deepEqual(await told(), [['+13105550105', '+12165550199']]);
+      earlier(hours);
+      passOn(passOn(theirs));
+      passOn(unsure);
+      passOn(customers);
+      assert.deepEqual(await told(), [['+13105550105', '']], `${hours} hours later`);
+    }
+  });
+
+  test('passed on after the mailbox it came to is gone is told only where nobody ever called 911', async () => {
+    hook(OURS, ['voicemail.received']);
+    hook(NEXT, ['voicemail.received']);
+    called911();
+    const copies = [OURS, NEXT].map((tenant) => {
+      const first = left({ tenant });
+      const copy = passOn(first);
+      db.prepare('DELETE FROM voicemail_messages WHERE id = ?').run(first.id);
+      return copy;
+    });
+    await told();
+    earlier(72);
+    copies.forEach(passOn);
+    assert.deepEqual(await told(), [[CALLER, '']]);
+    assert.deepEqual(got.map((g) => g.account_id), [NEXT]);
+  });
+
+  test('left on a call that a dispatcher was joined to is not told', async () => {
+    hook(OURS, ['voicemail.received']);
+    called911();
+    const began = at - 40 * 60_000; // before the 911 call
+    records([['ANSWERED', '1003', 2440, 2440, phone(1003), { direction: 'internal', src: '1002', dst: '1003' }], ['ANSWERED', '', 25, 0, '', { after: 2380, uniqueid: `1798489.${serial}9` }]], { at: began });
+    left({ mailbox: '1003', recorded: false });
+    assert.deepEqual(await told(), []);
+  });
+});
+
+test('nothing is looked up about a voicemail of an account that did not ask', (t) => {
+  hook(OURS, ['voicemail.received']);
+  const box = db.prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = ? LIMIT 1').get(NEXT).id;
+  db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, received_at, created_at) VALUES (?, ?, 'INBOX', ?, 'n', ?, datetime('now', '-40 seconds'))").run(NEXT, box, CALLER, new Date().toISOString());
+  const asked = [];
+  const prepare = db.prepare.bind(db);
+  t.mock.method(db, 'prepare', (sql) => (asked.push(sql), prepare(sql)));
+  hooks.collect();
+  assert.deepEqual(asked.filter((sql) => /emergency_calls|FROM voicemail_boxes/.test(sql)), []);
 });
 
 describe('a whole call, once', () => {

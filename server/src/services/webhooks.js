@@ -11,7 +11,7 @@ import { callWatch, isPublic } from './call-watch.js';
 import { callsOfMessage, endedCalls, neverTold, skipCalls, startCalls } from './connectors/calls.js';
 import { post, testing } from './connectors/http.js';
 import { noticeTakers } from './connectors/notices.js';
-import { justCalled911, mayBeDispatcher } from './protected-calls.js';
+import { everCalled911, justCalled911, mayBeDispatcher } from './protected-calls.js';
 
 /**
  * Webhooks: the portal telling an account's own system that something
@@ -176,7 +176,7 @@ const SOURCES = [
     settle: "AND created_at <= datetime('now', '-30 seconds')",
     // The time is written with a T and a Z by whatever finds the message in the
     // switch's folder: every real one.
-    send: (r) => r.folder === 'INBOX' && age(r.received_at) <= 6 * 3600_000 && !leftByEmergency(r),
+    send: (r) => r.folder === 'INBOX' && age(r.received_at) <= 6 * 3600_000 && !leftByEmergency(r) && !passedOnFromEmergency(r),
     more: whereLeft,
     row: (r) => ({
       id: r.id,
@@ -260,9 +260,25 @@ function leftByEmergency(m) {
   const began = utc(m.received_at);
   if (neverTold({ tenantId: m.tenant_id, from: m.caller_id_num, to: m.called_number, inbound: true, began, lines: [line].filter(Boolean) })) return true;
   const calls = callsOfMessage(m);
-  if (calls.some((c) => neverTold({ tenantId: m.tenant_id, from: c.call.src, to: c.call.dst, uniqueids: c.uniqueids, inbound: true, began: c.started, lines: c.lines }))) return true;
+  if (calls.some((c) => neverTold({ tenantId: m.tenant_id, from: c.call.src, to: c.call.dst, uniqueids: c.uniqueids, inbound: true, began: c.started, lines: c.lines })
+      // A dispatcher's call may have been joined to one that was there before it.
+      || c.real.some((r) => neverTold({ tenantId: m.tenant_id, from: r.src, to: r.dst, inbound: true, began: utc(r.calldate), lines: [r.line_extension].filter(Boolean) })))) return true;
   const sure = calls.length > 0 && String(m.caller_id_num).replace(/\D/g, '').length >= 10;
   return !sure && justCalled911(m.tenant_id, began);
+}
+
+/**
+ * The same for a copy that a colleague passed on. It is dated when it was
+ * passed on, which may be days after the call, so the message it was copied
+ * from is judged. That one is gone where its mailbox was removed since; then
+ * nobody can say, and an account that has called 911 is not told.
+ */
+function passedOnFromEmergency(m) {
+  if (!m.forwarded_by) return false;
+  const first = db
+    .prepare("SELECT * FROM voicemail_messages WHERE tenant_id = ? AND sha256 = ? AND sha256 != '' AND caller_id_num = ? AND forwarded_by = ''")
+    .all(m.tenant_id, m.sha256, m.caller_id_num);
+  return first.length ? first.some(leftByEmergency) : everCalled911(m.tenant_id);
 }
 
 /** A message with the number they rang and the lines that rang first, which the switch does not write beside it. */
@@ -330,11 +346,13 @@ export function collect() {
     if (!rows.length) continue;
     db.transaction(() => {
       for (const stored of rows) {
-        if (s.send && !s.send(stored)) continue;
+        // Of an account that did not ask: nothing is looked up for it.
+        const theirs = wanting.filter((e) => e.tenant_id === stored.tenant_id);
+        if (!theirs.length || (s.send && !s.send(stored))) continue;
         const r = s.more ? s.more(stored) : stored;
         const event = typeof s.event === 'function' ? s.event(r) : s.event;
         const eventId = `evt_${event.split('.')[0]}_${r.id}`;
-        for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id && wants(x, event))) {
+        for (const e of theirs.filter((x) => wants(x, event))) {
           if (e.take) {
             e.take(event, eventId, r);
             continue;

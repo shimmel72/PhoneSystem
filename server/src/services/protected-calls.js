@@ -88,9 +88,10 @@ const fromOutside = (leg) => {
 /**
  * The 911 calls of the last day, with when each was placed and when it was
  * last known to be up, in milliseconds. A 933 test is not one: nobody rings
- * back about it.
+ * back about it. Where the question is about an earlier moment, those of the
+ * day before that moment too.
  */
-function lately911() {
+function lately911(about = Date.now()) {
   return db
     .prepare(
       `SELECT c.tenant_id, c.endpoint, c.device_id, c.callback_number, unixepoch(c.at) * 1000 AS placed,
@@ -99,9 +100,9 @@ function lately911() {
                  WHERE c.uniqueid != '' AND r.tenant_id = c.tenant_id AND r.uniqueid = c.uniqueid
                    AND r.calldate >= datetime(c.at, '-1 day')), 0)) * 1000 AS last
          FROM emergency_calls c
-        WHERE c.kind != '933' AND c.at >= datetime('now', '-1 day')`,
+        WHERE c.kind != '933' AND c.at >= datetime(min(unixepoch('now'), ?), 'unixepoch', '-1 day')`,
     )
-    .all();
+    .all(Math.floor(about / 1000));
 }
 
 /** Whether a call that began then began while a dispatcher might be ringing back about this one. */
@@ -113,7 +114,7 @@ const inTime = (emergency, began) => began >= emergency.placed - 10_000 && began
  * others of the call, which has no channels to look at, only what is known of it.
  */
 export function mayBeDispatcher({ tenantId, began, number = '', lineIds = [], lines = [] }) {
-  return lately911().some((call) => {
+  return lately911(began).some((call) => {
     if (call.tenant_id !== Number(tenantId) || !inTime(call, began)) return false;
     if (lastTen(call.callback_number).length < 10 || numbersOf(call).has(lastTen(number))) return true;
     const own = db
@@ -125,7 +126,11 @@ export function mayBeDispatcher({ tenantId, began, number = '', lineIds = [], li
 
 /** Whether anybody on this account has just called 911. */
 export const justCalled911 = (tenantId, now = Date.now()) =>
-  lately911().some((call) => call.tenant_id === Number(tenantId) && inTime(call, now));
+  lately911(now).some((call) => call.tenant_id === Number(tenantId) && inTime(call, now));
+
+/** Whether anybody on this account ever has. */
+export const everCalled911 = (tenantId) =>
+  Boolean(db.prepare("SELECT 1 FROM emergency_calls WHERE tenant_id = ? AND kind != '933' LIMIT 1").get(tenantId));
 
 /** The phone that called 911 and the others on its line, which its number rings too. */
 function phonesOf(call) {
