@@ -115,6 +115,55 @@ test('a timer leaves the page alone when time ended the session, and not when so
   }
 });
 
+test('why it ended is still there for the sign-in page, however long that takes to load', async () => {
+  // What the next page to load finds: the same storage, and nothing else.
+  const loaded = (pathname) => {
+    globalThis.location = { pathname, href: pathname };
+    return import(`${API}?page=${(count += 1)}`);
+  };
+  answer = over('revoked');
+  await assert.rejects(web.api('/auth/me'));
+  assert.ok(left());
+  // The form is drawn on the page that is leaving as well, and is gone with it.
+  assert.equal(web.whyEnded(), 'over: revoked');
+  web.saidWhyEnded();
+  web = await loaded('/login');
+  assert.equal(web.whyEnded(), 'over: revoked');
+  web.saidWhyEnded();
+  assert.equal(web.whyEnded(), '', 'said once');
+  assert.equal((await loaded('/login')).whyEnded(), '');
+});
+
+test('and is never said of somebody who signs in there', async () => {
+  const LEE = token(8);
+  // Before it was read, on the page that is leaving.
+  answer = over('disabled');
+  await assert.rejects(web.api('/devices'));
+  web.setToken(LEE);
+  assert.equal(web.whyEnded(), '');
+  // An answer about the last person that comes in only now changes nothing.
+  web = await page();
+  answer = () => {
+    web.setToken(LEE);
+    return over('disabled')();
+  };
+  await assert.rejects(web.api('/devices'));
+  assert.deepEqual([web.whyEnded(), web.getToken(), left()], ['', LEE, false]);
+});
+
+test('the sign-in page opened with a session that is over says why, and a sign-in that failed there is not one', async () => {
+  globalThis.location = { pathname: '/login', href: '/login' };
+  answer = over('disabled');
+  await assert.rejects(web.api('/auth/me'));
+  assert.deepEqual([web.whyEnded(), web.getToken()], ['over: disabled', null]);
+  web.saidWhyEnded();
+  // Half signed in on this page for too long: the form says so itself.
+  web.setToken(token(8));
+  answer = over('expired');
+  await assert.rejects(web.api('/auth/mfa/verify', { method: 'POST', body: {} }));
+  assert.equal(web.whyEnded(), '');
+});
+
 test('ended by somebody, only a 911 call keeps the page', async () => {
   for (const why of BY_SOMEBODY) {
     for (const [phone, stays] of [[['911', 'call'], true], [['call'], false], [['callback'], false], [['call', 'callback'], false]]) {
@@ -390,7 +439,9 @@ test('the pages use it', () => {
   assert.equal(phone.match(/uaRef\.current\.call\(|\.refer\(/g).length, 3, 'a new way of calling a number has to go through ifAllowed');
   assert.match(read('pages/Phone.tsx'), /<Button disabled=\{phone\.onEmergency\} onClick=\{phone\.disconnect\}>Disconnect/);
   assert.match(read('pages/Phone.tsx'), /\{!config && phone\.call && \(/);
-  assert.match(read('pages/Login.tsx'), /useState\(whyEnded\)/);
+  assert.match(read('pages/Login.tsx'), /useState\(whyEnded\);\s+useEffect\(saidWhyEnded, \[\]\)/);
+  // Nor is it there to come back to once somebody has typed a password.
+  assert.equal(read('pages/Login.tsx').match(/await login\([^\n]*\n\s+setEnded\(''\)|\.then\(\(res\) => \{\s+setEnded\(''\)/g)?.length, 2);
   assert.match(read('lib/auth.tsx'), /forgetSession\(\);\s+return leavePage\(\(\) => \{\s+arrive\(null\);\s+startAfresh\(\);/);
   assert.match(read('lib/auth.tsx'), /addEventListener\('storage', changed\)/);
   // For somebody signed in, Back must not come to a page that takes the phone

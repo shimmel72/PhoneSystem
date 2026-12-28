@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, forgetWhyEnded, hasSession, whyEnded } from '../lib/api';
+import { api, hasSession, saidWhyEnded, whyEnded } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
 import { setPageTitle } from '../lib/title';
@@ -38,8 +38,9 @@ export function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<unknown>(null);
-  const [ended] = useState(whyEnded);
-  useEffect(forgetWhyEnded, []);
+  /** Why the last session here ended. Of no concern to whoever types a password next. */
+  const [ended, setEnded] = useState(whyEnded);
+  useEffect(saidWhyEnded, []);
   const [busy, setBusy] = useState(false);
   /**
    * The second step, when there is one.
@@ -162,6 +163,7 @@ export function Login() {
     setBusy(true);
     login('', '', code!)
       .then((res) => {
+        setEnded('');
         setMethods(res.methods);
         setReason(res.reason);
         if (res.next === 'done') navigate('/', { replace: true });
@@ -179,6 +181,7 @@ export function Login() {
     setError(null);
     try {
       const res = await login(creds?.email ?? email, creds?.password ?? password);
+      setEnded('');
       setMethods(res.methods);
       setReason(res.reason);
       if (res.next === 'done') navigate('/', { replace: true });

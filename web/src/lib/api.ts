@@ -140,6 +140,8 @@ let afterwards: { leave: () => void; keeps: PhoneBusy[] } | null = null;
 const told = new Set<() => void>();
 /** The session this page is showing. Other tabs share the stored one, and may take it away or change it. */
 let mine = typeof localStorage === 'undefined' ? null : getToken();
+/** The one it was opened with, as against one from the sign-in form on it. */
+const openedWith = mine;
 
 /**
  * The session this page asks with: its own, whatever another tab has stored
@@ -344,12 +346,20 @@ export const whyEnded = () => {
     return '';
   }
 };
-export const forgetWhyEnded = () => {
+const forgetWhyEnded = () => {
   try {
     sessionStorage.removeItem(ENDED_KEY);
   } catch {
     // Nothing was kept.
   }
+};
+/**
+ * The sign-in form has the sentence on it. A page that is on its way out draws
+ * that form too, for as long as the sign-in page takes to load, and must leave
+ * the sentence for the one that stays.
+ */
+export const saidWhyEnded = () => {
+  if (!over) forgetWhyEnded();
 };
 
 const isOver = () =>
@@ -463,7 +473,9 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
       // The sign-in form starts again, with nothing.
       if (signInPage()) mine = null;
       // The first one refused says why. The ones after it were sent with nothing.
-      if (token && !signInPage()) keepWhyEnded(refusal.error);
+      // On the sign-in page too, where the page was opened with a session that is
+      // over. What becomes of a sign-in begun there, its form says.
+      if (token && (!signInPage() || (token === openedWith && !over))) keepWhyEnded(refusal.error);
       endSession(refusal.session);
       throw isOver();
     }
