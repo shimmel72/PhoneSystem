@@ -5,7 +5,7 @@ import { telnyxRequest } from './telnyx.js';
 import { brandForTenant } from './branding.js';
 import { isTollFree, brandFor } from './texting.js';
 import { checkMessagingProfile } from './messaging-carrier.js';
-import { applyTollFree, telnyxReady } from './tendlc.js';
+import { applyTollFree, assertAboutTollFree, coversNumber as covers, telnyxReady } from './tendlc.js';
 
 /**
  * Toll-free verification: the form, and sending it to Telnyx.
@@ -199,7 +199,7 @@ export function formWarnings(v) {
   if (sample && !/\bstop\b/i.test(sample)) {
     out.push('The sample texts do not say how to stop them, for example “Reply STOP to opt out”. Carriers refuse forms without it.');
   }
-  const names = [v.doing_business_as, v.business_name].filter(Boolean).map((s) => s.toLowerCase());
+  const names = [v.doing_business_as, v.business_name].filter(Boolean).map((s) => String(s).toLowerCase());
   if (sample && names.length && !names.some((n) => sample.toLowerCase().includes(n))) {
     out.push('The sample texts do not name the business. Carriers look for the name customers know.');
   }
@@ -333,16 +333,20 @@ function assertReady(did) {
   }
 }
 
-const covers = (request, e164) => (request?.phoneNumbers ?? []).some((p) => p?.phoneNumber === e164);
 const pathOf = (id) => `${BASE}/${encodeURIComponent(id)}`;
 
 /** The requests Telnyx already holds for a number, whoever made them and wherever. */
 export async function requestsAtTelnyx(did) {
   assertReady(did);
   const got = await ask('GET', `${BASE}?${new URLSearchParams({ page: '1', page_size: '100', phone_number: did.e164 })}`);
+  // "Holds none" is what lets a new form be sent, and a number gets one. An
+  // answer nobody can read has not said it.
+  if (!Array.isArray(got?.records) || got.records.some((r) => !Array.isArray(r?.phoneNumbers))) {
+    throw new HttpError(424, 'Telnyx did not say whether it holds a request for this number: its answer could not be read. Try again in a minute.');
+  }
   // The number is compared here as well: what the filter matches is Telnyx's
   // business, and another customer's request must not be shown for this one.
-  return (Array.isArray(got?.records) ? got.records : [])
+  return got.records
     .filter((r) => r?.id && covers(r, did.e164))
     .map((r) => ({
       id: String(r.id),
@@ -373,12 +377,17 @@ export async function useRequest(did, requestId, { copy = false } = {}) {
   assertReady(did);
   const request = await ask('GET', pathOf(requestId));
   if (!covers(request, did.e164)) throw new HttpError(422, 'That request is not for this number');
+  assertAboutTollFree({ ...did, tollfree_request_id: requestId }, request);
   if (copy) {
     const values = {};
     for (const f of FIELDS) {
       const v = request[f.theirs];
-      if (v === undefined || v === null) continue;
-      values[f.key] = f.key === 'opt_in_links' ? v.map((u) => u?.url).filter(Boolean) : f.key === 'age_gated' ? Boolean(v) : v;
+      // Only what its schema says it is. Anything else would be saved, and
+      // the form could not be opened again.
+      if (f.key === 'opt_in_links') {
+        if (Array.isArray(v)) values[f.key] = v.map((u) => u?.url).filter((u) => u && typeof u === 'string');
+      } else if (f.key === 'age_gated') values[f.key] = Boolean(v);
+      else if (typeof v === 'string' || typeof v === 'number') values[f.key] = String(v);
     }
     saveTollFreeForm({ ...did, tollfree_status: 'not_started' }, values, { platform: true });
     // What Telnyx holds is what the form now says.

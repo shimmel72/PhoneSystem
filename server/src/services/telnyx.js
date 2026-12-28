@@ -52,7 +52,8 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
-  const payload = await res.json().catch(() => ({}));
+  // A bare `null` says as much as a page that is no JSON at all.
+  const payload = (await res.json().catch(() => ({}))) ?? {};
   if (!res.ok) {
     const detail =
       payload?.errors?.map((e) => e.detail || e.title || (e.message ? [fieldOf(e), e.message].filter(Boolean).join(': ') : '')).filter(Boolean).join('; ') ||

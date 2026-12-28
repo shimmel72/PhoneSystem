@@ -426,6 +426,28 @@ export async function refreshTollFree(did) {
   return applyTollFree(did, res);
 }
 
+/** Whether an answer about a verification request is for this number at all. */
+export const coversNumber = (request, e164) => Array.isArray(request?.phoneNumbers) && request.phoneNumbers.some((p) => p?.phoneNumber === e164);
+
+/**
+ * Refuses an answer that does not say where this number's request stands.
+ *
+ * An approved number is one texts go out from. Read as "not approved", an
+ * empty answer or somebody else's would stop a customer's texts until the next
+ * good one, so neither is written down.
+ */
+export function assertAboutTollFree(did, res) {
+  const nothing = 'Nothing was changed. Try again in a while.';
+  if (typeof res?.verificationStatus !== 'string' || !res.verificationStatus.trim()) {
+    throw new HttpError(424, `Telnyx did not say where the request for ${did.e164} stands. ${nothing}`);
+  }
+  // Either of the two ids it gives a request; the recorded one was typed by a person.
+  const ids = [res.id, res.verificationRequestId].filter((v) => v !== undefined && v !== null).map((v) => String(v).toLowerCase());
+  const other = ids.length > 0 && !ids.includes(String(did.tollfree_request_id).toLowerCase());
+  const elsewhere = res.phoneNumbers !== undefined && res.phoneNumbers !== null && !coversNumber(res, did.e164);
+  if (other || elsewhere) throw new HttpError(424, `Telnyx answered about another request than the one for ${did.e164}. ${nothing}`);
+}
+
 /**
  * Writes down where a verification request stands, as Telnyx just said it.
  *
@@ -434,6 +456,7 @@ export async function refreshTollFree(did) {
  * account's approval is not the new one's.
  */
 export function applyTollFree(did, res) {
+  assertAboutTollFree(did, res);
   const verdict = tollFreeVerdict(res);
   const row = db
     .prepare(

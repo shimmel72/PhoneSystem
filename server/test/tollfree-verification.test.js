@@ -32,13 +32,14 @@ let ids;
 let onProfile = PROFILE;
 let refusal = null; // how the next form is answered
 let slow = 0;
+let unreadable = null; // { [operation]: what is answered in place of the truth }
 const held = new Map(); // the requests Telnyx holds
 
 const gone = () => telnyxError(404, { code: '10005', title: 'Resource not found' });
 const number = (search) => search.get('filter[phone_number]');
 
 before(async () => {
-  carrier = await startTelnyx({
+  const truth = {
     'GET /phone_numbers': ({ search }) => ({ data: [{ id: `n${number(search)}`, phone_number: number(search) }] }),
     'GET /phone_numbers/{id}/messaging': ({ params }) => ({ data: { id: params[0], messaging_profile_id: onProfile } }),
     [LIST]: ({ search }) => {
@@ -69,7 +70,9 @@ before(async () => {
       held.delete(params[0]);
       return undefined;
     },
-  });
+  };
+  carrier = await startTelnyx(Object.fromEntries(Object.entries(truth).map(([key, answer]) =>
+    [key, (r) => (unreadable && key in unreadable ? { status: 200, body: unreadable[key] } : answer(r))])));
   portal = await demoPortal({
     prefix: 'tollfree-',
     env: {
@@ -307,6 +310,77 @@ describe('what the carriers answer', () => {
     assert.match(r.body.error, /is verified/);
     assert.equal(carrier.of(CORRECT).length, sent);
     assert.equal(row(ids.free).tollfree_status, 'approved');
+  });
+});
+
+describe('an answer nobody can read', () => {
+  // The stand-in keeps a list of answers the published schema does not allow,
+  // and here that is every one of them.
+  const saying = async (what, fn) => {
+    unreadable = what;
+    try {
+      return await fn();
+    } finally {
+      unreadable = null;
+    }
+  };
+
+  test('about a verified number leaves it verified', async () => {
+    const before = row(ids.free);
+    assert.equal(before.tollfree_status, 'approved');
+    const real = held.get(before.tollfree_request_id);
+    const answers = [
+      [null, /did not say where/], [{}, /did not say where/], ['maintenance', /did not say where/], [[], /did not say where/],
+      [{ ...real, verificationStatus: undefined }, /did not say where/], [{ ...real, verificationStatus: '' }, /did not say where/],
+      [{ ...real, verificationStatus: { is: 'odd' } }, /did not say where/],
+      [{ ...real, id: telnyxId(), verificationStatus: 'Rejected', reason: 'Another customer' }, /about another request/],
+      [{ ...real, phoneNumbers: [{ phoneNumber: '+18885550188' }], verificationStatus: 'Rejected' }, /about another request/],
+      [{ ...real, phoneNumbers: 'none', verificationStatus: 'Rejected' }, /about another request/],
+    ];
+    for (const [answer, words] of answers) {
+      const r = await saying({ [ONE]: answer }, () => act(ids.free, 'tollfree-refresh'));
+      assert.equal(r.status, 424, r.text);
+      assert.match(r.body.error, words);
+      assert.match(r.body.error, /Nothing was changed/);
+      const now = row(ids.free);
+      for (const k of ['tollfree_status', 'tollfree_reason', 'tollfree_provider_status', 'tollfree_checked_at']) assert.equal(now[k], before[k], `${k} after ${JSON.stringify(answer)}`);
+    }
+    const good = await act(ids.free, 'tollfree-refresh');
+    assert.equal(good.status, 200, good.text);
+    assert.equal(row(ids.free).tollfree_status, 'approved');
+  });
+
+  test('is not "Telnyx holds none", so no second request is made', async () => {
+    await save(ids.second, (await form(ids.second)).body.data.values);
+    const sent = made();
+    for (const answer of [null, {}, [], 'maintenance', { records: null }, { records: {} }, { records: [null] }, { records: [{ id: telnyxId(), phoneNumbers: '+1' }] }]) {
+      await saying({ [LIST]: answer }, async () => {
+        const looked = await as(SUPER, at(`/platform/numbers/${ids.second}/tollfree-requests`, 1));
+        assert.equal(looked.status, 424, looked.text);
+        assert.match(looked.body.error, /did not say whether it holds a request/);
+        const tried = await send(ids.second);
+        assert.equal(tried.status, 424, tried.text);
+      });
+    }
+    assert.equal(made(), sent);
+    assert.equal(row(ids.second).tollfree_request_id, '');
+  });
+
+  test('is not copied into a form that then cannot be opened', async () => {
+    const id = telnyxId();
+    const odd = {
+      ...held.values().next().value, id, phoneNumbers: [{ phoneNumber: SECOND }], verificationStatus: 'Rejected', reason: 'Odd',
+      businessName: { a: 1 }, doingBusinessAs: ['x'], businessZip: 44114, optInWorkflowImageURLs: 'https://acme.example.com', corporateWebsite: 7, businessContactEmail: null,
+    };
+    const used = await saying({ [ONE]: odd }, () => act(ids.second, 'tollfree-use', { request_id: id, copy: true }));
+    assert.equal(used.status, 200, used.text);
+    const now = await form(ids.second);
+    assert.equal(now.status, 200, now.text);
+    assert.equal(now.body.data.values.postal_code ?? now.body.data.values.zip, '44114');
+    assert.ok(Object.values(now.body.data.values).every((v) => ['string', 'boolean'].includes(typeof v) || Array.isArray(v)), now.text);
+    // As it was, for what follows.
+    portal.inDb(`db.prepare("DELETE FROM sms_tollfree_forms WHERE did_id = ${ids.second}").run();
+      db.prepare("UPDATE dids SET tollfree_request_id = '', tollfree_status = 'not_started', tollfree_reason = '', tollfree_mode = 'manual', tollfree_provider_status = '', tollfree_checked_at = NULL WHERE id = ${ids.second}").run()`);
   });
 });
 
