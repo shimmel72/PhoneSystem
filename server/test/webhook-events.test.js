@@ -131,6 +131,70 @@ test('a voicemail is told whichever way its time is written: real ones have a T 
   assert.deepEqual(got.map((g) => g.data.from), ['3105550101', '3105550102']);
 });
 
+describe('a voicemail as the switch leaves it, which does not say what number was rung', () => {
+  const at = Date.now() - 60_000;
+  /** A call that rang those lines and then left a message: what the switch writes of both. */
+  const left = ({ from = CALLER, to = MAIN, rang = ['1001'], mailbox = '1001', shared = false, recorded = true, began = at - 20_000, name = from, tenant = OURS } = {}) => {
+    if (recorded) records([...rang.map((n) => ['NO ANSWER', n, 15, 15, phone(n)]), ['ANSWERED', '', 25, 0, '', { after: 15 }]], { from, to, at: began, tenant });
+    const box = shared
+      ? db.prepare("INSERT INTO voicemail_boxes (tenant_id, mailbox, name) VALUES (?, ?, 'Sales Team')").run(tenant, `6${(serial += 1)}`).lastInsertRowid
+      : db.prepare('SELECT id FROM voicemail_boxes WHERE tenant_id = ? AND mailbox = ?').get(tenant, mailbox).id;
+    db.prepare("INSERT INTO voicemail_messages (tenant_id, box_id, folder, caller_id_num, path, received_at, created_at) VALUES (?, ?, 'INBOX', ?, ?, ?, datetime('now', '-40 seconds'))").run(tenant, box, name, `m${(serial += 1)}`, new Date(at).toISOString());
+  };
+  const told = async () => {
+    got.length = 0;
+    hooks.collect();
+    await hooks.deliver();
+    return got.map((g) => [g.data.from, g.data.called_number]);
+  };
+  const called911 = (callback = MAIN) => {
+    const device = db.prepare("SELECT id, sip_username FROM devices WHERE sip_username = 'same-1-p1001'").get();
+    db.prepare("INSERT INTO emergency_calls (tenant_id, kind, endpoint, device_id, callback_number, uniqueid, at) VALUES (1, '911', ?, ?, ?, 'u-911', datetime('now', '-10 minutes'))").run(device.sip_username, device.id, callback);
+  };
+
+  test('is told with it, from the records of the call', async () => {
+    hook(OURS, ['voicemail.received']);
+    left({ from: '+13105550101', to: '+12165550199', shared: true });
+    left({ from: '', to: MAIN, name: 'Unknown' });
+    left({ from: '+13105550102', recorded: false });
+    // Two calls of one caller at once: which of the two is not known.
+    left({ from: '+13105550103', to: MAIN });
+    records([['NO ANSWER', '1002', 60, 60, phone(1002)]], { from: '+13105550103', to: '+12165550199', at: at - 20_000 });
+    // The same caller earlier, somebody else at the same time, and the next account.
+    left({ from: '+13105550104', to: MAIN });
+    records([['NO ANSWER', '1002', 5, 5, phone(1002)]], { from: '+13105550104', to: '+12165550199', at: at - 600_000 });
+    records([['NO ANSWER', '1002', 60, 60, phone(1002)]], { from: '+13105550104', to: '+12165550199', at: at - 20_000, tenant: NEXT });
+    assert.deepEqual(await told(), [
+      ['+13105550101', '+12165550199'], ['Unknown', MAIN], ['+13105550102', ''], ['+13105550103', ''], ['+13105550104', MAIN],
+    ]);
+  });
+
+  test('from a dispatcher who may be ringing back is not told, whosever mailbox it is in', async () => {
+    hook(OURS, ['voicemail.received']);
+    called911();
+    left({ shared: true, rang: ['1002', '1003'] }); // to the number it gave, into the group's
+    left({ mailbox: '1003', rang: ['1003'] }); // and into another line's
+    left({ to: '+12165550199', mailbox: '1003', rang: ['1001', '1003'] }); // to another number, which rang the phone that called
+    assert.deepEqual(await told(), []);
+    // What is certainly not it goes on being told.
+    left({ from: '+13105550105', to: '+12165550199', mailbox: '1003', rang: ['1003'] });
+    assert.deepEqual(await told(), [['+13105550105', '+12165550199']]);
+  });
+
+  test('of the hour after a 911 call is not told where nobody can say whose it is', async () => {
+    hook(OURS, ['voicemail.received']);
+    hook(NEXT, ['voicemail.received']);
+    called911('+12165559393');
+    left({ shared: true, recorded: false });
+    left({ mailbox: '1003', rang: ['1003'], from: '', name: 'Unknown' });
+    left({ mailbox: '1003', recorded: false, tenant: NEXT });
+    assert.deepEqual(await told(), [[CALLER, '']], 'only of the account next door');
+    db.prepare("UPDATE emergency_calls SET at = datetime('now', '-3 hours')").run();
+    left({ shared: true, recorded: false });
+    assert.deepEqual(await told(), [[CALLER, '']]);
+  });
+});
+
 describe('a whole call, once', () => {
   test('a group of phones: who answered, and the talk of that phone only', () => {
     const key = records([
@@ -292,6 +356,16 @@ describe('texts, faxes and recordings', () => {
     await hooks.deliver();
     assert.deepEqual(got.map((g) => [g.path, g.data.body]).sort(), [['/1', undefined], ['/words', 'A private matter']]);
     assert.equal(db.prepare('SELECT payload FROM webhook_deliveries WHERE sealed = 1').get().payload, '');
+  });
+
+  test('words that wait are not sent once they are switched off, wherever it leads by then', async () => {
+    const e = hook(OURS, ['text.received'], { includeWords: true });
+    text({ body: 'A private matter' });
+    hooks.collect();
+    db.prepare('UPDATE webhook_endpoints SET include_words = 0, url = ? WHERE id = ?').run(`${url}/elsewhere`, e.id);
+    await hooks.deliver();
+    assert.deepEqual(got, []);
+    assert.deepEqual(db.prepare('SELECT status, payload FROM webhook_deliveries').get(), { status: 'failed', payload: '' });
   });
 
   test('words nobody took are removed when the webhook is switched off', async () => {

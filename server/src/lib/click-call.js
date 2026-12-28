@@ -40,7 +40,7 @@ const NOT_A_PHONE = new Set(['fax_ata', 'paging']);
 
 export const CALL_STATES = {
   ringing: 'Your phone is ringing. Pick it up to place the call.',
-  answered: 'You picked up, and the call went out.',
+  answered: 'You picked up. The call is being placed on your phone.',
   busy: 'Your phone was busy, so the call was not placed.',
   no_answer: 'Your phone rang and was not picked up, so the call was not placed.',
   not_connected: 'Your phone could not be reached, so the call was not placed.',

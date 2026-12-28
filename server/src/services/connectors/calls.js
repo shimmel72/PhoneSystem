@@ -109,6 +109,10 @@ function talkSeconds(rows) {
   return Math.round(total);
 }
 
+/** A caller who sent no number is `Unknown` beside a message, and nothing or a word in a call record. */
+const hidden = (number) => !/\d{3}/.test(String(number ?? ''));
+const sameCaller = (a, b) => (hidden(a) || hidden(b) ? hidden(a) && hidden(b) : lastTen(a).length === 10 ? lastTen(a) === lastTen(b) : a === b);
+
 /** The message left on this call: from that number, while it lasted or the moment after. */
 const messageLeft = (tenantId, from, started, ended) =>
   db
@@ -117,7 +121,27 @@ const messageLeft = (tenantId, from, started, ended) =>
         WHERE tenant_id = ? AND forwarded_by = '' AND unixepoch(received_at) BETWEEN ? AND ?`,
     )
     .all(tenantId, Math.floor(started / 1000) - 5, Math.ceil(ended / 1000) + 5)
-    .some((m) => (lastTen(from).length === 10 ? lastTen(m.caller_id_num) === lastTen(from) : m.caller_id_num === from));
+    .some((m) => sameCaller(from, m.caller_id_num));
+
+/**
+ * The calls a message may have been left on: from that caller, and up at the
+ * time. What the switch writes beside a message does not say which number was
+ * rung; the records of the call do. There are two where one caller had two
+ * calls up at once, and none where the records are not in.
+ */
+export function callsOfMessage(m) {
+  const around = "tenant_id = @tenant AND calldate BETWEEN datetime(@at, '-12 hours') AND datetime(@at, '+5 seconds')";
+  const asked = { tenant: m.tenant_id, at: m.received_at };
+  const recordsOf = db.prepare(`SELECT * FROM cdrs WHERE ${around} AND (linkedid = @key OR (linkedid = '' AND uniqueid = @key)) ORDER BY calldate, id`);
+  return db
+    .prepare(
+      `SELECT DISTINCT COALESCE(NULLIF(linkedid, ''), uniqueid) AS key FROM cdrs
+        WHERE ${around} AND unixepoch(calldate) + duration >= unixepoch(@at) - 5`,
+    )
+    .all(asked)
+    .map(({ key }) => asItBegan(key, recordsOf.all({ ...asked, key })))
+    .filter((call) => call?.real.some((r) => sameCaller(r.src, m.caller_id_num)));
+}
 
 /** 911, 933, 988 or 711, from this side or that, or a dispatcher who may be ringing back. */
 export function neverTold({ tenantId, from, to, uniqueids = [], inbound, began, lines = [] }) {
@@ -128,21 +152,32 @@ export function neverTold({ tenantId, from, to, uniqueids = [], inbound, began, 
   return Boolean(inbound) && mayBeDispatcher({ tenantId, began, number: to, lines });
 }
 
+/** Who rang whom, when and which lines, from all the records of a call. */
+function asItBegan(key, rows) {
+  // A phone rung by the portal that nobody picked up leaves a record to 's'.
+  const real = rows.filter((r) => r.dst !== 's');
+  if (!real.length) return null;
+  // The call as it began. A leg that was joined to it later has a number of its own.
+  const call = real.find((r) => r.uniqueid === key && r.dst) ?? real.find((r) => r.dst) ?? real[0];
+  return {
+    real,
+    call,
+    uniqueids: [...new Set(real.map((r) => r.uniqueid).filter(Boolean))],
+    lines: [...new Set(real.map((r) => r.line_extension).filter(Boolean))],
+    inbound: call.direction === 'inbound',
+    started: Math.min(...real.map((r) => utc(r.calldate))),
+  };
+}
+
 /**
  * What became of a call, from all of its records; null where it is not one to
  * tell anybody of: between colleagues, a click to call that was not picked up,
  * a fax, or a call to or from 911 and the others.
  */
 export function oneCall(tenantId, key, rows) {
-  // A phone rung by the portal that nobody picked up leaves a record to 's'.
-  const real = rows.filter((r) => r.dst !== 's');
-  if (!real.length) return null;
-  // The call as it began. A leg that was joined to it later has a number of its own.
-  const call = real.find((r) => r.uniqueid === key && r.dst) ?? real.find((r) => r.dst) ?? real[0];
-  const uniqueids = [...new Set(real.map((r) => r.uniqueid).filter(Boolean))];
-  const lines = [...new Set(real.map((r) => r.line_extension).filter(Boolean))];
-  const inbound = call.direction === 'inbound';
-  const started = Math.min(...real.map((r) => utc(r.calldate)));
+  const began = asItBegan(key, rows);
+  if (!began) return null;
+  const { real, call, uniqueids, lines, inbound, started } = began;
   const ended = Math.max(...real.map((r) => utc(r.calldate) + r.duration * 1000));
   if (real.some((r) => neverTold({ tenantId, from: r.src, to: r.dst, inbound: false }))
       || neverTold({ tenantId, from: call.src, to: call.dst, uniqueids, inbound, began: started, lines })) return null;

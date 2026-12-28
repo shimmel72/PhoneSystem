@@ -272,6 +272,33 @@ describe('on a running portal', () => {
     assert.ok(whole.text.includes('password'));
   });
 
+  test("the activity log leaves out a webhook's address, in the page, in the file and in a search", async () => {
+    const customer = await portal.login(ADMIN);
+    const send = (method, p, body) => portal.call(`/integrations/webhooks${p}`, { token: customer, method, body });
+    const { id } = (await send('POST', '', { url: 'https://hooks.example.com/catch/PATHKEY1', events: ['call.completed'] })).body.data;
+    assert.equal((await send('PUT', `/${id}`, { url: 'https://hooks.example.com/catch/PATHKEY2' })).status, 200);
+    assert.equal((await send('DELETE', `/${id}`)).status, 200);
+    // Rows of the kind that are not JSON, and one with a phone's address in it.
+    portal.inDb(`const put = db.prepare("INSERT INTO audit_log (actor_email, tenant_id, action, entity, detail) VALUES ('old', 1, ?, ?, ?)");
+      put.run('webhook.created', 'webhook', 'https://hooks.example.com/catch/PATHKEY3');
+      put.run('device.noted', 'device', JSON.stringify({ at: 'https://portal.example/prov/abcdefghijkl/x.cfg', deep: { pin: '4471' }, left: 'as it was' })); return 1;`);
+    for (const query of ['action=webhook.', 'action=webhook.&format=csv']) {
+      const [held, whole] = [await as('platform_support', `/system/audit?${query}`), await portal.call(`/system/audit?${query}`, { token: operator })];
+      assert.equal(held.status, 200);
+      for (const action of ['webhook.created', 'webhook.updated', 'webhook.removed']) assert.ok(held.text.includes(action), `${query} ${action}`);
+      assert.doesNotMatch(held.text, /PATHKEY|hooks\.example/);
+      assert.ok(['PATHKEY1', 'PATHKEY2', 'PATHKEY3'].every((k) => whole.text.includes(k)));
+    }
+    for (const query of ['action=device.noted', 'action=device.noted&format=csv']) {
+      const { text } = await as('platform_support', `/system/audit?${query}`);
+      assert.doesNotMatch(text, /abcdefghijkl|4471/);
+      assert.match(text, /as it was/);
+    }
+    assert.equal((await as('platform_support', '/system/audit?q=PATHKEY')).body.total, 0);
+    assert.equal((await portal.call('/system/audit?q=PATHKEY', { token: operator })).body.total, 4);
+    assert.ok((await as('platform_support', '/system/audit?q=as+it+was')).body.total >= 1);
+  });
+
   test('odd spellings of an address reach the same decision', async () => {
     for (const address of ['/Staff', '/staff/', '/STAFF/1', '/staff//', '/platform/../staff', '/tenants/1/export.zip/', '/Recordings/1/download', '/system/config/PJSIP', '/%73taff', '/tenants/1/../../staff']) {
       const r = await as('platform_readonly', address);

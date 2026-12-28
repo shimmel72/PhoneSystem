@@ -39,7 +39,7 @@ export function noticeTakers() {
           const found = FOUND[event](row, c.tenant_id);
           if (!found || (found.stored && utc(found.stored) < utc(c.told_since))) return;
           if (!concerns(c.tenant_id, settings.lines, found)) return;
-          const { stored: _stored, boxLine: _boxLine, ...notice } = found;
+          const { stored: _stored, lines: _lines, ...notice } = found;
           addJob(c, notice, eventId);
         } catch (err) {
           console.error(`[connectors] ${eventId} could not be told to connection ${c.id}: ${err.message}`);
@@ -76,7 +76,8 @@ const FOUND = {
       to: m.called_number,
       rang: [],
       box: [box?.mailbox, box?.name].filter(Boolean).join(' '),
-      boxLine: box?.number,
+      // A channel for one line hears of what was left after that line rang, in whichever mailbox.
+      lines: [box?.number, ...(m.rang ?? [])],
       seconds: m.duration,
       at: new Date(began).toISOString(),
       stored: m.created_at,
@@ -94,14 +95,14 @@ const FOUND = {
 const lastTen = (n) => String(n ?? '').replace(/\D/g, '').slice(-10);
 
 /** Whether it came in on a number, or rang a line, that somebody ticked. */
-function concerns(tenantId, lines, { to, rang, boxLine }) {
+function concerns(tenantId, lines, { to, rang, lines: more = [] }) {
   if (!lines) return true;
   const chosen = (table, column, ids) =>
     ids.length ? db.prepare(`SELECT ${column} AS n FROM ${table} WHERE tenant_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(tenantId, ...ids).map((r) => r.n) : [];
   const numbers = chosen('dids', 'e164', lines.dids).map(lastTen);
   if (lastTen(to) && numbers.includes(lastTen(to))) return true;
   const extensions = chosen('extensions', 'number', lines.extensions);
-  return [...rang, boxLine].some((n) => extensions.includes(n));
+  return [...rang, ...more].some((n) => extensions.includes(n));
 }
 
 // ------------------------------------------------------------------ words ---

@@ -14,6 +14,7 @@ import {
   createEndpoint,
   deliverOne,
   deliveriesFor,
+  dropWords,
   endpointFor,
   endpointsFor,
   newSecret,
@@ -48,6 +49,8 @@ router.get(
         // Only one of the account's own administrators can make a key: a key
         // acts as the person who made it, and staff act across accounts.
         can_make_keys: isOwnAdministrator(req, tenant),
+        // The same people alone may have the words of texts sent anywhere.
+        can_include_words: isOwnAdministrator(req, tenant),
         keys: keysFor(tenant.id),
         webhooks: endpointsFor(tenant.id),
         events: Object.entries(EVENTS).map(([key, label]) => ({ key, label, hint: EVENT_HINTS[key] ?? '', usual: DEFAULT_EVENTS.includes(key) })),
@@ -98,12 +101,27 @@ const url = z.string().trim().max(500).superRefine((v, ctx) => {
   if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
 });
 
+/**
+ * Staff see how an account's texts are set up and never what is in them
+ * (routes/texting.js). So they cannot have the words sent anywhere, nor move
+ * or take over a webhook that carries them. They can switch it off, remove it,
+ * or take the words out of it.
+ */
+function assertNotTheirWords(req, tenant, e, body = {}) {
+  if (isOwnAdministrator(req, tenant)) return;
+  if (body.include_words) throw new HttpError(403, "Only one of the account's own administrators can include the words of texts.");
+  if (e?.include_words && body.include_words === undefined) {
+    throw new HttpError(403, "This webhook carries the words of the account's texts, so only one of its own administrators can change this.");
+  }
+}
+
 router.post(
   '/webhooks',
   wrap(async (req, res) => {
     const tenant = account(req);
     assertAllowed(tenant);
     const body = parse(z.object({ url, events: eventList, include_words: z.boolean().optional() }), req.body ?? {});
+    assertNotTheirWords(req, tenant, null, body);
     const made = createEndpoint({ tenantId: tenant.id, url: body.url, events: [...new Set(body.events)], includeWords: Boolean(body.include_words), by: req.user.email });
     audit(req, { action: 'webhook.created', entity: 'webhook', entityId: made.id, tenantId: tenant.id, detail: { url: made.url, events: made.events, ...(made.include_words ? { include_words: true } : {}) } });
     res.status(201).json({ data: made });
@@ -117,6 +135,7 @@ router.put(
     const e = endpointFor(tenant.id, req.params.id);
     const body = parse(z.object({ url: url.optional(), events: eventList.optional(), include_words: z.boolean().optional(), enabled: z.boolean().optional() }), req.body ?? {});
     if (body.enabled) assertAllowed(tenant);
+    if (body.url !== undefined || body.events || body.include_words) assertNotTheirWords(req, tenant, e, body);
     if (body.enabled === false && e.enabled) switchOff(e.id, '');
     db.prepare(
       `UPDATE webhook_endpoints SET url = ?, events = ?, include_words = ?, enabled = ?, failures = CASE WHEN ? THEN 0 ELSE failures END,
@@ -133,6 +152,7 @@ router.put(
       body.enabled ? 1 : 0,
       e.id,
     );
+    if (e.include_words && body.include_words === false) dropWords(e.id);
     audit(req, { action: 'webhook.updated', entity: 'webhook', entityId: e.id, tenantId: tenant.id, detail: body });
     res.json({ data: shownEndpoint(endpointFor(tenant.id, e.id)) });
   }),
@@ -143,6 +163,7 @@ router.post(
   wrap(async (req, res) => {
     const tenant = account(req);
     const e = endpointFor(tenant.id, req.params.id);
+    assertNotTheirWords(req, tenant, e);
     const secret = newSecret();
     db.prepare("UPDATE webhook_endpoints SET secret = ?, updated_at = datetime('now') WHERE id = ?").run(encrypt(secret), e.id);
     audit(req, { action: 'webhook.secret_changed', entity: 'webhook', entityId: e.id, tenantId: tenant.id });

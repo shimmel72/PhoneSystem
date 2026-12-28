@@ -60,7 +60,7 @@ const ClickToCall = createContext<Ctx | null>(null);
 
 /** Asked of the server for a little longer than the phone rings. */
 const ASK_FOR_MS = 32_000;
-/** How long "the call went out" stays to be read. */
+/** How long that the phone was picked up stays to be read. */
 const READ_MS = 7000;
 
 /** Which phone this browser calls with: at the desk another one than on the road. */
@@ -241,7 +241,7 @@ export function ClickToCallProvider({ children }: { children: ReactNode }) {
 const WORDS: Record<Shown['state'], string> = {
   asking: 'Calling',
   ringing: 'Pick up your phone',
-  answered: 'Call placed',
+  answered: 'Placing the call',
   failed: 'Not called',
 };
 

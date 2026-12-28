@@ -234,6 +234,50 @@ describe('webhooks', () => {
     assert.deepEqual([back.body.data.events, back.body.data.include_words], [['call.completed', 'voicemail.received'], false]);
   });
 
+  test('staff can neither have the words of texts sent, nor move a webhook that carries them', async () => {
+    const operator = await portal.login(SUPER);
+    const people = [SUPER];
+    for (const role of ['reseller_admin', 'reseller_tech']) {
+      const email = `${role}@words.demo.com`;
+      const res = await portal.call('/staff', { token: operator, method: 'POST', body: { email, name: role, password: 'violet harbour kettle 9', role, reseller_id: 1 } });
+      assert.equal(res.status, 201, res.text);
+      people.push(email);
+    }
+    const tokens = await Promise.all(people.map(async (email) => (email === SUPER ? operator : (await portal.call('/auth/login', { method: 'POST', body: { email, password: 'violet harbour kettle 9' } })).body.token)));
+    const mine = await as(ADMIN, '/integrations/webhooks', { method: 'POST', body: { url: `${receiverUrl}/ours`, events: ['text.received'], include_words: true } });
+    assert.equal(mine.status, 201, mine.text);
+    assert.equal((await as(ADMIN, '/integrations')).body.data.can_include_words, true);
+    const [{ id }, kept] = [mine.body.data, () => portal.inDb(`return db.prepare('SELECT url, events, secret, include_words FROM webhook_endpoints WHERE id = ${mine.body.data.id}').get()`)];
+    const before = kept();
+    for (const token of tokens) {
+      const ask = (method, p, body) => portal.call(`/integrations${p}?tenantId=1`, { token, method, body });
+      assert.equal((await ask('GET', '')).body.data.can_include_words, false);
+      const made = await ask('POST', '/webhooks', { url: `${receiverUrl}/staff`, events: ['text.received'], include_words: true });
+      assert.equal(made.status, 403, made.text);
+      // One without them is still theirs to make, and not to tick later.
+      const plain = await ask('POST', '/webhooks', { url: `${receiverUrl}/staff`, events: ['text.received'] });
+      assert.equal(plain.status, 201, plain.text);
+      assert.equal((await ask('PUT', `/webhooks/${plain.body.data.id}`, { include_words: true })).status, 403);
+      assert.equal((await ask('PUT', `/webhooks/${plain.body.data.id}`, { url: `${receiverUrl}/moved` })).status, 200);
+      assert.equal((await ask('DELETE', `/webhooks/${plain.body.data.id}`)).status, 200);
+
+      for (const body of [{ url: `${receiverUrl}/staff` }, { events: ['text.received', 'text.sent'] }, { url: `${receiverUrl}/staff`, include_words: true }]) {
+        const r = await ask('PUT', `/webhooks/${id}`, body);
+        assert.equal(r.status, 403, JSON.stringify(body));
+        assert.match(r.body.error, /own administrators/);
+      }
+      assert.equal((await ask('POST', `/webhooks/${id}/secret`)).status, 403);
+      assert.deepEqual(kept(), before);
+      for (const enabled of [false, true]) assert.equal((await ask('PUT', `/webhooks/${id}`, { enabled })).status, 200);
+    }
+    // Taking the words out is theirs, and what waited with words in it goes nowhere.
+    portal.inDb(`db.prepare("INSERT INTO webhook_deliveries (endpoint_id, tenant_id, event, event_id, payload, sealed) VALUES (${id}, 1, 'text.received', 'evt_text_9', 'enc:v1:x', 1)").run(); return 1`);
+    const out = await portal.call(`/integrations/webhooks/${id}?tenantId=1`, { token: tokens[1], method: 'PUT', body: { include_words: false, url: `${receiverUrl}/staff` } });
+    assert.deepEqual([out.status, out.body.data?.include_words], [200, false], out.text);
+    assert.deepEqual(portal.inDb(`return db.prepare("SELECT status, payload FROM webhook_deliveries WHERE event_id = 'evt_text_9'").get()`), { status: 'failed', payload: '' });
+    assert.equal((await as(ADMIN, `/integrations/webhooks/${id}`, { method: 'DELETE' })).status, 200);
+  });
+
   test("a finished call is sent to its own account's webhook only, signed", async () => {
     received.length = 0;
     await tick(); // settles the cursors

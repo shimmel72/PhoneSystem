@@ -172,6 +172,21 @@ describe('what is told', () => {
     assert.deepEqual(kinds(foreign), [], 'the same number on another account is another line');
   });
 
+  test('a voicemail reaches the channel for the number that was rung, and for a line that rang', async () => {
+    const other = run("INSERT INTO dids (reseller_id, tenant_id, e164, status) VALUES (1, 1, '+12165550188', 'active')").lastInsertRowid;
+    const [byNumber, byOther, byLine] = [
+      { dids: [one('SELECT id FROM dids WHERE e164 = ?', MAIN).id], extensions: [] },
+      { dids: [other], extensions: [] },
+      { dids: [], extensions: [made[OURS].line[1002]] },
+    ].map((lines) => connect(OURS, { lines }));
+    // As the switch leaves it: no number beside the message, only in the records of the call.
+    missed({ lines: ['1002'] });
+    voicemail({ to: '', mailbox: '1003', more: { received_at: new Date(Date.now() - 105_000).toISOString() } });
+    await tell();
+    assert.deepEqual([byNumber, byOther, byLine].map((c) => jobsOf(c).map((j) => j.kind)), [['voicemail'], [], ['voicemail']]);
+    assert.match(toldTo(byNumber)[0], /\nTo \(216\) 555-0100, Main line\. Mailbox 1003 Box 1003\n/);
+  });
+
   test('each account its own, and a webhook beside it gets what it got', async () => {
     const [ours, theirs] = [connect(OURS), connect(NEXT)];
     const received = [];

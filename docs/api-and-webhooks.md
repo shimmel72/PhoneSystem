@@ -107,6 +107,9 @@ Events:
 | `fax.received` | A fax arrived | `id`, `from`, `to`, `pages`, `at` |
 | `recording.ready` | A call's recording can be listened to | `id`, `call_id`, `duration_seconds`, `at`, `link` |
 
+`called_number` is the number a caller from outside rang. It is empty if the call
+records do not say, for example because the same caller had two calls at once.
+
 A new webhook has the first two ticked. A webhook that was there before the
 others existed goes on getting exactly what it got; **Change events** adds to it.
 
@@ -153,15 +156,25 @@ is right about it. Calls between extensions are sent too, with `direction`
 None of the events after the first two are sent for a call or text to or from
 911, 933, 988 or 711. For an hour after somebody calls 911, calls in to that
 line and its numbers are left out as well, because one of them may be the
-dispatcher ringing back. That goes for a voicemail (`voicemail.received`) too.
+dispatcher ringing back. That goes for a voicemail (`voicemail.received`) too,
+in whichever mailbox it was left; if the call records do not say which number was
+rung, or the caller sent no number, no voicemail of that hour is sent. A call
+that was already up when its line called 911 can have `call.ringing` and
+`call.answered` and no `call.ended`, so do not wait for one.
 `call.completed` is sent for all of them, as before.
 
 ### The words of a text
 
 **Include the words of texts** adds `body` to the two text events. It is off
-unless ticked. Think first about who can read the system that receives them;
-nothing here can delete them there. While such a message waits to be sent it is
-stored encrypted, and its words are removed once it has been sent or given up.
+unless ticked, and only the account's own administrators can tick it: staff never
+read an account's texts. For the same reason staff cannot change the address or
+the events of a webhook that has it ticked, or make it a new secret. They can
+switch it off, remove it, or take the words out. Unticking it drops the messages
+still waiting with words in them.
+
+Think first about who can read the system that receives them; nothing here can
+delete them there. While such a message waits to be sent it is stored encrypted,
+and its words are removed once it has been sent or given up.
 
 ### Zapier and Make
 

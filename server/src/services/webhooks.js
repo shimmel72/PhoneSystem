@@ -8,10 +8,10 @@ import { privateAddress } from '../lib/public-address.js';
 import { carriesPhi } from '../lib/phi.js';
 import { isLeader, leaderOnly } from '../lib/cluster.js';
 import { callWatch, isPublic } from './call-watch.js';
-import { endedCalls, neverTold, skipCalls, startCalls } from './connectors/calls.js';
+import { callsOfMessage, endedCalls, neverTold, skipCalls, startCalls } from './connectors/calls.js';
 import { post, testing } from './connectors/http.js';
 import { noticeTakers } from './connectors/notices.js';
-import { mayBeDispatcher } from './protected-calls.js';
+import { justCalled911, mayBeDispatcher } from './protected-calls.js';
 
 /**
  * Webhooks: the portal telling an account's own system that something
@@ -54,7 +54,7 @@ export const EVENT_HINTS = {
   'call.ended': 'For calls with somebody outside, about half a minute after it is over: answered, voicemail or missed, and by whom.',
   'call.ringing': 'At once, for every line that rings: a group of four is four of these.',
   'call.answered': 'At once, with the line that picked up.',
-  'text.received': 'On your texting numbers. Without the words, unless you include them below.',
+  'text.received': 'On your texting numbers. Without the words, unless an administrator of the account includes them.',
   'text.sent': 'On your texting numbers, from a person or an automatic reply.',
   'fax.received': 'Who sent it, to which number, and how many pages. Not the fax itself.',
   'recording.ready': 'With a link to it in the portal, which asks for a sign-in. Never the audio.',
@@ -146,6 +146,7 @@ export function deliveriesFor(endpointId, limit = 50) {
  * text are there only for a webhook on which somebody ticked that.
  *
  * `ready` says that a row is as it will stay; the ones after it wait with it.
+ * `more` adds to a row that is told what has to be looked up elsewhere.
  */
 const SOURCES = [
   {
@@ -176,6 +177,7 @@ const SOURCES = [
     // The time is written with a T and a Z by whatever finds the message in the
     // switch's folder: every real one.
     send: (r) => r.folder === 'INBOX' && age(r.received_at) <= 6 * 3600_000 && !leftByEmergency(r),
+    more: whereLeft,
     row: (r) => ({
       id: r.id,
       mailbox_id: r.box_id,
@@ -246,11 +248,29 @@ const ofEmergency = (r) =>
     inbound: r.direction === 'inbound', began: utc(r.started_at), lines: [r.extension_number].filter(Boolean),
   });
 
-/** A dispatcher who rang back and reached the mailbox, or 988. */
-const leftByEmergency = (m) => {
+/**
+ * A dispatcher who rang back and reached a mailbox, or 988.
+ *
+ * The mailbox may be another line's or a group's, and the message does not say
+ * which number was rung, so the records of the call are asked. Where they
+ * cannot say, after somebody on the account has just called 911, it is not told.
+ */
+function leftByEmergency(m) {
   const line = db.prepare('SELECT e.number FROM voicemail_boxes b JOIN extensions e ON e.id = b.extension_id WHERE b.id = ? AND b.tenant_id = ?').get(m.box_id, m.tenant_id)?.number;
-  return neverTold({ tenantId: m.tenant_id, from: m.caller_id_num, to: m.called_number, inbound: true, began: utc(m.received_at), lines: [line].filter(Boolean) });
-};
+  const began = utc(m.received_at);
+  if (neverTold({ tenantId: m.tenant_id, from: m.caller_id_num, to: m.called_number, inbound: true, began, lines: [line].filter(Boolean) })) return true;
+  const calls = callsOfMessage(m);
+  if (calls.some((c) => neverTold({ tenantId: m.tenant_id, from: c.call.src, to: c.call.dst, uniqueids: c.uniqueids, inbound: true, began: c.started, lines: c.lines }))) return true;
+  const sure = calls.length > 0 && String(m.caller_id_num).replace(/\D/g, '').length >= 10;
+  return !sure && justCalled911(m.tenant_id, began);
+}
+
+/** A message with the number they rang and the lines that rang first, which the switch does not write beside it. */
+function whereLeft(m) {
+  const calls = callsOfMessage(m).filter((c) => c.inbound);
+  const [to, another] = new Set(calls.map((c) => c.call.dst));
+  return { ...m, called_number: m.called_number || (another ? '' : to ?? ''), rang: [...new Set(calls.flatMap((c) => c.lines))] };
+}
 
 /** Starts each cursor at "now" the first time, so a new webhook gets no backlog. */
 export function ensureCursors() {
@@ -309,8 +329,9 @@ export function collect() {
     const rows = wait < 0 ? found : found.slice(0, wait);
     if (!rows.length) continue;
     db.transaction(() => {
-      for (const r of rows) {
-        if (s.send && !s.send(r)) continue;
+      for (const stored of rows) {
+        if (s.send && !s.send(stored)) continue;
+        const r = s.more ? s.more(stored) : stored;
         const event = typeof s.event === 'function' ? s.event(r) : s.event;
         const eventId = `evt_${event.split('.')[0]}_${r.id}`;
         for (const e of wanting.filter((x) => x.tenant_id === r.tenant_id && wants(x, event))) {
@@ -458,6 +479,11 @@ async function sendOne(d) {
     db.prepare(`UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: the account now holds health information', payload = ${KEPT} WHERE id = ?`).run(d.id);
     return false;
   }
+  // Taken to be sent just before the words were switched off.
+  if (d.sealed && !e.include_words) {
+    dropWords(e.id);
+    return false;
+  }
   const isLive = d.expires_at !== null;
   if (isLive && utc(d.expires_at) < Date.now()) {
     db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: too late to be of use' WHERE id = ?").run(d.id);
@@ -510,6 +536,11 @@ async function sendOne(d) {
     switchOff(e.id, `Switched off after a day in which nothing could be delivered (last: ${error}). Fix the receiver, then switch it back on.`);
   }
   return false;
+}
+
+/** Drops the texts still waiting with their words in them, wherever they were going. */
+export function dropWords(endpointId) {
+  db.prepare("UPDATE webhook_deliveries SET status = 'failed', error = 'Not sent: the words of texts were switched off', payload = '' WHERE endpoint_id = ? AND sealed = 1 AND status IN ('pending', 'sending')").run(endpointId);
 }
 
 /** Stops a webhook, and drops what was waiting for it. */

@@ -1026,6 +1026,27 @@ export function withoutSecrets(value, hidden = []) {
   return { value: text === undefined ? undefined : JSON.parse(text), removed };
 }
 
+/** What a row of the activity log keeps of an address that is hidden on the page it belongs to. */
+const HIDDEN_IN_LOG = { webhook: ['url'] };
+
+/**
+ * A row of the activity log as a limited role reads it. What was changed is
+ * JSON kept as text, so its secrets are not found by looking at the row.
+ */
+export function logRowForLimitedRole(row) {
+  let detail;
+  try {
+    detail = JSON.parse(row.detail);
+  } catch {
+    // Words, and nothing says what is in them.
+    return { ...row, detail: HIDDEN_IN_LOG[row.entity] ? '' : withoutSecrets(row.detail).value };
+  }
+  return { ...row, detail: JSON.stringify(withoutSecrets(detail, HIDDEN_IN_LOG[row.entity]).value) };
+}
+
+/** The rows with something left out so, which a search must not find by what that is: SQL on an `audit_log` alias. */
+export const HIDDEN_IN_LOG_ROWS = `a.entity IN (${Object.keys(HIDDEN_IN_LOG).map((e) => `'${e}'`).join(', ')})`;
+
 /**
  * What the portal is told about a limited login, so it can leave out what the
  * server would refuse. Read from the same table, so the two cannot disagree.

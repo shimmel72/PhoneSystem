@@ -38,7 +38,8 @@ nothing happens. The pages are a courtesy; the server is what refuses.
 
 Secrets are taken out of every answer they are sent, whatever page it is for:
 passwords, PINs, keys, bank and tax numbers, and the address a phone fetches its
-settings from.
+settings from. That goes for the activity log and its download too, where the
+address of a customer's webhook is left out as it is on the page.
 
 ### Support, in more detail
 
@@ -79,7 +80,9 @@ settings from.
   the activity log with their name and role. Give it to people you would trust
   with a customer's phones, and look at the log.
 - **Adding people and lines costs the customer money**, as it does when anybody
-  adds one.
+  adds one. Giving a new person a line can take a number that nobody holds from
+  stock and put it on the customer, who then pays for it. Support cannot undo
+  that; a full administrator can.
 
 ## If the server is put back to an older version
 

@@ -81,7 +81,8 @@ who rang the customer.
   opens the portal, and whoever follows it has to sign in.
 - **Never 911, 933, 988 or 711**, in either direction, nor a call from an
   outside number to a line in the hour after it rang 911, which may be the
-  dispatcher.
+  dispatcher, nor the voicemail such a call leaves, in whichever mailbox. If it is
+  not certain which number a voicemail of that hour was for, it is not told.
 - **Not for an account that holds health information** ([hipaa.md](hipaa.md)).
   It cannot connect one, and one that begins to hold it later is told no more
   from that moment, what was waiting included.
@@ -116,7 +117,9 @@ with a **Try again** for one that was not sent.
   wrong. The server's log says what Slack answered, for example
   `bad_client_secret`.
 - **A notice twice**: Slack took it and the answer was lost, so it was sent
-  again. It is rare, and better than one that never comes.
+  again. It is rare, and better than one that never comes. If every notice comes
+  twice, the channel is connected twice, once by approval and once by a pasted
+  address: disconnect one.
 - **Disconnecting** stops everything from here and forgets the address. The app
   stays in the customer's list of apps in Slack until they remove it there.
 
