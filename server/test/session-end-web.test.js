@@ -437,6 +437,13 @@ test('the pages use it', () => {
   assert.equal(phone.match(/void ifAllowed\(target, \(\) =>/g).length, 4);
   assert.match(phone, /void askAboutSession\(\{ background: true \}\)/);
   assert.equal(phone.match(/uaRef\.current\.call\(|\.refer\(/g).length, 3, 'a new way of calling a number has to go through ifAllowed');
+  // A number on a page calls by the keypad's own way in, or rings the person's
+  // phone; and what it calls is asked at the moment of the press.
+  const numbers = read('components/PhoneNumber.tsx');
+  assert.equal(numbers.match(/\.dial\(|post\(/g).length, 2);
+  assert.match(numbers, /const number = numberToCall\(shownNumber, is\);\s+if \(!number\) return;[\s\S]*web\.dial\(number\);[\s\S]*post\('\/system\/originate', \{ from: line, to: number,/);
+  assert.ok(!/uaRef|jssip|\.refer\(|tel:/i.test(numbers));
+  assert.match(read('components/voicemail-parts.tsx'), /const number = numberToCall\(m\.caller_id_num\);[\s\S]*\{number && \([\s\S]*onCall\(number\)/);
   assert.match(read('pages/Phone.tsx'), /<Button disabled=\{phone\.onEmergency\} onClick=\{phone\.disconnect\}>Disconnect/);
   assert.match(read('pages/Phone.tsx'), /\{!config && phone\.call && \(/);
   assert.match(read('pages/Login.tsx'), /useState\(whyEnded\);\s+useEffect\(saidWhyEnded, \[\]\)/);

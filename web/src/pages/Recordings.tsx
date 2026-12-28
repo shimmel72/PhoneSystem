@@ -10,6 +10,7 @@ import {
   Badge, Button, Card, CardHeader, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, Select, Toggle,
 } from '../components/ui';
+import { CallFrom, CallTo } from '../components/PhoneNumber';
 
 type Recording = {
   id: number;
@@ -174,7 +175,7 @@ export function Recordings() {
       render: (r) => (
         <div>
           <p className="tnum text-sm text-slate-900 dark:text-neutral-100">
-            {phone(r.src)} <span className="text-slate-400">→</span> {phone(r.dst)}
+            <CallFrom call={r} /> <span className="text-slate-400">→</span> <CallTo call={r} />
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">
             {r.direction}

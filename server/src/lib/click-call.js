@@ -86,13 +86,47 @@ function assertNotEmergency(tenantId, number) {
   );
 }
 
+/** The phones on a line that can be rung for a call: the ones somebody can pick up and speak into. */
+const phonesOn = (tenantId, line) => realDevices(devicesOnLine(tenantId, line)).filter((d) => !NOT_A_PHONE.has(d.kind));
+
+/**
+ * What a person can call from by pressing a number in the portal: the line to
+ * use where they have not chosen, and every phone they may choose. For the
+ * person asking and nobody else, whatever their role: an administrator may ring
+ * any line on the account through the API, and a button that did it would ring
+ * a colleague's desk.
+ *
+ * A line they hold comes with everything on it. Of a line that is not theirs,
+ * and rings on a phone they carry, only that phone.
+ */
+export function ownPhones(user) {
+  if (user.is_staff || !user.tenant_id) return { line: null, lines: [], phones: [] };
+  const lines = db
+    .prepare(
+      `SELECT number, user_id = @user AS held FROM extensions
+        WHERE tenant_id = @tenant AND status = 'active'
+          AND (user_id = @user OR id IN (SELECT extension_id FROM devices WHERE tenant_id = @tenant AND user_id = @user AND extension_id IS NOT NULL))
+        ORDER BY held DESC, CAST(number AS INTEGER), id`,
+    )
+    .all({ user: Number(user.id), tenant: Number(user.tenant_id) });
+  const carried = new Set(
+    db.prepare('SELECT id FROM devices WHERE tenant_id = ? AND user_id = ?').all(Number(user.tenant_id), Number(user.id)).map((d) => d.id),
+  );
+  const phones = lines.flatMap((l) =>
+    phonesOn(user.tenant_id, l.number)
+      .filter((d) => l.held || carried.has(d.id))
+      .map((d) => ({ id: d.id, label: d.label || 'Phone', kind: d.kind, line: String(l.number) })),
+  );
+  return { line: lines.find((l) => l.held)?.number ?? null, lines: lines.map((l) => String(l.number)), phones };
+}
+
 /**
  * The phone to ring: the one asked for, or the first that is connected now.
  * A phone the switch has lost touch with comes after the ones that answer it,
  * and an app on Do Not Disturb after everything else.
  */
 async function phoneFor(tenant, line, deviceId) {
-  const phones = realDevices(devicesOnLine(tenant.id, line)).filter((d) => !NOT_A_PHONE.has(d.kind));
+  const phones = phonesOn(tenant.id, line);
   if (deviceId && !phones.some((d) => d.id === deviceId)) {
     throw new HttpError(422, `That phone is not on extension ${line}, or is switched off. Pick another.`);
   }

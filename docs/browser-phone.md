@@ -68,6 +68,15 @@ the **Devices** page stays off until it is switched back on there.
   is still ringing.
 - The 911 notice and the service terms, when they come up during a call, show the
   call with them, so it can still be hung up, or answered.
+- **A phone number anywhere in the portal calls when you press it**: in call
+  history, recordings, voicemail, texting, the directory, live calls and
+  answers from support. With the browser phone connected in the same tab the call is made here.
+  Otherwise your own phone rings, and calls the number when you pick it up; the
+  corner of the page says which phone, and what became of it. **When you press a
+  number, call with** on this page chooses one phone, in this browser. A number is
+  plain text where there is nothing to call with, for staff looking at an account,
+  and always for 911, 933, 988, 711 and the other short numbers, however they are
+  written: those are dialled on a keypad.
 - **Your voicemail** under the phone: the newest six messages left for you, with
   **Play** and **Call back**. For an administrator too it is only their own;
   **All voicemail** is the full page.
@@ -292,6 +301,11 @@ those used (relaying over TCP and IPv6), and `dnf upgrade` or
   in the same tab cannot be handed it. Turning somebody into a phone account,
   switching off the web page of somebody who only has a phone, disabling their login, or taking away their last line switches their browser
   phone off.
+- **Numbers to press:** `web/src/components/PhoneNumber.tsx`. What may be called is
+  `numberToCall` in `web/src/lib/dial.ts`, asked again at the moment of the press;
+  the call is the keypad's own `dial`, or `POST /api/system/originate`. Which
+  phones somebody may choose from is `GET /api/my/phones`: their own, also for an
+  administrator.
 - **Switch:** rendered like any other WebSocket device: `webrtc=yes`
   (DTLS-SRTP, ICE, AVPF, rtcp-mux) and `dtls_auto_generate_cert=yes`. An
   account that has no browser phone renders exactly the configuration it did
@@ -365,6 +379,11 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   third phone, hang-up; the call carried on another page; a second tab refused;
   and a 911 call with no address going down the unregistered emergency route.
 
+- Pressing a number: `server/test/browser-dial.test.js` (what is called, against the
+  switch's own configuration), `click-call.test.js` (whose phone rings), and in a
+  browser against Asterisk 22.8.2 with a made-up carrier: a desk phone picked up,
+  busy and not picked up, the browser phone, a second press during a call, a
+  chosen phone, and somebody who only has a phone, on a narrow dark screen.
 - A session that ended during a call: `server/test/session-end-web.test.js`, and in
   a browser against Asterisk 22.8.2 with a made-up carrier: calls to 911, 9911, +911,
   +1911, *67 911 and 933, and a call back from the dispatcher, stayed up through a

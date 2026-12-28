@@ -9,6 +9,7 @@ import {
   Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select, Toggle,
 } from '../components/ui';
 import { SignInBrand } from '../components/Brand';
+import { CallWith } from '../components/PhoneNumber';
 import { useSoftphoneStatus } from '../components/softphone';
 import { Forwarding } from './Profile';
 import { PasswordCard, SecondFactorCard, TimeZoneCard } from './Settings';
@@ -196,7 +197,9 @@ function Phones({ my }: { my: My }) {
           <li className="px-5 py-3 text-sm text-slate-500 dark:text-neutral-400">No phone is set up for you yet.</li>
         )}
       </ul>
-      <div className="border-t border-slate-100 px-5 py-4 text-sm text-slate-600 dark:border-neutral-800 dark:text-neutral-300">
+      <div className="space-y-3 border-t border-slate-100 px-5 py-4 text-sm text-slate-600 dark:border-neutral-800 dark:text-neutral-300">
+        <CallWith />
+        <p>
         {mayUse ? (
           <>
             You can also call from this browser, on the{' '}
@@ -207,6 +210,7 @@ function Phones({ my }: { my: My }) {
           <>An administrator of your account can switch on a phone in this browser for you. </>
         )}
         {my.browser_phone_cost}
+        </p>
       </div>
     </Card>
   );

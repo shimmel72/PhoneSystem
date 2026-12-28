@@ -57,14 +57,15 @@ What a key can and cannot do:
 ## Placing a call from the portal
 
 `POST /api/system/originate` rings a person's own phone and, when they pick it
-up, calls the number from it. It needs a signed-in person, not an API key.
+up, calls the number from it. It needs a signed-in person, not an API key. The
+numbers in the portal do this when they are pressed.
 
 ```json
 { "from": "1001", "to": "(216) 555-0143", "device_id": 12 }
 ```
 
 `device_id` is optional; without it the first phone on the line that is
-connected right now is rung. What it will and will not do:
+connected right now is rung. `GET /api/my/phones` lists the person's own. What it will and will not do:
 
 - An ordinary user can only use their own lines. An administrator can use any
   line on the account.

@@ -7,6 +7,7 @@ import { phone as fmtPhone, dateTime, relative } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Input, LoadingBlock, PageHeader, cx,
 } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 import { TextingSetup } from '../components/texting-setup';
 
 /**
@@ -291,7 +292,7 @@ function ThreadView({ number, peer }: { number: TextingNumber; peer: string }) {
   return (
     <Card className="flex flex-col">
       <CardHeader
-        title={fmtPhone(peer)}
+        title={<PhoneNumber value={peer} is="outside" />}
         subtitle={`From ${fmtPhone(number.e164)}`}
         action={data?.opted_out ? <Badge tone="warning">Replied STOP</Badge> : undefined}
       />

@@ -1969,7 +1969,9 @@ It is a device of the person — it rings with their other phones and shows on
 **Devices** — with its own 911 address; without one, 911 still connects but
 without a location, and the page says so plainly. It transfers with or without
 speaking to the colleague first, shows the person's voicemail beside it, and
-connects again by itself after a reload. It uses the mobile app's
+connects again by itself after a reload. Pressing a phone number anywhere in
+the portal calls it, from the browser phone or by ringing the person's desk
+phone first; never 911 or another short number. It uses the mobile app's
 secure WebSocket on port 8089. Server steps: `docs/deploy-centos10.md` §9.11;
 everything else: [docs/browser-phone.md](docs/browser-phone.md).
 

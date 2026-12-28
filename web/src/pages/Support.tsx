@@ -9,6 +9,7 @@ import { dateTime } from '../lib/format';
 import { Markdown } from '../lib/markdown';
 import { CallTraceCard } from '../components/call-trace';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select } from '../components/ui';
+import { NumbersInText } from '../components/PhoneNumber';
 
 /**
  * Getting help, and giving it.
@@ -220,7 +221,7 @@ function Thread({ id, onClose }: { id: number; onClose: () => void }) {
             <p className="mb-1 text-xs text-slate-500 dark:text-neutral-400">
               {m.author_name || m.author_email} · {m.author === 'staff' ? 'support' : 'customer'} · {dateTime(m.created_at)}
             </p>
-            <p className="whitespace-pre-wrap">{m.body}</p>
+            <p className="whitespace-pre-wrap"><NumbersInText text={m.body} /></p>
           </div>
         ))}
         <Field label={isCustomer ? 'Add to it' : 'Reply (emailed to the customer)'}>

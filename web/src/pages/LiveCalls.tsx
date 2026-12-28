@@ -8,6 +8,7 @@ import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, LoadingBlock, PageHeader, StatusDot, statusTone,
 } from '../components/ui';
+import { CallFrom, CallTo, PhoneNumber } from '../components/PhoneNumber';
 
 /**
  * Live switch view. Polls rather than streams -- a WebSocket/SSE feed is the
@@ -127,8 +128,8 @@ export function LiveCalls() {
               ...(isPlatform
                 ? [{ key: 'tenant', header: 'Account', render: (c: any) => c.tenant ?? `#${c.tenant_id}` }]
                 : []),
-              { key: 'from', header: 'From', render: (c: any) => <span className="tnum">{phone(c.caller)}</span> },
-              { key: 'to', header: 'To', render: (c: any) => <span className="tnum">{phone(c.connected)}</span> },
+              { key: 'from', header: 'From', render: (c: any) => <CallFrom call={{ src: c.caller, dst: c.connected, direction: c.direction }} /> },
+              { key: 'to', header: 'To', render: (c: any) => <CallTo call={{ src: c.caller, dst: c.connected, direction: c.direction }} /> },
               {
                 key: 'dir', header: 'Direction',
                 render: (c: any) => <Badge tone={c.direction === 'inbound' ? 'info' : 'neutral'}>{c.direction}</Badge>,
@@ -236,7 +237,7 @@ export function LiveCalls() {
           paginate="registrations"
           empty="No endpoints provisioned"
           columns={[
-            { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
+            { key: 'ext', header: 'Extension', render: (r: any) => <PhoneNumber value={r.extension} is="extension" name={r.display_name} className="font-medium" /> },
             { key: 'name', header: 'User', render: (r: any) => r.display_name },
             {
               key: 'state', header: 'State',

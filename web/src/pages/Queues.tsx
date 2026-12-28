@@ -15,6 +15,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, EmptyState, ErrorNote, Field, Input,
   LoadingBlock, Modal, Select, StatusDot, Toggle, useToast,
 } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 
 type Member = {
   id: number;
@@ -485,7 +486,7 @@ function AgentsTab({ queue }: { queue: any }) {
                 <li key={m.id} className="flex items-center gap-3 px-3 py-2">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-slate-800 dark:text-neutral-200">
-                      <span className="tnum">{m.number}</span> {m.display_name}
+                      <PhoneNumber value={m.number} is="extension" name={m.display_name} /> {m.display_name}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-neutral-400">
                       {m.user_name ?? 'shared line'}

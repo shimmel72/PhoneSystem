@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { HttpError, wrap } from '../lib/http.js';
+import { ownPhones } from '../lib/click-call.js';
 import { FORWARD_FIELDS } from '../lib/forwarding.js';
 import { isPersonal } from '../lib/personal-portal.js';
 import { boxForExtension } from '../services/voicemail.js';
@@ -33,6 +34,18 @@ const KINDS = {
   mobile: 'Mobile app',
   webrtc: 'Browser phone',
 };
+
+/**
+ * The caller's own phones, for the numbers in the portal that call when they
+ * are pressed. For everybody on an account, an administrator with a line too;
+ * staff of the platform or a reseller have no phone there and get none.
+ */
+router.get(
+  '/phones',
+  wrap((req, res) => {
+    res.json({ data: ownPhones(req.user) });
+  }),
+);
 
 router.get(
   '/',

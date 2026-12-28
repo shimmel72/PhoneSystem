@@ -15,6 +15,7 @@ import {
   PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
   PasswordField,
 } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 
 type UserExtension = {
   id: number;
@@ -231,7 +232,7 @@ export function Users() {
                 title={`${e.display_name}${e.dnd ? ' — do not disturb' : ''}${e.call_forward ? ` — forwards to ${e.call_forward}` : ''}`}
                 className="tnum inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800"
               >
-                {e.number}
+                <PhoneNumber value={e.number} is="extension" name={u.name} />
                 {e.dnd ? <span className="text-amber-600 dark:text-amber-400">DND</span> : null}
                 {e.call_forward ? <span className="text-brand-600 dark:text-brand-400">↪</span> : null}
               </span>

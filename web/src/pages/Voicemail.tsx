@@ -11,6 +11,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, Select, useToast,
 } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 // The player, the greeting recorder and the mailbox settings live in a module
 // of their own now, because a ring group's form needs the same three.
 import {
@@ -83,10 +84,10 @@ export function Voicemail() {
           )}
           <div>
             <p className={m.unheard ? 'font-semibold text-slate-900 dark:text-neutral-50' : 'text-slate-800 dark:text-neutral-200'}>
-              {m.caller_id_name || phone(m.caller_id_num) || 'Unknown caller'}
+              {m.caller_id_name || <PhoneNumber value={m.caller_id_num} />}
             </p>
             <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
-              {m.caller_id_name ? phone(m.caller_id_num) : ''}
+              {m.caller_id_name ? <PhoneNumber value={m.caller_id_num} name={m.caller_id_name} /> : ''}
             </p>
           </div>
         </div>

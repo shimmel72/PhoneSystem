@@ -8,6 +8,7 @@ import { post, put, useAction } from '../lib/hooks';
 import { duration, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, LoadingBlock, PageHeader, StatusDot } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 
 type Agent = {
   extension_id: number;
@@ -189,7 +190,7 @@ export function QueueWallboard() {
                   <li key={a.extension_id} className="flex flex-wrap items-center gap-2 px-5 py-2.5">
                     <div className="min-w-0 flex-1">
                       <p className="text-sm text-slate-800 dark:text-neutral-200">
-                        <span className="tnum">{a.number}</span> {a.name}
+                        <PhoneNumber value={a.number} is="extension" name={a.name} /> {a.name}
                         {a.mine ? <span className="ml-1.5 text-xs text-slate-500">(you)</span> : null}
                       </p>
                       {a.state_note && <p className="text-xs text-red-600 dark:text-red-400">{a.state_note}</p>}

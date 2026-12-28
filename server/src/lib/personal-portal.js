@@ -86,6 +86,11 @@ export const PERSONAL_ROUTES = [
   // Who they are, their line and their phones (routes/my.js), and the
   // settings of a line they hold.
   'GET /api/my',
+  // Calling a number on the page from a phone of their own, and how it went
+  // (lib/click-call.js, which holds them to their own lines).
+  'GET /api/my/phones',
+  'POST /api/system/originate',
+  'GET /api/system/originate/:call',
   'PATCH /api/extensions/:id',
   // Their voicemail.
   'GET /api/voicemail',
@@ -140,7 +145,7 @@ export const PERSONAL_ROUTES = [
 ];
 
 /** What each word in a pattern may be. Anything else in that place is a different address. */
-const WORDS = { id: '\\d+', key: '[A-Za-z0-9_-]+', kind: '[a-z_]+', folder: '[a-z]+', peer: '[^/]+' };
+const WORDS = { id: '\\d+', call: '[0-9a-f-]{36}', key: '[A-Za-z0-9_-]+', kind: '[a-z_]+', folder: '[a-z]+', peer: '[^/]+' };
 
 const COMPILED = PERSONAL_ROUTES.map((line) => {
   const [method, path] = line.split(' ');

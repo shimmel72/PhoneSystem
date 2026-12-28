@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { qs } from '../lib/api';
 import { fieldErrors, del, post, put, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, Field, Input, Modal } from './ui';
+import { PhoneNumber } from './PhoneNumber';
 
 /**
  * The contacts an account shares: suppliers, the other branch, the front desk.
@@ -53,7 +54,7 @@ export function SharedContactsCard({ contacts, search, canEdit, params, queryKey
           {shown.map((c) => (
             <li key={c.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2.5 text-sm">
               <span className="min-w-[12rem] font-medium text-slate-800 dark:text-neutral-100">{c.name}</span>
-              <span className="tnum text-slate-700 dark:text-neutral-300">{shownNumber(c.number)}</span>
+              <span className="text-slate-700 dark:text-neutral-300"><PhoneNumber value={c.number} name={c.name}>{shownNumber(c.number)}</PhoneNumber></span>
               {canEdit && (
                 <span className="ml-auto flex gap-1">
                   <Button size="sm" variant="ghost" onClick={() => setEditing(c)}>

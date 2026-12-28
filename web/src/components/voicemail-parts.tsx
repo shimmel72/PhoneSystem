@@ -10,6 +10,8 @@ import { decodeToWav, record, toBase64 } from '../lib/record-wav';
 import {
   Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, Select, Toggle, useToast,
 } from './ui';
+import { numberToCall } from '../lib/dial';
+import { PhoneNumber } from './PhoneNumber';
 
 /**
  * The parts of voicemail that more than one screen needs.
@@ -204,7 +206,7 @@ export function PlayerModal({ message, onClose }: { message: Message; onClose: (
           <div>
             <dt className="text-slate-500 dark:text-neutral-400">Caller</dt>
             <dd className="tnum text-slate-800 dark:text-neutral-200">
-              {phone(message.caller_id_num) || 'withheld'}
+              {message.caller_id_num ? <PhoneNumber value={message.caller_id_num} name={message.caller_id_name} /> : 'withheld'}
             </dd>
           </div>
           <div>
@@ -263,7 +265,7 @@ export function MyMessages({ canCall, onCall }: { canCall: boolean; onCall: (num
       ) : (
         <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
           {messages.map((m) => {
-            const number = m.caller_id_num.replace(/[^0-9+]/g, '');
+            const number = numberToCall(m.caller_id_num);
             return (
               <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
                 <div className="min-w-0">
@@ -278,7 +280,7 @@ export function MyMessages({ canCall, onCall }: { canCall: boolean; onCall: (num
                 </div>
                 <div className="flex gap-2">
                   {m.playable && <Button size="sm" onClick={() => setPlaying(m)}>Play</Button>}
-                  {number.length > 1 && !/^(\+?1)?(911|933|988|711)$/.test(number) && (
+                  {number && (
                     <Button size="sm" disabled={!canCall} onClick={() => onCall(number)}>Call back</Button>
                   )}
                 </div>

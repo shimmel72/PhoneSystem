@@ -696,6 +696,7 @@ export const POLICY = {
 
   // my
   'GET /api/my': 'F',
+  'GET /api/my/phones': 'F',
 
   // texting
   'GET /api/texting': 'SR',
