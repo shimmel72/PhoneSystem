@@ -102,8 +102,14 @@ export async function startServer({
     while (Date.now() < deadline && exit === null) {
       try {
         await fetch(`${origin}/api/health`);
-        up = true;
-        break;
+        // Something answers there. It is ours only once ours says that it has
+        // the port: with another suite's server on it, ours is about to die of
+        // EADDRINUSE, and every request would go to the other one.
+        if (script !== 'src/index.js' || output.join('').includes(`listening on http://localhost:${port}`)) {
+          up = true;
+          break;
+        }
+        await wait(20);
       } catch {
         await wait(100);
       }
