@@ -263,6 +263,26 @@ export function tollFreeForm(did, { platform = false } = {}) {
   };
 }
 
+/** The answers an account gave, by name: all of the form but what the platform says about itself. */
+export const TOLLFREE_ANSWERS = FIELDS.filter((f) => !f.platform).map((f) => f.key);
+
+/** Every form on an account as it was saved, one row to a number, for the download of what the account holds. */
+export const tollFreeAnswers = (tenantId) =>
+  db
+    .prepare(
+      `SELECT f.details, f.updated_at, f.sent_at, d.e164, d.tollfree_status, d.tollfree_reason
+         FROM sms_tollfree_forms f JOIN dids d ON d.id = f.did_id AND d.tenant_id = f.tenant_id
+        WHERE f.tenant_id = ? ORDER BY d.e164`,
+    )
+    .all(Number(tenantId))
+    .map((f) => {
+      const saved = answers(f.details);
+      return {
+        number: f.e164, status: f.tollfree_status, reason: f.tollfree_reason, saved_at: f.updated_at, sent_at: f.sent_at,
+        ...Object.fromEntries(TOLLFREE_ANSWERS.map((k) => [k, Array.isArray(saved[k]) ? saved[k].join(' ') : saved[k]])),
+      };
+    });
+
 export function saveTollFreeForm(did, values, { revision, platform = false } = {}) {
   if (!isTollFree(did.e164)) throw new HttpError(422, 'That is not a toll-free number');
   const locked = lockOf(did);

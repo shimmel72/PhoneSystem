@@ -175,7 +175,7 @@ export function Compliance() {
       <ErrorNote error={exportError} />
       {mayExport && (
         <p className="-mt-3 text-xs text-slate-500 dark:text-neutral-400">
-          A zip of the account, its people, lines, devices, numbers, call records, invoices, payments and activity log.
+          A zip of the account, its people, lines, devices, numbers, sites, call records, invoices, payments and activity log.
           No passwords or credentials, and no recordings or voicemail. Each download is recorded in the activity log.
         </p>
       )}

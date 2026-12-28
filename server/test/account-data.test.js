@@ -148,7 +148,8 @@ describe('an account’s data', () => {
     const files = unzip(res.buf);
     assert.deepEqual(Object.keys(files).sort(), [
       'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
-      'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'users.csv',
+      'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'sites.csv',
+      'toll-free-forms.csv', 'users.csv',
     ]);
     assert.equal(JSON.parse(files['account.json']).name, 'Acme');
     assert.match(files['users.csv'], /admin@acme\.example/);
@@ -158,6 +159,26 @@ describe('an account’s data', () => {
     assert.match(files['invoices.csv'], /INV-1/);
     assert.match(files['payments.csv'], /check/);
     assert.match(files['README.txt'], /Not included: passwords/);
+  });
+
+  test('its sites and what it answered for a toll-free number are in it, and nobody else’s', async () => {
+    inDb(`
+      const site = db.prepare("INSERT INTO sites (id,tenant_id,name,address,street,city,state,postal_code,caller_id) VALUES (?,?,?,?,'1 Main St','Akron','OH','44308',?)");
+      site.run(1, 1, 'Akron', '1 Main St, Akron', '+13305550100');
+      site.run(2, 2, 'Not theirs', '', '');
+      db.prepare('UPDATE devices SET site_id = 1 WHERE tenant_id = 1').run();
+      // One whose site belongs to somebody else, which no page can make.
+      db.prepare('UPDATE users SET site_id = 2 WHERE id = 11').run();
+      const did = db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,status,tollfree_status) VALUES (1,1,'+18885550123','active','pending')").run().lastInsertRowid;
+      db.prepare("INSERT INTO sms_tollfree_forms (did_id,tenant_id,details,sent_at) VALUES (?,1,?,'2026-12-01 10:00:00')")
+        .run(did, JSON.stringify({ business_name: 'Acme Ltd', opt_in_links: ['https://a.example', 'https://b.example'], provider_name: 'PLATFORM-WORDS' }));
+    `);
+    const files = unzip((await api('/tenants/1/export.zip', { token: tokens.admin, raw: true })).buf);
+    assert.match(files['sites.csv'], /Akron,"1 Main St, Akron",1 Main St,,Akron,OH,44308,US,.*13305550100/);
+    assert.match(files['devices.csv'], /acme-desk.*,Akron\r\n/);
+    assert.match(files['toll-free-forms.csv'], /18885550123",pending,.*Acme Ltd.*https:\/\/a\.example https:\/\/b\.example/);
+    assert.doesNotMatch(Object.values(files).join('\n'), /Not theirs|PLATFORM-WORDS/);
+    inDb('db.prepare("UPDATE users SET site_id = NULL").run();');
   });
 
   test('it carries no passwords, secrets, credentials or wholesale cost', async () => {

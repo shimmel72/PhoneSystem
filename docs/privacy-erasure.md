@@ -46,8 +46,8 @@ long*, *can I have a copy*, and *will you delete it*.
 
 **An account's administrator can download it themselves**: **Data
 protection → Download account data**. It is a zip of plain files — the
-account, its people, lines, devices, numbers, call records, invoices, invoice
-lines, payments and activity log, as spreadsheets (CSV) and one JSON file —
+account, its people, lines, devices, numbers, sites, toll-free verification
+forms, call records, invoices, invoice lines, payments and activity log, as spreadsheets (CSV) and one JSON file —
 with a README saying what each file is. It never contains passwords,
 sign-in secrets, phone or provisioning credentials, voicemail PINs, card
 details or the account's wholesale cost. Recordings, voicemail and faxes are

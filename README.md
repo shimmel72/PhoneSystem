@@ -2136,7 +2136,7 @@ the person's own phone go on working. Details: `docs/outbound-ceiling.md`.
 
 **Data protection → Download account data** gives an account's
 administrator (or you, for any account) a zip of the account, its people,
-lines, devices, numbers, call records, invoices, payments and activity log —
+lines, devices, numbers, sites, call records, invoices, payments and activity log —
 never passwords, credentials or card details. The activity log is kept seven
 years by default (`AUDIT_LOG_RETENTION_YEARS`, never under six). New passwords
 must be at least 12 characters and not easy to guess: common and leaked

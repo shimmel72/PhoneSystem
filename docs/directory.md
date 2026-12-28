@@ -119,6 +119,12 @@ site has one of its own.
 A site saved before addresses were kept in parts shows the line that was typed.
 Fill in the boxes to have it offered.
 
+### In the account's own copy
+
+The download of everything the account holds has the sites in `sites.csv`, with
+the number each one's calls show. `users.csv` and `devices.csv` say which site a
+person and a phone are on.
+
 ### Through the API
 
 | | |
