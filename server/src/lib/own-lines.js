@@ -191,15 +191,20 @@ export function logRowsFor(user, scope) {
 // form says that the customer does not see it, and no page shows it to them.
 const STAFF_REASON_ROWS = ['tenant.cancelled', 'tenant.reactivated', 'tenant.calling_restricted'];
 
+// The name of an account's profile in the platform's own Poly console, which is
+// the login its phones fetch their settings with.
+const POLY_PROFILE = 'provisioning.poly_profile_saved';
+
 /** The rows a customer is given with something left out: a search must not find them by what that is. */
-export const TRIMMED_FOR_CUSTOMER = `(${PROVIDER_PRICE_ROWS} OR a.action IN (${STAFF_REASON_ROWS.map((r) => `'${r}'`).join(', ')}))`;
+export const TRIMMED_FOR_CUSTOMER = `(${PROVIDER_PRICE_ROWS} OR a.action IN (${[...STAFF_REASON_ROWS, POLY_PROFILE].map((r) => `'${r}'`).join(', ')}))`;
 
 /** A row of the activity log as the account it is about may read it: the same figures and words are left out. */
 export function logRowForCustomer(row) {
   const aboutALimit = ABOUT_A_LIMIT.test(row.action);
   const hasReason = STAFF_REASON_ROWS.includes(row.action);
-  if (!row.detail || !(aboutALimit || hasReason || row.detail.includes('"wholesale_'))) return row;
-  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key)) || (hasReason && key === 'reason');
+  const isProfile = row.action === POLY_PROFILE;
+  if (!row.detail || !(aboutALimit || hasReason || isProfile || row.detail.includes('"wholesale_'))) return row;
+  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key)) || (hasReason && key === 'reason') || (isProfile && key === 'profile');
   try {
     return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (hidden(key) ? undefined : value))) };
   } catch {

@@ -607,6 +607,15 @@ describe('in the portal', () => {
     assert.equal(poly.phones.get('0004f2000020').profile, 'Acme phones');
     assert.equal(poly.phones.size, 1, 'the phone that was here before is still not among them');
 
+    // What the profile is called in the platform's own console is not the
+    // customer's to read, nor to find by searching for it.
+    const log = async (token, q = '') => (await get(`/system/audit?limit=500&action=provisioning.poly_profile${q}`, token)).body.data;
+    assert.match((await log(superToken))[0].detail, /Acme phones/);
+    assert.equal((await log(superToken, '&q=Acme%20phones')).length, 1);
+    assert.equal((await log(adminToken)).length, 1);
+    assert.doesNotMatch(JSON.stringify(await log(adminToken)), /Acme phones/);
+    assert.equal((await log(adminToken, '&q=Acme%20phones')).length, 0);
+
     // A new login makes the profile an old one, and that is noticed.
     await send('DELETE', `/provisioning/account-credentials?tenantId=${acme}`);
     await send('POST', `/provisioning/account-credentials?tenantId=${acme}`, {});
