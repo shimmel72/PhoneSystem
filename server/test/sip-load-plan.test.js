@@ -80,6 +80,8 @@ describe('whether anybody is using the switch', () => {
     assert.equal(inUse({ switches: one, ask: ask(ours) }), '');
     assert.equal(inUse({ switches: one, ask: ask(NONE) }), '');
     // A customer's phone whose name merely begins like a trunk's is a phone.
+    // And so is one whose account has the word in its own name.
+    for (const aor of ['emergency-vet-clinic-1001', 'telnyx-emergency-1001', 'st-mary-emergency-1001']) assert.match(inUse({ switches: one, ask: ask(contacts(`${aor}/sip:x@198.51.100.4:5060 0a1b2c3d4e Avail 9`)) }), /1 phone/, aor);
     assert.match(inUse({ switches: one, ask: ask(contacts('trunk-1-office/sip:x@198.51.100.4:5060 0a1b2c3d4e Avail 9')) }), /1 phone/);
   });
   test('the test’s own phones on the switch it is testing are not customers', () => {

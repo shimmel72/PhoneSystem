@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ownAddresses } from '../../server/src/lib/own-addresses.js';
-import { parseContacts } from './watchdog.mjs';
+import { carrierAor, parseContacts } from './watchdog.mjs';
 
 /**
  * What the load test of the switch may do, and how it decides what it saw.
@@ -152,7 +152,7 @@ export function inUse({ switches = switchesRunning(), ask, not = [], mine = [] }
     const calls = /(\d+) active channel/.exec(channels);
     if (!/objects found/i.test(contacts) || !calls) return `There is a switch running on this machine (process ${s.pid}) and it could not be asked whether anybody is using it. Run this as root: sudo node scripts/sip-load-test.mjs`;
     // Not phones: the carrier's own addresses and the AI receptionist's provider.
-    const phones = parseContacts(contacts).filter((c) => !/^trunk-\d+$|emergency/i.test(c.aor) && c.aor !== 'ai-agent' && !mine.includes(c.aor)).length;
+    const phones = parseContacts(contacts).filter((c) => !carrierAor(c.aor) && c.aor !== 'ai-agent' && !mine.includes(c.aor)).length;
     if (phones) return `${phones} phone${phones === 1 ? ' is' : 's are'} signed in to the switch on this machine. A load test would take their calls' share of it. Use a server nobody's phones are on.`;
     if (Number(calls[1])) return 'There is a call up on the switch on this machine.';
   }

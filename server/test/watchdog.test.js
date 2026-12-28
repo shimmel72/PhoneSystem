@@ -268,6 +268,18 @@ describe('the carrier trunk', () => {
   });
 });
 
+describe('a phone of an account with the word emergency in its name', () => {
+  test('switched off at night, it is not the 911 route being down', () => {
+    const r = checkTrunks({
+      run: runner({
+        'asterisk -rx pjsip show contacts': contactsText([{ aor: 'trunk-1', uri: 'sip:sip.telnyx.com:5060' }, { aor: 'emergency-vet-clinic-1001', status: 'Unavail' }]),
+        'asterisk -rx pjsip show registrations': 'No objects found.\n',
+      }),
+    });
+    assert.equal(r.level, 'ok', JSON.stringify(r));
+  });
+});
+
 describe('registered phones', () => {
   const run = (contacts) => runner({ 'asterisk -rx pjsip show contacts': typeof contacts === 'string' ? contacts : contactsText(contacts) });
 
@@ -278,6 +290,7 @@ describe('registered phones', () => {
       { aor: 'ai-agent', uri: 'sip:127.0.0.1:5080' },
       { aor: 't1-1001' }, { aor: 't1-1002', status: 'NonQual' }, { aor: 't1-1003', status: 'Unavail' },
     ])), 2);
+    assert.equal(countPhones(contactsText([{ aor: 'emergency-vet-clinic-1001' }])), 1, 'the word in an account’s name does not make its phones the carrier’s');
     assert.equal(countPhones('No objects found.\n'), 0);
     assert.equal(countPhones(GARBAGE), 0);
   });
