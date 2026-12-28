@@ -87,13 +87,15 @@ export const PICKUP_PREFIX_P = 1347;
  * The model in whatever says it: what somebody typed ("GRP2614", "gxp 2170",
  * "GRP2612W") or the name a phone gives when it fetches. Null when it names no
  * model in the table, which is the answer for a Grandstream with no published
- * keys as well as for another make altogether.
+ * keys as well as for another make altogether. The first exact model named is
+ * the answer: a phone that says it is a GRP2601 is not given the numbers of the
+ * GRP2612 somebody recorded it as.
  */
 export function grandstreamModel(...said) {
   for (const text of said) {
     const m = /\bG([RX])P[\s-]*(\d{4})/i.exec(String(text ?? ''));
     const name = m && `G${m[1].toUpperCase()}P${m[2]}`;
-    if (name && Object.hasOwn(GRANDSTREAM_KEY_MODELS, name)) return name;
+    if (name) return Object.hasOwn(GRANDSTREAM_KEY_MODELS, name) ? name : null;
   }
   return null;
 }

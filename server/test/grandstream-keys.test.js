@@ -25,6 +25,9 @@ describe('the table of numbers', () => {
     assert.equal(grandstreamModel('', 'gxp 2170'), 'GXP2170');
     assert.equal(grandstreamModel('Grandstream GRP2612W'), 'GRP2612');
     for (const said of ['GRP26xx / GXP21xx', 'GRP2601', '2614', 'Yealink T54W', '', null]) assert.equal(grandstreamModel(said), null, said);
+    // The phone says what it is; what somebody recorded does not overrule it.
+    assert.equal(grandstreamModel('Grandstream Model HW GRP2601P SW 1.0.5.12', 'GRP2612W'), null);
+    assert.equal(grandstreamModel('Grandstream', 'GRP2612W'), 'GRP2612');
   });
 
   test('no two keys of a model share a number, and every number is one its template has', () => {
