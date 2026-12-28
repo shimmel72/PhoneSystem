@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 export const WATCHDOG = path.join(ROOT, 'scripts', 'watchdog.mjs');
+const ROOMY_DISK = new URL('./roomy-disk.js', import.meta.url).href;
 
 // One script under three names. It is node and not a shell script so that
 // the PATH can be this one directory: a stand-in that needed `cat` would
@@ -186,7 +187,7 @@ export function makeBox(dir, settings = {}) {
    * answering.
    */
   box.run = (args = [], env = {}) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [WATCHDOG, ...args], {
+    const child = spawn(process.execPath, ['--import', ROOMY_DISK, WATCHDOG, ...args], {
       env: {
         PATH: box.bin,
         HOME: dir,
