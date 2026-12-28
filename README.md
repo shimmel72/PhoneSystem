@@ -1433,6 +1433,12 @@ default and says so, rather than carrying on presenting somebody else's
 number. It never blocks the call: refusing to dial because a number moved
 would be a far worse failure.
 
+A **site** can have a caller ID too, for the lines there that have none of
+their own: line, then site, then account (`presentedBy()` in
+`server/src/services/caller-id.js`). Sites are under Directory, with the people
+and phones on each, and a site's address is *offered* as the 911 address of a
+phone put there and never applied by itself: see `docs/directory.md`.
+
 Picking which of the account's numbers your own line shows is self-service,
 the same way call forwarding is. Publishing a listing is not — it writes a
 name into a third-party database under the account's identity, which is the
@@ -3045,9 +3051,10 @@ curl localhost:4000/api/extensions  -H "Authorization: Bearer $TOKEN"
 | Staff | `GET/POST/PATCH/DELETE /staff`, `POST /staff/:id/welcome` |
 | PBX | `/extensions`, `/devices`, `/dids`, `/routing/{ring-groups,ivrs,ai-receptionists}`, `POST /routing/ai-receptionists/:id/sync` |
 | Queues | `GET/POST/PATCH/DELETE /queues`, `/queues/options`, `/queues/:id/{stats,calls}`, `/queues/:id/members{,/:extensionId,/:extensionId/pause}` |
-| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `GET /e911`, `GET /e911/coverage`, `GET /e911/calls` |
+| Emergency | `GET/PUT/DELETE /e911/:deviceId`, `POST /e911/:deviceId/site-address`, `GET /e911`, `GET /e911/coverage`, `GET /e911/calls` |
 | Resources | `GET /resources`, `/resources/{options,next-number}`, `POST /resources`, `PATCH/DELETE /resources/fax/:id` |
 | Fax | `GET/POST /resources/fax-messages`, `POST /resources/fax-messages/:id/{refresh,redeliver,document-token}`, `GET /resources/fax-messages/:id/document` (token, no session) |
+| Sites and the directory | `GET /organisation/directory`, `GET/POST /organisation/sites`, `PUT/DELETE /organisation/sites/:id`, `PUT /organisation/{devices,people}` |
 | Caller ID | `GET /caller-id`, `/caller-id/numbers`, `PUT /caller-id/default`, `PUT/DELETE /caller-id/numbers/:didId`, `POST /caller-id/numbers/:didId/{publish,refresh}` |
 | Porting | `GET/POST/PATCH /porting`, `/porting/{status,refresh,port-outs}`, `/porting/:id/{numbers,check-portability,loa,documents,submit,refresh,cancel}` |
 | Webhooks | `POST /webhooks/telnyx` (signature-verified, no session) |

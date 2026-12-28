@@ -8,23 +8,122 @@ shares are on the same page, and both can be put on the desk phones.
 
 Account administrators (and your staff, inside the account) can also:
 
-- add, rename and remove **sites** (offices) and **departments** (teams), at
-  the bottom of the Directory page;
+- add, change and remove **sites** (offices), and add and remove
+  **departments** (teams), at the bottom of the Directory page;
 - press **Edit** beside a person to set their job title, site and department.
 
-A phone can be placed on a site too, for now through the API only
-(`PUT /api/organisation/devices/:id` with `{ "site_id": 3 }`); the site's
-phone count and the device list's `site_id` show it. A site picker on the
-Devices page is not done yet.
-
-These are labels for finding people. They do not change how calls are
-routed. **A site's address is not a 911 address**: 911 is set on each phone,
-under Emergency (E911), and nowhere else. Removing a site or department
+Departments are labels for finding people. A site does two things more: it can
+have a number its calls show, and an address that is offered for the phones
+put there. Neither changes where a call goes. Removing a site or department
 leaves the people and phones on it on none.
 
 A site or department can follow an opening-hours schedule of its own; see
 `docs/opening-hours.md`. Hot desking (signing in to a shared desk phone as
 yourself) is in `docs/hot-desking.md`.
+
+## Sites
+
+**Directory → Sites** lists the account's offices. **Add a site** and **Edit**
+open the same form: a name, a main number for people to read, the number its
+calls show, an address and notes. Nothing about calls changes for an account
+that has no sites, or whose sites have neither a number nor an address.
+
+### Who and what is on a site
+
+**People and phones** beside a site shows everybody and every phone with a tick
+beside those that are there. Tick as many as you like, or everything a search
+finds, and save. **Tick the desk phones of the people here** is there because
+those are usually exactly the phones at that office. Somebody ticked who is on
+another site is moved from it, and the list says which.
+
+One person at a time is under **Edit** beside them, and one phone at a time is
+**Site** in the form on the Devices page, which also has a Site column and
+finds phones by the name of their site. Moving a person does not move their
+phones, or the other way about.
+
+### The number a site's calls show
+
+A call out shows the first of these there is:
+
+1. the number chosen for the line itself;
+2. the number of the site the line is on;
+3. the account's number.
+
+So a site without one changes nothing, and a line that was given a number of
+its own keeps it. It has to be a number of this account; one that later leaves
+the account stops being shown and the next in the list is used.
+
+A line is on the site of **the person who holds it**. A line nobody holds (a
+lobby, a meeting room), or whose person is on no site, is on the site its phone
+is on. If such a line rings
+phones at two sites the portal does not guess: the account's number is shown,
+and the Sites card says which line it is.
+
+What stays as it was:
+
+- **911 and 933** always send the number and address of the phone they are
+  dialled from. A site's number is never used for them.
+- `*67` in front of a number hides whatever would have been shown.
+- At a [hot desk](hot-desking.md) the number goes with whoever is signed in, so
+  their site's, not the desk's.
+- A call a line forwards to an outside number shows what that line shows. A
+  menu that sends a caller to an outside number shows the account's: a menu is
+  on no site.
+- Texts are sent from the number somebody was given to text from.
+
+A person's page (**Users**, then the person) says under Caller ID which number
+their calls show now, and where it comes from. The caller name (CNAM) belongs
+to the number, so a site's calls show the name published for the site's number.
+
+### A site's address, and 911
+
+**A 911 address belongs to one phone, and a site never sets one.** What a site
+has is an address that can be offered. When you put a phone on a site you are
+asked, for that phone:
+
+> Is this phone at 50 S Main St, Akron, OH, 44308?
+
+- **Yes, register it there** puts that address on the phone and registers it
+  with the carrier, exactly as the 911 address form does. What was typed for the
+  phone before (its callback number, the name sent, notes) stays.
+- **Keep the address it has** is for a phone that is on the site and somewhere
+  else, or on another floor. It is not asked about again unless the phone is
+  moved or the site's address changes.
+- **Type another address** opens the phone's own form, which has a button to
+  fill in the site's.
+
+There is a question for each phone and no button for all of them, because each
+answer is what a dispatcher is told about one phone.
+
+**Until somebody answers, nothing about 911 has changed on that phone.** One
+moved from Cleveland to Akron still sends responders to Cleveland, and that is
+said in red on the Devices page and listed under **Phones on a site** on the
+Emergency (E911) page until it is answered. Correcting a site's address asks
+again about the phones there and changes none of them.
+
+If the carrier does not accept the site's address, a phone that was registered
+keeps its registration and you are told what is wrong. A phone that had none
+is left with the address saved and not registered, and says so.
+
+You are not asked about apps, softphones and browser phones, which go about
+with the person who has them (their form offers the site's address all the
+same), nor about phones that are switched off. A phone whose address is already
+the site's is not asked about either, whatever its floor or suite, unless the
+site has one of its own.
+
+A site saved before addresses were kept in parts shows the line that was typed.
+Fill in the boxes to have it offered.
+
+### Through the API
+
+| | |
+| --- | --- |
+| `GET/POST /api/organisation/sites`, `PUT/DELETE …/:id` | `caller_id`, `street`, `unit`, `city`, `state`, `postal_code` and `country` beside `name`, `address`, `main_number` and `notes`. One left out of a `PUT` stays as it is. |
+| `PUT /api/organisation/devices` | `{ "device_ids": [3, 4], "site_id": 2 }`, up to 500; `null` takes them off. If one of them is not this account's, none is moved. The answer's `site_checks` are the phones to answer about. |
+| `PUT /api/organisation/people` | The same with `user_ids`. |
+| `PUT /api/organisation/devices/:id` | `{ "site_id": 2 }`, one phone. |
+| `POST /api/e911/:deviceId/site-address` | `{ "answer": "here", "address": "50 S Main St, Akron, OH, 44308" }`, with the address as it was offered, or `{ "answer": "keep" }`. Refused if the site's address has changed since. |
+| `GET /api/e911/coverage` | `site_checks`: every phone still to be answered about. |
 
 ## Shared contacts
 

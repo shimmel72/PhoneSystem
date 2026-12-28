@@ -13,6 +13,12 @@ dials 911, the address registered for that phone is what the dispatcher sees.
 Do this for every phone, and again whenever a phone moves to another
 building, floor or home.
 
+If you have more than one office, add each one under **Directory → Sites** with
+its address. When you put a phone on a site you are asked whether the phone is
+at that address, and **Yes, register it there** does the steps above for you.
+Putting a phone on a site, or moving it to another, does not change its 911
+address by itself: until you answer, it keeps the one it has.
+
 ## Testing it
 
 Dial **933** from the phone. A recording reads back the address and the

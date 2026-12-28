@@ -9,16 +9,23 @@ import { directory } from '../lib/directory.js';
 import { isPlainUser } from '../lib/own-lines.js';
 import { emergencyNumberIn } from '../lib/service-numbers.js';
 import { MOST_CONTACTS } from '../services/phonebook.js';
+import { holdsNumber, isE164, normalizeE164 } from '../services/caller-id.js';
+import { formatAddress, missingFields } from '../services/e911.js';
+import { PARTS, siteAddress, siteChecks } from '../services/site-address.js';
+import { reconcileTenantBilling } from '../services/voice-billing.js';
+import { isTestPhone } from '../lib/ring-set.js';
 
 /**
  * An account's sites (offices) and departments (teams), and the company
  * directory they feed.
  *
- * These are labels: they say where somebody works and which team they are
- * on, so people can be found and the directory can be grouped. They change
- * nothing about how calls are routed, and a site's address is for people to
- * read -- the 911 address stays on each phone, set on the phone, and nowhere
- * else (a site is never used to fill one in).
+ * They say where somebody works and which team they are on, so people can be
+ * found and the directory can be grouped. Two things more come with a site. It
+ * can have a caller ID, which its lines show when they have none of their own
+ * (presentedBy in services/caller-id.js). And its address is offered as the 911
+ * address of a phone put there: offered, and nothing else. The 911 address
+ * stays on each phone, and gets there when a person says so for that phone
+ * (POST /e911/:deviceId/site-address). Nothing in this file writes one.
  */
 export const router = Router();
 
@@ -35,9 +42,18 @@ const KINDS = {
       address: z.string().trim().max(300).optional().default(''),
       main_number: optionalNumber,
       notes: z.string().trim().max(500).optional().default(''),
+      // Left as they are when they are not mentioned.
+      caller_id: z.string().trim().max(40).optional(),
+      street: z.string().trim().max(120).optional(),
+      unit: z.string().trim().max(60).optional(),
+      city: z.string().trim().max(80).optional(),
+      state: z.string().trim().max(40).optional(),
+      postal_code: z.string().trim().max(20).optional(),
+      country: z.string().trim().length(2, 'Use a two-letter country code').optional().or(z.literal('')),
     }),
-    columns: ['name', 'address', 'main_number', 'notes'],
+    columns: ['name', 'address', 'main_number', 'notes', 'caller_id', ...PARTS],
     users: 'site_id',
+    settle: settleSite,
   },
   departments: {
     noun: 'department',
@@ -46,6 +62,42 @@ const KINDS = {
     users: 'department_id',
   },
 };
+
+/**
+ * A site as it will be saved: what was sent, over what it was.
+ *
+ * A caller ID has to be one of the account's own numbers, the rule a line's
+ * follows. One already on the site is not asked again: a number that has left
+ * the account is not shown to anybody meanwhile (presentedBy), and must not
+ * stop somebody correcting the site's name.
+ *
+ * The address is all of it or none, because half of one cannot be offered for
+ * a phone; and the line people read follows it, so that a site does not say
+ * two things.
+ */
+function settleSite(tenant, body, before) {
+  const next = { ...body };
+  for (const c of ['caller_id', ...PARTS]) next[c] = body[c] ?? before?.[c] ?? '';
+
+  next.caller_id = normalizeE164(next.caller_id);
+  if (next.caller_id && next.caller_id !== (before?.caller_id ?? '')) {
+    if (!isE164(next.caller_id)) throw new HttpError(422, 'Enter the caller ID with its country code, like +12125550100');
+    if (!holdsNumber(tenant.id, next.caller_id)) {
+      throw new HttpError(422, `${next.caller_id} is not an active number on this account, so this site cannot show it`);
+    }
+  }
+
+  next.country = (next.country || 'US').toUpperCase();
+  if (['street', 'unit', 'city', 'state', 'postal_code'].some((p) => next[p])) {
+    const missing = missingFields(next).map((f) => ({ street: 'street address', postal_code: 'ZIP code' })[f] ?? f);
+    if (missing.length) throw new HttpError(422, `The address is missing: ${missing.join(', ')}. Fill it in, or leave the address empty.`);
+    next.address = formatAddress(next);
+  } else if (before && siteAddress(before) && next.address === before.address) {
+    // It was made from the parts that have just been cleared.
+    next.address = '';
+  }
+  return next;
+}
 
 /** A plain user sees what the directory needs, not an administrator's notes. */
 function list(table, tenantId, { plain = false } = {}) {
@@ -84,7 +136,8 @@ for (const table of Object.keys(KINDS)) {
     wrap(async (req, res) => {
       const tenant = tenantOf(req);
       requireCustomerAdmin(req);
-      const body = parse(k.schema, req.body ?? {});
+      const sent = parse(k.schema, req.body ?? {});
+      const body = k.settle ? k.settle(tenant, sent) : sent;
       if (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tenant_id = ?`).get(tenant.id).n >= 500) {
         throw new HttpError(409, `An account can have 500 ${table}.`);
       }
@@ -92,6 +145,7 @@ for (const table of Object.keys(KINDS)) {
       const id = db
         .prepare(`INSERT INTO ${table} (tenant_id, ${k.columns.join(', ')}) VALUES (?, ${k.columns.map(() => '?').join(', ')})`)
         .run(tenant.id, ...k.columns.map((c) => body[c])).lastInsertRowid;
+      if (body.caller_id) await reconcileTenantBilling(tenant.id);
       audit(req, { action: `${k.noun}.created`, entity: k.noun, entityId: id, tenantId: tenant.id, detail: body });
       res.status(201).json({ data: one(table, tenant.id, id) });
     }),
@@ -103,9 +157,13 @@ for (const table of Object.keys(KINDS)) {
       const tenant = tenantOf(req);
       requireCustomerAdmin(req);
       const row = one(table, tenant.id, req.params.id);
-      const body = parse(k.schema, req.body ?? {});
+      const sent = parse(k.schema, req.body ?? {});
+      const body = k.settle ? k.settle(tenant, sent, row) : sent;
       clash(table, tenant.id, body.name, row.id);
       db.prepare(`UPDATE ${table} SET ${k.columns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...k.columns.map((c) => body[c]), row.id);
+      // The number a site shows has to be one the carrier takes calls out from
+      // before it is next dialled from. See services/voice-billing.js.
+      if ((body.caller_id ?? '') !== (row.caller_id ?? '')) await reconcileTenantBilling(tenant.id);
       audit(req, { action: `${k.noun}.updated`, entity: k.noun, entityId: row.id, tenantId: tenant.id, detail: body });
       res.json({ data: one(table, tenant.id, row.id) });
     }),
@@ -120,9 +178,10 @@ for (const table of Object.keys(KINDS)) {
       // People and phones on it are simply no longer on any.
       db.transaction(() => {
         db.prepare(`UPDATE users SET ${k.users} = NULL WHERE tenant_id = ? AND ${k.users} = ?`).run(tenant.id, row.id);
-        if (table === 'sites') db.prepare('UPDATE devices SET site_id = NULL WHERE tenant_id = ? AND site_id = ?').run(tenant.id, row.id);
+        if (table === 'sites') db.prepare('UPDATE devices SET site_id = NULL, site_check = \'\' WHERE tenant_id = ? AND site_id = ?').run(tenant.id, row.id);
         db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(row.id);
       })();
+      if (row.caller_id) await reconcileTenantBilling(tenant.id);
       audit(req, { action: `${k.noun}.removed`, entity: k.noun, entityId: row.id, tenantId: tenant.id, detail: { name: row.name } });
       res.json({ data: list(table, tenant.id) });
     }),
@@ -155,19 +214,85 @@ router.put(
   }),
 );
 
-/** Which site a phone is at. Says nothing about its 911 address. */
+const siteChoice = z.union([z.number().int().positive(), z.null()]);
+const chosen = (what) => z.array(z.number().int().positive()).min(1, `Choose at least one ${what}`).max(500, `Up to 500 at a time`);
+
+/** The rows of this account with these ids; every one of them, or a 404. */
+function mine(tenantId, table, ids, noun) {
+  const wanted = [...new Set(ids)];
+  const rows = db
+    .prepare(`SELECT * FROM ${table} WHERE tenant_id = ? AND id IN (SELECT value FROM json_each(?))`)
+    .all(tenantId, JSON.stringify(wanted));
+  if (rows.length !== wanted.length) throw new HttpError(404, `${noun} not found`);
+  return rows;
+}
+
+/**
+ * Puts phones on a site, or on none. Their 911 addresses are not touched.
+ *
+ * A phone that was somewhere else is marked as one to ask about, and is listed
+ * until a person has said whether its 911 address is still right. The answer
+ * has the ones to ask about now, so that a page can ask at once.
+ */
+function placePhones(req, tenant, phones, siteId) {
+  if (phones.some(isTestPhone)) throw new HttpError(422, 'A test phone is nowhere, so it cannot be put on a site.');
+  const site = siteId ? one('sites', tenant.id, siteId) : null;
+  const moved = phones.filter((d) => (d.site_id ?? null) !== (site?.id ?? null));
+  db.transaction(() => {
+    const put = db.prepare('UPDATE devices SET site_id = ?, site_check = ? WHERE id = ? AND tenant_id = ?');
+    for (const d of moved) put.run(site?.id ?? null, site ? 'ask' : '', d.id, tenant.id);
+  })();
+  for (const d of moved) {
+    audit(req, { action: 'device.site_changed', entity: 'device', entityId: d.id, tenantId: tenant.id, detail: { device: d.label, site_id: site?.id ?? null, site: site?.name ?? null } });
+  }
+  return { site, moved: moved.length, site_checks: site ? siteChecks(tenant.id, phones.map((d) => d.id)) : [] };
+}
+
+/** Many phones on one site, or on none. */
+router.put(
+  '/devices',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const body = parse(z.object({ device_ids: chosen('phone'), site_id: siteChoice }), req.body ?? {});
+    const phones = mine(tenant.id, 'devices', body.device_ids, 'Phone');
+    const { moved, site_checks } = placePhones(req, tenant, phones, body.site_id);
+    res.json({ data: { site_id: body.site_id, moved, site_checks } });
+  }),
+);
+
+/** Which site a phone is at. Changes nothing about its 911 address. */
 router.put(
   '/devices/:deviceId',
   wrap(async (req, res) => {
     const tenant = tenantOf(req);
     requireCustomerAdmin(req);
-    const device = db.prepare('SELECT id FROM devices WHERE id = ? AND tenant_id = ?').get(Number(req.params.deviceId), tenant.id);
+    const device = db.prepare('SELECT * FROM devices WHERE id = ? AND tenant_id = ?').get(Number(req.params.deviceId), tenant.id);
     if (!device) throw new HttpError(404, 'Phone not found');
-    const body = parse(z.object({ site_id: z.union([z.number().int().positive(), z.null()]) }), req.body ?? {});
-    if (body.site_id) one('sites', tenant.id, body.site_id);
-    db.prepare('UPDATE devices SET site_id = ? WHERE id = ?').run(body.site_id, device.id);
-    audit(req, { action: 'device.site_changed', entity: 'device', entityId: device.id, tenantId: tenant.id, detail: body });
-    res.json({ data: { id: device.id, site_id: body.site_id } });
+    const body = parse(z.object({ site_id: siteChoice }), req.body ?? {});
+    const { site_checks } = placePhones(req, tenant, [device], body.site_id);
+    res.json({ data: { id: device.id, site_id: body.site_id, site_checks } });
+  }),
+);
+
+/** Many people on one site, or on none. Their department and job title stay. */
+router.put(
+  '/people',
+  wrap(async (req, res) => {
+    const tenant = tenantOf(req);
+    requireCustomerAdmin(req);
+    const body = parse(z.object({ user_ids: chosen('person'), site_id: siteChoice }), req.body ?? {});
+    const people = mine(tenant.id, 'users', body.user_ids, 'Person');
+    const site = body.site_id ? one('sites', tenant.id, body.site_id) : null;
+    const moved = people.filter((u) => (u.site_id ?? null) !== (site?.id ?? null));
+    db.transaction(() => {
+      const put = db.prepare('UPDATE users SET site_id = ? WHERE id = ? AND tenant_id = ?');
+      for (const u of moved) put.run(site?.id ?? null, u.id, tenant.id);
+    })();
+    for (const u of moved) {
+      audit(req, { action: 'user.organisation_changed', entity: 'user', entityId: u.id, tenantId: tenant.id, detail: { site_id: site?.id ?? null, site: site?.name ?? null } });
+    }
+    res.json({ data: { site_id: body.site_id, moved: moved.length } });
   }),
 );
 

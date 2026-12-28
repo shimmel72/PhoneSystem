@@ -204,6 +204,18 @@ describe('channel billing and carrier detach', () => {
     assert.equal((await find('+13035550004')).voice_billing, 'pay-per-minute');
   });
 
+  test('a site’s does too, before anybody is on it, and gives the number back when the site goes', async () => {
+    const made = await api('/organisation/sites?tenantId=1', { method: 'POST', body: { name: 'Akron' } });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.equal((await find('+13035550001')).voice_billing, 'channel');
+    const p = `/organisation/sites/${made.body.data.id}?tenantId=1`;
+    assert.equal((await api(p, { method: 'PUT', body: { name: 'Akron', caller_id: '+13035550001' } })).status, 200);
+    assert.equal((await find('+13035550001')).voice_billing, 'pay-per-minute');
+    assert.equal((await find('+13035550003')).voice_billing, 'pay-per-minute', 'the account’s own is still wanted');
+    assert.equal((await api(p, { method: 'DELETE' })).status, 200);
+    assert.equal((await find('+13035550001')).voice_billing, 'channel');
+  });
+
   // ------------------------------------------------------------- deleting ---
 
   test('deleting a number takes it off the connection at the carrier first', async () => {

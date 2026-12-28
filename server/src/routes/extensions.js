@@ -120,6 +120,8 @@ router.get(
           account_recording: settings.mode,
           presents_cid: presented.e164,
           cid_source: presented.source,
+          // The site it came from, by name, when it came from one.
+          ...(presented.site ? { cid_site: presented.site } : {}),
           cid_warning: presented.warning,
           assigned_label: assigned.label,
           assigned_target: assigned.target,

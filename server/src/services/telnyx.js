@@ -172,7 +172,9 @@ class TelnyxEmergency {
       // Telnyx normalises to the postal/MSAG form; showing the customer what
       // it corrected theirs to is how they learn it is right.
       suggested: data?.suggested ? fromTelnyxAddress(data.suggested) : null,
-      errors: data?.errors ?? [],
+      // In words. Telnyx sends an object for each, and the address form, which
+      // lists them, cannot show one: the page went blank instead.
+      errors: (data?.errors ?? []).map((e) => (typeof e === 'string' ? e : e?.detail || e?.message || e?.description || e?.title || 'not accepted')),
     };
   }
 

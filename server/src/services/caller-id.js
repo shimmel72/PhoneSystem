@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { siteOfLine } from '../lib/line-site.js';
 
 /**
  * Caller ID: the number a call presents, and the name shown against it.
@@ -81,20 +82,55 @@ export const holdsNumber = (tenantId, e164) =>
   );
 
 /**
- * What one line actually presents, and where that came from.
+ * What one line actually presents, and where that came from: the line's own
+ * number, else its site's, else the account's.
  *
- * Three outcomes, and the third is the one worth surfacing rather than
- * hiding: a line can be configured with a number the account no longer holds.
- * That happens whenever a number is moved to another customer or suspended,
- * and the honest response is to stop presenting it and fall back -- not to
- * keep sending a number that now belongs to somebody else.
+ * One outcome is worth surfacing rather than hiding: a line, a site or an
+ * account can be configured with a number the account no longer holds. That
+ * happens whenever a number is moved to another customer or suspended, and the
+ * honest response is to stop presenting it and fall back -- not to keep sending
+ * a number that now belongs to somebody else.
+ *
+ * A line on no site, or on a site with no caller ID, gets exactly the answer it
+ * got before sites could have one.
  */
 export function presentedBy(extension, tenant) {
   const own = normalizeE164(extension?.outbound_cid);
+  if (own && holdsNumber(tenant.id, own)) return { e164: own, source: 'extension', warning: null };
+
+  const at = extension ? siteCallerId(extension, tenant) : null;
+  if (at?.e164) {
+    return {
+      e164: at.e164,
+      source: 'site',
+      site: at.name,
+      warning: own ? `${own} is no longer one of this account's numbers, so it is not being presented` : null,
+    };
+  }
+  const without = presentedWithoutSite(own, tenant);
+  return at?.warning ? { ...without, warning: [at.warning, without.warning].filter(Boolean).join('. ') } : without;
+}
+
+/** What the line's site has to say about it, or null when no site has a caller ID that concerns it. */
+function siteCallerId(extension, tenant) {
+  const { site, split } = siteOfLine(tenant?.id, extension);
+  if (!site) {
+    // Two sites, and nobody to say which: neither is guessed at.
+    return split.some((s) => s.caller_id)
+      ? { e164: '', warning: `Its phones are on more than one site (${split.map((s) => s.name).join(', ')}), so no site's caller ID is used` }
+      : null;
+  }
+  const wanted = normalizeE164(site.caller_id);
+  if (!wanted) return null;
+  if (holdsNumber(tenant.id, wanted)) return { e164: wanted, name: site.name, warning: null };
+  return { e164: '', warning: `${wanted}, the caller ID of the site ${site.name}, is no longer one of this account's numbers, so it is not being presented` };
+}
+
+/** The account's half: `own` is the line's number when it has one the account no longer holds. */
+function presentedWithoutSite(own, tenant) {
   const fallback = normalizeE164(tenant?.default_outbound_cid);
 
   if (own) {
-    if (holdsNumber(tenant.id, own)) return { e164: own, source: 'extension', warning: null };
     // Deliberately not an error that blocks the call: the account still has a
     // default, and refusing to place outbound calls because a number moved
     // would be a far worse failure than presenting the main number.
@@ -280,6 +316,7 @@ export function coverage(tenantId) {
       configured: normalizeE164(e.outbound_cid),
       presents: presented.e164,
       source: presented.source,
+      site: presented.site ?? null,
       warning: presented.warning,
       // What the far end actually sees, which is the listing on the number
       // being presented -- not this extension's display name.

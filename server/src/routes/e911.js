@@ -16,6 +16,7 @@ import { requireCustomerAdmin } from './extensions.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { RESULTS, recordTest, stateOf, testsFor } from '../services/e911-tests.js';
 import { phonesAnswer, phonesOnDarkLines, settleDarkLines } from '../lib/leaver.js';
+import { PARTS, keptMark, siteAddress, siteCheck, siteChecks } from '../services/site-address.js';
 import { leftoversFor, noteLeftAtCarrier, queueCarrierRemoval, releaseLeftovers } from '../services/e911-leftovers.js';
 
 export const router = Router();
@@ -91,7 +92,12 @@ router.get(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const report = coverage(tenant.id);
-    if (req.user.role !== 'customer_user') return res.json({ data: report });
+    if (req.user.role !== 'customer_user') {
+      // And the phones put on a site whose address there nobody has answered
+      // for. A list of its own: each of these may well be covered, at an
+      // address it is no longer at.
+      return res.json({ data: { ...report, site_checks: siteChecks(tenant.id) } });
+    }
 
     // What the report says about a phone's callback number -- which number,
     // what it rings, what is wrong with it -- is for the people who can put
@@ -318,7 +324,7 @@ router.get(
                 -- Who chose the callback number, and what the carrier was
                 -- given when the phone was registered.
                 l.callback_source, l.registered_callback, l.registered_name,
-                d.extension_id, lu.name AS line_holder
+                d.extension_id, d.site_id, d.site_check, lu.name AS line_holder
            FROM devices d
            LEFT JOIN users u          ON u.id = d.user_id
            LEFT JOIN extensions e     ON e.id = d.extension_id
@@ -333,8 +339,9 @@ router.get(
       .filter((r) => !req.personal || (r.user_id === req.user.id && r.kind === 'webrtc'));
 
     const numbers = callbackNumbers(tenant.id);
+    const sites = new Map(db.prepare('SELECT * FROM sites WHERE tenant_id = ?').all(tenant.id).map((s) => [s.id, s]));
     res.json({
-      data: rows.map((r) => {
+      data: rows.map(({ site_id, site_check, ...r }) => {
         // A plain user sees only their own addresses; where a colleague works
         // from is not theirs to read.
         const hidden = req.user.role === 'customer_user' && r.user_id !== req.user.id;
@@ -344,8 +351,18 @@ router.get(
         // reaches, worked out by the function the coverage report and the
         // switch's location table use.
         const callback = callbackState(tenant, phone, loc, { numbers });
+        const site = sites.get(site_id);
+        const theirs = siteAddress(site);
         return {
           ...r,
+          // The site the phone is on, with the address the form can be filled
+          // in from. It says nothing about where a 911 call sends anybody.
+          ...(site && !hidden
+            ? {
+                site: { id: site.id, name: site.name, ...(theirs ? { address: { ...theirs, formatted: formatAddress(theirs) } } : {}) },
+                site_check: siteCheck({ kind: r.kind, status: r.device_status, site_check }, site, loc),
+              }
+            : {}),
           // What the callback number is when nobody types one. Still under
           // the name it had when that was the line's direct number.
           direct_number: callback.rule_number || null,
@@ -1212,6 +1229,108 @@ router.post(
       );
     }
     const after = await registerWithCarrier(req, device);
+    res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
+  }),
+);
+
+const siteAnswer = z.object({
+  answer: z.enum(['here', 'keep']),
+  // The address the person was looking at when they said yes. It may have
+  // been changed by somebody else since the page was opened, and "yes" is
+  // about the one they read.
+  address: z.string().max(400).optional().default(''),
+});
+
+/**
+ * Whether this phone is at its site's address, answered by a person.
+ *
+ * 'here' puts the site's address on the phone and registers it, by the two
+ * functions the address form uses: the same record of what it replaced, the
+ * same carrier, the same refusals. 'keep' says the address it has is right and
+ * writes that down, so the phone is not asked about again until it or the site
+ * moves. One phone at a time, and there is no request that answers for several:
+ * the address responders are sent to is somebody's word about one phone.
+ *
+ * Nothing else takes an address from a site. An administrator's, as putting a
+ * phone on a site is, and registering a phone that stays where it is.
+ */
+router.post(
+  '/:deviceId/site-address',
+  wrap(async (req, res) => {
+    const device = loadDevice(req, { write: true });
+    requireCustomerAdmin(req);
+    const body = parse(siteAnswer, req.body);
+    const site = device.site_id
+      ? db.prepare('SELECT * FROM sites WHERE id = ? AND tenant_id = ?').get(device.site_id, device.tenant_id)
+      : null;
+    if (!site) throw new HttpError(409, 'This phone is not on a site.');
+    const before = locationFor(device.id);
+
+    if (body.answer === 'keep') {
+      if (!isComplete(before)) throw new HttpError(409, 'This phone has no complete 911 address to keep. Set one.');
+      db.prepare('UPDATE devices SET site_check = ? WHERE id = ?').run(siteAddress(site) ? keptMark(site) : '', device.id);
+      audit(req, {
+        action: 'e911.site_address_kept',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { device: device.label, site: site.name, address: formatAddress(before), site_address: formatAddress(siteAddress(site)) },
+      });
+      return res.json({ data: { location: before, dispatchable: isDispatchable(before), provisioned: isProvisioned(before) } });
+    }
+
+    const address = siteAddress(site);
+    if (!address) throw new HttpError(409, `${site.name} has no complete address. Fill it in under Directory, or set this phone's address by hand.`);
+    if (formatAddress(address) !== body.address) {
+      throw new HttpError(409, `The address of ${site.name} is now ${formatAddress(address)}. Read it, and answer again if the phone is there.`);
+    }
+    // For a phone that is registered, asked before anything is written. Saving
+    // takes that registration off it, so an address the carrier will not have
+    // -- a slip in the site's own, about to be put on every phone there --
+    // must not get so far. A phone with none has nothing to lose by trying.
+    if (isDispatchable(before)) {
+      const unchanged = "This phone's 911 address and registration were not changed.";
+      let checked;
+      try {
+        checked = await emergencyProvider().validateAddress(address);
+      } catch (err) {
+        throw new HttpError(424, `The carrier could not be asked about the address: ${err.message}${/[.!?]$/.test(err.message) ? '' : '.'} ${unchanged}`);
+      }
+      if (!checked.valid) {
+        throw new HttpError(
+          422,
+          `The carrier would not accept the address of ${site.name}${checked.errors.length ? `: ${checked.errors.join('; ')}` : ''}. ` +
+            `${unchanged} Correct the site's address under Directory, or set this phone's by hand.`,
+        );
+      }
+    }
+    saveLocation(req, device, {
+      ...Object.fromEntries(PARTS.map((p) => [p, address[p]])),
+      // The name typed for the phone is the phone's and stays, as its callback
+      // number and notes do by not being mentioned.
+      caller_name: before?.caller_name ?? '',
+    });
+    db.prepare("UPDATE devices SET site_check = '' WHERE id = ?").run(device.id);
+    audit(req, {
+      action: 'e911.site_address_confirmed',
+      entity: 'device',
+      entityId: device.id,
+      tenantId: device.tenant_id,
+      detail: { device: device.label, site: site.name, from: before ? formatAddress(before) : null, to: formatAddress(address) },
+    });
+    try {
+      await registerWithCarrier(req, phoneFor(device.id));
+    } catch (err) {
+      // The address is on the phone and is not live, which "nothing happened"
+      // would hide. It is on the lists of phones without one from here on.
+      const words = String(err?.message ?? err);
+      throw new HttpError(
+        Number.isInteger(err?.status) ? err.status : 424,
+        `${words}${/[.!?]$/.test(words) ? '' : '.'} The address is saved for this phone and is not registered yet: a 911 call from it carries no address until it is. Register it on the Emergency (E911) page.`,
+        err?.details,
+      );
+    }
+    const after = locationFor(device.id);
     res.json({ data: { location: after, dispatchable: isDispatchable(after), provisioned: isProvisioned(after) } });
   }),
 );

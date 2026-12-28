@@ -136,7 +136,7 @@ function LineCard({ line, my }: { line: Line; my: My }) {
           }
         >
           <Select value={form.outbound_cid} onChange={(e) => set({ outbound_cid: e.target.value })}>
-            <option value="">The account’s usual number</option>
+            <option value="">The usual number for where you work</option>
             {gone && <option value={form.outbound_cid}>{phone(form.outbound_cid)} — no longer the account’s</option>}
             {my.caller_ids.map((n) => (
               <option key={n.e164} value={n.e164}>

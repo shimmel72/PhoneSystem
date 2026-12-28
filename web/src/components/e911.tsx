@@ -89,6 +89,13 @@ export type E911Row = {
    * Absent from a server that has not been updated yet.
    */
   may_register?: boolean;
+  /**
+   * The site the phone is on, with its address when that is complete: what the
+   * form below can be filled in from. A 911 call never looks at it.
+   */
+  site?: { id: number; name: string; address?: Record<'street' | 'unit' | 'city' | 'state' | 'postal_code' | 'country' | 'formatted', string> };
+  /** Set while nobody has said whether the phone is at its site's address. */
+  site_check?: { site: string; offers: string; may_keep: boolean; reason: string } | null;
 };
 
 export const DEVICE_KINDS: Record<string, string> = {
@@ -160,13 +167,19 @@ export function E911Gaps({ params }: { params: Record<string, any> }) {
   const plain = user?.role === 'customer_user';
   const { data } = useQuery({
     queryKey: ['e911-coverage', params],
-    queryFn: () => api<{ gaps: { label: string; device_status?: string }[]; notify_problem?: string; account_cancelled?: boolean }>(`/e911/coverage${qs(params)}`),
+    queryFn: () =>
+      api<{ gaps: { label: string; device_status?: string }[]; notify_problem?: string; account_cancelled?: boolean; site_checks?: { label: string; may_keep: boolean }[] }>(
+        `/e911/coverage${qs(params)}`,
+      ),
     enabled: !plain,
   });
   if (plain || !data || data.account_cancelled) return null;
   // One kept for emergency calls is counted: calling 911 is all it is there for.
   const phones = data.gaps.filter((g) => g.device_status === 'active' || g.device_status === 'emergency_only');
-  if (!phones.length && !data.notify_problem) return null;
+  // Ones that carry an address, and are on a site that is somewhere else. The
+  // others are in the count above.
+  const elsewhere = (data.site_checks ?? []).filter((c) => c.may_keep);
+  if (!phones.length && !data.notify_problem && !elsewhere.length) return null;
   const named = phones.slice(0, 3).map((g) => g.label).join(', ');
   return (
     <div
@@ -182,6 +195,17 @@ export function E911Gaps({ params }: { params: Record<string, any> }) {
             ({named}
             {phones.length > 3 ? ` and ${phones.length - 3} more` : ''}). A 911 call from {phones.length === 1 ? 'it' : 'any of them'} would
             connect, and the dispatcher would not be told where it came from.
+          </p>
+        )}
+        {elsewhere.length > 0 && (
+          <p>
+            <span className="font-medium">
+              {elsewhere.length} {elsewhere.length === 1 ? 'phone was' : 'phones were'} put on a site that is not at{' '}
+              {elsewhere.length === 1 ? 'its' : 'their'} 911 address
+            </span>{' '}
+            ({elsewhere.slice(0, 3).map((c) => c.label).join(', ')}
+            {elsewhere.length > 3 ? ` and ${elsewhere.length - 3} more` : ''}). Responders would be sent to the address{' '}
+            {elsewhere.length === 1 ? 'it has' : 'each has'}.
           </p>
         )}
         {data.notify_problem && (
@@ -230,6 +254,9 @@ export function LocationModal({ target, onClose }: { target: E911Row; onClose: (
   // What the carrier holds for a registered phone: the number it was given
   // then, which is the one on file for a phone registered before that was kept.
   const carrierHolds = target.provider_endpoint_id ? target.registered_callback || target.callback_number || '' : '';
+  // Only fills the boxes in: the person reads it and saves it like any other.
+  const site = target.site?.address;
+  const offered = site && site.formatted !== target.formatted ? site : null;
   const [checked, setChecked] = useState<{ valid: boolean; errors: string[] } | null>(null);
   const [held, setHeld] = useState<any>(null);
 
@@ -375,6 +402,23 @@ export function LocationModal({ target, onClose }: { target: E911Row; onClose: (
                 <span className="ml-2 text-xs">puts it in the callback number below as typed. Then save.</span>
               </div>
             )}
+          </div>
+        )}
+
+        {offered && (
+          <div className="flex flex-col gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700 sm:flex-row sm:items-center sm:justify-between dark:border-neutral-800 dark:text-neutral-300">
+            <p>
+              On the site {target.site?.name}: {offered.formatted}
+            </p>
+            <Button
+              size="sm"
+              className="shrink-0"
+              onClick={() =>
+                set({ street: offered.street, unit: offered.unit, city: offered.city, state: offered.state, postal_code: offered.postal_code, country: offered.country })
+              }
+            >
+              Fill in this address
+            </Button>
           </div>
         )}
 

@@ -731,12 +731,26 @@ export const ADDED_COLUMNS = [
   ['resellers', 'logo_updated_at', 'TEXT'],
   ['resellers', 'custom_domain', "TEXT NOT NULL DEFAULT ''"],
   // Sites and departments (G35): where somebody works and which team, for the
-  // company directory and for finding people and phones. Neither has
-  // anything to do with 911, which is set on each phone and nowhere else.
+  // company directory and for finding people and phones. Neither is a 911
+  // address, which is set on each phone and nowhere else.
   ['users', 'site_id', 'INTEGER'],
   ['users', 'department_id', 'INTEGER'],
   ['users', 'job_title', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'site_id', 'INTEGER'],
+  // A site's own caller ID, and its address in the parts a 911 address has.
+  // Empty on every site an update finds, which leaves every call as it was.
+  // The address is never a phone's 911 address by itself: it is offered, and
+  // a person says for each phone whether it is there (services/site-address.js).
+  // site_check is what they last said, or 'ask' from the moment the phone was
+  // put on the site.
+  ['sites', 'caller_id', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'street', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'unit', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'city', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'state', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'postal_code', "TEXT NOT NULL DEFAULT ''"],
+  ['sites', 'country', "TEXT NOT NULL DEFAULT 'US'"],
+  ['devices', 'site_check', "TEXT NOT NULL DEFAULT ''"],
   // The rest of what the agent at Telnyx can be told -- model, voice,
   // transcription, tools and the rest -- as JSON in Telnyx's shape.
   ['ai_receptionists', 'agent_settings', "TEXT NOT NULL DEFAULT ''"],

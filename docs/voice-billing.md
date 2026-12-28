@@ -37,8 +37,8 @@ bought by the minute — and, critically:
 
 So "put every number on channel billing to save money" is not a saving. It is
 an outage. Every account in this portal presents one of its own numbers on
-outbound calls — `extensions.outbound_cid`, failing that
-`tenants.default_outbound_cid`, failing that the account's first number — so
+outbound calls — `extensions.outbound_cid`, failing that the caller ID of the
+line's site, failing that `tenants.default_outbound_cid`, failing that the account's first number — so
 blanket-enabling channel billing would stop every customer dialling out, and
 the people who noticed would be their customers.
 
@@ -62,6 +62,11 @@ presented one without anybody ever choosing it. A rule written by hand would
 have missed exactly that case, put that number on a channel, and stopped the
 account calling out. There is a test for it.
 
+**Every site's caller ID counts, whether or not anybody is on the site yet**,
+and so does what the account falls back to. People and phones are moved between
+sites on an ordinary morning, and a number has to be able to take calls out
+before the first call after such a move, not once the next check has run.
+
 ### When it is re-checked
 
 Any change that moves what an account can present re-checks **the whole
@@ -78,6 +83,7 @@ out.
 | A number is deleted | `DELETE /dids/:id` |
 | The account default caller ID changes | `PUT /caller-id/default` |
 | A line's caller ID changes | `PATCH /extensions/:id` |
+| A site's caller ID changes, or a site with one is removed | `POST /organisation/sites`, `PUT` and `DELETE /organisation/sites/:id` |
 | Anything else, ever | `POST /platform/voice-billing/sweep` |
 
 Every per-number call is **best effort and never throws**. The caller is
