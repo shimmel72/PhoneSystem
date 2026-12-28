@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { patch, post, useAction } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { Markdown } from '../lib/markdown';
@@ -33,7 +34,7 @@ type Request = {
 const tone = (status: string) => (status === 'open' ? 'warning' : status === 'answered' ? 'info' : 'neutral');
 
 export function Support() {
-  const { isCustomer, isSuper } = useAuth();
+  const { isCustomer, isPlatform } = useAuth();
   const [search, setSearch] = useSearchParams();
   const from = search.get('from') ?? '';
   const [status, setStatus] = useState('');
@@ -102,7 +103,7 @@ export function Support() {
         )}
       </Card>
 
-      {isSuper && <CallTraceCard />}
+      {isPlatform && may('GET /api/platform/call-traces') && <CallTraceCard />}
 
       <Card>
         <CardHeader title="Help articles" />
@@ -195,10 +196,10 @@ function Thread({ id, onClose }: { id: number; onClose: () => void }) {
       footer={
         <>
           {!isCustomer && data && data.status !== 'closed' && (
-            <Button onClick={() => setStatus.mutate('closed')}>Close request</Button>
+            <Button needs="PATCH /api/support/requests/:id" onClick={() => setStatus.mutate('closed')}>Close request</Button>
           )}
           {!isCustomer && data && data.status === 'closed' && (
-            <Button onClick={() => setStatus.mutate('open')}>Reopen</Button>
+            <Button needs="PATCH /api/support/requests/:id" onClick={() => setStatus.mutate('open')}>Reopen</Button>
           )}
           <Button onClick={onClose}>Done</Button>
         </>

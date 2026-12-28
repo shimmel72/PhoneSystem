@@ -241,7 +241,7 @@ export function MediaLibrary({ params, canEdit }: { params: Record<string, any>;
               </div>
               {m.present && <PlayButton id={m.id} />}
               {canEdit && (
-                <Button size="sm" disabled={remove.isPending} onClick={() => remove.mutate(m.id)}>
+                <Button needs="DELETE /api/media/:id" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(m.id)}>
                   Delete
                 </Button>
               )}

@@ -112,8 +112,8 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
         action={
           manage && (
             <div className="flex shrink-0 gap-2">
-              <Button size="sm" onClick={() => setAdding('charge')}>Add a charge</Button>
-              <Button size="sm" onClick={() => setAdding('credit')}>Give credit</Button>
+              <Button needs="POST /api/billing/charges" size="sm" onClick={() => setAdding('charge')}>Add a charge</Button>
+              <Button needs="POST /api/billing/credits" size="sm" onClick={() => setAdding('credit')}>Give credit</Button>
             </div>
           )
         }
@@ -140,7 +140,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
                   <span className="flex shrink-0 items-center gap-2">
                     <span className="tnum">{money(c.amount_cents)}</span>
                     {manage && (
-                      <Button
+                      <Button needs="DELETE /api/billing/charges/:id"
                         size="sm"
                         variant="ghost"
                         disabled={remove.isPending}
@@ -198,7 +198,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
                     {manage && c.funded_by === 'customer' && c.remaining_cents > 0 && (
-                      <Button size="sm" variant="ghost" onClick={() => setReturning(c)}>
+                      <Button needs="POST /api/billing/credits/:id/return" size="sm" variant="ghost" onClick={() => setReturning(c)}>
                         Money returned
                       </Button>
                     )}
@@ -229,7 +229,7 @@ export function AccountCharges({ tenantId, manage = false }: { tenantId?: number
                     </span>
                     <span className="flex shrink-0 items-center gap-2">
                       {!r.undoes_id && !r.undone && (
-                        <Button
+                        <Button needs="POST /api/billing/credits/:id/returns/:returnId/undo"
                           size="sm"
                           variant="ghost"
                           disabled={undoReturn.isPending}

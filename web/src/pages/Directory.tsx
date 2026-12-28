@@ -35,8 +35,7 @@ type Directory = { people: Person[]; contacts?: SharedContact[]; sites: Site[]; 
 
 export function DirectoryPage() {
   const { params, ready } = useTenantScope();
-  const { user } = useAuth();
-  const canEdit = user?.role !== 'customer_user';
+  const { canEdit } = useAuth();
   const key = ['directory', params];
   const { data, error, isPending } = useQuery({ queryKey: key, queryFn: () => api<Directory>(`/organisation/directory${qs(params)}`), enabled: ready });
   const [search, setSearch] = useState('');
@@ -60,7 +59,7 @@ export function DirectoryPage() {
         title="Directory"
         subtitle="Everybody on the account and how to reach them"
         actions={
-          <Button as="a" href={`/api/organisation/directory.csv${qs(params)}`} onClick={(e) => downloadCsv(e, params)}>
+          <Button needs="GET /api/organisation/directory.csv" as="a" href={`/api/organisation/directory.csv${qs(params)}`} onClick={(e) => downloadCsv(e, params)}>
             Download spreadsheet
           </Button>
         }
@@ -237,7 +236,7 @@ function GroupCard({
               {r.people} {r.people === 1 ? 'person' : 'people'}
               {'phones' in r ? ` · ${r.phones} phone${r.phones === 1 ? '' : 's'}` : ''}
             </Badge>
-            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => remove.mutate(r.id)}>
+            <Button needs="DELETE /api/organisation/sites/:id" size="sm" variant="ghost" className="ml-auto" onClick={() => remove.mutate(r.id)}>
               Remove
             </Button>
           </div>

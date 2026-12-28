@@ -105,7 +105,7 @@ function PublishTerms() {
           </p>
         ) : (
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="primary" onClick={() => setConfirming(true)}>
+            <Button needs="POST /api/legal/terms/publish" variant="primary" onClick={() => setConfirming(true)}>
               Publish this version
             </Button>
             <span className="text-xs text-slate-500 dark:text-neutral-400">

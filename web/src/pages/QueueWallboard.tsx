@@ -219,7 +219,7 @@ export function QueueWallboard() {
                     {canMonitor && (a.state === 'on_call' || !d.live) && !a.mine && (
                       <div className="flex gap-1">
                         {(['listen', 'whisper', 'barge'] as const).map((mode) => (
-                          <Button key={mode} size="sm" disabled={monitor.isPending} onClick={() => monitor.mutate({ extensionId: a.extension_id, mode })}>
+                          <Button needs="POST /api/queues/:id/monitor" key={mode} size="sm" disabled={monitor.isPending} onClick={() => monitor.mutate({ extensionId: a.extension_id, mode })}>
                             {mode[0].toUpperCase() + mode.slice(1)}
                           </Button>
                         ))}
@@ -289,7 +289,7 @@ function MonitoringSettings({ data }: { data: Monitoring }) {
           ))}
         </ul>
         {data.enabled ? (
-          <Button disabled={save.isPending} onClick={() => save.mutate(false)}>
+          <Button needs="PUT /api/queues/monitoring" disabled={save.isPending} onClick={() => save.mutate(false)}>
             Switch monitoring off
           </Button>
         ) : (
@@ -298,7 +298,7 @@ function MonitoringSettings({ data }: { data: Monitoring }) {
               <input type="checkbox" className="mt-0.5" checked={ack} onChange={(e) => setAck(e.target.checked)} />
               <span>The people on these calls are told they may be monitored, where the law asks for it.</span>
             </label>
-            <Button variant="primary" disabled={!ack || save.isPending} onClick={() => save.mutate(true)}>
+            <Button needs="PUT /api/queues/monitoring" variant="primary" disabled={!ack || save.isPending} onClick={() => save.mutate(true)}>
               Switch monitoring on
             </Button>
           </div>

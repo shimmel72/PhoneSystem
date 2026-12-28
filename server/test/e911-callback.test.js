@@ -1279,7 +1279,8 @@ describe('registering a phone with the carrier', () => {
     const callers = [];
     const walk = (folder) => {
       for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-        if (entry.name === 'node_modules') continue;
+        // The table of who may use which route names every one and calls none.
+        if (entry.name === 'node_modules' || entry.name === 'platform-policy.js') continue;
         const full = path.join(folder, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (/\.(?:m?js|sh)$/.test(entry.name)) {

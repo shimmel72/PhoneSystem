@@ -142,11 +142,11 @@ export function KycSection({ tenantId }: { tenantId: number }) {
       </Field>
       <ErrorNote error={save.error || verify.error} />
       <div className="flex flex-wrap gap-2">
-        <Button disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+        <Button needs="PUT /api/trust/kyc/:tenantId" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
           {save.isPending ? 'Saving…' : 'Save know-your-customer record'}
         </Button>
         {isSuper && (
-          <Button variant={k.verified ? 'secondary' : 'primary'} disabled={verify.isPending} onClick={() => verify.mutate(!k.verified)}>
+          <Button needs="POST /api/trust/kyc/:tenantId/verify" variant={k.verified ? 'secondary' : 'primary'} disabled={verify.isPending} onClick={() => verify.mutate(!k.verified)}>
             {k.verified ? 'Remove verification' : 'Mark verified'}
           </Button>
         )}

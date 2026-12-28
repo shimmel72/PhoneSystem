@@ -39,7 +39,7 @@ type Trunk = {
 };
 
 export function Trunks() {
-  const { isSuper, user } = useAuth();
+  const { isPlatform: isSuper, user } = useAuth();
   const [editing, setEditing] = useState<Trunk | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -161,8 +161,8 @@ export function Trunks() {
       render: (t) =>
         mine(t) ? (
           <div className="flex justify-end gap-1.5">
-            <Button size="sm" onClick={() => setEditing(t)}>Edit</Button>
-            <Button size="sm" variant="ghost" onClick={() => confirm(`Delete trunk ${t.name}?`) && remove.mutate(t)}>
+            <Button needs="PATCH /api/platform/trunks/:id" size="sm" onClick={() => setEditing(t)}>Edit</Button>
+            <Button needs="DELETE /api/platform/trunks/:id" size="sm" variant="ghost" onClick={() => confirm(`Delete trunk ${t.name}?`) && remove.mutate(t)}>
               Delete
             </Button>
           </div>
@@ -181,7 +181,7 @@ export function Trunks() {
             ? `The trunks that carry ${scoped.name}'s calls: its own, and the shared ones that stand in when it has none`
             : 'Carrier connections that carry calls to and from the PSTN'
         }
-        actions={<Button variant="primary" onClick={() => setCreating(true)}>Add trunk</Button>}
+        actions={<Button needs="POST /api/platform/trunks" variant="primary" onClick={() => setCreating(true)}>Add trunk</Button>}
       />
 
       {/*

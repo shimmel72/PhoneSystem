@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { phonesNote } from '../lib/phones-note';
 import { E911Badge, LocationModal, type E911Row } from '../components/e911';
@@ -73,7 +74,7 @@ export function Profile() {
       ) : (
         <>
           <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.id !== 'devices' || may('GET /api/e911')).map((t) => (
               <button
                 key={t.id}
                 onClick={() => setTab(t.id)}
@@ -250,6 +251,7 @@ function Subscription({ person, canEdit }: { person: any; canEdit: boolean }) {
 }
 
 function General({ person, canEdit }: { person: any; canEdit: boolean }) {
+  const { isPlatform } = useAuth();
   const line = person.line;
   const [form, setForm] = useState<any>({
     display_name: line.display_name ?? '',
@@ -263,6 +265,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
   const { data: numbers = [] } = useQuery({
     queryKey: ['caller-id-numbers', person.tenant_id],
     queryFn: () => api<any[]>(`/caller-id/numbers?tenantId=${person.tenant_id}`),
+    enabled: may('GET /api/caller-id/numbers'),
   });
 
   /**
@@ -272,13 +275,15 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
    * company from the moment it is ordered for them, and offering another
    * company's here would be offering to route their calls into this one.
    */
+  // Support points a number the account has; giving it one it has not is a sale.
+  const stock = may('PATCH /api/dids/:id#tenant_id');
   const { data: spare = [] } = useQuery({
-    queryKey: ['dids', 'unrouted', person.tenant_id],
+    queryKey: ['dids', 'unrouted', person.tenant_id, stock],
     // withStock: their account's unrouted numbers, plus inventory that
     // belongs to no account yet. A number bought for this customer but not
     // yet filed to them was visible on the Phone numbers page and offered
     // nowhere -- seen and unusable, which is worse than hidden.
-    queryFn: () => api<any[]>(`/dids?tenantId=${person.tenant_id}&withStock=true&unrouted=true`),
+    queryFn: () => api<any[]>(`/dids?tenantId=${person.tenant_id}${stock ? '&withStock=true' : ''}&unrouted=true`),
     enabled: canEdit,
   });
 
@@ -302,7 +307,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         // is. Only on the way in; releasing sets `unrouted` and deliberately
         // leaves the account alone, so it goes back to their bank rather
         // than to the reseller's.
-        ...(to === null ? {} : { tenant_id: person.tenant_id }),
+        ...(to === null || !stock ? {} : { tenant_id: person.tenant_id }),
       }),
     invalidate: [['person'], ['dids'], ['caller-id-numbers']],
     success: 'Numbers updated',
@@ -328,7 +333,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
         <ErrorNote error={save.error} />
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Name">
-            <Input value={form.display_name} onChange={(e) => set({ display_name: e.target.value })} />
+            <Input value={form.display_name} disabled={!canEdit} onChange={(e) => set({ display_name: e.target.value })} />
           </Field>
           <Field label="Email" hint="Their sign-in and where voicemail is sent">
             <Input value={person.email} disabled />
@@ -362,7 +367,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               <option value="disabled">Out of service</option>
             </Select>
           </Field>
-          <Subscription person={person} canEdit={canEdit} />
+          <Subscription person={person} canEdit={canEdit || (isPlatform && may('POST /api/people/:id/subscription'))} />
           {/*
             Assigned here rather than only on the Phone numbers page.
             Giving somebody a number is part of setting them up, and sending
@@ -422,7 +427,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
                       </option>
                     ))}
                   </Select>
-                  {!spare.length && (
+                  {!spare.length && may('POST /api/dids/order') && (
                     <Link to="/numbers" className="text-xs text-brand-600 hover:underline dark:text-brand-400">
                       Order one
                     </Link>
@@ -436,11 +441,11 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
               Devices tab -- because a line rings several phones in several
               places, and the one that dials 911 is the one that is somewhere. */}
           <Field label="Time zone" hint="Blank follows the account">
-            <Input value={form.timezone} onChange={(e) => set({ timezone: e.target.value })}
+            <Input value={form.timezone} disabled={!canEdit} onChange={(e) => set({ timezone: e.target.value })}
               placeholder={person.account?.timezone ?? 'America/New_York'} />
           </Field>
           <Field label="Caller ID" hint="What the person they call sees. Only numbers this account holds.">
-            <Select value={form.outbound_cid} onChange={(e) => set({ outbound_cid: e.target.value })}>
+            <Select value={form.outbound_cid} disabled={!canEdit} onChange={(e) => set({ outbound_cid: e.target.value })}>
               <option value="">Use the account default</option>
               {numbers.map((n: any) => (
                 <option key={n.id} value={n.e164}>
@@ -453,7 +458,7 @@ function General({ person, canEdit }: { person: any; canEdit: boolean }) {
             label="Ring before voicemail"
             hint={`${form.ring_timeout || 0} seconds — about ${Math.max(1, Math.round((form.ring_timeout || 0) / 5))} rings`}
           >
-            <Input type="number" min={5} max={120} value={form.ring_timeout}
+            <Input type="number" min={5} max={120} value={form.ring_timeout} disabled={!canEdit}
               onChange={(e) => set({ ring_timeout: e.target.value })} />
           </Field>
         </div>
@@ -577,6 +582,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
   const { data: summary } = useQuery({
     queryKey: ['voicemail-can-transcribe'],
     queryFn: () => api<any>('/voicemail/summary'),
+    enabled: may('GET /api/voicemail/summary'),
     staleTime: 5 * 60_000,
   });
   const smsLive = !!summary?.can_sms;
@@ -602,7 +608,9 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
       // and never reached the phone. The mailbox is what voicemail.conf and
       // the spool are built from, so the mailbox is where it goes.
       await patch(`/extensions/${line.id}`, { voicemail_enabled: form.enabled });
-      if (!box) return null;
+      // Support has nothing below the switch: the rest decides where somebody's
+      // messages go.
+      if (!box || !may('PUT /api/voicemail/boxes/:id#email')) return null;
       // The envelope, not the row: a PIN that saved but could not be written
       // to the spool comes back as `warning`, and unwrapping to `data` throws
       // away the one sentence that explains why the phone still wants the old
@@ -640,8 +648,9 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
       />
       <div className="space-y-4 p-5">
         <ErrorNote error={save.error} />
-        <Toggle checked={form.enabled} onChange={(v) => set({ enabled: v })}
+        <Toggle checked={form.enabled} disabled={!canEdit} onChange={(v) => set({ enabled: v })}
           label="Take messages when they do not answer" />
+        {may('PUT /api/voicemail/boxes/:id#email') && <>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field
             label="Voicemail PIN"
@@ -729,6 +738,7 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
         {summary?.can_transcribe && summary.transcribe_note && (
           <p className="text-xs text-slate-500 dark:text-neutral-400">{summary.transcribe_note}</p>
         )}
+        </>}
         {canEdit && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
             Save
@@ -740,6 +750,8 @@ function Voicemail({ person, canEdit }: { person: any; canEdit: boolean }) {
 }
 
 function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
+  // Whether a customer's calls are recorded is theirs to say: Support reads it.
+  const mayChange = canEdit && may('PATCH /api/extensions/:id#call_recording');
   const line = person.line;
   const [form, setForm] = useState<any>({
     call_recording: line.call_recording ?? 'inherit',
@@ -777,7 +789,7 @@ function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
                   : 'Overrides the account for this person'
             }
           >
-            <Select value={form.call_recording} onChange={(e) => set({ call_recording: e.target.value })}>
+            <Select value={form.call_recording} disabled={!mayChange} onChange={(e) => set({ call_recording: e.target.value })}>
               <option value="inherit">Follow the account</option>
               <option value="all">All the time</option>
               <option value="on_demand">On demand — they press the feature code</option>
@@ -798,6 +810,7 @@ function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
           >
             <Select
               value={String(form.recording_retention_days)}
+              disabled={!mayChange}
               onChange={(e) => set({ recording_retention_days: e.target.value })}
             >
               <option value="-1">Follow the account</option>
@@ -809,15 +822,15 @@ function Recordings({ person, canEdit }: { person: any; canEdit: boolean }) {
             </Select>
           </Field>
           <Field label="Email a notification to" hint="When one of their calls is recorded">
-            <Input type="email" value={form.recording_notify_email}
+            <Input type="email" value={form.recording_notify_email} disabled={!mayChange}
               onChange={(e) => set({ recording_notify_email: e.target.value })} />
           </Field>
           <Field label="Text a notification to" hint="A mobile number. Leave blank for none.">
-            <Input value={form.recording_notify_sms}
+            <Input value={form.recording_notify_sms} disabled={!mayChange}
               onChange={(e) => set({ recording_notify_sms: e.target.value })} placeholder="+12125550143" />
           </Field>
         </div>
-        {canEdit && (
+        {mayChange && (
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
             Save
           </Button>
@@ -955,7 +968,7 @@ function DeviceAddress({
 }) {
   if (!row) return null;
   const mayEdit = canEdit || row.is_mine;
-  const mayRegister = Boolean(row.location_id) && (row.may_register ?? canEdit);
+  const mayRegister = Boolean(row.location_id) && (row.may_register ?? canEdit) && may('POST /api/e911/:deviceId/register');
   return (
     <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 px-3 py-2 dark:bg-neutral-800/50">
       <div className="min-w-0">

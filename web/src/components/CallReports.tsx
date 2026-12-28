@@ -82,7 +82,7 @@ export function CallReports({ tenantId }: { tenantId?: number | null }) {
         title="Scheduled reports"
         subtitle={`A call summary emailed to the account’s administrators. Days run on the account’s time zone${data?.timezone ? ` (${data.timezone})` : ''}.`}
         action={
-          <Button
+          <Button needs="POST /api/cdrs/reports"
             size="sm"
             onClick={() => {
               setError(null);
@@ -136,10 +136,10 @@ export function CallReports({ tenantId }: { tenantId?: number | null }) {
             key: 'actions', header: '', align: 'right',
             render: (r: Report) => (
               <span className="flex flex-wrap justify-end gap-2">
-                <Button size="sm" onClick={() => toggle.mutate(r)}>{r.enabled ? 'Turn off' : 'Turn on'}</Button>
-                <Button size="sm" onClick={() => sendNow.mutate(r)} disabled={sendNow.isPending}>Send now</Button>
-                <Button size="sm" onClick={() => { setError(null); setEditing(r); }}>Edit</Button>
-                <Button size="sm" variant="danger" onClick={() => remove.mutate(r)}>Remove</Button>
+                <Button needs="PATCH /api/cdrs/reports/:id" size="sm" onClick={() => toggle.mutate(r)}>{r.enabled ? 'Turn off' : 'Turn on'}</Button>
+                <Button needs="POST /api/cdrs/reports/:id/send" size="sm" onClick={() => sendNow.mutate(r)} disabled={sendNow.isPending}>Send now</Button>
+                <Button needs="PATCH /api/cdrs/reports/:id" size="sm" onClick={() => { setError(null); setEditing(r); }}>Edit</Button>
+                <Button needs="DELETE /api/cdrs/reports/:id" size="sm" variant="danger" onClick={() => remove.mutate(r)}>Remove</Button>
               </span>
             ),
           },

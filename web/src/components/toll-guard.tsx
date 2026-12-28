@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { patch, post, put, useAction } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select } from './ui';
@@ -114,8 +115,8 @@ function LimitSection({
   only?: string;
   children: React.ReactNode;
 }) {
-  const { user } = useAuth();
-  const mayDecide = user?.role === 'super_admin' || user?.role === 'reseller_admin';
+  const { user, isPlatform } = useAuth();
+  const mayDecide = user?.role === 'reseller_admin' || (isPlatform && may('PATCH /api/tenants/:id/toll-guard'));
   const key = ['toll-guard', tenantId];
   const [form, setForm] = useState<Figures>(() => figuresOf(guard.own));
   const invalid = badMoney(form.dollars) || badMinutes(form.minutes);
@@ -148,7 +149,7 @@ function LimitSection({
             Since {dateTime(guard.blocked.at)}. {guard.blocked.reason}
           </span>
           {mayDecide && (
-            <Button size="sm" variant="primary" disabled={unblock.isPending} onClick={() => unblock.mutate(undefined)}>
+            <Button needs="POST /api/tenants/:id/toll-guard/unblock" size="sm" variant="primary" disabled={unblock.isPending} onClick={() => unblock.mutate(undefined)}>
               Unblock
             </Button>
           )}
@@ -175,7 +176,7 @@ function LimitSection({
             </Select>
           </Field>
           <div className="space-y-2 sm:col-span-3">
-            <Button size="sm" disabled={save.isPending || invalid} onClick={() => save.mutate(undefined)}>Save limit</Button>
+            <Button needs="PATCH /api/tenants/:id/toll-guard" size="sm" disabled={save.isPending || invalid} onClick={() => save.mutate(undefined)}>Save limit</Button>
             {invalid && <span className="ml-3 text-xs text-red-600 dark:text-red-400">Dollars and whole minutes only, or blank.</span>}
             <ErrorNote error={save.error} />
           </div>
@@ -268,7 +269,7 @@ export function CallingLimitsCard() {
           </Select>
         </Field>
         <div className="sm:col-span-3">
-          <Button size="sm" variant="primary" disabled={save.isPending || invalid || fixed} onClick={() => send(which)}>Save</Button>
+          <Button needs="PUT /api/calling-limits" size="sm" variant="primary" disabled={save.isPending || invalid || fixed} onClick={() => send(which)}>Save</Button>
           {invalid && <span className="ml-3 text-xs text-red-600 dark:text-red-400">Dollars and whole minutes only, or blank.</span>}
         </div>
       </div>
@@ -301,7 +302,7 @@ export function CallingLimitsCard() {
             <strong>{dollars(d.starting.limit_cents)}</strong> and <strong>{count(d.starting.limit_minutes)} minutes</strong>. It
             is used to warn until you save figures here, and never stops a call.
           </p>
-          <Button
+          <Button needs="PUT /api/calling-limits"
             size="sm"
             disabled={Boolean(d.env.total_limit_dollars || d.env.total_limit_minutes)}
             onClick={() =>

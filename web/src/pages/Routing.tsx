@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { phone as formatPhone } from '../lib/format';
 import { PhoneNumberField, applyNumberChange } from '../components/AssignNumber';
@@ -431,7 +432,7 @@ export function Routing() {
             <Button size="sm" onClick={() => setEditing(r)}>
               Edit
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => confirm(`Delete ${r.name}?`) && remove.mutate(r)}>
+            <Button needs="DELETE /api/routing/:resource/:id" size="sm" variant="ghost" onClick={() => confirm(`Delete ${r.name}?`) && remove.mutate(r)}>
               Delete
             </Button>
           </div>
@@ -448,7 +449,7 @@ export function Routing() {
           canEdit && (
             <Button
               variant="primary"
-              onClick={() => (tab === 'ai-receptionists' ? setChoosingTemplate(true) : setCreating(true))}
+              onClick={() => (tab === 'ai-receptionists' && may(AGENT) ? setChoosingTemplate(true) : setCreating(true))}
             >
               New {TABS.find((t) => t.id === tab)!.one}
             </Button>
@@ -611,7 +612,9 @@ function RoutingForm({
 
   const save = useAction({
     request: (body: any) =>
-      row ? patch(`/routing/${tab}/${row.id}`, body) : post(`/routing/${tab}${qs(params)}`, body),
+      row
+        ? patch(`/routing/${tab}/${row.id}`, onlyWhatMay('PATCH /api/routing/:resource/:id', body))
+        : post(`/routing/${tab}${qs(params)}`, onlyWhatMay('POST /api/routing/:resource', body)),
     invalidate: [invalidate, ['dashboard'], ['dids']],
     // The save and the push to the provider are two different things that can
     // end two different ways, and "Saved" in green over a failed push is the
@@ -696,7 +699,7 @@ function RoutingForm({
 
         {tab === 'ring-groups' && (
           <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">
-            {SECTIONS.map((s) => (
+            {SECTIONS.filter((s) => s.id !== 'voicemails' || may('GET /api/voicemail')).map((s) => (
               <button
                 key={s.id}
                 type="button"
@@ -1358,6 +1361,13 @@ function useTargets(params: any, extensions: any[]) {
  * analysed afterwards -- then where a caller goes when it cannot help, and a
  * conversation to test it with.
  */
+/**
+ * The settings of the agent itself: what it may send to other people's servers
+ * while it talks to a caller. Support staff write what it says and where it puts
+ * callers through, and leave the rest as it is.
+ */
+const AGENT = 'PATCH /api/routing/:resource/:id#agent_settings';
+
 type AiSection = 'agent' | 'voice' | 'transcription' | 'tools' | 'call' | 'insights' | 'fallbacks' | 'test';
 const AI_SECTIONS: { id: AiSection; label: string }[] = [
   { id: 'agent', label: 'Agent' },
@@ -1410,7 +1420,7 @@ function AiReceptionistFields({
   return (
     <>
       <div className="-mx-1 flex flex-wrap gap-1 border-b border-slate-200 pb-3 dark:border-neutral-800" role="tablist">
-        {AI_SECTIONS.map((s) => (
+        {AI_SECTIONS.filter((s) => may(AGENT) || ['agent', 'tools', 'fallbacks'].includes(s.id)).map((s) => (
           <button
             key={s.id}
             type="button"
@@ -1513,9 +1523,11 @@ function AiReceptionistFields({
           )}
         </div>
       </div>
-      <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
-        <ExtraToolsPanel form={form} set={set} />
-      </div>
+      {may(AGENT) && (
+        <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
+          <ExtraToolsPanel form={form} set={set} />
+        </div>
+      )}
       </div>
       )}
 

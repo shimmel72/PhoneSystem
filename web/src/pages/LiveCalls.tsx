@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { post, useAction } from '../lib/hooks';
 import { duration, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
@@ -13,7 +14,7 @@ import {
  * obvious upgrade, but polling keeps the demo dependency-free.
  */
 export function LiveCalls() {
-  const { isSuper, canEdit } = useAuth();
+  const { isPlatform, canEdit } = useAuth();
 
   const { data: status } = useQuery({
     queryKey: ['pbx-status'],
@@ -83,7 +84,7 @@ export function LiveCalls() {
         subtitle="Channels currently up on the switch, refreshed every few seconds"
         actions={
           canEdit && (
-            <Button
+            <Button needs="POST /api/system/reload"
               onClick={() => reload.mutate(undefined)}
               disabled={reload.isPending}
               title="Write the configuration to the switch and reload what changed. Calls in progress carry on."
@@ -123,7 +124,7 @@ export function LiveCalls() {
             paginate="live-channels"
             empty="The switch is quiet — no calls in progress"
             columns={[
-              ...(isSuper
+              ...(isPlatform
                 ? [{ key: 'tenant', header: 'Account', render: (c: any) => c.tenant ?? `#${c.tenant_id}` }]
                 : []),
               { key: 'from', header: 'From', render: (c: any) => <span className="tnum">{phone(c.caller)}</span> },
@@ -171,7 +172,7 @@ export function LiveCalls() {
                         is known either way, whoever paused it. */}
                     {c.recording !== false && c.can_pause &&
                       [!c.recording_paused].map((p: boolean) => (
-                        <Button
+                        <Button needs="POST /api/system/channels/:uniqueid/record/pause"
                           key={String(p)}
                           size="sm"
                           variant="ghost"
@@ -183,7 +184,7 @@ export function LiveCalls() {
                         </Button>
                       ))}
                     {c.recording ? (
-                      <Button
+                      <Button needs="POST /api/system/channels/:uniqueid/record/stop"
                         size="sm"
                         variant="ghost"
                         disabled={stopRecording.isPending}
@@ -193,7 +194,7 @@ export function LiveCalls() {
                       </Button>
                     ) : (
                       c.can_record && (
-                        <Button
+                        <Button needs="POST /api/system/channels/:uniqueid/record"
                           size="sm"
                           variant="ghost"
                           disabled={record.isPending}
@@ -208,7 +209,7 @@ export function LiveCalls() {
                         not: a 911 call, or the dispatcher ringing back. */}
                     {canEdit &&
                       (c.can_end ? (
-                        <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
+                        <Button needs="POST /api/system/channels/:uniqueid/hangup" size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
                           Hang up
                         </Button>
                       ) : (
@@ -224,7 +225,7 @@ export function LiveCalls() {
         )}
       </Card>
 
-      <ParkOrbits isSuper={isSuper} />
+      {may('GET /api/system/parked') && <ParkOrbits isSuper={isPlatform} />}
 
       <Card>
         <CardHeader title="Endpoint registrations" subtitle="Which phones are reachable" />

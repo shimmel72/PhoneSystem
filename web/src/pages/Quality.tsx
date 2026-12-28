@@ -47,7 +47,7 @@ const num = (v: number | null, digits = 1) => (v == null ? '—' : v.toFixed(dig
  * platform fault until it is split out.
  */
 export function Quality() {
-  const { isCustomer, isSuper } = useAuth();
+  const { isCustomer, isPlatform: isSuper } = useAuth();
   const { current, switchable } = useTenant();
   const params = useTenantParam();
   const [days, setDays] = useState('7');

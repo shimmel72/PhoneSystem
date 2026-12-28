@@ -56,7 +56,7 @@ export function PhoneDirectoryCard({ params, canChange }: { params: Record<strin
       </p>
 
       <div className="mt-4 space-y-3">
-        <Toggle
+        <Toggle needs="PUT /api/provisioning/phonebook"
           checked={data.on}
           disabled={change.isPending || (!data.on && Boolean(data.problem))}
           label={`Put the directory on desk phones (${data.entries} ${data.entries === 1 ? 'entry' : 'entries'})`}
@@ -70,7 +70,7 @@ export function PhoneDirectoryCard({ params, canChange }: { params: Record<strin
         />
         {data.on && polycoms.length > 0 && (
           <div>
-            <Toggle
+            <Toggle needs="PUT /api/provisioning/phonebook"
               checked={data.polycom}
               disabled={change.isPending}
               label={`Polycom phones too (${polycoms.length})`}

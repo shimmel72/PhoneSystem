@@ -2336,6 +2336,9 @@ left off, is billed exactly as before.
   **Reset two-step** beside somebody else on **Users** and **Staff logins**: it
   takes your own password and code, ends their sessions and emails them and the
   other administrators. [docs/break-glass.md](docs/break-glass.md).
+- **Narrower staff logins** — on **Staff logins**: Support, Billing or Read-only
+  for people of your own who do not need to be able to do everything. Nobody has
+  one until you give it. [docs/platform-roles.md](docs/platform-roles.md).
 - **The activity log on your own log system** — on **Activity log**, for the
   platform: every entry sent on by syslog over TLS or HTTPS. Off until you set
   it. [docs/security.md](docs/security.md). And a **staging copy** that cannot

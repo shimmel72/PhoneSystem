@@ -51,7 +51,7 @@ export function PartMonths() {
             <Badge tone={data.on ? 'good' : 'neutral'}>{data.on ? 'on' : 'off'}</Badge>
             {!fixed &&
               (data.on ? (
-                <Button
+                <Button needs="PUT /api/billing/proration"
                   size="sm"
                   disabled={off.isPending}
                   onClick={() =>
@@ -99,7 +99,7 @@ function WouldHave({ onClose }: { onClose: () => void }) {
       footer={
         <>
           <Button onClick={onClose}>Leave it off</Button>
-          <Button variant="primary" disabled={!data || on.isPending} onClick={() => on.mutate(undefined)}>
+          <Button needs="PUT /api/billing/proration" variant="primary" disabled={!data || on.isPending} onClick={() => on.mutate(undefined)}>
             {on.isPending ? 'Turning on…' : 'Turn on from now'}
           </Button>
         </>

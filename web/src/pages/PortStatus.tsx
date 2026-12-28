@@ -172,7 +172,7 @@ export function PortStatus() {
                 Manage orders
               </Button>
             )}
-            <Button variant="primary" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
+            <Button needs="POST /api/porting/refresh" variant="primary" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Asking the carrier…' : 'Check with carrier'}
             </Button>
           </>
@@ -271,7 +271,7 @@ export function PortStatus() {
               number ? (
                 <Button onClick={() => setSearch('')}>Clear search</Button>
               ) : (
-                <Button as="a" variant="primary" href={accountHref('/porting')} target="_blank" rel="noopener noreferrer">
+                <Button needs="POST /api/porting" as="a" variant="primary" href={accountHref('/porting')} target="_blank" rel="noopener noreferrer">
                   Port a number in
                 </Button>
               )

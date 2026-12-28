@@ -3,6 +3,7 @@ import { ScheduleLine } from './OpeningHours';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useAccountHref, useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { money, phone } from '../lib/format';
@@ -50,7 +51,7 @@ const DEST_LABELS: Record<string, string> = {
 };
 
 export function Numbers() {
-  const { isCustomer, canEdit, isSuper } = useAuth();
+  const { isCustomer, canEdit, isPlatform } = useAuth();
   const { current, switchable, entered } = useTenant();
   const accountHref = useAccountHref();
   const params = useTenantParam();
@@ -179,7 +180,7 @@ export function Numbers() {
             </Button>
           )}
           {!isCustomer && (
-            <Button
+            <Button needs="DELETE /api/dids/:id"
               size="sm"
               variant="ghost"
               onClick={() => confirm(`Remove ${d.e164} from inventory?`) && remove.mutate(d)}
@@ -241,11 +242,11 @@ export function Numbers() {
                 sitting in the list, so assigning one is something somebody
                 chose to do. */}
             {!isCustomer && entered && canEdit && (
-              <Button onClick={() => setAssigning(true)}>Assign a spare</Button>
+              <Button needs="PATCH /api/dids/:id#tenant_id" onClick={() => setAssigning(true)}>Assign a spare</Button>
             )}
-            {!isCustomer && <Button onClick={() => setAdding(true)}>Add manually</Button>}
+            {!isCustomer && <Button needs="POST /api/dids" onClick={() => setAdding(true)}>Add manually</Button>}
             {!isCustomer && (
-              <Button variant="primary" onClick={() => setBuying(true)}>
+              <Button needs="POST /api/dids/order" variant="primary" onClick={() => setBuying(true)}>
                 Buy numbers
               </Button>
             )}
@@ -261,7 +262,7 @@ export function Numbers() {
           only, and outside an account: there is one carrier account and it is
           the platform's, and a reconciliation of it is meaningless scoped to
           one customer. */}
-      {isSuper && !entered && <AtTheCarrier />}
+      {isPlatform && !entered && may('GET /api/dids/carrier') && <AtTheCarrier />}
 
       <Card>
         {isLoading ? (
@@ -518,7 +519,7 @@ function AtTheCarrier() {
                         {n.in_portal && n.reseller_name ? ` · here under ${n.tenant_name ?? n.reseller_name}` : ''}
                       </span>
                       {!n.in_portal && (
-                        <Button size="sm" variant="ghost" onClick={() => setClaiming(n)}>
+                        <Button needs="POST /api/dids/carrier/claim" size="sm" variant="ghost" onClick={() => setClaiming(n)}>
                           Claim
                         </Button>
                       )}
@@ -823,11 +824,8 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
   const save = useAction({
     request: () => {
       const { tenant_id, ...rest } = form;
-      return patch(`/dids/${did.id}`, {
-        // Customers never send tenant_id -- only their provider can move a number.
-        ...(isCustomer ? rest : form),
-
-      });
+      // Customers never send tenant_id -- only their provider can move a number.
+      return patch(`/dids/${did.id}`, onlyWhatMay('PATCH /api/dids/:id', isCustomer ? rest : form));
     },
     invalidate: [invalidate, ['dashboard']],
     success: 'Number updated',
@@ -854,6 +852,7 @@ function RouteModal({ did, onClose, invalidate }: { did: Did; onClose: () => voi
 
         {!isCustomer && (
           <Field
+            needs="PATCH /api/dids/:id#tenant_id"
             label="Assigned customer"
             hint="Moving a number to another account leaves it ringing nothing there"
           >

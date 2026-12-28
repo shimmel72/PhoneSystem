@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useReseller } from '../lib/reseller';
 import { moneyShort, number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
@@ -20,7 +21,7 @@ import { TileGrid, type Tile } from '../components/Tiles';
  */
 
 export function StaffHome() {
-  const { user, canPrice, isSuper: isOperator } = useAuth();
+  const { user, canPrice, isPlatform: isOperator } = useAuth();
   const viewing = useReseller();
   // The operator inside a reseller is shown that reseller's home: their
   // customers, their quotes, their pricing. The platform's own tools come
@@ -50,10 +51,11 @@ export function StaffHome() {
   // the platform operator, so the gate was buying nothing and costing a wrong
   // number on every first visit.
   const resellersQ = useQuery({ queryKey: ['resellers'], queryFn: () => api<any[]>('/resellers') });
-  const trunksQ = useQuery({ queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks') });
+  const trunksQ = useQuery({ queryKey: ['trunks'], queryFn: () => api<any[]>('/platform/trunks'), enabled: may('GET /api/platform/trunks') });
   const ratesQ = useQuery({
     queryKey: ['rate-decks'],
     queryFn: () => api<{ data: any }>('/platform/rate-decks', { envelope: true }),
+    enabled: may('GET /api/platform/rate-decks'),
   });
   const plansQ = useQuery({ queryKey: ['plans'], queryFn: () => api<any[]>('/billing/plans') });
   const resellers = resellersQ.data ?? [];

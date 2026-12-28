@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
+import { may } from '../lib/may';
 import { del, post, put, useAction } from '../lib/hooks';
 import { date, dateTime, duration, phone } from '../lib/format';
 import { CallingLimitsCard } from '../components/toll-guard';
@@ -49,8 +50,8 @@ export function Trust() {
         subtitle="Find who placed a call, keep the do-not-originate list, decide whether new accounts are verified before they dial abroad, and set the daily calling limits"
       />
       <SignupsCard />
-      <TracebackCard />
-      <UnusualCard />
+      {may('GET /api/trust/traceback') && <TracebackCard />}
+      {may('GET /api/trust/unusual-calls') && <UnusualCard />}
       <DnoCard />
       <HoldCard />
       <CallingLimitsCard />
@@ -118,13 +119,13 @@ function UnusualCard() {
         ? <div className="max-w-xs"><p className="break-words">{u.note}</p><p className="break-all text-xs text-slate-500 dark:text-neutral-400">{u.looked_by}, {dateTime(u.looked_at)}</p></div>
         : <Badge tone="warning">Not yet</Badge>,
     },
-    { key: 'do', header: '', render: (u) => <Button size="sm" onClick={() => { setNote(u.note); setOpen(u); }}>{u.looked_at ? 'Edit' : 'Mark looked at'}</Button> },
+    { key: 'do', header: '', render: (u) => <Button needs="PUT /api/trust/unusual-calls/:id" size="sm" onClick={() => { setNote(u.note); setOpen(u); }}>{u.looked_at ? 'Edit' : 'Mark looked at'}</Button> },
   ];
   return (
     <Card>
       <CardHeader title="Unusual calling" subtitle="Each account’s calls of a day against its own last 30 days. Nothing is stopped because of it." />
       <div className="space-y-3 p-5">
-        <Toggle label="Email me when an account calls in an unusual way" checked={list.data?.email ?? true} disabled={!list.data || email.isPending} onChange={(on) => email.mutate(on)} />
+        <Toggle needs="PUT /api/trust/unusual-calls/email" label="Email me when an account calls in an unusual way" checked={list.data?.email ?? true} disabled={!list.data || email.isPending} onChange={(on) => email.mutate(on)} />
         <p className="text-xs text-slate-500 dark:text-neutral-400">
           {list.data?.through ? `Looked at through ${date(list.data.through)}.` : 'The first look is within the hour.'}
         </p>
@@ -241,7 +242,7 @@ function TracebackCard() {
           <Button variant="primary" onClick={() => setQuery({ ...form })}>
             Search
           </Button>
-          <Button
+          <Button needs="GET /api/trust/traceback.csv"
             disabled={!query || !result.data?.calls.length}
             onClick={() => query && download(`/trust/traceback.csv${qs(query)}`, 'traceback.csv')}
           >
@@ -320,7 +321,7 @@ function DnoCard() {
       key: 'actions',
       header: '',
       render: (r) => (
-        <Button size="sm" variant="ghost" onClick={() => remove.mutate(r.id)}>
+        <Button needs="DELETE /api/trust/dno/:id" size="sm" variant="ghost" onClick={() => remove.mutate(r.id)}>
           Remove
         </Button>
       ),
@@ -342,10 +343,10 @@ function DnoCard() {
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Inbound-only number of a bank" />
           </Field>
           <div className="flex gap-2">
-            <Button variant="primary" disabled={!number || add.isPending} onClick={() => add.mutate(undefined)}>
+            <Button needs="POST /api/trust/dno" variant="primary" disabled={!number || add.isPending} onClick={() => add.mutate(undefined)}>
               Add
             </Button>
-            <Button onClick={() => setImporting((v) => !v)}>{importing ? 'Close import' : 'Import a list'}</Button>
+            <Button needs="POST /api/trust/dno/import" onClick={() => setImporting((v) => !v)}>{importing ? 'Close import' : 'Import a list'}</Button>
           </div>
         </div>
         <ErrorNote error={add.error} />
@@ -405,7 +406,7 @@ function HoldCard() {
         subtitle="When on, an account created from now on cannot dial abroad until platform staff mark its know-your-customer record verified (on the account's edit screen). Accounts that exist today are not affected."
       />
       <div className="flex flex-wrap items-center gap-3 p-5">
-        <Toggle checked={on} onChange={(v: boolean) => save.mutate(v)} label="Hold international calling for new accounts until verified" />
+        <Toggle needs="PUT /api/trust/settings" checked={on} onChange={(v: boolean) => save.mutate(v)} label="Hold international calling for new accounts until verified" />
         {on && settings.data?.kyc_hold_international_since && (
           <span className="text-xs text-slate-500">On since {settings.data.kyc_hold_international_since} UTC</span>
         )}

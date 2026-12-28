@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { onlyWhatMay } from '../lib/may';
 import { useTenantScope } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select, Toggle } from '../components/ui';
@@ -34,8 +35,7 @@ const blank = { number: '', name: '', pin: '', host_pin: '', wait_for_host: fals
 
 export function ConferencesPage() {
   const { params, ready } = useTenantScope();
-  const { user } = useAuth();
-  const canEdit = user?.role !== 'customer_user';
+  const { canEdit } = useAuth();
   const { data, error, isPending } = useQuery({ queryKey: ['conferences', params], queryFn: () => api<Room[]>(`/conferences${qs(params)}`), enabled: ready });
   const { data: dids = [] } = useQuery({ queryKey: ['dids', params], queryFn: () => api<any[]>(`/dids${qs(params)}`), enabled: ready && canEdit });
   const [editing, setEditing] = useState<(typeof blank & { id?: number }) | null>(null);
@@ -100,7 +100,9 @@ function RoomModal({ room, dids, params, onClose }: { room: typeof blank & { id?
       delete body.has_pin;
       delete body.has_host_pin;
       delete body.pin_unreadable;
-      return room.id ? put(`/conferences/${room.id}${qs(params)}`, body) : post(`/conferences${qs(params)}`, body);
+      return room.id
+        ? put(`/conferences/${room.id}${qs(params)}`, onlyWhatMay('PUT /api/conferences/:id', body))
+        : post(`/conferences${qs(params)}`, onlyWhatMay('POST /api/conferences', body));
     },
     invalidate: [['conferences']],
     success: room.id ? 'Saved' : 'Room made',
@@ -130,10 +132,10 @@ function RoomModal({ room, dids, params, onClose }: { room: typeof blank & { id?
           <Field label="Name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
           </Field>
-          <Field label="PIN" hint="4 to 10 digits. Empty lets anybody who dials in join.">
+          <Field needs="PUT /api/conferences/:id#pin" label="PIN" hint="4 to 10 digits. Empty lets anybody who dials in join.">
             <Input value={form.pin} inputMode="numeric" onChange={(e) => set({ pin: e.target.value })} />
           </Field>
-          <Field label="Host PIN" hint="Optional. Marks the host.">
+          <Field needs="PUT /api/conferences/:id#host_pin" label="Host PIN" hint="Optional. Marks the host.">
             <Input value={form.host_pin} inputMode="numeric" onChange={(e) => set({ host_pin: e.target.value })} />
           </Field>
           <Field label="Most people at once">
@@ -163,7 +165,7 @@ function RoomModal({ room, dids, params, onClose }: { room: typeof blank & { id?
         {(save.error || remove.error || ring.error) && <ErrorNote error={save.error || remove.error || ring.error} />}
         <div className="flex justify-between gap-2">
           {room.id ? (
-            <Button variant="danger" onClick={() => confirm(`Remove ${room.name}?`) && remove.mutate(undefined)}>
+            <Button needs="DELETE /api/conferences/:id" variant="danger" onClick={() => confirm(`Remove ${room.name}?`) && remove.mutate(undefined)}>
               Remove
             </Button>
           ) : (

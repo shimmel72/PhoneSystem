@@ -15,7 +15,7 @@ type StaffMember = {
   id: number;
   email: string;
   name: string;
-  role: 'super_admin' | 'reseller_admin' | 'reseller_tech';
+  role: 'super_admin' | 'platform_support' | 'platform_billing' | 'platform_readonly' | 'reseller_admin' | 'reseller_tech';
   reseller_id: number | null;
   reseller_name: string | null;
   can_price: number;
@@ -29,8 +29,24 @@ type StaffMember = {
 
 const ROLES: Record<string, string> = {
   super_admin: 'Platform admin',
+  platform_support: 'Support',
+  platform_billing: 'Billing',
+  platform_readonly: 'Read-only',
   reseller_admin: 'Reseller admin',
   reseller_tech: 'Reseller technician',
+};
+
+/** People of the platform's own, who are on no reseller's book. */
+const OF_THE_PLATFORM = new Set(['super_admin', 'platform_support', 'platform_billing', 'platform_readonly']);
+
+/** What each role is for, under the list it is picked from. */
+const WHAT_FOR: Record<string, string> = {
+  super_admin: 'Everything, for every reseller and every account, staff logins included.',
+  platform_support: "Runs customers' phone systems: people, phones, call routing, 911 addresses, number transfers and support requests. Changes no money, hears no recording or voicemail, sees no password, and deletes no account, person or number.",
+  platform_billing: 'Invoices, payments, refunds, credits, quotes, payouts to resellers and tax reports. Changes no phone settings, prices or tax rates.',
+  platform_readonly: 'Looks at settings, system health and money. Sees no calls or contacts of any customer, and changes nothing.',
+  reseller_admin: 'Everything for one reseller’s customers, and that reseller’s own staff logins.',
+  reseller_tech: 'The same customers, without staff logins or prices.',
 };
 
 /** The states worth offering a resend for: nothing reached anybody, and could. */
@@ -75,6 +91,9 @@ export function Staff() {
   // not offered rather than offered and refused.
   const mayManage = user?.role === 'super_admin' || user?.role === 'reseller_admin';
   const disabled = staff.filter((s) => s.status !== 'active').length;
+  // More than two people who can do anything is worth a second look: said here,
+  // to a full administrator, because this is where it is put right.
+  const full = staff.filter((s) => s.role === 'super_admin' && s.status === 'active').length;
 
   const columns: Column<StaffMember>[] = [
     {
@@ -196,6 +215,17 @@ export function Staff() {
         }
       />
 
+      {isSuper && full > 2 && (
+        <Card className="mb-6 p-4 text-sm text-slate-600 dark:text-neutral-300">
+          <p className="font-medium text-slate-900 dark:text-neutral-100">{full} people here can do anything on the platform</p>
+          <p className="mt-1">
+            Anybody who only answers customers, does the billing or needs to look can have Support, Billing or Read-only
+            instead: press Edit and change their access. Keep at least two full administrators, so that one can always
+            help the other back in.
+          </p>
+        </Card>
+      )}
+
       <Card>
         <CardHeader
           title="Everyone with a staff login"
@@ -286,6 +316,10 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
     enabled: isSuper,
   });
 
+  // From one of the platform's narrower roles to a reseller's: they need a
+  // reseller to work for, as somebody new does.
+  const moving = Boolean(member && OF_THE_PLATFORM.has(member.role) && member.role !== 'super_admin' && !OF_THE_PLATFORM.has(form.role));
+
   const save = useAction({
     request: () =>
       member
@@ -295,6 +329,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
             role: form.role,
             can_price: form.can_price ? 1 : 0,
             status: form.status,
+            ...(moving ? { reseller_id: form.reseller_id ? Number(form.reseller_id) : undefined } : {}),
           })
         : post('/staff', {
             name: form.name,
@@ -303,7 +338,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
             role: form.role,
             can_price: form.can_price ? 1 : 0,
             status: form.status,
-            ...(form.role === 'super_admin'
+            ...(OF_THE_PLATFORM.has(form.role)
               ? {}
               : { reseller_id: form.reseller_id === '' ? undefined : Number(form.reseller_id) }),
           }),
@@ -362,9 +397,16 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
         )}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Access">
+          <Field label="Access" hint={WHAT_FOR[form.role]} error={fieldError(save.error, 'role')}>
             <Select value={form.role} onChange={(e) => set({ role: e.target.value })}>
-              {isSuper && <option value="super_admin">Platform admin</option>}
+              {isSuper && (
+                <>
+                  <option value="super_admin">Platform admin (full)</option>
+                  <option value="platform_support">Support</option>
+                  <option value="platform_billing">Billing</option>
+                  <option value="platform_readonly">Read-only</option>
+                </>
+              )}
               <option value="reseller_admin">Reseller admin</option>
               <option value="reseller_tech">Reseller technician</option>
             </Select>
@@ -384,7 +426,7 @@ function StaffModal({ member, onClose }: { member: StaffMember | null; onClose: 
           </Field>
         </div>
 
-        {isSuper && form.role !== 'super_admin' && !member && (
+        {isSuper && !OF_THE_PLATFORM.has(form.role) && (!member || moving) && (
           <Field label="Works for" hint="Which reseller’s book they administer">
             <Select value={form.reseller_id} onChange={(e) => set({ reseller_id: e.target.value })}>
               <option value="">Choose a reseller…</option>

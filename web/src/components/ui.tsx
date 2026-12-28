@@ -5,6 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent, type SelectHTMLAttributes,
 } from 'react';
 import { headlineFor, problemsIn } from '../lib/errors';
+import { may } from '../lib/may';
 import { setPageTitle } from '../lib/title';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
@@ -74,6 +75,8 @@ export function PageHeader({
 type ButtonStyle = {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
   size?: 'sm' | 'md';
+  /** The route it calls, or opens a form for: not drawn for a role that may not. See lib/may.ts. */
+  needs?: string | string[];
 };
 // `as="a"` renders an anchor that looks like a button. A thing that navigates
 // should be a link, not a button with an onClick -- middle-click, open in a
@@ -83,7 +86,8 @@ type ButtonProps =
   | (ButtonHTMLAttributes<HTMLButtonElement> & ButtonStyle & { as?: 'button' })
   | (AnchorHTMLAttributes<HTMLAnchorElement> & ButtonStyle & { as: 'a' });
 
-export function Button({ variant = 'secondary', size = 'md', className, as, ...props }: ButtonProps) {
+export function Button({ variant = 'secondary', size = 'md', className, as, needs, ...props }: ButtonProps) {
+  if (!may(needs)) return null;
   const variants = {
     primary: 'bg-brand-600 text-white hover:bg-brand-500 disabled:bg-brand-400',
     secondary:
@@ -124,8 +128,9 @@ const fieldClass =
   'dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:disabled:bg-neutral-900';
 
 export function Field({
-  label, error, hint, children, className,
-}: { label?: string; error?: string; hint?: string; children: ReactNode; className?: string }) {
+  label, error, hint, children, className, needs,
+}: { label?: string; error?: string; hint?: string; children: ReactNode; className?: string; /** As on Button: "PATCH /api/dids/:id#label". */ needs?: string }) {
+  if (!may(needs)) return null;
   return (
     <label className={cx('block', className)}>
       {label && (
@@ -150,8 +155,9 @@ export const Select = (p: SelectHTMLAttributes<HTMLSelectElement>) => (
 );
 
 export function Toggle({
-  checked, onChange, label, disabled, name,
-}: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; /** What it is, read out, where no label is drawn. */ name?: string }) {
+  checked, onChange, label, disabled: off, name, needs,
+}: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; /** What it is, read out, where no label is drawn. */ name?: string; /** As on Button, but it still says whether it is on. */ needs?: string | string[] }) {
+  const disabled = off || !may(needs);
   return (
     <button
       type="button"

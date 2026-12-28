@@ -100,10 +100,10 @@ export function RateDecks() {
         actions={
           deck?.editable && (
             <>
-              <Button onClick={() => rerate.mutate(undefined)} disabled={rerate.isPending}>
+              <Button needs="POST /api/platform/rate-decks/:id/rerate" onClick={() => rerate.mutate(undefined)} disabled={rerate.isPending}>
                 {rerate.isPending ? 'Re-rating…' : 'Re-rate existing calls'}
               </Button>
-              <Button variant="primary" onClick={() => setAdding(true)}>
+              <Button needs="POST /api/platform/rate-decks/:id/rates" variant="primary" onClick={() => setAdding(true)}>
                 Add rate
               </Button>
             </>
@@ -130,7 +130,7 @@ export function RateDecks() {
                   nothing spent. Start with <span className="tnum">1</span> for US &amp; Canada.
                 </p>
                 {deck.editable && (
-                  <Button variant="primary" className="mt-4" onClick={() => setAdding(true)}>
+                  <Button needs="POST /api/platform/rate-decks/:id/rates" variant="primary" className="mt-4" onClick={() => setAdding(true)}>
                     Add the first rate
                   </Button>
                 )}
@@ -148,7 +148,7 @@ export function RateDecks() {
               }
               action={
                 deck.editable && (
-                  <Button size="sm" variant="ghost" onClick={() => setRenaming(true)}>
+                  <Button needs="PUT /api/platform/rate-decks/:id" size="sm" variant="ghost" onClick={() => setRenaming(true)}>
                     Rename
                   </Button>
                 )
@@ -181,7 +181,7 @@ export function RateDecks() {
                         {
                           key: 'act', header: '', align: 'right' as const,
                           render: (r: Rate) => (
-                            <Button size="sm" variant="ghost" onClick={() => remove.mutate(r)}>
+                            <Button needs="DELETE /api/platform/rate-decks/:id/rates/:rateId" size="sm" variant="ghost" onClick={() => remove.mutate(r)}>
                               Remove
                             </Button>
                           ),

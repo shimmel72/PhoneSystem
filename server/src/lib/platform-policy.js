@@ -798,8 +798,9 @@ const ROUTING = [
 
 /**
  * The fields a route marked `+` takes from each role. Anything else in the
- * request is refused by name. `tenant_id`, which only says which customer is
- * meant, is always allowed (see fieldRefused).
+ * request is refused by name. `tenant_id` may always be sent to a POST, where
+ * it says which customer the new thing is for. On a change it would move what
+ * exists to another customer, so there it is refused like the rest.
  */
 export const FIELDS = {
   'PATCH /api/tenants/:id': {
@@ -972,7 +973,7 @@ export function fieldRefused(decision, body) {
   if (!decision.fields || body == null) return null;
   if (typeof body !== 'object' || Array.isArray(body)) return 'this';
   for (const [key, value] of Object.entries(body)) {
-    if (key === 'tenant_id') continue;
+    if (key === 'tenant_id' && decision.name.startsWith('POST ')) continue;
     if (!decision.fields.includes(key)) return key;
     if (decision.values[key] && !decision.values[key].includes(value)) return key;
   }

@@ -75,6 +75,26 @@ describe('the table names every route', () => {
     assert.deepEqual([...OUTSIDE_THE_GATE].filter((r) => !there.has(r) && !r.includes('^') && r !== 'GET /site.webmanifest'), []);
   });
 
+  test('the pages ask about routes and fields that exist', () => {
+    // A button whose `needs` names a route that is not in the table is a
+    // button nobody with one of these roles is ever shown, and a page that
+    // asks for one is a page they cannot open. Neither looks broken.
+    const src = path.join(ROOT, '..', 'web', 'src');
+    const asked = new Set();
+    for (const entry of fs.readdirSync(src, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !/\.tsx?$/.test(entry.name)) continue;
+      const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+      for (const [, name] of text.matchAll(/['"`]((?:GET|POST|PUT|PATCH|DELETE) \/api\/[^'"`\s]+)['"`]/g)) asked.add(name);
+    }
+    assert.ok(asked.size > 100, `only ${asked.size} found: has the way of asking changed?`);
+    for (const name of asked) {
+      const [route, field] = name.split('#');
+      assert.ok(POLICY[route], `${name} is asked about in web/src and is not in the table`);
+      // `may()` says yes to every field of a route that has no list.
+      if (field) assert.ok(FIELDS[route] || POLICY[route] === 'F', `${name}: that route takes every field, so asking about one says nothing`);
+    }
+  });
+
   test('a decision reads one way only', () => {
     for (const [name, line] of Object.entries(POLICY)) {
       assert.match(line, /^(F|S?B?R?!?\+?)$/, name);
@@ -279,6 +299,13 @@ describe('on a running portal', () => {
     assert.equal((await as('platform_billing', tenant, { method: 'PATCH', body: { status: 'suspended' } })).status, 403);
     assert.equal((await as('platform_support', tenant, { method: 'PATCH', body: { voicemail_retention_days: 1 } })).status, 403);
     assert.equal((await as('platform_support', tenant, { method: 'PATCH', body: { reseller_id: 2 } })).status, 403);
+
+    // Naming a customer on a change is moving the thing to them, which for a
+    // phone number is where its calls go.
+    const did = `/dids/${IDS['/dids']}`;
+    assert.equal((await as('platform_support', did, { method: 'PATCH', body: { tenant_id: 2 } })).status, 403);
+    assert.equal((await as('platform_support', did, { method: 'PATCH', body: { label: 'Main', tenant_id: IDS['/tenants'] } })).status, 403);
+    assert.equal((await as('platform_support', did, { method: 'PATCH', body: { label: 'Main' } })).status, 200);
 
     const box = `/voicemail/boxes/${IDS['/voicemail/boxes']}`;
     for (const body of [{ pin: '4826' }, { email: 'me@example.com' }, { sms_notify: '+16145550100' }, { retention_days: 1 }, { transcribe: 'on' }]) assert.equal((await as('platform_support', box, { method: 'PUT', body })).status, 403);

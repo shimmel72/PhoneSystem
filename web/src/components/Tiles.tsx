@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Card } from './ui';
+import { mayOpen } from '../lib/may';
 
 /**
  * The tile grid that both home pages are made of.
@@ -72,7 +73,7 @@ export const ICONS: Record<string, string> = {
 export function TileGrid({ tiles }: { tiles: Tile[] }) {
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      {tiles.map((t) => (
+      {tiles.filter((t) => mayOpen(t.to)).map((t) => (
         <Link key={`${t.to}-${t.title}`} to={t.to} className="group">
           <Card className="h-full p-6 transition group-hover:border-brand-300 group-hover:shadow-sm dark:group-hover:border-brand-800">
             <svg

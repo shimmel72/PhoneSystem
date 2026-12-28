@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, setToken, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
@@ -47,7 +48,7 @@ import { PersonalPortalCard } from '../components/personal-portal';
  * something being broken.
  */
 export function Settings() {
-  const { user, isCustomer, isReseller, isSuper, canEdit } = useAuth();
+  const { user, isCustomer, isReseller, isSuper, isPlatform, canEdit } = useAuth();
   const { current, switchable } = useTenant();
   const params = useTenantParam();
   const toast = useToast();
@@ -65,8 +66,8 @@ export function Settings() {
   const tabs = [
     { id: 'you', label: 'You', show: true },
     { id: 'account', label: 'Account', show: !!tenant },
-    { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser },
-    { id: 'integrations', label: 'Integrations', show: !!tenant && !isPlainUser && canEdit },
+    { id: 'calls', label: 'Calls', show: !!tenant && !isPlainUser && may('GET /api/tenants/:id/hours') },
+    { id: 'integrations', label: 'Integrations', show: !!tenant && !isPlainUser && (canEdit || isPlatform) && may('GET /api/integrations') },
     { id: 'branding', label: 'Branding', show: isReseller || isSuper },
     { id: 'system', label: 'System', show: !isPlainUser },
   ].filter((t) => t.show);
@@ -80,7 +81,7 @@ export function Settings() {
   const { data: config, isLoading: configLoading } = useQuery({
     queryKey: ['config', configKind, params],
     queryFn: () => api<string>(`/system/config/${configKind}${qs(params)}`, { raw: true }),
-    enabled: !!tenantId && !isPlainUser && active === 'system',
+    enabled: !!tenantId && !isPlainUser && active === 'system' && may('GET /api/system/config/:kind'),
   });
 
   return (
@@ -132,7 +133,8 @@ export function Settings() {
                     : `Company record for ${tenant.name}`
                 }
               />
-              <AccountForm tenant={tenant} canEdit={canEdit} />
+              {/* Billing changes the address and who is billed, and no phone settings. */}
+              <AccountForm tenant={tenant} canEdit={canEdit || (isPlatform && may('PATCH /api/tenants/:id'))} />
             </Card>
             {/* Upstream records the contract and closes the account; the
                 account's own administrator reads both. A plain user sees
@@ -150,14 +152,14 @@ export function Settings() {
                 <ContractPanel
                   key={`${tenant.id}-${tenant.status}`}
                   tenant={tenant}
-                  canEdit={canEdit && !isCustomer}
-                  canCancel={canEdit && !isCustomer}
+                  canEdit={canEdit && !isCustomer && may('PATCH /api/tenants/:id#contract_start')}
+                  canCancel={canEdit && !isCustomer && may('POST /api/tenants/:id/cancel')}
                 />
               </Card>
             )}
-            <ContactsCard tenant={tenant} canEdit={canEdit} />
+            {may('GET /api/contacts') && <ContactsCard tenant={tenant} canEdit={canEdit} />}
             {/* The account's own identity provider: its administrators' to set up. */}
-            {canEdit && !isPlainUser && <SsoCard params={params} />}
+            {canEdit && !isPlainUser && (isSuper || !isPlatform) && <SsoCard params={params} />}
           </>
         )}
 
@@ -177,13 +179,13 @@ export function Settings() {
               />
               <LoopProtectionCard tenant={tenant} canEdit={canEdit} />
             </Card>
-            <Card className="lg:col-span-2">
+            {may('GET /api/users/personal-portal') && <Card className="lg:col-span-2">
               <CardHeader
                 title="A web page for people who only have a phone"
                 subtitle="Their own line, voicemail, calls and recordings in a web browser, and nothing else of the account's"
               />
               <PersonalPortalCard tenant={tenant} canEdit={canEdit} />
-            </Card>
+            </Card>}
             <Card className="lg:col-span-2">
               <CardHeader
                 title="Browser phone"
@@ -215,16 +217,16 @@ export function Settings() {
 
         {active === 'system' && (
           <>
-            {canEdit && <ApplyCard />}
+            {canEdit && may('POST /api/system/reload') && <ApplyCard />}
             {/* The mail card asks an endpoint that answers staff only, so a
                 customer administrator was shown a card that could only fail. */}
-            {canEdit && !isCustomer && <MailCard />}
-            {isSuper && <ReturnedMailCard />}
-            {isSuper && <SwitchCard />}
+            {(canEdit || isPlatform) && !isCustomer && may('GET /api/system/mail') && <MailCard />}
+            {isPlatform && may('GET /api/system/mail/returned') && <ReturnedMailCard />}
+            {isPlatform && <SwitchCard />}
             {isSuper && <PlatformOptionsCard />}
             {(isSuper || user?.role === 'reseller_admin') && <MaintenanceCard />}
 
-            {tenantId && (
+            {tenantId && may('GET /api/system/config/:kind') && (
               <Card className="lg:col-span-2">
                 <CardHeader
                   title="Generated Asterisk configuration"
@@ -326,7 +328,7 @@ function ApplyCard() {
         title="Apply changes to the switch"
         subtitle="Changes reach the switch on their own within a minute. This does it now, without dropping calls in progress."
         action={
-          <Button variant="primary" disabled={apply.isPending} onClick={() => apply.mutate(undefined)}>
+          <Button needs="POST /api/system/reload" variant="primary" disabled={apply.isPending} onClick={() => apply.mutate(undefined)}>
             {apply.isPending ? 'Applying…' : 'Apply now'}
           </Button>
         }
@@ -457,7 +459,7 @@ function ReturnedMailCard() {
       ? <ul>{r.used_for.map((u, i) => <li key={i}>{USED_FOR[u.what]}{u.account && `, ${u.account}`}</li>)}</ul>
       : <span className="text-slate-500 dark:text-neutral-400">Nothing now</span> },
     { key: 'when', header: 'Last time', render: (r) => <span className="whitespace-nowrap">{dateTime(r.created_at)}</span> },
-    { key: 'do', header: '', render: (r) => <Button size="sm" disabled={clear.isPending} onClick={() => clear.mutate(r.id)}>Clear</Button> },
+    { key: 'do', header: '', render: (r) => <Button needs="POST /api/system/mail/returned/:id/clear" size="sm" disabled={clear.isPending} onClick={() => clear.mutate(r.id)}>Clear</Button> },
   ];
   return (
     <Card className="lg:col-span-2">
@@ -475,7 +477,7 @@ function ReturnedMailCard() {
               <Field label="SNS topic" hint="Save it before you add the address below to the topic" className="min-w-0 flex-1 basis-72">
                 <Input value={topic} onChange={(e) => setTyped(e.target.value)} placeholder="arn:aws:sns:us-east-2:123456789012:mail-bounces" />
               </Field>
-              <Button className="mb-5" disabled={save.isPending || topic.trim() === amazon.topic} onClick={() => save.mutate(undefined)}>Save</Button>
+              <Button needs="PUT /api/system/mail/amazon-topic" className="mb-5" disabled={save.isPending || topic.trim() === amazon.topic} onClick={() => save.mutate(undefined)}>Save</Button>
             </div>
             <PasteThere url={amazon.url} />
             <p className="text-xs text-slate-500 dark:text-neutral-400">The steps are in docs/amazon-ses.md.</p>
@@ -555,10 +557,12 @@ function MailCard() {
             </p>
           </dl>
         )}
-        <p className="text-sm text-slate-600 dark:text-neutral-400">
-          Sends a test message to <strong>{user?.email}</strong>. It can only go to you.
-        </p>
-        <Button variant="primary" disabled={send.isPending} onClick={() => send.mutate(undefined)}>
+        {may('POST /api/system/mail/test') && (
+          <p className="text-sm text-slate-600 dark:text-neutral-400">
+            Sends a test message to <strong>{user?.email}</strong>. It can only go to you.
+          </p>
+        )}
+        <Button needs="POST /api/system/mail/test" variant="primary" disabled={send.isPending} onClick={() => send.mutate(undefined)}>
           {send.isPending ? 'Sending…' : 'Send a test email'}
         </Button>
         {result && (
@@ -1017,10 +1021,12 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
   });
 
   const save = useAction({
-    request: () => patch(`/tenants/${tenant.id}`, form),
+    request: () => patch(`/tenants/${tenant.id}`, onlyWhatMay('PATCH /api/tenants/:id', form)),
     invalidate: [['tenant', tenant.id], ['tenants']],
     success: 'Account details saved',
   });
+  // Support and Billing each change some of these and read the rest.
+  const off = (field: string) => !canEdit || !may(`PATCH /api/tenants/:id#${field}`);
 
   return (
     <div className="space-y-4 p-5">
@@ -1030,15 +1036,15 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
           <Input
             type="email"
             value={form.billing_email}
-            disabled={!canEdit}
+            disabled={off('billing_email')}
             onChange={(e) => setForm((f) => ({ ...f, billing_email: e.target.value }))}
           />
         </Field>
         <Field label="Main phone">
-          <Input value={form.phone} disabled={!canEdit} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
+          <Input value={form.phone} disabled={off('phone')} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} />
         </Field>
         <Field label="Address">
-          <Input value={form.address} disabled={!canEdit} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} />
+          <Input value={form.address} disabled={off('address')} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} />
         </Field>
         <Field
           label="Time zone"
@@ -1046,7 +1052,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         >
           <Select
             value={form.timezone}
-            disabled={!canEdit}
+            disabled={off('timezone')}
             onChange={(e) => setForm((f) => ({ ...f, timezone: e.target.value }))}
           >
             {zonesFor(form.timezone).map((tz) => (
@@ -1063,7 +1069,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         >
           <Input
             value={form.emergency_notify}
-            disabled={!canEdit}
+            disabled={off('emergency_notify')}
             placeholder="frontdesk@yourcompany.com"
             onChange={(e) => setForm((f) => ({ ...f, emergency_notify: e.target.value }))}
           />
@@ -1084,7 +1090,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
         >
           <Select
             value={String(form.voicemail_retention_days)}
-            disabled={!canEdit}
+            disabled={off('voicemail_retention_days')}
             onChange={(e) => setForm((f) => ({ ...f, voicemail_retention_days: Number(e.target.value) }))}
           >
             <option value="0">Never</option>
@@ -1096,7 +1102,7 @@ function AccountForm({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
           </Select>
         </Field>
 
-        <OperatorField form={form} setForm={setForm} tenant={tenant} canEdit={canEdit} />
+        <OperatorField form={form} setForm={setForm} tenant={tenant} canEdit={!off('operator_type')} />
       </div>
 
 

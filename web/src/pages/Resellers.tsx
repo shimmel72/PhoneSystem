@@ -143,10 +143,10 @@ export function Resellers() {
       align: 'right',
       render: (r) => (
         <div className="flex justify-end gap-1.5">
-          <Button size="sm" onClick={() => setEditing(r)}>
+          <Button needs="PATCH /api/resellers/:id" size="sm" onClick={() => setEditing(r)}>
             Edit
           </Button>
-          <Button
+          <Button needs="DELETE /api/resellers/:id"
             size="sm"
             variant="ghost"
             onClick={() => confirm(`Delete ${r.name}? This only works with zero customers. Its payout statements, bank details and tax forms go with it: download its payout records first (open the reseller, then Payouts).`) && remove.mutate(r)}
@@ -164,7 +164,7 @@ export function Resellers() {
         title="Resellers"
         subtitle="Partners who sell and support their own book of customers"
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
+          <Button needs="POST /api/resellers" variant="primary" onClick={() => setCreating(true)}>
             New reseller
           </Button>
         }

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { ImportDialog } from '../components/onboarding';
 import { ResetTwoStep } from '../components/two-step';
@@ -71,10 +72,14 @@ const RANK: Record<string, number> = {
   reseller_tech: 3,
   reseller_admin: 3,
   super_admin: 4,
+  // The platform's own people. What each may do is asked button by button.
+  platform_support: 4,
+  platform_billing: 4,
+  platform_readonly: 4,
 };
 
 export function Users() {
-  const { user, isSuper, isCustomer, canEdit, isResellerAdmin } = useAuth();
+  const { user, isPlatform, isCustomer, canEdit, isResellerAdmin } = useAuth();
   const { current } = useTenant();
   const [editing, setEditing] = useState<PortalUser | null>(null);
   const [creating, setCreating] = useState(false);
@@ -107,7 +112,7 @@ export function Users() {
     queryFn: () => api<{ user_id: number | null; dispatchable: boolean; status: string | null }[]>(
       `/e911${qs(params)}`,
     ),
-    enabled: ready,
+    enabled: ready && may('GET /api/e911'),
   });
 
   // Kept only as an invalidation key: releasing somebody's service changes
@@ -130,7 +135,7 @@ export function Users() {
   // Making and changing logins belongs to administrators. A technician can
   // see who is who -- they provision for these people -- and the buttons are
   // not offered, rather than offered and refused by the server.
-  const mayManage = isSuper || isResellerAdmin || isCustomer;
+  const mayManage = isPlatform || isResellerAdmin || isCustomer;
   // Split by whether they have a line, not by what kind of login they hold.
   // "Has a phone" is the question somebody actually has when they open this
   // screen -- who is set up and who is still waiting -- and the login kind is
@@ -171,7 +176,7 @@ export function Users() {
         u.tenant_id ? (
           <Toggle
             checked={u.extensions.length > 0}
-            disabled={!canEdit || !mayManage}
+            disabled={!canEdit || !mayManage || (u.extensions.length > 0 && !may('DELETE /api/people/:id/service'))}
             label=""
             name={`Phone service for ${u.name}`}
             onChange={(on) =>
@@ -337,14 +342,14 @@ export function Users() {
       render: (u) =>
         manageable(u) && (
           <div className="flex justify-end gap-1.5">
-            <Button size="sm" onClick={() => setEditing(u)}>Edit</Button>
+            <Button needs="PATCH /api/users/:id" size="sm" onClick={() => setEditing(u)}>Edit</Button>
             {NEEDS_WELCOME.has(u.welcome_status ?? '') && <ResendWelcome user={u} />}
-            <Button size="sm" onClick={() => setResetting(u)}>Reset password</Button>
+            <Button needs="POST /api/users/:id/reset-password" size="sm" onClick={() => setResetting(u)}>Reset password</Button>
             {u.two_step && !(isCustomer && u.id === user?.id) ? (
-              <Button size="sm" onClick={() => setLostPhone(u)}>Reset two-step</Button>
+              <Button needs="POST /api/users/:id/authenticator-reset" size="sm" onClick={() => setLostPhone(u)}>Reset two-step</Button>
             ) : null}
             {u.id !== user?.id && (
-              <Button size="sm" variant="ghost" onClick={() => setDeleting(u)}>
+              <Button needs="DELETE /api/users/:id" size="sm" variant="ghost" onClick={() => setDeleting(u)}>
                 Delete
               </Button>
             )}
@@ -367,10 +372,10 @@ export function Users() {
         actions={
           <>
             {canEdit && mayManage && (current || isCustomer) && (
-              <Button onClick={() => setImporting(true)}>Import from a spreadsheet</Button>
+              <Button needs="POST /api/onboarding/import/apply" onClick={() => setImporting(true)}>Import from a spreadsheet</Button>
             )}
             {canEdit && mayManage && (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+              <Button needs="POST /api/users" variant="primary" onClick={() => setCreating(true)}>
                 Invite user
               </Button>
             )}
@@ -502,7 +507,7 @@ function ResendWelcome({ user }: { user: PortalUser }) {
     },
   });
   return (
-    <Button size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
+    <Button needs="POST /api/users/:id/welcome" size="sm" variant="ghost" disabled={again.isPending} onClick={() => again.mutate(undefined)}>
       {again.isPending ? 'Emailing…' : 'Send welcome'}
     </Button>
   );
@@ -717,7 +722,7 @@ function UserModal({
   const { data: allBoxes = [] } = useQuery({
     queryKey: ['voicemail-boxes', target?.tenant_id],
     queryFn: () => api<Mailbox[]>(`/voicemail/boxes${qs(target?.tenant_id ? { tenantId: target.tenant_id } : {})}`),
-    enabled: Boolean(target),
+    enabled: Boolean(target) && may('GET /api/voicemail/boxes'),
   });
   const boxes = allBoxes.filter((b) => b.user_id === target?.id);
   // Edits are collected per mailbox and saved with the rest of the form, so
@@ -734,7 +739,7 @@ function UserModal({
     request: async (body: any) => {
       const saved = target
         ? // The envelope: what became of the phones is beside `data`.
-          await api<any>(`/users/${target.id}`, { method: 'PATCH', envelope: true, body: {
+          await api<any>(`/users/${target.id}`, { method: 'PATCH', envelope: true, body: onlyWhatMay('PATCH /api/users/:id', {
             // No role: nothing here changes it, and sending it back unchanged
             // is a write waiting to go wrong on stale form state.
             name: body.name,
@@ -744,8 +749,8 @@ function UserModal({
             // Only sent by the account's own administrator, who is the only
             // one the server lets change it.
             ...(user!.role === 'customer_admin' ? { can_monitor: body.can_monitor ? 1 : 0 } : {}),
-          } }).then((r) => ({ ...r.data, phones: r.phones }))
-        : await post('/users', {
+          }) }).then((r) => ({ ...r.data, phones: r.phones }))
+        : await post('/users', onlyWhatMay('POST /api/users', {
             ...body,
             // The account comes from the selector at the top of the page
             // rather than a second dropdown asking the same question. A
@@ -758,7 +763,7 @@ function UserModal({
             // Subscription field, which only appears on edit.
             extension: undefined,
             did_id: undefined,
-          });
+          }));
 
       // Giving them a phone is its own act, on the list, once they exist.
       // Mailbox changes go after the user, so a failure here does not leave
@@ -811,10 +816,15 @@ function UserModal({
         <Field label="Full name">
           <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
-        <Field label="Email">
+        <Field needs={target ? 'PATCH /api/users/:id#email' : undefined} label="Email">
           <Input type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} />
         </Field>
-        {!target && (
+        {!target && !may('POST /api/users#password') && (
+          <p className="text-xs text-slate-500 dark:text-neutral-400">
+            They are emailed a link to choose their own password. Nobody else is shown one.
+          </p>
+        )}
+        {!target && may('POST /api/users#password') && (
           <PasswordField
             label="Temporary password"
             hint="At least 12 characters. Emailed to them with their welcome; they should change it after signing in"
@@ -931,7 +941,7 @@ function UserModal({
             than about the person. Asking all of it here made a form nobody
             could fill in without knowing the answers to questions they had
             not been asked yet. */}
-        {target && boxes.length > 0 && (
+        {target && boxes.length > 0 && may('PUT /api/voicemail/boxes/:id#email') && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">
             <div>
               <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Voicemail</p>

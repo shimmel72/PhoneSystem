@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
 import { dateTime, duration, phone, relative } from '../lib/format';
 import { decodeToWav, record, toBase64 } from '../lib/record-wav';
@@ -312,6 +313,7 @@ export function useMailboxSettings(box: Box, { onDone }: { onDone?: () => void }
   const { data: summary } = useQuery({
     queryKey: ['voicemail-can-transcribe'],
     queryFn: () => api<any>('/voicemail/summary'),
+    enabled: may('GET /api/voicemail/summary'),
     staleTime: 5 * 60_000,
   });
   const [pin, setPin] = useState('');
@@ -319,7 +321,7 @@ export function useMailboxSettings(box: Box, { onDone }: { onDone?: () => void }
   const set = (p: Partial<typeof form>) => setForm((f) => ({ ...f, ...p }));
 
   const save = useAction({
-    request: (body: any) => put(`/voicemail/boxes/${box.id}`, body),
+    request: (body: any) => put(`/voicemail/boxes/${box.id}`, onlyWhatMay('PUT /api/voicemail/boxes/:id', body)),
     // Both places a mailbox is shown, so neither is left showing the old
     // name after the other saved it.
     invalidate: [['voicemail-boxes'], ['voicemail'], ['ring-group-mailbox', box.id]],
@@ -353,6 +355,7 @@ export function MailboxSettingsFields({
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
           </Field>
           <Field
+            needs="PUT /api/voicemail/boxes/:id#pin"
             label="PIN"
             hint="4-10 digits. Opens the mailbox from any phone, so treat it like a password."
             error={fieldErrors(save.error).pin}
@@ -364,14 +367,14 @@ export function MailboxSettingsFields({
                 placeholder={revealed ?? (box.has_pin ? 'unchanged' : 'not set')}
                 inputMode="numeric"
               />
-              <Button size="sm" disabled={reveal.isPending} onClick={() => reveal.mutate(undefined)}>
+              <Button needs="GET /api/voicemail/boxes/:id/pin" size="sm" disabled={reveal.isPending} onClick={() => reveal.mutate(undefined)}>
                 Show
               </Button>
             </div>
           </Field>
         </div>
 
-        <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+        {may('PUT /api/voicemail/boxes/:id#email') && <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
           <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Voicemail to email</p>
           <Field label="Send messages to">
             <Input
@@ -403,11 +406,11 @@ export function MailboxSettingsFields({
               it, and nothing here can recall it.
             </p>
           )}
-        </div>
+        </div>}
 
         {/* Only where the platform can actually do it. A switch that sits on
             doing nothing is worse than no switch. */}
-        {summary?.can_transcribe && (
+        {summary?.can_transcribe && may('PUT /api/voicemail/boxes/:id#transcribe') && (
           <div className="space-y-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
             <p className="text-sm font-medium text-slate-800 dark:text-neutral-200">Transcription</p>
             <Toggle
@@ -739,7 +742,7 @@ export function GreetingRow({
               </Button>
               {greeting.present && (
                 <>
-                  <Button size="sm" variant="ghost" onClick={listen}>
+                  <Button needs="POST /api/voicemail/boxes/:id/greetings/:kind/playback-token" size="sm" variant="ghost" onClick={listen}>
                     Listen
                   </Button>
                   <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>
@@ -809,6 +812,7 @@ export function Transcript({ message: opened, invalidate }: { message: Message; 
   const { data: summary } = useQuery({
     queryKey: ['voicemail-can-transcribe'],
     queryFn: () => api<any>('/voicemail/summary'),
+    enabled: may('GET /api/voicemail/summary'),
     staleTime: 5 * 60_000,
   });
 

@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { onlyWhatMay } from '../lib/may';
 import { useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { duration, number as fmtNumber, phone, relative } from '../lib/format';
@@ -240,7 +241,7 @@ function QueueFiguresExport() {
           <option value="90">Last 90 days</option>
         </Select>
       </div>
-      <Button
+      <Button needs="GET /api/queues/export.csv"
         size="sm"
         onClick={() =>
           download(`/queues/export.csv${qs({ ...params, days })}`, 'queues.csv').catch((err) =>
@@ -301,7 +302,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
 
   const save = useAction({
     request: async (body: any) => {
-      const out = await patch(`/queues/${id}`, body);
+      const out = await patch(`/queues/${id}`, onlyWhatMay('PATCH /api/queues/:id', body ?? {}));
       await applyNumberChange({ didType: 'queue', rowId: id, before: assignedNow, after: chosen });
       return out;
     },
@@ -339,7 +340,7 @@ function QueueModal({ id, onClose }: { id: number; onClose: () => void }) {
         <>
           <Button onClick={onClose}>Close</Button>
           {canEdit && (
-            <Button
+            <Button needs="DELETE /api/queues/:id"
               variant={confirmDelete ? 'danger' : 'secondary'}
               disabled={remove.isPending}
               onClick={() => (confirmDelete ? remove.mutate(undefined) : setConfirmDelete(true))}
@@ -632,7 +633,7 @@ function DistributionTab({ values, set, options, save }: any) {
           onChange={(v) => set({ ring_in_use: v })}
           label="Offer calls to agents already on a call"
         />
-        <Toggle
+        <Toggle needs="PATCH /api/queues/:id#record_calls"
           checked={Boolean(values.record_calls)}
           onChange={(v) => set({ record_calls: v })}
           label="Record every call answered through this queue"
@@ -905,7 +906,7 @@ function PerformanceTab({ id }: { id: number }) {
               <option value="calls">Every call</option>
             </Select>
           </Field>
-          <Button
+          <Button needs="GET /api/queues/:id/export.csv"
             onClick={() =>
               download(`/queues/${id}/export.csv${qs({ days, what })}`, 'queue.csv').catch((err) =>
                 toast(err?.message ?? 'Could not download the figures', 'critical'),
@@ -1001,7 +1002,7 @@ function NewQueueModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   });
 
   const save = useAction({
-    request: (body: any) => post(`/queues${qs(params)}`, body),
+    request: (body: any) => post(`/queues${qs(params)}`, onlyWhatMay('POST /api/queues', body)),
     invalidate: [['queues'], ['dids']],
     success: 'Queue created',
     // Not closing here: the number is pointed at the queue after the queue

@@ -58,7 +58,8 @@ function readStored(who: string): Stored | null {
 }
 
 export function ResellerProvider({ children }: { children: ReactNode }) {
-  const { user, isSuper } = useAuth();
+  // The server lets every role of the platform's own look inside one.
+  const { user, isPlatform: isSuper } = useAuth();
   const who = whoOf(user);
   const queryClient = useQueryClient();
   const [current, setCurrent] = useState<ViewedReseller | null>(null);

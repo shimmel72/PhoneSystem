@@ -622,7 +622,7 @@ export function LinesTable({
             </Button>
           )}
           {canEdit && (
-            <Button
+            <Button needs="DELETE /api/extensions/:id"
               size="sm"
               variant="ghost"
               onClick={() => {

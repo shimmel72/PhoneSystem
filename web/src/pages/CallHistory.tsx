@@ -14,7 +14,7 @@ import { CallReports } from '../components/CallReports';
 const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function CallHistory() {
-  const { isCustomer, isPersonal, isSuper, canEdit } = useAuth();
+  const { isCustomer, isPersonal, isPlatform: isSuper, canEdit } = useAuth();
   const [exportError, setExportError] = useState<unknown>(null);
   const { tenantId, switchable } = useTenant();
   const [filters, setFilters] = useState({ q: '', direction: '', disposition: '', from: '', to: '' });
@@ -68,7 +68,7 @@ export function CallHistory() {
               </Button>
             )}
             {/* The rows the filters below match, all of them, not just this page. */}
-            <Button
+            <Button needs="GET /api/cdrs/export"
               onClick={async () => {
                 setExportError(null);
                 try {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { usePaging } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { useTenant } from '../lib/tenant';
@@ -56,7 +57,7 @@ function pretty(detail: string) {
  * user, and so does the nav.
  */
 export function AuditLog() {
-  const { isCustomer, isSuper } = useAuth();
+  const { isCustomer, isPlatform } = useAuth();
   // Inside an account: that account's changes. In a staff console with none
   // open: everything this login's scope covers.
   const { tenantId, entered, loading } = useTenant();
@@ -77,7 +78,7 @@ export function AuditLog() {
   const { data: state } = useQuery({
     queryKey: ['audit-state'],
     queryFn: () => api<State>('/system/audit/state'),
-    enabled: isSuper,
+    enabled: isPlatform,
   });
   const entries = data?.data ?? [];
   const set = (p: Partial<typeof filters>) => setFilters((f) => ({ ...f, ...p }));
@@ -105,7 +106,7 @@ export function AuditLog() {
       />
       <ErrorNote error={exportError} />
 
-      {isSuper && state && (
+      {isPlatform && state && (
         <p className="mb-4 text-xs text-slate-500 dark:text-neutral-400">
           {state.entries.toLocaleString()} entries, about {mb(state.bytes)} of the {mb(state.limit_bytes)} limit
           {state.oldest ? `, back to ${dateTime(state.oldest)}` : ''}. The oldest entries are removed when the log reaches the limit
@@ -115,7 +116,7 @@ export function AuditLog() {
         </p>
       )}
 
-      {isSuper && !entered && <LogShipping />}
+      {isPlatform && !entered && may('GET /api/platform/log-shipping') && <LogShipping />}
 
       <Card className="mb-4 p-4">
         <form

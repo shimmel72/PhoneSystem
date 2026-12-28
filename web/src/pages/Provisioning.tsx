@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, fieldErrors, patch, post, put, useAction } from '../lib/hooks';
 import { StatTile } from '../components/charts';
@@ -87,7 +88,7 @@ type Server = {
 type Blocked = { device_id: number; label: string; problems: string[] };
 
 export function Provisioning() {
-  const { canEdit, isSuper, isCustomer } = useAuth();
+  const { canEdit, isPlatform, isCustomer } = useAuth();
   const { entered, current } = useTenant();
   const { params, ready } = useTenantScope();
   const [editing, setEditing] = useState<Model | null>(null);
@@ -187,7 +188,7 @@ export function Provisioning() {
   // Editing a template is the reseller's or the platform's; a customer picks
   // from what they are offered.
   const mayEdit = canEdit && !isCustomer;
-  const mine = (m: Model) => isSuper || m.reseller_id !== null;
+  const mine = (m: Model) => (isPlatform || m.reseller_id !== null) && may('PATCH /api/provisioning/models/:id');
 
   const remove = useAction({
     request: (m: Model) => del(`/provisioning/models/${m.id}`),
@@ -255,12 +256,12 @@ export function Provisioning() {
               {mine(m) ? 'Edit' : 'View'}
             </Button>
             {!mine(m) && (
-              <Button size="sm" onClick={() => copy.mutate(m)}>
+              <Button needs="POST /api/provisioning/models/:id/copy" size="sm" onClick={() => copy.mutate(m)}>
                 Copy
               </Button>
             )}
             {mine(m) && (
-              <Button
+              <Button needs="DELETE /api/provisioning/models/:id"
                 size="sm"
                 variant="ghost"
                 onClick={() => confirm(`Remove the ${m.vendor} ${m.model} template?`) && remove.mutate(m)}
@@ -434,7 +435,7 @@ export function Provisioning() {
               then says the vendor was not asked. */}
           {server?.enabled &&
             (p.redirect_status === 'registered' ? (
-              <Button
+              <Button needs="DELETE /api/provisioning/devices/:id/redirect"
                 size="sm"
                 variant="ghost"
                 disabled={deregister.isPending}
@@ -443,12 +444,12 @@ export function Provisioning() {
                 Deregister
               </Button>
             ) : !canAutoRegister(p.vendor) ? null : (
-              <Button size="sm" variant="secondary" disabled={register.isPending} onClick={() => register.mutate(p)}>
+              <Button needs="POST /api/provisioning/devices/:id/redirect" size="sm" variant="secondary" disabled={register.isPending} onClick={() => register.mutate(p)}>
                 {p.redirect_status === 'failed' ? 'Retry' : 'Register'}
               </Button>
             ))}
           {server?.enabled && !p.always && !p.has_credentials && (
-            <Button
+            <Button needs="POST /api/provisioning/devices/:id/open"
               size="sm"
               variant={p.open ? 'ghost' : 'secondary'}
               disabled={openWindow.isPending || closeWindow.isPending}
@@ -468,7 +469,7 @@ export function Provisioning() {
               credential, which the file now carries, and it becomes
               self-sufficient on its next fetch. */}
           {p.has_credentials && p.refused_at && (
-            <Button
+            <Button needs="POST /api/provisioning/devices/:id/credentials"
               size="sm"
               disabled={clearCredential.isPending}
               title={
@@ -488,11 +489,11 @@ export function Provisioning() {
           {/* Only for a phone that is registered: one that is not has nothing
               to be told and does not know where to look. */}
           {p.registered && p.provisioned_at && (
-            <Button size="sm" disabled={push.isPending} onClick={() => push.mutate(p)}>
+            <Button needs="POST /api/provisioning/devices/:id/push" size="sm" disabled={push.isPending} onClick={() => push.mutate(p)}>
               Re-read
             </Button>
           )}
-          <Button size="sm" onClick={() => setViewing(p)}>
+          <Button needs="GET /api/provisioning/devices/:id/file" size="sm" onClick={() => setViewing(p)}>
             File
           </Button>
         </div>
@@ -512,7 +513,7 @@ export function Provisioning() {
         actions={
           <div className="flex gap-2">
             {entered && Object.values(redirectVendors).some(Boolean) && (
-              <Button
+              <Button needs="POST /api/provisioning/redirect/bulk"
                 disabled={bulkRegister.isPending || !server?.enabled || !readyPhones.length}
                 onClick={() =>
                   confirm('Register every ready phone with its vendor, pointing them all here?') &&
@@ -523,12 +524,12 @@ export function Provisioning() {
               </Button>
             )}
             {entered && (
-              <Button disabled={bundle.isPending || !readyPhones.length} onClick={() => bundle.mutate(undefined)}>
+              <Button needs="GET /api/provisioning/bundle" disabled={bundle.isPending || !readyPhones.length} onClick={() => bundle.mutate(undefined)}>
                 {bundle.isPending ? 'Building…' : 'Download all'}
               </Button>
             )}
             {mayEdit && (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+              <Button needs="POST /api/provisioning/models" variant="primary" onClick={() => setCreating(true)}>
                 Add a phone model
               </Button>
             )}
@@ -551,12 +552,12 @@ export function Provisioning() {
         }
       />
 
-      {canEdit && (
+      {(canEdit || isPlatform) && (
         <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 dark:border-neutral-800 dark:bg-neutral-900">
           {([
             { id: 'phones', label: 'Phones & templates' },
-            { id: 'test', label: 'Test phones' },
-            ...(isSuper ? [{ id: 'console', label: 'Vendor console' } as const] : []),
+            ...(canEdit ? [{ id: 'test', label: 'Test phones' } as const] : []),
+            ...(isPlatform ? [{ id: 'console', label: 'Vendor console' } as const] : []),
           ] as const).map((t) => (
             <button
               key={t.id}
@@ -574,11 +575,11 @@ export function Provisioning() {
         </div>
       )}
 
-      {isSuper && tab === 'console' && <VendorConsole />}
+      {isPlatform && tab === 'console' && <VendorConsole />}
 
       {canEdit && tab === 'test' && <TestPhones key={current?.id ?? 'none'} templates={models as any} />}
 
-      {tab !== 'test' && !(isSuper && tab === 'console') && (
+      {tab !== 'test' && !(isPlatform && tab === 'console') && (
         <>
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatTile label="Phone models" value={String(models.length)} sub="Makes and models with a template" />
@@ -630,7 +631,7 @@ export function Provisioning() {
       {/* The vendor account that makes zero-touch possible. Reseller/platform
           only -- it is their relationship with the hardware vendor, and a
           customer never sees it. */}
-      {mayEdit &&
+      {mayEdit && may('GET /api/provisioning/redirect-account') &&
         REDIRECT_VENDORS.map((v) => <RedirectAccountCard key={v.vendor} {...v} />)}
 
       {entered && (
@@ -700,7 +701,7 @@ export function Provisioning() {
           <EmptyState
             title="No phone models yet"
             hint="Add the make and model of a handset, and the config file it expects, and every phone of that model can be provisioned from it."
-            action={mayEdit && <Button variant="primary" onClick={() => setCreating(true)}>Add a phone model</Button>}
+            action={mayEdit && <Button needs="POST /api/provisioning/models" variant="primary" onClick={() => setCreating(true)}>Add a phone model</Button>}
           />
         )}
       </Card>
@@ -1250,7 +1251,7 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
             sites nobody can reach -- silently, until a phone is next reset. */}
         {!server.enabled && (
           <div className="flex gap-2">
-            <Button variant="primary" size="sm" disabled={enable.isPending} onClick={() => enable.mutate(undefined)}>
+            <Button needs="POST /api/provisioning/server/token" variant="primary" size="sm" disabled={enable.isPending} onClick={() => enable.mutate(undefined)}>
               Turn it on
             </Button>
           </div>
@@ -1451,7 +1452,7 @@ function ModelModal({
           {!readOnly && (
             <>
               {drifted && (
-                <Button
+                <Button needs="POST /api/provisioning/models/:id/restore"
                   disabled={restore.isPending}
                   onClick={() =>
                     confirm(
@@ -1464,10 +1465,10 @@ function ModelModal({
                   {restore.isPending ? 'Restoring…' : 'Restore shipped template'}
                 </Button>
               )}
-              <Button disabled={tryIt.isPending} onClick={() => tryIt.mutate(undefined)}>
+              <Button needs="POST /api/provisioning/preview" disabled={tryIt.isPending} onClick={() => tryIt.mutate(undefined)}>
                 {tryIt.isPending ? 'Rendering…' : 'Preview'}
               </Button>
-              <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
+              <Button needs="PATCH /api/provisioning/models/:id" variant="primary" disabled={save.isPending} onClick={() => save.mutate(form)}>
                 {save.isPending ? 'Saving…' : 'Save'}
               </Button>
             </>

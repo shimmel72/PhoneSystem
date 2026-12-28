@@ -5,9 +5,14 @@ import {
   setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
+import { may, setAccess, type PlatformAccess } from './may';
 
 export type Role =
   | 'super_admin'
+  // The platform's own people who may do part of it: see lib/may.ts.
+  | 'platform_support'
+  | 'platform_billing'
+  | 'platform_readonly'
   | 'reseller_admin'
   | 'reseller_tech'
   | 'customer_admin'
@@ -34,6 +39,8 @@ export type User = {
   platform_bills?: boolean;
   /** A platform or reseller login: their own console, never a customer directory. */
   is_staff?: boolean;
+  /** Support, Billing and Read-only only: what the server will let them do. */
+  platform?: PlatformAccess;
   reseller?: {
     id: number;
     name: string;
@@ -87,7 +94,14 @@ type AuthValue = {
   refreshUser: (user: User | null) => void;
   /** True when the caller may change things, not just look at them. */
   canEdit: boolean;
+  /** A full administrator of the platform. */
   isSuper: boolean;
+  /**
+   * Works for the platform, in any of its roles, so sees every reseller and
+   * every account. For what is shown; whether somebody may change it is
+   * `isSuper`, or `may()` from lib/may.ts.
+   */
+  isPlatform: boolean;
   isReseller: boolean;
   isCustomer: boolean;
   /** Somebody who only has a phone, on the web page of their own: see pages/MyPhone.tsx. */
@@ -124,6 +138,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (signedInAs.current !== null) qc.clear();
       signedInAs.current = id;
     }
+    // Before the pages are drawn for them.
+    setAccess(next?.platform);
     setUser(next);
     setViewerZone(next?.timezone);
   };
@@ -301,8 +317,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       /** After the person changes their own zone, so screens re-render in it. */
       refreshUser: arrive,
-      canEdit: user?.role !== 'customer_user',
+      // Of the platform's limited roles only Support changes a customer's phone
+      // system. Billing's own buttons say what they need one by one.
+      canEdit: user?.role !== 'customer_user' && may('PATCH /api/extensions/:id'),
       isSuper: user?.role === 'super_admin',
+      isPlatform: user?.role === 'super_admin' || Boolean(user?.platform),
       isReseller: user?.role === 'reseller_admin' || user?.role === 'reseller_tech',
       // Administrator of a reseller, as distinct from working inside one.
       // Making logins and granting pricing belong to the first.
@@ -311,6 +330,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // unless their administrator says so.
       canPrice:
         user?.role === 'super_admin' ||
+        // Then `may()` settles which of it.
+        Boolean(user?.platform) ||
         user?.role === 'reseller_admin' ||
         (user?.role === 'reseller_tech' && !!user?.can_price),
       isPersonal: user?.role === 'customer_user',
@@ -326,6 +347,9 @@ export const useAuth = () => useContext(AuthContext);
 
 export const ROLE_LABEL: Record<Role, string> = {
   super_admin: 'Platform admin',
+  platform_support: 'Support',
+  platform_billing: 'Billing',
+  platform_readonly: 'Read-only',
   reseller_admin: 'Reseller admin',
   reseller_tech: 'Reseller technician',
   customer_admin: 'Account admin',

@@ -4,6 +4,7 @@ import { api, download } from '../lib/api';
 import { ProgrammeRecords } from '../components/reseller-programme';
 import { PaidTo, ResellerMoney } from '../components/reseller-money';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useReseller } from '../lib/reseller';
 import { post, useAction } from '../lib/hooks';
 import { date, dateTime, money } from '../lib/format';
@@ -107,7 +108,7 @@ const lineColumns: Column<Line>[] = [
 ];
 
 export function Payouts() {
-  const { isSuper, user } = useAuth();
+  const { isPlatform: isSuper, user } = useAuth();
   const viewing = useReseller();
   // The operator outside any reseller sees everybody; anyone else sees one.
   const everybody = isSuper && !viewing.viewing;
@@ -158,7 +159,7 @@ export function Payouts() {
           <Button size="sm" variant="ghost" onClick={() => download(`/reseller-programme/statements/${s.id}.pdf`, `${s.number}.pdf`)}>PDF</Button>
           <Button size="sm" variant="ghost" onClick={() => download(`/reseller-programme/statements/${s.id}.csv`, `${s.number}.csv`)}>CSV</Button>
           {isSuper && s.status === 'due' && (
-            <Button size="sm" variant="primary" onClick={() => setPaying(s)}>Mark paid</Button>
+            <Button needs="POST /api/billing/payouts/statements/:id/paid" size="sm" variant="primary" onClick={() => setPaying(s)}>Mark paid</Button>
           )}
         </div>
       ),
@@ -177,7 +178,7 @@ export function Payouts() {
           title="Reseller payouts"
           subtitle="What each Co-Op reseller has earned on money you collected, and what you have paid them"
           actions={
-            <Button disabled={run.isPending} onClick={() => confirm('Cut statements now for every reseller who is owed the minimum? They are normally cut on the last day of the month.') && run.mutate(undefined)}>
+            <Button needs="POST /api/billing/payouts/run" disabled={run.isPending} onClick={() => confirm('Cut statements now for every reseller who is owed the minimum? They are normally cut on the last day of the month.') && run.mutate(undefined)}>
               {run.isPending ? 'Cutting…' : 'Pay out now'}
             </Button>
           }
@@ -245,7 +246,7 @@ export function Payouts() {
         }
         actions={
           isSuper && mine.coop ? (
-            <Button disabled={run.isPending || !mine.pending.payable} onClick={() => confirm(`Cut a statement now for ${money(mine.pending.total_cents)}?`) && run.mutate(mine.reseller.id)}>
+            <Button needs="POST /api/billing/payouts/run" disabled={run.isPending || !mine.pending.payable} onClick={() => confirm(`Cut a statement now for ${money(mine.pending.total_cents)}?`) && run.mutate(mine.reseller.id)}>
               {run.isPending ? 'Cutting…' : 'Pay out now'}
             </Button>
           ) : undefined
@@ -309,7 +310,7 @@ export function Payouts() {
 
       {/* Not for a technician with pricing access: that is for quoting, and
           the server keeps bank details to administrators. */}
-      {user?.role !== 'reseller_tech' && !mine.house && !mine.wholesale && <ResellerMoney resellerId={mine.reseller.id} isSuper={isSuper} />}
+      {user?.role !== 'reseller_tech' && may('GET /api/reseller-programme/:resellerId/money') && !mine.house && !mine.wholesale && <ResellerMoney resellerId={mine.reseller.id} isSuper={isSuper} />}
 
       <ProgrammeRecords resellerId={mine.reseller.id} isSuper={isSuper} wholesale={!mine.coop && Boolean(mine.wholesale)} />
 

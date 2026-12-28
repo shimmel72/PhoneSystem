@@ -88,7 +88,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
         <CardHeader
           title="Where payouts are sent"
           subtitle="A change waits three days before it is used, and is emailed to whoever heard about payouts before it"
-          action={<Button size="sm" onClick={() => setChanging(true)}>{data.details || data.held ? 'Change' : 'Add'}</Button>}
+          action={<Button needs="PUT /api/reseller-programme/:resellerId/payout-details" size="sm" onClick={() => setChanging(true)}>{data.details || data.held ? 'Change' : 'Add'}</Button>}
         />
         <div className="space-y-4 p-5 text-sm">
           {data.held && (
@@ -107,7 +107,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
                   Not told by email yet: {untold.map((t) => `${t.address}${t.detail ? ` (${t.detail})` : ''}`).join(', ')}
                 </p>
               )}
-              <Button size="sm" disabled={cancel.isPending} onClick={() => confirm('Cancel this change? Payouts keep going where they went before.') && cancel.mutate(undefined)}>
+              <Button needs="DELETE /api/reseller-programme/:resellerId/payout-details/held" size="sm" disabled={cancel.isPending} onClick={() => confirm('Cancel this change? Payouts keep going where they went before.') && cancel.mutate(undefined)}>
                 Cancel the change
               </Button>
               <ErrorNote error={cancel.error} />
@@ -118,7 +118,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
               {data.held && <p className={small}>In use until then</p>}
               <DetailLines d={data.details} />
               {isSuper && data.details.has_account_number && (
-                <Button size="sm" onClick={() => reveal(data.details!)}>Show the account number</Button>
+                <Button needs="POST /api/reseller-programme/:resellerId/payout-details/:detailsId/reveal" size="sm" onClick={() => reveal(data.details!)}>Show the account number</Button>
               )}
             </div>
           ) : (
@@ -127,7 +127,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
           <div className="border-t border-slate-200 pt-3 dark:border-neutral-800">
             {isSuper ? (
               <>
-                <Toggle
+                <Toggle needs="PUT /api/reseller-programme/:resellerId/statement-emails"
                   label="Email each statement when it is issued"
                   disabled={emails.isPending}
                   checked={data.statement_emails.on}
@@ -153,7 +153,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
         <CardHeader
           title="Tax form"
           subtitle="A W-9, or a W-8 from outside the United States. Kept encrypted; only the platform can open it"
-          action={<Button size="sm" onClick={() => setUploading(true)}>{form ? 'Replace' : 'Add'}</Button>}
+          action={<Button needs="POST /api/reseller-programme/:resellerId/tax-form" size="sm" onClick={() => setUploading(true)}>{form ? 'Replace' : 'Add'}</Button>}
         />
         <div className="space-y-4 p-5 text-sm">
           {!form && <p className="text-slate-500 dark:text-neutral-400">Nothing on file yet.</p>}
@@ -172,7 +172,7 @@ export function ResellerMoney({ resellerId, isSuper }: { resellerId: number; isS
           )}
           <ErrorNote error={remove.error} />
           <div className="border-t border-slate-200 pt-3 dark:border-neutral-800">
-            <Button
+            <Button needs="GET /api/reseller-programme/:resellerId/export.zip"
               size="sm"
               onClick={() => {
                 setDlError(null);
@@ -229,8 +229,8 @@ function FormLines({ f }: { f: TaxForm }) {
 function FormButtons({ f, open, remove }: { f: TaxForm; open: () => void; remove: () => void }) {
   return (
     <div className="flex gap-2">
-      <Button size="sm" onClick={open}>Open</Button>
-      <Button size="sm" variant="ghost" onClick={() => confirm(`Remove this ${FORM_NAME[f.kind]} for good? Only for one uploaded by mistake: a form payments were made on has to be kept.`) && remove()}>
+      <Button needs="POST /api/reseller-programme/:resellerId/tax-form/:formId/open" size="sm" onClick={open}>Open</Button>
+      <Button needs="DELETE /api/reseller-programme/:resellerId/tax-form/:formId" size="sm" variant="ghost" onClick={() => confirm(`Remove this ${FORM_NAME[f.kind]} for good? Only for one uploaded by mistake: a form payments were made on has to be kept.`) && remove()}>
         Remove
       </Button>
     </div>

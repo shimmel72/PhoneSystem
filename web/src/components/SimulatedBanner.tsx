@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { Button, cx } from './ui';
 
 /**
@@ -88,8 +89,8 @@ function readHidden(): string {
 }
 
 export function SimulatedBanner() {
-  const { user } = useAuth();
-  const isStaff = user?.role === 'super_admin';
+  const { user, isPlatform } = useAuth();
+  const isStaff = isPlatform && may('GET /api/platform/providers');
   const [hidden, setHidden] = useState(readHidden);
 
   const { data } = useQuery({

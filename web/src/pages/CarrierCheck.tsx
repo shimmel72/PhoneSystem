@@ -124,7 +124,7 @@ export function CarrierCheck() {
               </div>
               <ErrorNote error={start.error} />
               <div>
-                <Toggle
+                <Toggle needs="PUT /api/platform/carrier-comparisons/automatic"
                   label="Compare by itself every month"
                   checked={s.automatic}
                   disabled={automatic.isPending}

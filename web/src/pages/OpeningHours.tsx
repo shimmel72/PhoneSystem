@@ -71,9 +71,8 @@ export function useTenantQuery() {
 }
 
 export function OpeningHours() {
-  const { user } = useAuth();
+  const { canEdit } = useAuth();
   const { q, ready, tenantId } = useTenantQuery();
-  const canEdit = Boolean(user?.is_staff || user?.role === 'customer_admin');
   const key = ['schedules', tenantId];
   const { data, isLoading, error } = useQuery({
     queryKey: key,
@@ -554,9 +553,8 @@ export function SchedulePicker({
  * exactly as they did.
  */
 export function ScheduleLine({ type, id }: { type: 'did' | 'ivr' | 'queue'; id: number }) {
-  const { user } = useAuth();
+  const { canEdit } = useAuth();
   const { q, ready, tenantId } = useTenantQuery();
-  const canEdit = Boolean(user?.is_staff || user?.role === 'customer_admin');
   const list = useQuery({
     queryKey: ['schedules', tenantId],
     queryFn: () => api<Overview>(`/schedules${q}`),

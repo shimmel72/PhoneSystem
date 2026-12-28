@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Link, Navigate, Outlet, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from './lib/auth';
+import { mayOpen } from './lib/may';
 import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
@@ -65,7 +66,7 @@ import { HotDesks } from './pages/HotDesks';
 import { OpeningHours } from './pages/OpeningHours';
 
 export function App() {
-  const { user, loading } = useAuth();
+  const { user, loading, isPlatform } = useAuth();
   // The tab's title and icon follow the brand the operator chose, if any.
   useDocumentBrand(user?.brand);
 
@@ -129,7 +130,7 @@ export function App() {
     );
   }
 
-  const isAdmin = user.role === 'super_admin' || user.role === 'reseller_admin';
+  const isAdmin = isPlatform || user.role === 'reseller_admin';
 
   return (
     // Around every route, because the browser's Back button can lead to any of
@@ -221,22 +222,22 @@ export function App() {
         {isAdmin && <Route path="quotes" element={<Quotes />} />}
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
-        {user.role === 'super_admin' && <Route path="carrier-check" element={<CarrierCheck />} />}
-        {user.role === 'super_admin' && <Route path="filings" element={<Filings />} />}
+        {isPlatform && <Route path="carrier-check" element={<CarrierCheck />} />}
+        {isPlatform && <Route path="filings" element={<Filings />} />}
         {isAdmin && <Route path="tax" element={<TaxRates />} />}
         {/* Every reseller's earnings and every customer's bill side by side:
             the platform operator's alone. Opened in its own tab from Invoices. */}
-        {user.role === 'super_admin' && <Route path="tax-tool" element={<TaxTool />} />}
-        {user.role === 'super_admin' && <Route path="resellers" element={<Resellers />} />}
-        {user.role === 'super_admin' && <Route path="resellers/:id" element={<ResellerHome />} />}
-        {user.role === 'super_admin' && <Route path="security" element={<Security />} />}
+        {isPlatform && <Route path="tax-tool" element={<TaxTool />} />}
+        {isPlatform && <Route path="resellers" element={<Resellers />} />}
+        {isPlatform && <Route path="resellers/:id" element={<ResellerHome />} />}
+        {isPlatform && <Route path="security" element={<Security />} />}
         {/* The contracts the platform is sold on. The operator's alone: a
             reseller reading the other reseller agreement learns the
             operator's terms of trade. */}
-        {user.role === 'super_admin' && <Route path="agreements" element={<Agreements />} />}
-        {user.role === 'super_admin' && <Route path="trust" element={<Trust />} />}
+        {isPlatform && <Route path="agreements" element={<Agreements />} />}
+        {isPlatform && <Route path="trust" element={<Trust />} />}
         {/* Every email the portal sends, rendered with sample data. */}
-        {user.role === 'super_admin' && <Route path="email-templates" element={<EmailTemplates />} />}
+        {isPlatform && <Route path="email-templates" element={<EmailTemplates />} />}
 
         <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
@@ -330,7 +331,8 @@ function NeedsAnAccount() {
   // Never while the answer is still arriving: redirecting on a "no" that is
   // really a "not yet" throws somebody out of the page they asked for.
   if (loading) return <LoadingBlock label="Loading" />;
-  if (user?.is_staff && !entered && PBX_ONLY_PATHS.has(pathname)) {
+  // Or a page with nothing on it for Support, Billing or Read-only.
+  if ((user?.is_staff && !entered && PBX_ONLY_PATHS.has(pathname)) || !mayOpen(pathname)) {
     return <Navigate to="/" replace />;
   }
   return <Outlet />;
