@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, phoneBusy } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Markdown } from '../lib/markdown';
+import { SoftphoneDock } from './softphone';
 import { Button, ErrorNote, Field, Input, LoadingBlock } from './ui';
 
 /**
@@ -94,6 +95,9 @@ export function AcceptBox({
  * it could not reach its own server would be locking them out of their
  * phone system over a page that only asks.
  *
+ * The browser phone goes on running behind it, so both of its own pages show the
+ * call: one that is up can be ended there, and one that rings answered.
+ *
  * Plain users are phone accounts and cannot sign in here, so in practice
  * this is an account administrator. The role check still names both, so a
  * plain user who could one day sign in is asked rather than let through.
@@ -113,16 +117,19 @@ export function AcknowledgementGate() {
   if (!customer) return <Outlet />;
   if (pending.isPending) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <LoadingBlock label="Loading" />
-      </div>
+      <>
+        <div className="flex min-h-screen items-center justify-center">
+          <LoadingBlock label="Loading" />
+        </div>
+        <SoftphoneDock />
+      </>
     );
   }
   const documents = pending.data?.documents ?? [];
   // Not while the browser phone is on a 911 call, or may be rung back after one:
   // it runs in the page that these would take the place of.
   if (pending.isError || !documents.length || phoneBusy('911') || phoneBusy('callback')) return <Outlet />;
-  return <AcknowledgementStep documents={documents} />;
+  return <><AcknowledgementStep documents={documents} /><SoftphoneDock /></>;
 }
 
 function AcknowledgementStep({ documents }: { documents: LegalDocument[] }) {

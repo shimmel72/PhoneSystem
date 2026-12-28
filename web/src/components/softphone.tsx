@@ -134,8 +134,13 @@ const ONLY_911 = 'Your session has ended. Until you sign in again this phone can
 /** The call has been over long enough to have read that it is. */
 const READ_MS = 1200;
 
-/** A short ring, made in the browser, so no sound file has to be fetched or allowed. */
+/**
+ * A short ring, made in the browser, so no sound file has to be fetched or
+ * allowed. One sound for every call that is ringing, and it goes on until none
+ * is: a second caller who gives up must not silence the first, who may be 911.
+ */
 function makeRinger() {
+  const ringing = new Set<object>();
   let ctx: AudioContext | null = null;
   let timer: number | null = null;
   const beep = () => {
@@ -154,8 +159,14 @@ function makeRinger() {
       osc.stop(now + 2);
     }
   };
+  const quietIfNone = () => {
+    if (ringing.size) return;
+    if (timer !== null) window.clearInterval(timer);
+    timer = null;
+  };
   return {
-    start() {
+    start(session: object) {
+      ringing.add(session);
       if (timer !== null) return;
       try {
         ctx = ctx ?? new AudioContext();
@@ -166,9 +177,14 @@ function makeRinger() {
         // No audio output: the panel still shows the call.
       }
     },
-    stop() {
-      if (timer !== null) window.clearInterval(timer);
-      timer = null;
+    /** This call is answered, declined or over. Another may still be ringing. */
+    stop(session: object | null) {
+      if (session) ringing.delete(session);
+      quietIfNone();
+    },
+    stopAll() {
+      ringing.clear();
+      quietIfNone();
     },
   };
 }
@@ -235,8 +251,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     waitingRef.current = null;
     setCalls((c) => ({ call: c.waiting, waiting: null }));
     if (next.isEstablished()) playRemote(next);
-    else ringer.start();
-  }, [playRemote, ringer]);
+  }, [playRemote]);
 
   const watch = useCallback(
     (session: any, direction: 'in' | 'out', target: string, asWaiting = false) => {
@@ -299,7 +314,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       session.on('muted', () => update({ muted: true }));
       session.on('unmuted', () => update({ muted: false }));
       const finish = (e: any) => {
-        if (direction === 'in') ringer.stop();
+        ringer.stop(session);
         if (/911$/.test(target) && direction === 'out' && initial.emergency) {
           ringBack(Date.now() + RING_BACK_MS);
           window.setTimeout(leaveIfOver, RING_BACK_MS + 1000);
@@ -341,7 +356,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const stop = useCallback(() => {
-    ringer.stop();
+    ringer.stopAll();
     try {
       uaRef.current?.stop();
     } catch {
@@ -391,7 +406,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
           session.terminate({ status_code: 486, reason_phrase: 'Busy Here' });
           return;
         }
-        ringer.start();
+        ringer.start(session);
         watch(session, 'in', '', Boolean(sessionRef.current));
       });
       ua.start();
@@ -557,16 +572,16 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
     disconnect,
     dial,
     answer: () => {
-      ringer.stop();
+      ringer.stop(sessionRef.current);
       sessionRef.current?.answer(media());
     },
     hangup: () => sessionRef.current?.terminate(),
     decline: () => {
-      ringer.stop();
+      ringer.stop(sessionRef.current);
       sessionRef.current?.terminate({ status_code: 486, reason_phrase: 'Busy Here' });
     },
     answerWaiting: () => {
-      ringer.stop();
+      ringer.stop(waitingRef.current);
       const next = waitingRef.current;
       if (!next) return;
       sessionRef.current?.hold?.();
@@ -574,7 +589,7 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       next.answer(media());
     },
     declineWaiting: () => {
-      ringer.stop();
+      ringer.stop(waitingRef.current);
       waitingRef.current?.terminate({ status_code: 486, reason_phrase: 'Busy Here' });
     },
     toggleHold: () => {

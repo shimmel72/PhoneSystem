@@ -40,7 +40,10 @@ the **Devices** page stays off until it is switched back on there.
 - Blind transfer to an extension or a phone number.
 - Call waiting: a second call shows with **Answer, hold this one** or
   **Decline**; a third gets busy. When one of the two ends, the other is the call,
-  to be resumed or hung up.
+  to be resumed or hung up. The phone goes on ringing for as long as either of them
+  is still ringing.
+- The 911 notice and the service terms, when they come up during a call, show the
+  call with them, so it can still be hung up, or answered.
 - It shows on the **Devices** page under the person's name, as a
   "Browser phone", and on their own page it is shown as included with their
   service rather than as a handset on the plan (like the mobile app).

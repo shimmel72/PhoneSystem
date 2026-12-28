@@ -17,12 +17,14 @@ import * as dial from '../../web/src/lib/dial.ts';
 
 const SRC = path.join(import.meta.dirname, '..', '..', 'web', 'src');
 const ts = createRequire(path.join(SRC, '..', 'package.json'))('typescript');
-const code = ts.transpileModule(fs.readFileSync(path.join(SRC, 'components', 'softphone.tsx'), 'utf8'), {
+const compiled = (file) => ts.transpileModule(fs.readFileSync(path.join(SRC, 'components', file), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 }).outputText;
+const code = compiled('softphone.tsx');
+const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: '' };
 
 const kept = Object.fromEntries(
-  ['fetch', 'localStorage', 'sessionStorage', 'location', 'window', 'navigator', 'MediaStream'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
+  ['fetch', 'localStorage', 'sessionStorage', 'location', 'window', 'navigator', 'MediaStream', 'AudioContext'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
 );
 const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
@@ -109,6 +111,9 @@ let phone;
 let placed;
 let ring;
 let reply;
+/** What the page does every so many milliseconds, and how often it has made its ringing tone. */
+let repeats;
+let tones;
 
 beforeEach(async () => {
   const store = new Map([['phonesystem.token', token]]);
@@ -118,8 +123,13 @@ beforeEach(async () => {
   put('location', { pathname: '/phone', href: '/phone' });
   const timers = {
     setTimeout: (f, ms) => (waits.push(setTimeout(f, ms)), waits.at(-1)), clearTimeout,
-    setInterval: (f, ms) => (waits.push(setInterval(f, ms)), waits.at(-1)), clearInterval,
+    setInterval: (f, ms) => (waits.push(setInterval(f, ms)), repeats.set(waits.at(-1), { f, ms }), waits.at(-1)),
+    clearInterval: (t) => (repeats.delete(t), clearInterval(t)),
   };
+  repeats = new Map();
+  tones = 0;
+  const node = { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, frequency: {}, start() {}, stop() {}, connect: (next) => next };
+  put('AudioContext', class { currentTime = 0; resume() {} createOscillator() { tones += 0.5; return node; } createGain() { return node; } });
   put('window', { ...timers, addEventListener() {}, removeEventListener() {} });
   put('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } });
   put('MediaStream', class { addTrack() {} });
@@ -146,7 +156,7 @@ beforeEach(async () => {
   let drawn;
   const mocks = {
     react: new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : (...a) => page.hooks[name](...a)) }),
-    'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: '' },
+    'react/jsx-runtime': jsx,
     '@tanstack/react-query': { useQuery: () => ({ data: status }), useQueryClient: () => ({ invalidateQueries: async () => {} }) },
     jssip: { __esModule: true, default: { UA, WebSocketInterface: class {} } },
     '../lib/api': api,
@@ -272,4 +282,114 @@ test('when the session is over 911 and 933 are called, and no other number by an
   phone().hangup();
   phone().dial('+1 911');
   assert.deepEqual(placed.map((c) => c.to), ['911', '933', '+1911']);
+});
+
+/** How many times the phone is heard to ring in the next four seconds: 1 when it rings, 0 when it is quiet. */
+function rings() {
+  const before = tones;
+  for (const { f, ms } of [...repeats.values()]) if (ms === 4000) f();
+  return tones - before;
+}
+
+test('it goes on ringing for the first caller when a second gives up or is declined, 911 above all', async () => {
+  for (const back of [true, false]) {
+    if (back) {
+      phone().dial('911');
+      placed[0].answer();
+      placed[0].terminate();
+    }
+    for (const goes of [(second) => second.terminate(), () => phone().declineWaiting()]) {
+      const [first, second] = [new Call('3035550101'), new Call('3035550102')];
+      ring(first);
+      assert.equal(rings(), 1);
+      ring(second);
+      assert.equal(rings(), 1, 'one sound for the two of them');
+      goes(second);
+      assert.ok(second.over && !first.over);
+      assert.deepEqual([phone().call.phase, phone().call.emergency, phone().waiting], ['ringing', back, null]);
+      assert.equal(rings(), 1, 'the first is still ringing');
+      phone().answer();
+      assert.equal(rings(), 0, 'and is not once it is answered');
+      first.terminate();
+    }
+    phone().disconnect();
+    await phone().connect();
+  }
+});
+
+test('and for the second when the first gives up, is declined or is answered', async () => {
+  for (const goes of [(first) => first.terminate(), () => phone().decline(), () => phone().answer()]) {
+    const [first, second] = [new Call('3035550101'), new Call('3035550102')];
+    ring(first);
+    ring(second);
+    goes(first);
+    assert.equal(rings(), 1);
+    if (first.up) phone().declineWaiting();
+    else phone().decline();
+    assert.ok(second.over);
+    assert.equal(rings(), 0);
+    if (first.up) first.terminate();
+  }
+});
+
+test('a call where Answer was pressed does not ring while it is being set up, nor one made from here', async () => {
+  const [first, second] = [new Call('3035550101'), new Call('3035550102')];
+  first.answer = () => {};
+  ring(first);
+  phone().answer();
+  ring(second);
+  assert.equal(rings(), 1);
+  second.terminate();
+  assert.equal(rings(), 0);
+  first.terminate();
+
+  phone().dial('911');
+  const caller = new Call('3035550103');
+  ring(caller);
+  phone().answerWaiting();
+  caller.terminate();
+  assert.equal(phone().call.remote, '911');
+  assert.equal(rings(), 0);
+});
+
+test('disconnecting quiets it, whoever was ringing', async () => {
+  ring(new Call('3035550101'));
+  ring(new Call('3035550102'));
+  phone().disconnect();
+  assert.equal(rings(), 0);
+});
+
+test('the notice and the terms never take the place of the call', () => {
+  const Outlet = () => null;
+  const SoftphoneDock = () => null;
+  let asked;
+  let busy = '';
+  const mocks = {
+    react: {},
+    'react/jsx-runtime': jsx,
+    'react-router-dom': { Outlet },
+    '@tanstack/react-query': { useQuery: () => asked },
+    '../lib/api': { phoneBusy: (what) => what === busy },
+    '../lib/auth': { useAuth: () => ({ user: { id: 7, role: 'customer_admin' } }) },
+    './softphone': { SoftphoneDock },
+  };
+  const exports = {};
+  new Function('exports', 'require', compiled('Acknowledgement.tsx'))(exports, (name) => mocks[name] ?? {});
+  const has = (tree, type) => Boolean(tree) && (Array.isArray(tree) ? tree.some((t) => has(t, type)) : tree.type === type || has(tree.props?.children, type));
+  const documents = [{ document: 'terms', version: '2' }];
+  for (const [answer, portal] of [
+    [{ isPending: true }, false],
+    [{ data: { documents } }, false],
+    [{ data: { documents: [] } }, true],
+    [{ isError: true }, true],
+  ]) {
+    asked = answer;
+    const shown = exports.AcknowledgementGate();
+    // The portal has the call in its own layout.
+    assert.deepEqual([has(shown, Outlet), has(shown, SoftphoneDock)], [portal, !portal], JSON.stringify(answer));
+  }
+  for (busy of ['911', 'callback']) {
+    asked = { data: { documents } };
+    assert.ok(has(exports.AcknowledgementGate(), Outlet), busy);
+  }
 });
