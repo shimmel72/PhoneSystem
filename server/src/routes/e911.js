@@ -357,7 +357,9 @@ router.get(
           ...r,
           // The site the phone is on, with the address the form can be filled
           // in from. It says nothing about where a 911 call sends anybody.
-          ...(site && !hidden
+          // Not for a personal page: where a phone is put, and whether that
+          // is right, is an administrator's to say.
+          ...(site && !hidden && !req.personal
             ? {
                 site: { id: site.id, name: site.name, ...(theirs ? { address: { ...theirs, formatted: formatAddress(theirs) } } : {}) },
                 site_check: siteCheck({ kind: r.kind, status: r.device_status, site_check }, site, loc),

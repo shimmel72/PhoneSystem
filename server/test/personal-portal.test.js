@@ -421,6 +421,16 @@ describe('the browser phone', () => {
     assert.deepEqual(listed.map((d) => d.device_id), [id]);
     const put = await call(`/e911/${id}`, token, { method: 'PUT', body: { caller_name: 'Pat', street: '1 Main St', city: 'Denver', state: 'CO', postal_code: '80202' } });
     assert.equal(put.status, 200, put.text);
+    // An administrator puts it on a site: theirs to ask about, and not this page's.
+    const site = await as(ADMIN, '/organisation/sites', { method: 'POST', body: { name: 'Akron office', street: '2 High St', city: 'Akron', state: 'OH', postal_code: '44308' } });
+    assert.equal(site.status, 201, site.text);
+    assert.equal((await as(ADMIN, `/organisation/devices/${id}`, { method: 'PUT', body: { site_id: site.body.data.id } })).status, 200);
+    assert.match((await as(ADMIN, '/e911')).text, /2 High St/);
+    for (const p of ['/e911', `/e911/${id}`, '/softphone', '/my']) assert.doesNotMatch((await call(p, token)).text, /Akron|High St|site_check/, p);
+    const answer = await call(`/e911/${id}/site-address`, token, { method: 'POST', body: { answer: 'keep' } });
+    assert.equal(answer.status, 403);
+    assert.match(answer.body.error, REFUSED);
+    await as(ADMIN, `/organisation/sites/${site.body.data.id}`, { method: 'DELETE' });
     assert.equal((await call('/softphone/notice', token, { method: 'POST', body: { version: start.body.data.notice?.version } })).status < 500, true);
     // Which browser it is connected in, so that it connects by itself after a reload.
     const browser = '00112233445566778899aabb';
