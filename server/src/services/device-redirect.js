@@ -229,10 +229,14 @@ export function leftForAPerson(device, vendor, account) {
  * fetches its settings with none has no way to learn it short of a factory
  * reset, so it would quietly stop getting changes, and nobody asked for that.
  * A person who presses Register is told so first.
+ *
+ * Another handset put on the row since has fetched nothing: it is blank until
+ * its maker is told about it, so it is not held.
  */
 export function heldFromSweep(device, vendor) {
   if (PLATFORM_VENDORS.has(vendor) || !REDIRECT_VENDORS.has(vendor)) return '';
   if (!device.provisioned_at || device.provisioning_user || ['registered', REDIRECT_REMOVED].includes(device.redirect_status)) return '';
+  if (device.provisioned_mac && device.provisioned_mac !== device.mac_address) return '';
   return 'this phone already gets its settings here, without a password of its own. Registering it gives it one, '
     + 'so it is only done if somebody presses Register';
 }

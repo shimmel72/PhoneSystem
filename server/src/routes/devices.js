@@ -555,6 +555,13 @@ router.patch(
               : body[key],
       );
     }
+    // The last fetch was by the MAC the row had until now. Kept, so that a
+    // replacement is not taken for a phone that already has its settings: see
+    // heldFromSweep. In a SET, the names on the right are the old values.
+    if (allowed.includes('mac_address') && body.mac_address !== undefined) {
+      sets.push(`provisioned_mac = CASE WHEN provisioned_at IS NOT NULL AND provisioned_mac = ''
+                                        THEN coalesce(mac_address, '') ELSE provisioned_mac END`);
+    }
     // Who switched it off, recorded only when this edit is what did it. The
     // edit form echoes the whole record back, so renaming an app install its
     // holder signed out of arrives carrying status 'disabled' -- and reading

@@ -414,7 +414,10 @@ It leaves out a Yealink or Fanvil that already gets its settings here without a
 password of its own, because somebody typed the address into it. Registering
 gives a phone a password, and that one would be refused its own settings until
 it was reset. Its row says **press Register**, and the button says the same
-before it does anything.
+before it does anything. Another handset put on that row has fetched nothing
+yet, so it is registered like any new phone, and tried again if the maker could
+not be reached. Editing such a phone still registers it: changing its MAC,
+serial number, model or make, or giving it to somebody else.
 
 **Register** is still on the phone's row, for an operator who does not want to
 wait for the next sweep. **Register all** does the account in one go.

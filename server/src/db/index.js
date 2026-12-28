@@ -340,6 +340,10 @@ export const ADDED_COLUMNS = [
   ['devices', 'provisioned_at', 'TEXT'],
   ['devices', 'provisioned_ip', "TEXT NOT NULL DEFAULT ''"],
   ['devices', 'provisioned_agent', "TEXT NOT NULL DEFAULT ''"],
+  // The MAC that fetch was for, which stops being the row's own when another
+  // handset is put on it. '' on a row that fetched before this was kept and
+  // whose MAC has not changed since: the fetch was by the MAC it has.
+  ['devices', 'provisioned_mac', "TEXT NOT NULL DEFAULT ''"],
   // The password for the handset's own web interface, encrypted.
   //
   // Per device and generated, never typed and never shared. A password set

@@ -378,6 +378,7 @@ router.get('/:token/:file', (req, res) => {
     db.prepare(
       `UPDATE devices
           SET provisioned_at = datetime('now'), provisioned_ip = ?, provisioned_agent = ?,
+              provisioned_mac = coalesce(mac_address, ''),
               refused_at = NULL, refused_reason = ''
         WHERE id = ?`,
     ).run(

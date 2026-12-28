@@ -709,6 +709,83 @@ describe('in the portal', () => {
     assert.equal(fresh.redirect_waits, '');
   });
 
+  test('a replacement put on the row of a Yealink set up by hand is still registered by itself', async () => {
+    // What the row knows of settings fetched here is about the phone that was
+    // taken away. The new one is blank until its maker is told, and cannot
+    // call anybody until then.
+    const { token, was, models: [yealink] } = await inDb(`const t = db.prepare('SELECT * FROM tenants WHERE id = ${acme}').get();
+      db.prepare('UPDATE tenants SET provisioning_always = 1 WHERE id = ${acme}').run();
+      return { token: t.provisioning_token, was: t.provisioning_always,
+        models: db.prepare("SELECT id FROM phone_models WHERE vendor = 'Yealink' AND template != '' LIMIT 1").all() };`);
+    // An address the portal will not ask: the maker, out of reach. None of
+    // theirs is ever asked here; the sweep gets a stand-in.
+    const account = () => inDb(`db.prepare("INSERT INTO redirect_accounts (reseller_id, vendor, access_key_id, access_key, base_url) SELECT reseller_id, 'yealink', 'K', '', 'https://169.254.169.254/x' FROM tenants WHERE id = ${acme}").run();`);
+    const noAccount = () => inDb(`db.prepare("DELETE FROM redirect_accounts WHERE vendor = 'yealink'").run();`);
+    const sweepReached = () => inDb(`const { __setRedirectDriver } = await import('./src/services/redirect-provider.js');
+      const asked = [];
+      __setRedirectDriver({ vendor: 'yealink', register: async (a) => { asked.push(a.mac); return { ok: true }; }, unregister: async () => ({ ok: true }) });
+      const { sweepDeviceRedirects } = await import('./src/services/device-redirect.js');
+      for (let i = 0; i < 4; i += 1) await sweepDeviceRedirects();
+      return asked;`);
+    const fetchFile = (mac) => fetch(`${portal.origin}/prov/${token}/${mac}.cfg`, { headers: { 'x-forwarded-proto': 'https' } });
+    const change = async (id, mac) => {
+      const res = await send('PATCH', `/devices/${id}`, { mac_address: mac, serial_number: `SN${mac}` }, adminToken);
+      assert.equal(res.status, 200, res.text);
+    };
+    const waits = async (id) => (await get('/provisioning/status', adminToken)).body.data.ready.find((p) => p.device_id === id).redirect_waits;
+    // Set up by hand before there was an account, and in use since before the
+    // row kept which phone it was that fetched.
+    const inUse = async (mac) => {
+      await noAccount();
+      const id = await addPhone({ phone_model_id: yealink.id, mac_address: mac, serial_number: `SN${mac}` });
+      const got = await fetchFile(mac);
+      assert.equal(got.status, 200);
+      await inDb(`db.prepare("UPDATE devices SET provisioned_mac = '' WHERE id = ${id}").run();`);
+      return id;
+    };
+
+    try {
+      const refused = await inUse('001565cc9910');
+      await account();
+      assert.match(await waits(refused), /presses Register/);
+      await change(refused, '001565cc9911');
+      assert.equal((await row(refused)).redirect_status, 'failed');
+      assert.equal(await waits(refused), '', 'and its row does not say that it already works');
+      assert.ok((await row(refused)).provisioned_ip, 'the office it is in is still a known address');
+      assert.ok((await sweepReached()).includes('001565cc9911'));
+      assert.equal((await row(refused)).redirect_status, 'registered');
+      assert.ok((await row(refused)).provisioning_user);
+
+      const blocked = await inUse('001565cc9920');
+      await change(blocked, '001565cc9921');
+      assert.equal((await row(blocked)).redirect_status, 'blocked');
+      await account();
+      assert.ok((await sweepReached()).includes('001565cc9921'));
+
+      // The replacement was set up by hand as well, before the maker was back.
+      const byHand = await inUse('001565cc9930');
+      await account();
+      await change(byHand, '001565cc9931');
+      assert.equal((await fetchFile('001565cc9931')).status, 200);
+      // And a MAC mistyped and put right again is the phone that was there.
+      const sameOne = await inUse('001565cc9940');
+      await account();
+      await change(sameOne, '001565cc9941');
+      await change(sameOne, '001565cc9940');
+      assert.deepEqual(await sweepReached(), []);
+      for (const id of [byHand, sameOne]) {
+        const d = await row(id);
+        assert.equal(d.provisioning_user, '');
+        assert.equal((await fetchFile(d.mac_address)).status, 200, 'and it still gets its settings');
+      }
+    } finally {
+      await noAccount();
+      await inDb(`db.prepare("DELETE FROM devices WHERE mac_address LIKE '001565cc99%'").run();
+        db.prepare("DELETE FROM redirect_orphans WHERE vendor = 'yealink'").run();
+        db.prepare('UPDATE tenants SET provisioning_always = ? WHERE id = ${acme}').run(${was});`);
+    }
+  });
+
   test('what is told about a phone somebody else has names nobody, and the wrong answer is nowhere', async () => {
     const theirs = await inDb(`return db.prepare("SELECT u.email, t.slug, t.id, (SELECT user_id FROM extensions WHERE tenant_id = t.id AND user_id IS NOT NULL ORDER BY id LIMIT 1) AS holder FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.email = 'admin@sunrise.demo.com'").get();`);
     const theirToken = await portal.login(theirs.email);
