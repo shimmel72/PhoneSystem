@@ -412,6 +412,25 @@ describe('cancelling an account', () => {
     assert.equal(again.status, 409);
   });
 
+  test('the account does not read in its own log why staff closed it or stopped its calls', async () => {
+    const stop = await api('/billing/collections/account/1/restriction', { method: 'PUT', body: { restricted: true, reason: 'Moved money about, says Pat' } });
+    assert.equal(stop.status, 200, JSON.stringify(stop.body));
+    const mine = (await login('admin@closing.example')).body.token;
+    const actions = ['tenant.cancelled', 'tenant.reactivated', 'tenant.calling_restricted'];
+    for (const [token, told] of [[mine, false], [undefined, true]]) {
+      const log = await api('/system/audit?limit=500&tenantId=1', { token });
+      assert.equal(log.status, 200, JSON.stringify(log.body));
+      const about = actions.map((x) => log.body.data.find((r) => r.action === x));
+      assert.ok(about.every(Boolean), 'a row is missing');
+      assert.deepEqual(about.map((r) => 'reason' in JSON.parse(r.detail)), actions.map(() => told));
+      assert.equal(/Moved (to another|money)/.test(JSON.stringify(log.body)), told);
+      // Nor by searching for it.
+      const found = await api('/system/audit?q=Moved', { token });
+      assert.equal(found.body.total > 0, told, JSON.stringify(found.body));
+    }
+    assert.equal((await api('/billing/collections/account/1/restriction', { method: 'PUT', body: { restricted: false } })).status, 200);
+  });
+
   test('a backdated effective date does not bring the purge forward', async () => {
     // A long-standing account, as the oldest ones on a real server are, so
     // an effective date years back is one the cancel accepts.

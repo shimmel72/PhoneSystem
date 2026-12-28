@@ -187,11 +187,19 @@ export function logRowsFor(user, scope) {
     : `(${OPERATOR_ONLY} AND a.action NOT LIKE 'payout.details%' AND a.action NOT LIKE 'reseller.tax\\_form%' ESCAPE '\\')`;
 }
 
-/** A row of the activity log as the account it is about may read it: the same figures are left out. */
+// Why staff cancelled an account or stopped its calls, in their own words. The
+// form says that the customer does not see it, and no page shows it to them.
+const STAFF_REASON_ROWS = ['tenant.cancelled', 'tenant.reactivated', 'tenant.calling_restricted'];
+
+/** The rows a customer is given with something left out: a search must not find them by what that is. */
+export const TRIMMED_FOR_CUSTOMER = `(${PROVIDER_PRICE_ROWS} OR a.action IN (${STAFF_REASON_ROWS.map((r) => `'${r}'`).join(', ')}))`;
+
+/** A row of the activity log as the account it is about may read it: the same figures and words are left out. */
 export function logRowForCustomer(row) {
   const aboutALimit = ABOUT_A_LIMIT.test(row.action);
-  if (!row.detail || !(aboutALimit || row.detail.includes('"wholesale_'))) return row;
-  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key));
+  const hasReason = STAFF_REASON_ROWS.includes(row.action);
+  if (!row.detail || !(aboutALimit || hasReason || row.detail.includes('"wholesale_'))) return row;
+  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key)) || (hasReason && key === 'reason');
   try {
     return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (hidden(key) ? undefined : value))) };
   } catch {
