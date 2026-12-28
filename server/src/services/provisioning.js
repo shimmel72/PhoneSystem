@@ -28,7 +28,6 @@ import { FEATURE_CODES } from '../lib/feature-codes.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { autoProvisionFanvil, autoProvisionFanvilLegacy, autoProvisionPolycom, autoProvisionYealink } from '../lib/auto-provision.js';
 import { withPhonebook } from './phonebook.js';
-import { moveOf, oneConnection, stageFor, withStandby } from '../lib/transport-stage.js';
 
 /**
  * Auto-provisioning: turning a handset's settings into the file it asks for.
@@ -471,7 +470,7 @@ export function fileName(pattern, vars) {
  * given the identical address. They disagreed once and the difference was a
  * fleet that would not register while the on-screen instructions were right.
  */
-export function deviceVariables(deviceId, { agent = '', stage: wanted } = {}) {
+export function deviceVariables(deviceId, { agent = '' } = {}) {
   const device = db
     .prepare(
       `SELECT d.*, e.number AS extension_number, e.display_name AS extension_name,
@@ -492,10 +491,6 @@ export function deviceVariables(deviceId, { agent = '', stage: wanted } = {}) {
   // The name the phone asking right now gives itself, over the one it gave last
   // time: a handset swapped for another model is the new one from its first fetch.
   if (agent) device.provisioned_agent = agent;
-  // A phone being moved to TLS, once it is to be told: lib/transport-stage.js.
-  const stage = wanted ?? stageFor(device);
-  if (stage === 'both') Object.assign(device, { was_transport: wanted ? device.transport : moveOf(device.id).from_transport, transport: 'transport-tls', srtp_offered: true });
-  else if (stage === 'one') device.transport = oneConnection(device);
 
   const registrar = registrarHost();
   // Whose clock the phone shows: the person's own zone if they have set
@@ -531,7 +526,6 @@ export function deviceVariables(deviceId, { agent = '', stage: wanted } = {}) {
   return {
     device,
     registrar,
-    stage,
     vars: templateVariables({ device, zone, server, orbit, creds, plan, adminPassword: readable(device.web_password) }),
   };
 }
@@ -553,9 +547,6 @@ export function templateVariables({
 }) {
   const mac = (device.mac_address || '').toLowerCase();
   const transport = transportProtocol(device.transport);
-  // A phone in the middle of being moved to TLS offers encryption and does not
-  // insist, so that its calls work whichever connection it finds.
-  const insist = srtpRequired() && !device.srtp_offered;
 
   return {
     mac,
@@ -598,7 +589,7 @@ export function templateVariables({
     // encrypted offer with plain RTP, which under optimistic encryption
     // succeeds and downgrades the call in silence. Hardcode 2 and every UDP
     // phone on the platform stops being able to make a call at all.
-    srtp_yealink: sdesTransport(device.transport) ? (insist ? '2' : '1') : '0',
+    srtp_yealink: sdesTransport(device.transport) ? (srtpRequired() ? '2' : '1') : '0',
     // Fanvil numbers it the same way. Left out of the Fanvil template until
     // an X303W on TLS was refused every call with 488 Not Acceptable Here:
     // SRTP is required by default, and a phone that was never told to
@@ -788,10 +779,10 @@ export function selfProvisions(device) {
  * in before a phone can be provisioned -- and finding them one restart at a
  * time is how provisioning a room full of handsets takes an afternoon.
  */
-export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
+export function renderForDevice(deviceId, { agent = '' } = {}) {
   let loaded;
   try {
-    loaded = deviceVariables(deviceId, { agent, stage: wanted });
+    loaded = deviceVariables(deviceId, { agent });
   } catch (err) {
     // A stored SIP password this key cannot read. decrypt() throws rather than
     // returning an empty string, which is right -- a config file with a blank
@@ -808,7 +799,7 @@ export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
     return { problems: [`A stored credential could not be read: ${err.message}`] };
   }
   if (!loaded) return { problems: ['That device does not exist'] };
-  const { device, registrar, vars, stage } = loaded;
+  const { device, registrar, vars } = loaded;
 
   const model = device.phone_model_id
     ? db.prepare('SELECT * FROM phone_models WHERE id = ?').get(device.phone_model_id)
@@ -888,27 +879,6 @@ export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
   if (problems.length) return { device, model, problems };
 
   const { text, unknown } = render(model.template, vars, { format: model.format });
-  // Where to read the company directory, for an account that has turned it
-  // on. For every other account this is the text above, untouched.
-  let body = withPhonebook(text, {
-    tenant: { phonebook: device.phonebook, provisioning_token: device.provisioning_token },
-    device,
-  });
-  if (stage) {
-    const second = withStandby(body, { stage, from: device.was_transport, server: vars.server });
-    // A template with no room for two connections: changed under a phone that
-    // was moved, or a phone somebody is asking about. The first gets the
-    // ordinary file for its old connection, which the switch takes from it
-    // still, and is put back at the next pass. Never no file: with a new
-    // password, or out of a factory reset, that is a phone with no 911. Nor a
-    // file with the encrypted connection and nothing else.
-    if (!second && stage === 'both') {
-      if (!wanted) return renderForDevice(deviceId, { agent, stage: 'one' });
-      // With no address to fetch from it is that, and not the template, which is short of a line.
-      return { device, model, no_room: Boolean(vars.provisioning_url), problems: ['Its template has no room for a second connection.'] };
-    }
-    body = second ?? body;
-  }
   return {
     device,
     model,
@@ -922,9 +892,12 @@ export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
     warning: registrar.problem ?? null,
     filename: fileName(model.file_pattern, vars),
     contentType: model.format === 'xml' ? 'application/xml' : 'text/plain',
-    body,
-    // 'both' or 'one' for a phone that has been in a move to TLS.
-    stage: stage ?? null,
+    // Where to read the company directory, for an account that has turned it
+    // on. For every other account this is the text above, untouched.
+    body: withPhonebook(text, {
+      tenant: { phonebook: device.phonebook, provisioning_token: device.provisioning_token },
+      device,
+    }),
   };
 }
 

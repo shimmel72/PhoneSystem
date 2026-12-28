@@ -812,39 +812,6 @@ CREATE TABLE IF NOT EXISTS devices (
   virtual_until  TEXT,
   created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
 );
--- ------------------------------------------- phones moving to encryption
--- One row for each phone somebody has asked to be moved from a plain connection
--- to the switch to an encrypted one, and what came of it. While `open` is 1 the
--- switch takes the phone's calls either way. Written by
--- services/transport-move.js; read by lib/transport-stage.js, for the phone's
--- file and for the switch's. A phone with no row here gets neither changed.
-CREATE TABLE IF NOT EXISTS transport_moves (
-  device_id      INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
-  tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  phone_model_id INTEGER,                      -- the template it was started with
-  -- The handset this is about: a row is not for the one that replaces it.
-  mac_address    TEXT    NOT NULL DEFAULT '',
-  from_transport TEXT    NOT NULL,             -- what it had, and goes back to
-  -- waiting   chosen, and nothing done yet
-  -- preparing the switch is being told to take it either way
-  -- sent      the phone has been told
-  -- checking  it is on the encrypted connection; no encrypted call heard yet
-  -- moved     done; it has its old connection in reserve
-  -- put_back  on its old setting again; `note` says why
-  status         TEXT    NOT NULL DEFAULT 'waiting',
-  open           INTEGER NOT NULL DEFAULT 0,
-  on_tls         INTEGER NOT NULL DEFAULT 0,   -- where it was last seen signed in
-  note           TEXT    NOT NULL DEFAULT '',
-  asked_by       TEXT    NOT NULL DEFAULT '',
-  asked_at       TEXT    NOT NULL DEFAULT (datetime('now')),
-  step_at        TEXT    NOT NULL DEFAULT (datetime('now')),  -- when status last changed
-  fetched_at     TEXT,                         -- when it last read a file with two servers in it, or the one after
-  fetched_stage  TEXT    NOT NULL DEFAULT '',  -- both | one
-  -- What was heard of a call the phone itself made on the new connection:
-  -- 1 encrypted, 0 not. NULL until it has made one.
-  call_encrypted INTEGER
-);
-CREATE INDEX IF NOT EXISTS transport_moves_by_tenant ON transport_moves(tenant_id, status);
 -- ------------------------------------------------------ the keys on a phone
 -- What each programmable key on a handset does.
 --

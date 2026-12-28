@@ -79,7 +79,6 @@ import { router as mobileRoutes } from './routes/mobile.js';
 import { router as wakeReceiptRoutes } from './routes/wake-receipt.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as testPhoneRoutes } from './routes/test-phones.js';
-import { router as transportMoveRoutes } from './routes/transport-moves.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
@@ -103,7 +102,6 @@ import { sweepHotDesks } from './services/hotdesk.js';
 import { resumeDuePauses } from './services/recording-key.js';
 import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
-import { sweepMoves, sweepWith } from './services/transport-move.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
@@ -517,7 +515,6 @@ secured.use('/devices', deviceRoutes);
 secured.use('/mobile', mobileRoutes);
 // Ahead of the router whose path it sits under, which would otherwise be asked first.
 secured.use('/provisioning/test-phones', testPhoneRoutes);
-secured.use('/provisioning/transport-moves', transportMoveRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
@@ -1031,19 +1028,6 @@ async function runTestPhoneSweep() {
 }
 const testPhoneTimer = setInterval(leaderOnly('runTestPhoneSweep', runTestPhoneSweep), 60_000);
 testPhoneTimer.unref?.();
-
-// Phones somebody has asked to be moved to an encrypted connection. One small
-// query when there are none, which is always until somebody asks.
-async function runTransportMoves() {
-  try {
-    await sweepMoves();
-  } catch (err) {
-    console.error(`[encryption] could not look at the phones being moved: ${err.message}`);
-  }
-}
-sweepWith(leaderOnly('runTransportMoves', runTransportMoves));
-const transportMoveTimer = setInterval(leaderOnly('runTransportMoves', runTransportMoves), 15_000);
-transportMoveTimer.unref?.();
 
 // Somewhere between fax and CNAM. A voicemail notification that arrives three
 // minutes late is fine; one that arrives an hour late has been overtaken by

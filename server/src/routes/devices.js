@@ -26,7 +26,6 @@ import { asterisk } from '../services/asterisk.js';
 import { rebootEvent } from '../lib/reboot-event.js';
 import { isTestPhone } from '../lib/ring-set.js';
 import { leaveEmergencyCallAlone, removeTestPhone } from '../services/test-phones.js';
-import { assertNotMoving, changedByHand } from '../services/transport-move.js';
 import { noteLeftAtCarrier, releaseLeftovers } from '../services/e911-leftovers.js';
 import { newPhoneWarning } from '../services/e911-missing.js';
 import { EMERGENCY_KINDS, EMERGENCY_ONLY } from '../lib/emergency-only.js';
@@ -483,7 +482,6 @@ router.patch(
       throw new HttpError(422, 'A test phone cannot be changed. Remove it, and make another the way you want it under Phone provisioning, Test phones.');
     }
     const body = parse(deviceSchema.partial(), req.body);
-    assertNotMoving(device, body);
 
     // A browser phone belongs to the person who set it up and is made by the
     // softphone, not by hand (lib/softphone.js). It can be renamed and
@@ -692,7 +690,6 @@ router.patch(
     // the phone can hear it. A restart rather than a re-read, so the phone
     // registers afresh on the new transport.
     let transportNotice;
-    if (after.transport !== device.transport) changedByHand(device, after.transport);
     if (body.transport !== undefined && body.transport !== device.transport && device.phone_model_id) {
       const vendor = db.prepare('SELECT vendor FROM phone_models WHERE id = ?').get(device.phone_model_id)?.vendor;
       const event = rebootEvent(vendor);

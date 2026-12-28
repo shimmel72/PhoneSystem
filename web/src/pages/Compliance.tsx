@@ -367,14 +367,7 @@ export function Compliance() {
             <Row label="Audio to the carrier" value={r.transport.trunk_encrypted ? 'TLS with SRTP' : 'in the clear'} tone={r.transport.trunk_encrypted ? undefined : 'warning'} />
             <Row
               label="Audio to the handsets"
-              value={
-                <>
-                  {r.transport.devices_encrypted} of {r.transport.devices_total} encrypted
-                  {r.transport.devices_encrypted < r.transport.devices_total && (
-                    <> · <Link to="/provisioning" className="text-brand-600 hover:underline dark:text-brand-400">see which</Link></>
-                  )}
-                </>
-              }
+              value={`${r.transport.devices_encrypted} of ${r.transport.devices_total} encrypted`}
               tone={r.transport.devices_encrypted < r.transport.devices_total ? 'warning' : undefined}
             />
             <Row

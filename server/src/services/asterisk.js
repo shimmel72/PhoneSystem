@@ -72,7 +72,6 @@ import {
 } from './recording-key.js';
 import { recordDialRefusal } from './dial-refusals.js';
 import { contactAddress } from '../lib/known-addresses.js';
-import { openEndpoints } from '../lib/transport-stage.js';
 import { dialsEmergency, endpointOf, unexplainedLegs, withEndRefused } from './protected-calls.js';
 
 /**
@@ -176,7 +175,6 @@ const holds = (bridge) => bridge.BridgeTechnology === 'holding_bridge' || bridge
 /** How many legs the switch is asked about for one list, all at once, and how long it has to answer. */
 const LEGS_ASKED = 100;
 const ASK_MS = 2_000;
-const SOUND_AGAIN_MS = 300;
 
 /** Why a phone was not told to read its file again: most restart to do it, and drop the call they are on. */
 const ON_EMERGENCY_CALL =
@@ -1092,8 +1090,6 @@ export class AmiDriver {
       case 'Newstate': {
         const ch = this.live.get(e.Uniqueid);
         if (ch) ch.state = e.ChannelStateDesc;
-        // A call a phone itself began has been answered. See transport-move.js.
-        if (e.ChannelStateDesc === 'Up' && this.legs.get(e.Uniqueid)?.arrived !== undefined) this.onAnswered?.(endpointOf(e.Channel), e.Channel);
         break;
       }
       case 'Hangup':
@@ -1495,14 +1491,8 @@ export class AmiDriver {
       ).run(ip, device.id);
     }
 
-    this.onSignIn?.(aor);
-    // A phone that signs in from another address gets its new contact first and
-    // has its old one removed after. That is not the phone going.
-    const known = this.contacts.get(aor)?.uri;
-    const uri = e.Uri || e.URI || '';
-    if (!registered) {
-      if (!known || !uri || known === uri) this.contacts.delete(aor);
-    } else
+    if (!registered) this.contacts.delete(aor);
+    else
       this.contacts.set(aor, {
         aor,
         device_id: device.id,
@@ -1510,7 +1500,7 @@ export class AmiDriver {
         registered,
         reachable,
         status,
-        uri,
+        uri: e.Uri || e.URI || '',
         user_agent: e.UserAgent || '',
         round_trip_us: Number(e.RoundtripUsec) || null,
         at: new Date().toISOString(),
@@ -2788,63 +2778,12 @@ export class AmiDriver {
     return { loaded: false, why, remedy: loadRemedy(why) };
   }
 
-  /**
-   * How one phone stands on the switch at this moment, asked rather than
-   * remembered: `contacts` keeps one address a phone and the last word on it,
-   * and moving a phone to another connection turns on having seen them all.
-   * `either_way` is whether its calls are taken encrypted or not. Null when
-   * the switch does not know the phone.
-   */
-  async phoneConnections(endpoint) {
-    const res = await this.client.action({ Action: 'PJSIPShowEndpoint', Endpoint: endpoint }, { timeout: ASK_MS });
-    const detail = (res.rows || []).find((r) => r.Event === 'EndpointDetail');
-    if (!detail) return null;
-    return {
-      transport: detail.Transport ?? '',
-      idle: /^(Not in use|Unavailable|Invalid|Unknown)$/i.test(detail.DeviceState ?? ''),
-      either_way: /^sdes$/i.test(detail.MediaEncryption ?? '') && /^(true|yes|1)$/i.test(detail.MediaEncryptionOptimistic ?? ''),
-      contacts: (res.rows || []).filter((r) => r.Event === 'ContactStatusDetail' && !/^Removed$/i.test(r.Status ?? '')).map((r) => ({
-        encrypted: /;transport=tls\b/i.test(r.URI ?? r.Uri ?? ''),
-        answers: !/^(Unavailable|Unreachable)$/i.test(r.Status ?? ''),
-        // It has been asked and has answered. One that has just signed in is
-        // NonQualified for as long as that takes, which says nothing.
-        known: /^(Reachable|Avail)$/i.test(r.Status ?? ''),
-      })),
-    };
-  }
-
-  /**
-   * Has the switch ask a phone now whether it is there. It does by itself once
-   * a minute, and rings nothing it has not had an answer from: too long for a
-   * phone that has just been found on another connection.
-   */
-  async askIfThere(endpoint) {
-    await this.client.action({ Action: 'PJSIPQualify', Endpoint: endpoint }, { timeout: ASK_MS }).catch(() => {});
-  }
-
-  /** Whether the sound on a channel is encrypted: true, false, or null when the switch does not say. */
-  async soundEncrypted(channel) {
-    // Asked the moment a call is answered, the switch may have no sound to speak
-    // of yet and answers with nothing. A call already over answers so as well.
-    for (let tries = 0; tries < 5; tries++) {
-      if (tries) await new Promise((r) => setTimeout(r, SOUND_AGAIN_MS));
-      const res = await this.client.action({ Action: 'Getvar', Channel: channel, Variable: 'CHANNEL(rtp,secure,audio)' }, { timeout: ASK_MS }).catch(() => ({}));
-      if (res.Value === '1') return true;
-      if (res.Value === '0') return false;
-    }
-    return null;
-  }
-
-  /** Whether a phone has a call, or one ringing, going by what the switch has said so far. */
-  onThePhone(endpoint) {
-    return [...this.live.values()].some((c) => endpointOf(c.channel) === endpoint);
-  }
-
   async notifyEndpoint(endpoint, event = 'check-sync') {
     // Here rather than on the buttons, because several things tell a phone to
     // read its file and any of them would end the call.
     // The switch is only asked about a phone it has been heard to have a call on.
-    if (this.onThePhone(endpoint) && (await this.endRefusedOn(endpoint))) return { success: false, message: ON_EMERGENCY_CALL };
+    const busy = [...this.live.values()].some((c) => endpointOf(c.channel) === endpoint);
+    if (busy && (await this.endRefusedOn(endpoint))) return { success: false, message: ON_EMERGENCY_CALL };
 
     const send = () =>
       this.client.action({ Action: 'PJSIPNotify', Endpoint: endpoint, Variable: `Event=${event}` });
@@ -3581,10 +3520,8 @@ function renderPjsipConfUnguarded(tenantId) {
     }
   }
 
-  const moving = openEndpoints(tenant.id);
   for (const d of devices) {
     const id = d.sip_username;
-    const open = moving.get(d.id);
     const test = isTestPhone(d);
     const only = d.status === EMERGENCY_ONLY;
     const recording = only ? 'off' : d.call_recording ?? 'off';
@@ -3653,7 +3590,7 @@ function renderPjsipConfUnguarded(tenantId) {
       // froze that account's SIP config, and every app that signed in after
       // it was refused by the switch while the portal said all was well.
       `callerid=${sanitize(d.display_name ?? d.label)} <${d.number ?? ''}>`,
-      `transport=${open?.transport ?? d.transport}`,
+      `transport=${d.transport}`,
       // How a keypress reaches the switch -- for every endpoint, not just the
       // app's.
       //
@@ -3740,12 +3677,10 @@ function renderPjsipConfUnguarded(tenantId) {
             // the SDP, so it does not have to be one a CA has signed.
             'dtls_auto_generate_cert=yes',
           ]
-        : open || sdesTransport(d.transport)
+        : sdesTransport(d.transport)
           ? [
               'media_encryption=sdes',
-              // A phone being moved to TLS is taken either way until it is
-              // there: see lib/transport-stage.js.
-              `media_encryption_optimistic=${srtpRequired() && !open ? 'no' : 'yes'}`,
+              `media_encryption_optimistic=${srtpRequired() ? 'no' : 'yes'}`,
             ]
           : []),
       // The message-waiting lamp. Without this line the handset subscribes for

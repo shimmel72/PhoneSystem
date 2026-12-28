@@ -1744,13 +1744,6 @@ restart at once, over the old transport, before the switch changes. The
 message after saving says whether it went. If it did not, restart the phone
 by hand: until it fetches its new file, the switch cannot reach it.
 
-Yealink phones can be moved to TLS from the Encrypted connections card on the
-Phone provisioning page instead, which keeps the old connection beside the new
-one until the new one is known to work:
-[encryption.md](encryption.md#from-the-portal-for-yealink-phones). While that
-goes on, and after it, a phone's file ends with a second server the template
-does not have.
-
 ## The company directory on the phone
 
 An account can have its people and shared contacts put on its desk phones. It is

@@ -40,7 +40,6 @@ import { isTestPhone } from '../lib/ring-set.js';
 import { phonebookStatus } from '../services/phonebook.js';
 import { grandstreamModelsFor } from '../lib/phone-keys.js';
 import { timeFanvil, timeFanvilLegacy, timeGrandstream, timePolycom, timeYealink } from '../lib/phone-time.js';
-import { takenBackBy } from '../services/transport-move.js';
 
 export const router = Router();
 
@@ -264,10 +263,7 @@ router.patch(
       // save; what changed about it is.
       detail: { vendor: model.vendor, model: model.model, fields: Object.keys(body) },
     });
-    // Phones moved to encryption that this template cannot keep there. They are
-    // put back by themselves; whoever saved it is told, once.
-    const back = takenBackBy(model.id);
-    res.json({ data: { ...loadModel(model.id), ...(back ? { encryption_put_back: back } : {}) } });
+    res.json({ data: loadModel(model.id) });
   }),
 );
 

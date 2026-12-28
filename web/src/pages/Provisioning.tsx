@@ -12,7 +12,6 @@ import {
 } from '../components/ui';
 import { TemplateTest } from '../components/test-phone';
 import { PhoneDirectoryCard } from '../components/phone-directory';
-import { TransportMoveCard } from '../components/transport-move';
 import { TestPhones } from './TestPhones';
 
 /**
@@ -662,8 +661,6 @@ export function Provisioning() {
       {entered && <ServerCard server={server} params={params} />}
 
       {entered && <PhoneDirectoryCard key={current?.id ?? 'none'} params={params} canChange={canEdit} />}
-
-      {entered && canEdit && <TransportMoveCard key={`encryption-${current?.id ?? 'none'}`} params={params} />}
 
       {/* The vendor account that makes zero-touch possible. Reseller/platform
           only -- it is their relationship with the hardware vendor, and a
@@ -1637,12 +1634,7 @@ function ModelModal({
     request: (body: any) =>
       model ? patch(`/provisioning/models/${model.id}`, body) : post('/provisioning/models', body),
     invalidate: [['phone-models']],
-    success: (d: any) => {
-      const back = d?.encryption_put_back;
-      if (back) return `Template saved. It cannot hold two connections, so ${back === 1 ? 'one phone' : `${back} phones`} moved to an encrypted connection will go back to the old one`;
-      return model ? 'Template saved' : 'Phone model added';
-    },
-    tone: (d: any) => (d?.encryption_put_back ? 'warning' : 'good'),
+    success: model ? 'Template saved' : 'Phone model added',
     onDone: onClose,
   });
 
