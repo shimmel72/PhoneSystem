@@ -313,6 +313,37 @@ describe('a call that is not one record to one leg', () => {
     assert.equal(report.outgoing_at_carrier_cents, 120);
   });
 
+  test('one from before the number they were sent to was written down is a note, and not called unbilled', async () => {
+    pricedFrom('2026-11-20 00:00:00');
+    for (let i = 0; i < 10; i += 1) {
+      const m = String(i * 5).padStart(2, '0');
+      inbound({ when: `2026-11-06 10:${m}:00`, billsec: 120 });
+      rangIn({ when: `2026-11-06 10:${m}:00`, call_sec: 120, billed_sec: 120 });
+      // The account's number in the caller's place, or the caller's own.
+      theirs({ when: `2026-11-06 10:${m}:05`, cli: i % 2 ? '+12165550100' : '+13035550199', cld: '+13035550177', finished_at: at(`2026-11-06 10:${m}:59`), call_sec: 114, billed_sec: 120, cost: '0.12' });
+    }
+    const { notes, counts } = await clean();
+    assert.equal(counts.carrier_only, 0);
+    assert.match(notes.join(' '), /10 calls Telnyx charged for \(\$1\.20\) may be callers sent on to an outside number .* before 2026-11-20, so they are not counted as unbilled/);
+
+    // With no caller there at that moment, longer than the caller was there, of
+    // another account, or a second one for the same caller: missing, as ever.
+    theirs({ when: '2026-11-06 12:00:00', cld: '+13035550177' });
+    theirs({ when: '2026-11-06 10:00:10', cld: '+13035550178', call_sec: 1200, finished_at: at('2026-11-06 10:20:10') });
+    theirs({ when: '2026-11-06 10:20:10', cli: '+12165550200', cld: '+13035550177' });
+    inbound({ when: '2026-11-06 14:00:00' });
+    rangIn({ when: '2026-11-06 14:00:00' });
+    theirs({ when: '2026-11-06 14:00:05', cld: '+13035550177' });
+    theirs({ when: '2026-11-06 14:00:06', cld: '+13035550177' });
+    const r = await run();
+    assert.match(r.findings[0].text, /charged for 4 calls/);
+    assert.match(r.row.report.notes[0], /^11 calls/);
+
+    // And after it, a caller with no such number on the record was not sent on.
+    pricedFrom('2026-11-01 00:00:00');
+    assert.match((await run()).findings[0].text, /charged for 10 calls/);
+  });
+
   test('one that rang and was not taken there is not an answered call', async () => {
     inbound({ when: '2026-11-06 10:00:00', billsec: 90, disposition: 'NO ANSWER', sent_out: '+13035550177', sent_out_cents: 12 });
     rangIn({ when: '2026-11-06 10:00:00', call_sec: 90, billed_sec: 120 });

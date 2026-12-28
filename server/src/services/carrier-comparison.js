@@ -3,7 +3,7 @@ import { platformSetting } from '../lib/platform-settings.js';
 import { csvRow } from '../lib/csv.js';
 import { telnyxRequest } from './telnyx.js';
 import { outboundTrunkFor, serviceDialTarget } from './asterisk.js';
-import { paidCosts } from './rating.js';
+import { paidCosts, pricedAsRungFrom } from './rating.js';
 import { countsAsOutside } from './spend-guard.js';
 import { platformAlertEmail } from './ceiling-alerts.js';
 import { carrierComparisonEmail } from './email-templates.js';
@@ -224,8 +224,13 @@ const EMERGENCY = new Set(['911', '933']);
  *     number they rang is not (`to` is null);
  *   - a call passed on goes on at the carrier while our record of it ends and
  *     another begins. `most` is how long it can have been.
+ *
+ * The number a caller was sent on to has been on the record only since the
+ * December 2026 update, which first started at `noted`. `unsaid` is the callers
+ * from before that: any of them may have been sent on, and nothing here says so.
  */
-function ourCalls(fromMs, toMs, elsewhere) {
+function ourCalls(fromMs, toMs, elsewhere, noted) {
+  const unsaid = new Map();
   const calls = new Map();
   const arrived = new Map();
   const cameIn = new Set();
@@ -273,6 +278,12 @@ function ourCalls(fromMs, toMs, elsewhere) {
     const until = at + r.duration * 1000;
     if (r.billsec > 0) ends.set(callOf(r), Math.max(ends.get(callOf(r)) ?? 0, until));
     if (r.direction === 'inbound') cameIn.add(`${r.tenant_id}|${r.uniqueid}`);
+    if (r.direction === 'inbound' && r.billsec > 0 && !r.sent_out && r.calldate < noted) {
+      const key = `${r.tenant_id}|${r.uniqueid}`;
+      const had = unsaid.get(key);
+      if (had) had.until = Math.max(had.until, until);
+      else unsaid.set(key, { tenant_id: r.tenant_id, from, at, until });
+    }
     if (r.sent_out && r.direction !== 'outbound') {
       add(r, at, { direction: 'outbound', from, to: plain(r.sent_out), until, cents: r.sent_out_cents, rated: true, via: dialled });
     }
@@ -298,7 +309,28 @@ function ourCalls(fromMs, toMs, elsewhere) {
   }
   const all = [...calls.values(), ...[...arrived].filter(([key]) => !cameIn.has(key)).map(([, leg]) => leg)];
   for (const leg of all) leg.most = Math.max(leg.seconds, leg.answered ? ((ends.get(leg.call) ?? 0) - leg.answered) / 1000 : 0);
-  return all;
+  return { ours: all, unsaid: [...unsaid.values()] };
+}
+
+/**
+ * Of the outgoing calls only Telnyx has, those that may be one of the `unsaid`
+ * callers sent on outside: made while the caller was there, from the account
+ * they rang or with their own number shown. One caller is one such call.
+ */
+function perhapsSentOn(theirsOnly, unsaid, owner) {
+  const found = new Set();
+  const taken = new Set();
+  const calls = theirsOnly.filter((y) => y.direction === 'outbound').sort((a, b) => a.at - b.at);
+  for (const y of calls) {
+    const [x] = unsaid
+      .filter((c) => !taken.has(c) && y.at >= c.at - APART_S * 1000 && y.ended <= c.until + APART_S * 1000
+        && (c.from === y.from || (y.from && owner.get(y.from) === c.tenant_id)))
+      .sort((a, b) => (b.from === y.from) - (a.from === y.from) || a.until - b.until);
+    if (!x) continue;
+    taken.add(x);
+    found.add(y);
+  }
+  return found;
 }
 
 /**
@@ -392,7 +424,7 @@ const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n ==
  * Puts the two sides together. Pure, but for reading which numbers are whose.
  * Exported for the tests; compareMonth() is what is run.
  */
-export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = [], notNumbers = 0, unread = 0 }) {
+export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = [], notNumbers = 0, unread = 0, unsaid = [], noted = '' }) {
   const inside = (c) => c.at >= from && c.at < to;
   const owner = new Map(db.prepare('SELECT e164, tenant_id FROM dids').all().map((d) => [plain(d.e164), d.tenant_id]));
   const { pairs, oursOnly, theirsOnly } = pairUp(ours, theirs, owner);
@@ -431,6 +463,8 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
     if (y.direction === 'outbound' && y.billed > 0 && x.seconds > 0 && x.rated && sameSeconds) { outOurs += x.cents; outTheirs += y.cents; }
   }
   const missed = [];
+  const sentOn = perhapsSentOn(theirsOnly.filter((y) => y.billed > 0 || y.cents > 0), unsaid, owner);
+  const maybe = [];
   const strangers = new Map();
   for (const y of theirsOnly) {
     file(y, ourNumber(y), addTheirs);
@@ -440,6 +474,10 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
     // Nor does a toll-free number or a public service, and a caller sent on to
     // one by a menu has no number for it on the record.
     if (y.cents <= 0 && y.direction === 'outbound' && !countsAsOutside(`+${y.to}`)) continue;
+    if (sentOn.has(y)) {
+      maybe.push(y);
+      continue;
+    }
     const tenant = owner.get(ourNumber(y));
     if (!owner.has(ourNumber(y))) strangers.set(ourNumber(y) || '', (strangers.get(ourNumber(y) || '') ?? 0) + 1);
     missed.push({ y, tenant_id: tenant ?? null });
@@ -521,6 +559,7 @@ export function buildReport({ month, from, to, ours, theirs, usage, elsewhere = 
         .map(([n, t]) => ({ number: shown(n), account: names.get(owner.get(n)) ?? '', known: owner.has(n), ...row(t) }))
         .sort((a, b) => b.carrier.cents - a.carrier.cents || b.ours.calls - a.ours.calls),
       notes: [
+        ...(maybe.length ? [`${count(maybe.length, 'call')} Telnyx charged for (${dollars(maybe.reduce((n, y) => n + y.cents, 0))}) may be ${maybe.length === 1 ? 'a caller' : 'callers'} sent on to an outside number by a menu, a queue or a group. That was not written on the record before ${noted.slice(0, 10)}, so ${maybe.length === 1 ? 'it is' : 'they are'} not counted as unbilled.`] : []),
         ...(elsewhere.length ? [`Left out, because their own trunk is not with Telnyx: ${elsewhere.join(', ')}.`] : []),
         ...(notNumbers ? [`${count(notNumbers, 'Telnyx record')} for something other than a phone number, such as a receptionist’s address, ${notNumbers === 1 ? 'was' : 'were'} not compared.`] : []),
         ...(unread ? [`${count(unread, 'Telnyx record')} had no time or direction and ${unread === 1 ? 'was' : 'were'} not compared.`] : []),
@@ -565,8 +604,11 @@ export async function compareMonth(month, { now = new Date(), say = () => {} } =
   say('Reading Telnyx’s totals');
   const usage = await usageTotals(from, to);
   say('Comparing');
-  const ours = ourCalls(from - DAY_MS, to + DAY_MS, elsewhere);
-  return buildReport({ month, from, to, ours, theirs, usage, elsewhere: away.map((t) => t.name), notNumbers, unread });
+  // The same update brought the number a caller was sent on to and the pricing
+  // this is the first moment of, which is the one that was written down.
+  const noted = pricedAsRungFrom();
+  const { ours, unsaid } = ourCalls(from - DAY_MS, to + DAY_MS, elsewhere, noted);
+  return buildReport({ month, from, to, ours, theirs, usage, elsewhere: away.map((t) => t.name), notNumbers, unread, unsaid, noted });
 }
 
 // ---------------------------------------------------------------- runs ----
