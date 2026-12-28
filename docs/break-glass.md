@@ -44,11 +44,22 @@ None of this can be made on the day.
 Its only administrator has left, or is ill. Confirm who is asking, by calling a
 number already on the account and not one they give you. Prefer giving *them*
 access: reset the password of a person they name (Users), or send that person a
-new invitation. Only if that cannot be done in time, open the item yourself in
+new invitation. If what is lost is their authenticator **and** its backup codes,
+press **Reset two-step** beside their name on the account's Users page. Another
+administrator of the account can do that by themselves, and should. When you do
+it, it asks who asked and how you made sure of them, and for the account's only
+administrator it also asks you to say that you followed this procedure: identify
+them by calling a number already on the account, with a second person there, and
+keep the record. They are emailed, and so are the account's other administrators,
+or its billing contact and the platform administrators when there is no other.
+The password is still needed, and they set up a new authenticator at the next
+sign-in. Only if that cannot be done in time, open the item yourself in
 the portal as the emergency login. Read or play the one thing that is needed.
 
 **2. No platform administrator can sign in.** Passwords or authenticators are
-lost. Use the envelope. If it is lost too, somebody with root on the server can
+lost. (If one of them still can, it is not an emergency: they press **Reset
+two-step** on the other's row under Staff logins. Nobody can reset their own.)
+Use the envelope. If it is lost too, somebody with root on the server can
 make a new administrator with `scripts/create-admin.mjs`. That command writes
 nothing to the activity log, so the record below is the only trace that it was
 used. (Its `--reset` sets a password and does not remove an authenticator: for a
@@ -80,8 +91,10 @@ Asterisk.
 
 1. Sign the emergency login out, change its password, cross off the backup codes
    that were used (each works once), and seal a new envelope. When few codes are
-   left, make a new emergency login and disable this one: the portal does not
-   issue more for the same authenticator.
+   left, make a new set while you are signed in as that login: **Settings →
+   Two-factor authentication → Make new backup codes**. It takes the password and
+   a code from its authenticator, and the old codes stop, so the new list goes in
+   the envelope at once.
 2. Disable any login made in case 2, once the ordinary ones work.
 3. If the key was seen by anybody it was not meant for, rotate it
    ([encryption.md](encryption.md#rotating-the-key)).

@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { HttpError } from './http.js';
+import { HttpError, unauthorised } from './http.js';
 
 /**
  * A web page of their own for people who only have a phone.
@@ -66,6 +66,8 @@ export const PERSONAL_ROUTES = [
   'POST /api/auth/mfa/enable',
   'POST /api/auth/mfa/verify',
   'POST /api/auth/mfa/disable',
+  'GET /api/auth/mfa/backup-codes',
+  'POST /api/auth/mfa/backup-codes',
   'POST /api/auth/mfa/sms/start',
   'POST /api/auth/mfa/sms/confirm',
   'POST /api/auth/mfa/sms/send',
@@ -79,6 +81,8 @@ export const PERSONAL_ROUTES = [
   'GET /api/legal/pending',
   'GET /api/legal/notice',
   'POST /api/legal/accept',
+  // Planned work, as the sign-in page shows it to anybody.
+  'GET /api/maintenance/current',
   // Who they are, their line and their phones (routes/my.js), and the
   // settings of a line they hold.
   'GET /api/my',
@@ -169,7 +173,7 @@ export function personalGate(req, user, { audience, session }) {
   // came in by is shut. It is also where somebody lands who was an
   // administrator a moment ago and is now an ordinary user.
   if (!personalPortalOn(user)) {
-    throw new HttpError(401, 'The web page is switched off for you. Use the desktop or mobile app, or ask your administrator.');
+    throw unauthorised('portal_off', 'The web page is switched off for you. Use the desktop or mobile app, or ask your administrator.');
   }
   if (!personalMayCall(req.method, req.originalUrl)) {
     throw new HttpError(403, 'This is not part of your own page. Ask an administrator of your account.');
@@ -218,7 +222,17 @@ export function endPersonalSessions(tenantId, userId = null) {
     `UPDATE sessions SET ended_at = datetime('now'), ended_reason = 'portal_off'
       WHERE actor = 'user' AND audience = 'portal' AND ended_at IS NULL AND actor_id = ?`,
   );
+  // One that had run out already counts as ended by somebody from now on, as in
+  // endAllSessions: a page left open by one would keep its browser phone.
+  const late = db.prepare(
+    `UPDATE sessions SET ended_reason = 'portal_off'
+      WHERE actor = 'user' AND audience = 'portal' AND ended_reason IN ('idle', 'expired')
+        AND ended_at > datetime('now', '-1 day') AND actor_id = ?`,
+  );
   let ended = 0;
-  for (const id of shut) ended += end.run(id).changes;
+  for (const id of shut) {
+    ended += end.run(id).changes;
+    late.run(id);
+  }
   return { people: shut, ended };
 }

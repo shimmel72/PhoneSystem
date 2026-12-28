@@ -9,6 +9,8 @@ import { audit } from '../lib/audit.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { resellerAgreement, resellerEarnings } from '../services/billing.js';
+import { setHouse, unpaidTo } from '../services/reseller-payouts.js';
+import { taxFormsOfReseller } from '../services/reseller-tax-forms.js';
 
 export const router = Router();
 
@@ -137,8 +139,8 @@ router.post(
         .prepare(
           `INSERT INTO resellers (name, slug, brand_name, brand_color, support_email,
                                   support_phone, reseller_plan_id, wholesale_discount_pct,
-                                  margin_cents, status, coop_since)
-           VALUES (?,?,?,?,?,?,?,?,?,?, CASE WHEN ? THEN date('now') ELSE NULL END)`,
+                                  margin_cents, status, coop_since, statement_emails_since)
+           VALUES (?,?,?,?,?,?,?,?,?,?, CASE WHEN ? THEN date('now') ELSE NULL END, datetime('now'))`,
         )
         .run(
           body.name,
@@ -237,6 +239,31 @@ router.patch(
   }),
 );
 
+/**
+ * Whether this reseller is the platform's own direct sales: its customers
+ * are the platform's, it earns nothing, and it is in no payout or total of
+ * what resellers were paid. One reseller at most, and only when the operator
+ * says so -- no reseller is ever taken for one by its name.
+ */
+router.put(
+  '/:id/house',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const reseller = req.scope.assertReseller(req.params.id);
+    const body = parse(z.object({ house: z.boolean(), leave_unpaid: z.boolean().optional() }), req.body ?? {});
+    const { reseller: row, changed, left_cents } = setHouse(reseller.id, body.house, { leaveUnpaid: body.leave_unpaid });
+    if (changed) {
+      audit(req, {
+        action: body.house ? 'reseller.house_on' : 'reseller.house_off',
+        entity: 'reseller',
+        entityId: reseller.id,
+        detail: body.house ? { left_unpaid_cents: left_cents } : { owed_again_cents: unpaidTo(reseller.id) },
+      });
+    }
+    res.json({ data: { ...row, left_unpaid_cents: left_cents } });
+  }),
+);
+
 router.delete(
   '/:id',
   requireRole('super_admin'),
@@ -248,7 +275,9 @@ router.delete(
     if (tenants) {
       throw new HttpError(409, `Move or delete this reseller's ${tenants} customer account(s) first`);
     }
+    const removeForms = taxFormsOfReseller(reseller.id);
     db.prepare('DELETE FROM resellers WHERE id = ?').run(reseller.id);
+    removeForms();
     audit(req, { action: 'reseller.deleted', entity: 'reseller', entityId: reseller.id });
     res.json({ ok: true });
   }),

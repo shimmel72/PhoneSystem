@@ -2798,11 +2798,33 @@ CREATE TABLE IF NOT EXISTS account_credits (
 );
 CREATE INDEX IF NOT EXISTS idx_account_credits_tenant ON account_credits(tenant_id);
 
+-- What leaves a customer's credit other than by paying a bill: money given
+-- back to them ('returned'), or money that never arrived, because the payment
+-- it came from was recorded by mistake ('payment_undone'). It records what a
+-- person did; nothing here moves money. A mistake in it is taken back by a
+-- second row of minus the amount, naming the first, and never by deleting.
+CREATE TABLE IF NOT EXISTS credit_returns (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  credit_id     INTEGER NOT NULL,
+  kind          TEXT    NOT NULL DEFAULT 'returned',
+  amount_cents  INTEGER NOT NULL,
+  returned_on   TEXT    NOT NULL DEFAULT '',
+  method        TEXT    NOT NULL DEFAULT '',
+  reference     TEXT    NOT NULL DEFAULT '',
+  -- The payments row that took the payment back, for 'payment_undone'.
+  payment_id    INTEGER,
+  undoes_id     INTEGER UNIQUE,
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_credit_returns_credit ON credit_returns(credit_id);
+
 -- Every time a person starts or stops being a paid seat on an account, with
 -- the plan's price at that moment. Written by triggers on `users` (see
 -- migrate() in db/index.js), so no path that adds, moves, suspends or
 -- removes somebody can be missed. Read only for proration, which is off
--- unless BILLING_PRORATION is set; `invoice_id` is the invoice whose snapshot
+-- until somebody turns it on; `invoice_id` is the invoice whose snapshot
 -- had already counted the change, so each change is looked at once.
 -- tenant_id is not a foreign key: a row is written while an account's people
 -- are being deleted with it.
@@ -2920,6 +2942,144 @@ CREATE TABLE IF NOT EXISTS billing_settings (
   updated_by  TEXT NOT NULL DEFAULT ''
 );
 
+-- Reminders that an account's contract term is nearly up, once each
+-- (services/contracts.js): `step` is how many days before `ends_on` it was
+-- for, `audience` whether the provider or the customer was told. The UNIQUE
+-- is what sends each once; a changed contract has a new end, and starts again.
+CREATE TABLE IF NOT EXISTS contract_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  ends_on     TEXT    NOT NULL,
+  step        INTEGER NOT NULL,
+  audience    TEXT    NOT NULL,
+  sent        INTEGER NOT NULL DEFAULT 0,
+  sent_to     TEXT    NOT NULL DEFAULT '',
+  detail      TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, ends_on, step, audience)
+);
+
+-- What the operator files with the FCC and others, and when
+-- (services/filings.js). Nothing here files anything. A date is only a
+-- suggestion, and nobody is reminded of it, until somebody confirms it.
+CREATE TABLE IF NOT EXISTS filings (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug          TEXT    UNIQUE,                    -- one of ours, or NULL for one the operator added
+  name          TEXT    NOT NULL,
+  note          TEXT    NOT NULL DEFAULT '',
+  link          TEXT    NOT NULL DEFAULT '',
+  due_on        TEXT,
+  every_months  INTEGER NOT NULL DEFAULT 12,       -- 0 is once
+  status        TEXT    NOT NULL DEFAULT 'suggested', -- suggested | confirmed | not_ours | done
+  confirmed_by  TEXT    NOT NULL DEFAULT '',
+  confirmed_at  TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS filing_history (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  filing_id   INTEGER NOT NULL REFERENCES filings(id) ON DELETE CASCADE,
+  due_on      TEXT    NOT NULL,
+  filed_on    TEXT    NOT NULL,
+  reference   TEXT    NOT NULL DEFAULT '',
+  recorded_by TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_filing_history ON filing_history(filing_id, due_on);
+
+-- Reminders the operator has been sent, so each goes once: a filing date, or
+-- an account about to be billed on tax rates nobody has checked.
+CREATE TABLE IF NOT EXISTS operator_notices (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  sent_to    TEXT NOT NULL DEFAULT '',             -- empty while it is being sent
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, subject)
+);
+
+-- Outages, written down by hand while the facts are fresh.
+CREATE TABLE IF NOT EXISTS outages (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at    TEXT    NOT NULL,                  -- UTC
+  discovered_at TEXT,
+  ended_at      TEXT,                              -- NULL while it goes on
+  what          TEXT    NOT NULL,
+  cause         TEXT    NOT NULL DEFAULT '',
+  lines         INTEGER NOT NULL DEFAULT 0,
+  numbers       INTEGER NOT NULL DEFAULT 0,
+  complete_loss INTEGER NOT NULL DEFAULT 0,
+  affected_911  TEXT    NOT NULL DEFAULT 'unknown', -- yes | no | unknown
+  told          TEXT    NOT NULL DEFAULT '',
+  created_by    TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  updated_by    TEXT    NOT NULL DEFAULT '',
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Lines by state as they stood on June 30 and December 31, the two days the
+-- FCC asks about. Kept because neither can be counted afterwards.
+CREATE TABLE IF NOT EXISTS subscriber_counts (
+  as_of    TEXT PRIMARY KEY,
+  taken_at TEXT NOT NULL DEFAULT (datetime('now')),
+  counted  TEXT NOT NULL DEFAULT '[]'
+);
+
+-- An account whose calls of one day (UTC) were unlike its last thirty
+-- (services/unusual-calls.js). A report: nothing is refused because of a row.
+CREATE TABLE IF NOT EXISTS unusual_calls (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day        TEXT    NOT NULL,
+  reasons    TEXT    NOT NULL DEFAULT '[]',
+  figures    TEXT    NOT NULL DEFAULT '{}',
+  looked_by  TEXT    NOT NULL DEFAULT '',
+  looked_at  TEXT,
+  note       TEXT    NOT NULL DEFAULT '',
+  created_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (tenant_id, day)
+);
+
+-- A month of our call records held against the carrier's own
+-- (services/carrier-comparison.js). `report` is the whole answer as JSON. It
+-- is only ever read: nothing here changes a call or a bill.
+CREATE TABLE IF NOT EXISTS carrier_comparisons (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  month       TEXT    NOT NULL,                       -- YYYY-MM, in UTC
+  status      TEXT    NOT NULL DEFAULT 'running',     -- running | done | failed
+  automatic   INTEGER NOT NULL DEFAULT 0,
+  started_by  TEXT    NOT NULL DEFAULT '',
+  started_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  progress    TEXT    NOT NULL DEFAULT '',
+  progress_at TEXT    NOT NULL DEFAULT (datetime('now')),
+  finished_at TEXT,
+  error       TEXT    NOT NULL DEFAULT '',
+  findings    INTEGER NOT NULL DEFAULT 0,
+  report      TEXT    NOT NULL DEFAULT '{}',
+  told_to     TEXT    NOT NULL DEFAULT '',            -- who was emailed, once they were
+  told_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparisons_month ON carrier_comparisons(month, id);
+
+-- The calls that comparison could not pair up, or whose lengths disagree.
+-- They go with the account they belong to, and with the call records' own age
+-- limit (services/cdr-retention.js).
+CREATE TABLE IF NOT EXISTS carrier_comparison_calls (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  comparison_id INTEGER NOT NULL REFERENCES carrier_comparisons(id) ON DELETE CASCADE,
+  tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL,                     -- carrier_only | ours_only | length
+  direction     TEXT    NOT NULL,
+  call_at       TEXT    NOT NULL,
+  from_number   TEXT    NOT NULL DEFAULT '',
+  to_number     TEXT    NOT NULL DEFAULT '',
+  our_seconds   INTEGER,
+  carrier_seconds INTEGER,
+  billed_seconds  INTEGER,
+  cost_cents    REAL
+);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparison_calls ON carrier_comparison_calls(comparison_id, kind);
+CREATE INDEX IF NOT EXISTS idx_carrier_comparison_calls_tenant ON carrier_comparison_calls(tenant_id);
+
 -- What collections did about one invoice, once each: a reminder sent N days
 -- after it fell due (`step` is N), the late fee put on the account, the
 -- notice that calling would be restricted, and the restriction itself.
@@ -2943,17 +3103,48 @@ CREATE TABLE IF NOT EXISTS billing_notices (
 );
 CREATE INDEX IF NOT EXISTS idx_billing_notices_tenant ON billing_notices(tenant_id);
 
--- An address mail could not be delivered to, as the mail server said at the
--- moment of sending (a 5xx refusal of that recipient). Bounces that arrive
--- later, by mail or by a provider's notification, are not received here yet:
--- docs/payments.md says what that would take. `cleared_at` is set when a
--- later message to the same address is accepted.
+-- One trace of the switch's calls, asked for by a super administrator
+-- (services/call-trace.js). `report` is one encrypt() value: it has no
+-- passwords in it, and it does have who called whom. Deleted after 7 days.
+CREATE TABLE IF NOT EXISTS call_traces (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  token       TEXT    NOT NULL UNIQUE,         -- names its files in the request folder
+  status      TEXT    NOT NULL DEFAULT 'waiting', -- waiting | recording | done | failed | no_helper
+  seconds     INTEGER NOT NULL,
+  packets     INTEGER NOT NULL DEFAULT 0,
+  wanted      TEXT    NOT NULL DEFAULT '',  -- only calls with this in them
+  asked_by    TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  ends_at     TEXT,                            -- when a recording trace stops, UTC
+  finished_at TEXT,
+  calls       INTEGER,
+  report      TEXT    NOT NULL DEFAULT '',
+  error       TEXT    NOT NULL DEFAULT ''
+);
+
+-- "We are working on the phones on Saturday": shown at the top of the portal
+-- and on the sign-in page between the two times (routes/maintenance.js).
+-- Plain text. With no reseller it is for everybody.
+CREATE TABLE IF NOT EXISTS maintenance_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id INTEGER REFERENCES resellers(id) ON DELETE CASCADE,
+  message     TEXT    NOT NULL,
+  starts_at   TEXT    NOT NULL,                -- UTC
+  ends_at     TEXT    NOT NULL,
+  created_by  TEXT    NOT NULL DEFAULT '',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+-- An address mail could not be delivered to: as the mail server said at the
+-- moment of sending (a 5xx refusal of that recipient), or as Amazon or Telnyx
+-- said afterwards (routes/mail-webhooks.js). It holds nothing back.
+-- `cleared_at` is set when the address takes mail again, or by hand.
 CREATE TABLE IF NOT EXISTS mail_bounces (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   address     TEXT    NOT NULL,                -- lower case
   tenant_id   INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
   kind        TEXT    NOT NULL DEFAULT 'bounce',   -- bounce | complaint
-  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent
+  source      TEXT    NOT NULL DEFAULT '',     -- smtp: refused as it was sent | amazon | telnyx
   detail      TEXT    NOT NULL DEFAULT '',
   created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
   cleared_at  TEXT
@@ -3338,6 +3529,73 @@ CREATE TABLE IF NOT EXISTS reseller_agreements (
   created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_reseller_agreements ON reseller_agreements(reseller_id, signed_on);
+
+-- Where a reseller's payouts are sent. A change is a new row and never an
+-- edit, so what they were before it is known: the ones in force are the
+-- newest whose hold is over, and a changed set waits out `hold_until` first
+-- (services/reseller-payout-details.js). The account number is stored
+-- encrypted, and emptied once the row has been replaced.
+CREATE TABLE IF NOT EXISTS reseller_payout_details (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id    INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  method         TEXT NOT NULL,                -- ach | wire | check
+  account_name   TEXT NOT NULL,
+  bank_name      TEXT NOT NULL DEFAULT '',
+  account_type   TEXT NOT NULL DEFAULT '',     -- checking | savings, for ach
+  routing_number TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',     -- encrypted
+  account_last4  TEXT NOT NULL DEFAULT '',
+  mail_to        TEXT NOT NULL DEFAULT '',     -- where a cheque is posted
+  contact_email  TEXT NOT NULL,                -- who hears about payouts
+  set_by         TEXT NOT NULL DEFAULT '',
+  set_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  hold_until     TEXT,                         -- NULL: never held
+  withdrawn_at   TEXT,                         -- cancelled or replaced before use
+  withdrawn_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_payout_details ON reseller_payout_details(reseller_id, id);
+
+-- The tax form a reseller gave: a W-9, or a W-8 from outside the United
+-- States. The file is sealed on disk (services/reseller-tax-forms.js) and the
+-- tax number stored encrypted. The newest is the one relied on; earlier ones
+-- are kept, because the payments made while they were on file relied on them.
+CREATE TABLE IF NOT EXISTS reseller_tax_forms (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id  INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL,                  -- w9 | w8
+  legal_name   TEXT NOT NULL,
+  id_type      TEXT NOT NULL DEFAULT '',       -- ein | ssn | foreign
+  tax_id       TEXT NOT NULL DEFAULT '',       -- encrypted
+  tax_id_last4 TEXT NOT NULL DEFAULT '',
+  signed_on    TEXT NOT NULL,
+  filename     TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  path         TEXT NOT NULL,
+  bytes        INTEGER NOT NULL,
+  sha256       TEXT NOT NULL,
+  uploaded_by  TEXT NOT NULL DEFAULT '',
+  uploaded_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_tax_forms ON reseller_tax_forms(reseller_id, id);
+
+-- Emails to resellers about their money, one row for each address, so each
+-- goes once and one that could not be sent is tried again
+-- (services/reseller-notices.js). `ref_id` is the statement, or the row of
+-- payout details that was put in place.
+CREATE TABLE IF NOT EXISTS reseller_notices (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reseller_id INTEGER NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,                   -- statement | payout_details
+  ref_id      INTEGER NOT NULL,
+  address     TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'waiting', -- waiting | sent | refused | dropped
+  detail      TEXT NOT NULL DEFAULT '',
+  tried_at    TEXT,
+  sent_at     TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (kind, ref_id, address)
+);
+CREATE INDEX IF NOT EXISTS idx_reseller_notices ON reseller_notices(state, created_at);
 
 -- ------------------------------------------------- know your customer
 -- Who an account really is: the business, its identifier, the person

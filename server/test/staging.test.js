@@ -1,0 +1,148 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import Database from 'better-sqlite3';
+import { parseEnv } from '../../scripts/lib/load-env.mjs';
+import { envProblems, looksLive, REQUIRED, stagingEnv } from '../../scripts/lib/staging.mjs';
+import { providerReport } from '../src/lib/provider-report.js';
+import { startServer } from './helpers/server.js';
+
+/**
+ * A restored backup made into a copy that can reach nobody
+ * (scripts/staging.mjs, docs/staging.md): from every live setting there is,
+ * and from a database with one of everything that reaches out.
+ */
+
+const ROOT = path.join(import.meta.dirname, '..', '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'staging.mjs');
+const URL_ = 'https://staging.example.com';
+let dir;
+let env;
+let dbFile;
+
+before(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phonesys-staging-'));
+  fs.mkdirSync(path.join(dir, 'server', 'data'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'bin'));
+  dbFile = path.join(dir, 'server', 'data', 'phonesystem.db');
+  const seed = { ...process.env, DB_PATH: dbFile };
+  delete seed.NODE_PATH;
+  execFileSync(process.execPath, ['src/db/seed.js', '--force'], { cwd: path.join(ROOT, 'server'), env: seed, stdio: 'ignore' });
+  const db = new Database(dbFile);
+  const tenant = db.prepare("SELECT id FROM tenants LIMIT 1").get().id;
+  db.prepare("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://customer.example/hook', 'enc:v1:x', 'call.completed')").run(tenant);
+  db.prepare("INSERT INTO tenant_sso (tenant_id, client_secret, enabled) VALUES (?, 'enc:v1:x', 1)").run(tenant);
+  db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id) VALUES ('yealink', 'K')").run();
+  db.prepare('UPDATE tenants SET autopay = 1 WHERE id = ?').run(tenant);
+  db.prepare("INSERT INTO platform_settings (key, value) VALUES ('log_shipping', '{\"on\":true}'), ('log_shipping_secret', 'enc:v1:x')").run();
+  assert.ok(db.prepare("SELECT count(*) AS n FROM trunks WHERE password != ''").get().n);
+  db.close();
+  // systemd: nothing is running, and it is told to read its files again.
+  fs.writeFileSync(path.join(dir, 'bin', 'systemctl'), `#!/bin/sh\necho "$*" >> '${dir}/systemctl'\nif [ "$1" = is-active ] && [ "$2" = "$(cat '${dir}/running' 2>/dev/null)" ]; then echo active; exit 0; fi\n[ "$1" = is-active ] && { echo inactive; exit 3; }\nexit 0\n`, { mode: 0o755 });
+  // Every setting the portal knows, with something in it: what a real one could hold at the most.
+  const example = fs.readFileSync(path.join(ROOT, 'server', '.env.example'), 'utf8');
+  const every = [...new Set([...example.matchAll(/^#?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]))];
+  assert.ok(every.length > 150);
+  const live = {
+    DB_PATH: './data/phonesystem.db', PUBLIC_BASE_URL: 'https://portal.example.com', ASTERISK_DRIVER: 'ami', NODE_ENV: 'production', DEMO_MODE: 'false',
+    PORT: '4000', SECRET_KEY: 'k'.repeat(40), PLATFORM_NAME: 'Cloud Pathway',
+  };
+  fs.writeFileSync(path.join(dir, 'server', '.env'), every.map((k) => `${k}=${live[k] ?? (/_PROVIDER$|_DRIVER$/.test(k) ? 'telnyx' : `live-${k}`)}`).join('\n'));
+  env = { ...process.env, STAGING_APP: dir, STAGING_UNITS: path.join(dir, 'units'), PATH: `${dir}/bin:${process.env.PATH}` };
+  delete env.NODE_PATH;
+});
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+const run = (args, running = '') => {
+  fs.writeFileSync(path.join(dir, 'running'), running);
+  return spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8' });
+};
+const settings = () => parseEnv(fs.readFileSync(path.join(dir, 'server', '.env'), 'utf8'));
+
+test('a restored backup is not safe, and it is said', () => {
+  const r = run(['check']);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /NOT SAFE/);
+  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /can reach the internet/]) assert.match(r.stdout, line);
+  assert.doesNotMatch(r.stdout, /live-TELNYX_API_KEY/, 'names, not values');
+});
+
+test('it changes nothing without being told that this is the copy, on the live address, or where the portal runs', () => {
+  const file = path.join(dir, 'server', '.env');
+  const was = fs.readFileSync(file, 'utf8');
+  for (const [args, running, why] of [
+    [['--url', URL_], '', /--this-is-a-copy/],
+    [['--url', 'https://portal.example.com', '--this-is-a-copy'], '', /live portal's own address/],
+    [['--url', URL_, '--this-is-a-copy'], 'phonesystem.service', /phonesystem\.service is running/],
+    [['--url', URL_, '--this-is-a-copy'], 'asterisk.service', /asterisk\.service is running/],
+    [['--this-is-a-copy'], '', /--url/],
+  ]) {
+    const r = run(['prepare', ...args], running);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, why);
+    assert.match(r.stderr, /Nothing was changed/);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), was);
+  const certificates = path.join(dir, 'letsencrypt');
+  fs.mkdirSync(path.join(certificates, 'portal.example.com'), { recursive: true });
+  assert.match(looksLive({ env: parseEnv(was), url: URL_, certificates }), /it is the live server/);
+});
+
+test('disarmed: no live setting is left, whatever it was, and nothing in the database reaches out', () => {
+  fs.writeFileSync(path.join(dir, 'server', '.env.from-backup-2026'), 'TELNYX_API_KEY=x');
+  const r = run(['prepare', '--url', URL_, '--this-is-a-copy']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Safe\./);
+  assert.doesNotMatch(r.stdout, /live-/);
+  assert.equal(fs.existsSync(path.join(dir, 'server', '.env.from-backup-2026')), false);
+  const now = settings();
+  for (const secret of ['TELNYX_API_KEY', 'SMTP_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'AMI_PASSWORD', 'APNS_KEY', 'ALERT_WEBHOOK_URL', 'ALERT_SMS', 'ALERT_EMAIL', 'BACKUP_OFFSITE_RSYNC', 'WATCHDOG_PING_URL']) {
+    assert.equal(now[secret], undefined, secret);
+  }
+  assert.notEqual(now.JWT_SECRET, 'live-JWT_SECRET');
+  assert.equal(now.SECRET_KEY, 'k'.repeat(40), 'the key to its own data stays');
+  assert.equal(now.PLATFORM_NAME, 'Cloud Pathway');
+  assert.equal(now.PUBLIC_BASE_URL, URL_);
+  // The portal's own account of itself agrees.
+  assert.deepEqual(providerReport(now).providers.filter((p) => p.state === 'live').map((p) => p.key), []);
+  const db = new Database(dbFile, { readonly: true });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM trunks WHERE password != '' OR status != 'disabled'").get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM webhook_endpoints WHERE enabled = 1').get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM redirect_accounts').get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tenants WHERE autopay = 1').get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%'").get().n, 0);
+  assert.ok(db.prepare('SELECT count(*) AS n FROM tenants').get().n, 'the customers are still there');
+  db.close();
+  for (const d of ['phonesystem.service.d', 'phonesystem-.service.d']) {
+    assert.match(fs.readFileSync(path.join(dir, 'units', d, 'staging.conf'), 'utf8'), /^IPAddressDeny=any\nIPAddressAllow=localhost$/m);
+  }
+  assert.match(fs.readFileSync(path.join(dir, 'systemctl'), 'utf8'), /daemon-reload/);
+  assert.equal(run(['check']).status, 0);
+  assert.equal(run(['prepare', '--url', URL_, '--this-is-a-copy']).status, 0, 'and again');
+});
+
+test('the portal starts on it, says it is a copy on the sign-in page, and has no carrier', async () => {
+  const child = { ...env, ...settings(), DB_PATH: dbFile, MAIL_OUTBOX: path.join(dir, 'outbox'), AUDIT_LOG_FILE: 'off', RECORDINGS_DIR: dir, VOICEMAIL_DIR: dir, FAX_DIR: dir };
+  delete child.PORT;
+  const server = await startServer({ cwd: path.join(ROOT, 'server'), env: child });
+  try {
+    const notices = await (await fetch(`${server.base}/notices`)).json();
+    assert.match(notices.data[0].message, /copy for testing/);
+    const health = await (await fetch(`${server.base}/health`)).json();
+    assert.equal(health.asterisk_driver, 'mock');
+    assert.equal(health.providers.telnyx_key, 'missing');
+  } finally {
+    server.stop();
+  }
+});
+
+test('a live setting put back, or one nobody has heard of, is found', () => {
+  const good = parseEnv(stagingEnv({}, URL_).text);
+  assert.deepEqual(envProblems(good), []);
+  assert.equal(envProblems({ ...good, NEXT_YEARS_API_KEY: 'x' }).length, 1);
+  for (const k of Object.keys(REQUIRED)) assert.equal(envProblems({ ...good, [k]: 'something' }).length, 1, k);
+  assert.equal(envProblems({ ...good, ALERT_EMAIL: '' }).length, 0, 'a line left empty is nothing');
+});

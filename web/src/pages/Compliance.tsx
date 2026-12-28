@@ -62,7 +62,7 @@ function Row({ label, value, tone }: { label: string; value: React.ReactNode; to
           tone === 'bad'
             ? 'text-sm font-medium text-rose-600'
             : tone === 'warning'
-              ? 'text-sm font-medium text-amber-600'
+              ? 'text-sm font-medium text-amber-700 dark:text-amber-500'
               : 'text-sm font-medium'
         }
       >
@@ -113,7 +113,7 @@ export function Compliance() {
         <Card>
           <div className="p-6 text-sm text-slate-600 dark:text-neutral-300">
             This report is about one customer account. Open one from{' '}
-            <Link to="/customers" className="text-brand-600 hover:underline dark:text-brand-400">
+            <Link to="/customers" className="text-brand-600 underline dark:text-brand-400">
               Accounts
             </Link>{' '}
             and come back.
@@ -230,7 +230,7 @@ export function Compliance() {
               ))}
             </div>
             {r.media.sealing && clear > 0 && (
-              <p className="mt-3 text-xs text-amber-600">
+              <p className="mt-3 text-xs text-amber-700 dark:text-amber-500">
                 The switch writes these files, so each is encrypted shortly after it is written
                 rather than as it is written. A backlog here is the sweep catching up.
               </p>
@@ -240,9 +240,9 @@ export function Compliance() {
             </Button>
             {verify.data ? (
               <p className="mt-2 text-xs text-slate-500">
-                {(verify.data as any).data.checked} checked, {(verify.data as any).data.ok} match,{' '}
-                {(verify.data as any).data.failed} altered, {(verify.data as any).data.missing} gone,{' '}
-                {(verify.data as any).data.unknown} recorded before hashes were kept.
+                {verify.data.checked} checked, {verify.data.ok} match,{' '}
+                {verify.data.failed} altered, {verify.data.missing} gone,{' '}
+                {verify.data.unknown} recorded before hashes were kept.
               </p>
             ) : null}
           </div>

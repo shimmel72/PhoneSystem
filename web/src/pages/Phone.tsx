@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, onSessionOver, sessionOver } from '../lib/api';
 import { cleanDial } from '../lib/dial';
 import { post, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, LoadingBlock, PageHeader } from '../components/ui';
 import { LocationModal, type E911Row } from '../components/e911';
 import {
-  CallPanel, Keypad, LineBadge, NoticeModal, SilentNote, useSoftphone, useSoftphoneStatus,
+  CallPanel, Keypad, LineBadge, NoticeModal, SessionOverNote, SilentNote, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
 import { MyMessages } from '../components/voicemail-parts';
 
@@ -22,6 +22,7 @@ export function Phone() {
   const [number, setNumber] = useState('');
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [locating, setLocating] = useState<E911Row | null>(null);
+  const over = useSyncExternalStore(onSessionOver, sessionOver);
 
   const setup = useAction({
     request: () => post('/softphone/start'),
@@ -82,6 +83,14 @@ export function Phone() {
               </>
             )}
           </div>
+        </Card>
+      )}
+
+      {/* Switched off by an administrator while a call is up: the person on it still has to be able to end it. */}
+      {!config && phone.call && (
+        <Card>
+          <CardHeader title="Call" />
+          <div className="p-5"><CallPanel /></div>
         </Card>
       )}
 
@@ -147,6 +156,8 @@ export function Phone() {
                       ? `You are on a ${phone.emergencyCall || 'call'}, and it is still up. The phone can be connected again when it is over.`
                       : phone.onEmergency
                       ? `You are on a ${phone.emergencyCall}. The phone can be disconnected when it is over.`
+                      : phone.line === 'ready' && phone.ringBackUntil > Date.now()
+                      ? 'You called 911 a short time ago. If you disconnect, the dispatcher cannot ring this phone back.'
                       : phone.line === 'ready'
                       ? 'It rings on every page of the portal, and connects again by itself after a reload, until you disconnect it.'
                       : 'Once connected it stays so in this browser, whenever the portal is open, until you disconnect it.'}
@@ -181,18 +192,26 @@ export function Phone() {
             <Card>
               <CardHeader title="Call" />
               <div className="p-5">
-                {phone.call ? <CallPanel /> : <p className="text-sm text-slate-500 dark:text-neutral-400">No call right now.</p>}
+                {phone.call ? <CallPanel /> : (
+                  <div className="space-y-3">
+                    <p className="text-sm text-slate-500 dark:text-neutral-400">No call right now.</p>
+                    <SessionOverNote />
+                  </div>
+                )}
               </div>
             </Card>
           </div>
 
-          <MyMessages
-            canCall={ready && !busy}
-            onCall={(n) => {
-              setNumber(n);
-              phone.dial(n);
-            }}
-          />
+          {/* Not on a page that has only stayed for its phone: they are a signed-out person's. */}
+          {!over && (
+            <MyMessages
+              canCall={ready && !busy}
+              onCall={(n) => {
+                setNumber(n);
+                phone.dial(n);
+              }}
+            />
+          )}
 
           {noticeOpen && (
             <NoticeModal

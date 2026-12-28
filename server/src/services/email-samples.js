@@ -26,6 +26,14 @@ import {
   invoiceReminderEmail,
   callingRestrictedEmail,
   taxCertificateExpiringEmail,
+  carrierComparisonEmail,
+  filingsDueEmail,
+  uncheckedTaxEmail,
+  unusualCallsEmail,
+  contractsEndingEmail,
+  contractCustomerEmail,
+  payoutStatementEmail,
+  payoutDetailsChangedEmail,
   testEmail,
 } from './email-templates.js';
 
@@ -263,6 +271,54 @@ export const SAMPLE_TEMPLATES = [
     title: 'Tax exemption certificate expiring',
     audience: 'The reseller’s support address and the platform alert address',
     when: 'An account’s tax exemption certificate expires within 30 days. Sent once per certificate; recording a renewed one with a new expiry date starts it again.',
+  },
+  {
+    slug: 'carrier-comparison',
+    title: 'Calls do not match the carrier’s records',
+    audience: 'The platform’s alert address',
+    when: 'Last month’s calls were compared with Telnyx’s records on the 3rd and something differed, or the comparison failed three times. Nothing is sent when they match.',
+  },
+  {
+    slug: 'filings-due',
+    title: 'Filing due',
+    audience: 'The platform’s alert address',
+    when: 'A date confirmed on the Filings page is 30 or 7 days away, or has passed without being written down as filed. Each once.',
+  },
+  {
+    slug: 'unchecked-tax',
+    title: 'First invoice on tax rates nobody has checked',
+    audience: 'The platform’s alert address',
+    when: 'An account in service that has never had an invoice is billed in a state whose tax is not marked as verified. Once for each account and state; the invoice goes out all the same.',
+  },
+  {
+    slug: 'unusual-calls',
+    title: 'Unusual calling',
+    audience: 'The platform’s alert address',
+    when: 'An account’s calls of the day before were unlike its last 30 days. One email a day at most, and an account that goes on the same way is not repeated.',
+  },
+  {
+    slug: 'contracts-ending',
+    title: 'Contract term nearly up',
+    audience: 'The reseller’s support address, and the platform alert address where the platform provides the account',
+    when: 'An account’s contract term is up in 90, 60 or 30 days. Each once; what one address is due is in one message.',
+  },
+  {
+    slug: 'contract-customer',
+    title: 'Contract term nearly up, to the customer',
+    audience: 'The account’s billing contact',
+    when: 'The same days, only when telling customers is turned on in the collection settings, in the words written there. Never to a wholesale reseller’s customers.',
+  },
+  {
+    slug: 'payout-statement',
+    title: 'Payout statement issued',
+    audience: 'The reseller’s payout contact, or its administrators where it has none',
+    when: 'A payout statement is issued, for a reseller with statement emails turned on (Payouts, inside the reseller). A link and no attachment.',
+  },
+  {
+    slug: 'payout-details-changed',
+    title: 'Payout details changed',
+    audience: 'The payout contact from before the change, the reseller’s administrators and the platform alert address',
+    when: 'Somebody changes where a reseller’s payouts are sent. Always sent. Nothing is to be paid to the new details for three days.',
   },
   {
     slug: 'mail-test',
@@ -669,6 +725,84 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
           daysLeft: 30,
           covers: ['sales and communications tax'],
           link: `${base()}/customers`,
+        }),
+      };
+    case 'carrier-comparison':
+      return {
+        to: 'alerts@skyway.example',
+        ...carrierComparisonEmail({
+          month: '2026-11',
+          findings: [
+            'Telnyx charged for 14 calls (52 minutes, $0.47) that are in no customer’s call history, so they were not billed.',
+            'Outgoing calls cost $212.40 at Telnyx; the wholesale rates here put the same calls at $188.02. The rates on the Wholesale rates page are too low.',
+          ],
+          link: `${base()}/carrier-check`,
+        }),
+      };
+    case 'filings-due':
+      return {
+        to: 'alerts@skyway.example',
+        ...filingsDueEmail({
+          filings: [
+            { name: 'FCC Form 499-Q', dueOn: '2027-02-01', daysLeft: 7, note: 'Revenue by quarter, filed with USAC.' },
+            { name: 'CPNI certification', dueOn: '2027-03-01', daysLeft: 30, note: 'Signed by an officer, for the calendar year before (47 CFR 64.2009(e)).' },
+          ],
+          link: `${base()}/filings`,
+        }),
+      };
+    case 'unchecked-tax':
+      return {
+        to: 'alerts@skyway.example',
+        ...uncheckedTaxEmail({ accounts: [{ account: 'Lakeside Dental', state: 'Texas', missing: ['tax rate and 911 fee'] }], link: `${base()}/tax` }),
+      };
+    case 'unusual-calls':
+      return {
+        to: 'alerts@skyway.example',
+        ...unusualCallsEmail({
+          day: '2026-12-15',
+          accounts: [{
+            account: 'Lakeside Dental',
+            reasons: ['Called 412 different numbers in a day. Its busiest day of the last 30 was 38.', '11% of 430 calls were answered. 74% is usual for it.'],
+          }],
+          link: `${base()}/trust`,
+        }),
+      };
+    case 'contracts-ending':
+      return {
+        to: `${seller.email}, alerts@skyway.example`,
+        ...contractsEndingEmail({
+          contracts: [
+            { account: tenant.name, endsOn: '2027-03-15', daysLeft: 60, renews: 12 },
+            { account: 'Lakeside Dental', endsOn: '2027-02-01', daysLeft: 18, renews: null },
+          ],
+          link: `${base()}/customers`,
+        }),
+      };
+    case 'contract-customer':
+      return {
+        to: 'billing@acme.example',
+        ...contractCustomerEmail({
+          tenant,
+          endsOn: '2027-03-15',
+          renews: 12,
+          words: 'The words you write in the collection settings appear here.',
+          brand: customerBrand,
+        }),
+      };
+    case 'payout-statement':
+      return {
+        to: seller.email,
+        ...payoutStatementEmail({
+          reseller: seller.name, number: 'PAY-202612-0004', period: '2026-12', totalCents: 41280, dueDate: '2026-12-31', invoices: 6,
+          link: `${base()}/payouts`,
+        }),
+      };
+    case 'payout-details-changed':
+      return {
+        to: seller.email,
+        ...payoutDetailsChangedEmail({
+          reseller: seller.name, from: 'Bank transfer (ACH), account ending 4417', to: 'Bank transfer (ACH), account ending 9082',
+          by: seller.email, changedOn: '2026-12-10', holdUntil: '2026-12-13', link: `${base()}/payouts`,
         }),
       };
     case 'mail-test':

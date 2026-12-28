@@ -2,7 +2,11 @@ import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
 import { csvRow } from '../lib/csv.js';
 import { listAgreements } from './agreements.js';
-import { statementWithLines } from './reseller-payouts.js';
+import { pendingFor, platformZone, statementsFor, statementWithLines } from './reseller-payouts.js';
+import { localDate } from './billing.js';
+import { zipFiles } from '../lib/zip.js';
+import { METHODS, utc } from './reseller-payout-details.js';
+import { taxFormsFor, taxFormSummary } from './reseller-tax-forms.js';
 import { isWholesale } from './branding.js';
 
 /**
@@ -195,4 +199,75 @@ export async function wholesalePdf(statement) {
     rows: statement.lines.map((l) => [l.tenant_name, l.number, String(l.issued_at).slice(0, 10), `$${money(l.subtotal_cents)}`, `$${money(l.wholesale_cents)}`]),
     total: `Total owed $${money(statement.total_cents)}`,
   });
+}
+
+// --------------------------------------------------- what was paid, by year ---
+
+/**
+ * What each reseller was paid in a calendar year, for the tax forms the
+ * platform sends them: the statements marked paid in it, on the platform's
+ * own calendar, and whether there is a form on file to report it with. By
+ * the day it was paid, not the month it was earned in. The platform's own
+ * direct sales are left out: nobody was paid.
+ */
+export function paidToResellers(year) {
+  const zone = platformZone();
+  const rows = new Map();
+  for (const s of db
+    .prepare(
+      `SELECT s.reseller_id, s.total_cents, s.paid_at, r.name FROM reseller_statements s JOIN resellers r ON r.id = s.reseller_id
+        WHERE s.status = 'paid' AND s.paid_at IS NOT NULL AND r.house = 0 ORDER BY r.name, s.id`,
+    )
+    .all()) {
+    if (localDate(zone, utc(s.paid_at)).slice(0, 4) !== String(year)) continue;
+    if (!rows.has(s.reseller_id)) {
+      rows.set(s.reseller_id, { id: s.reseller_id, name: s.name, statements: 0, paid_cents: 0, tax_form: taxFormSummary(s.reseller_id) });
+    }
+    const row = rows.get(s.reseller_id);
+    row.statements += 1;
+    row.paid_cents += s.total_cents;
+  }
+  return [...rows.values()];
+}
+
+// -------------------------------------------------- a reseller's own records ---
+
+const csvFile = (columns, rows) => `${[csvRow(columns), ...rows.map((r) => csvRow(columns.map((c) => r[c])))].join('\r\n')}\r\n`;
+
+/**
+ * Everything kept about a reseller's side of the business, as a zip of plain
+ * files: what they earned and were paid, where payouts are sent and were
+ * sent, the tax forms on file and the agreements signed. Account numbers and
+ * tax numbers are their last four digits, and the forms themselves are not in
+ * it: the file is downloaded to somebody's own computer.
+ */
+export function resellerExport(resellerId, { now = new Date() } = {}) {
+  const id = Number(resellerId);
+  const reseller = db.prepare('SELECT * FROM resellers WHERE id = ?').get(id);
+  const statements = statementsFor(id);
+  const earnings = [
+    ...pendingFor(id).lines.map((l) => ({ ...l, statement: '' })),
+    ...statements.flatMap((s) => statementWithLines(s.id).lines.map((l) => ({ ...l, statement: s.number }))),
+  ];
+  const details = db
+    .prepare('SELECT * FROM reseller_payout_details WHERE reseller_id = ? ORDER BY id DESC')
+    .all(id)
+    .map((d) => ({ ...d, method: METHODS[d.method] ?? d.method }));
+  const files = [
+    ['statements.csv', ['number', 'period', 'total_cents', 'status', 'issued_at', 'due_date', 'paid_at', 'paid_reference'], statements, 'Payout statements. Amounts are in cents.'],
+    ['earnings.csv', ['statement', 'created_at', 'kind', 'tenant_name', 'invoice_number', 'retail_cents', 'wholesale_cents', 'total_cents', 'collected_cents', 'amount_cents'], earnings, 'The invoices behind each amount. With no statement: earned and not yet paid out.'],
+    ['payout-details.csv', ['set_at', 'set_by', 'method', 'account_name', 'bank_name', 'account_type', 'routing_number', 'account_last4', 'mail_to', 'contact_email', 'hold_until', 'withdrawn_at'], details, 'Where payouts are sent, newest first. The account number is its last four digits.'],
+    ['tax-forms.csv', ['kind', 'legal_name', 'id_type', 'tax_id_last4', 'signed_on', 'filename', 'uploaded_by', 'uploaded_at'], taxFormsFor(id), 'Tax forms on file. The tax number is its last four digits, and the forms themselves are not in this download.'],
+    ['agreements.csv', ['agreement', 'version', 'signed_on', 'signed_by', 'signed_title', 'recorded_by'], signedAgreements(id), 'The agreements signed.'],
+  ];
+  const readme = [
+    `${reseller.name}: payout records, ${now.toISOString().slice(0, 10)}. Times are UTC.`,
+    '',
+    ...files.map(([name, , rows, what]) => `${name.padEnd(20)}${what} (${rows.length} rows)`),
+    '',
+  ].join('\r\n');
+  return {
+    name: `${String(reseller.slug || `reseller-${id}`).replace(/[^A-Za-z0-9_-]/g, '')}-payout-records-${now.toISOString().slice(0, 10)}.zip`,
+    data: zipFiles([{ name: 'README.txt', data: readme }, ...files.map(([name, columns, rows]) => ({ name, data: csvFile(columns, rows) }))], { now }),
+  };
 }

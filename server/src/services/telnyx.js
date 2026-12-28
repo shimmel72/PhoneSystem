@@ -35,7 +35,7 @@ const API = process.env.TELNYX_API_URL || 'https://api.telnyx.com/v2';
  * not found in the MSAG", "listing rejected by the LIDB provider" -- so they
  * are surfaced rather than flattened into "the request failed".
  */
-export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx' }) {
+export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx', envelope = false, timeoutMs = 0 }) {
   if (!apiKey) {
     throw new HttpError(503, `${what} cannot reach the carrier: this platform has no carrier API key configured (TELNYX_API_KEY)`);
   }
@@ -46,6 +46,7 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
       ...(body ? { 'content-type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
   const payload = await res.json().catch(() => ({}));
@@ -59,6 +60,8 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     // some callers act on the original: an assistant that is 404 was deleted
     // in their console and should be recreated, not retried.
     err.providerStatus = res.status;
+    // How long they asked to be left alone for, on a 429.
+    err.retryAfter = Number(res.headers?.get('retry-after')) || 0;
     // The carrier's own error codes and words, for a caller that acts on one.
     // The code alone is not always enough: 40300 is both a person who texted
     // STOP and a number that is on no messaging profile (services/texting.js).
@@ -68,6 +71,8 @@ export async function telnyxRequest({ apiKey, method, path, body, what = 'Telnyx
     }));
     throw err;
   }
+  // A list read page by page needs the `meta` beside `data`: how many pages.
+  if (envelope) return payload;
   // Most of the v2 API wraps its answer in { data }; the AI endpoints follow
   // OpenAI's shape and return the object bare. `?? payload` only fires when
   // there is no data key, so every existing caller sees exactly what it did.

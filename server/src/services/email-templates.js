@@ -345,6 +345,11 @@ export const ACCOUNT_CHANGES = {
     subject: 'Two-step sign-in was reset',
     what: 'Two-step sign-in was reset for your sign-in. The authenticator app that was set up no longer works, and a new one is set up at the next sign-in.',
   },
+  // The same reset, told to the other administrators.
+  mfa_reset_other: {
+    subject: 'Two-step sign-in was reset for somebody else',
+    what: 'Two-step sign-in was reset for another person’s sign-in. Their authenticator app no longer works, and they set up a new one the next time they sign in. This notice goes to the other administrators, so that a reset nobody asked for is seen.',
+  },
   sms_added: {
     subject: 'A phone for sign-in codes was added',
     what: 'A mobile number was added to your sign-in for receiving sign-in codes by text message.',
@@ -379,7 +384,7 @@ export const ACCOUNT_CHANGES = {
  * sent to an old address would be giving away -- and `when` is already in the
  * reader's time zone. `support` is who to tell if it was not them.
  */
-export function accountChangeEmail({ to, name = '', change, when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
+export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
   const words = ACCOUNT_CHANGES[change] ?? { subject: 'Your sign-in details were changed', what: 'Your sign-in details were changed.' };
   const base = baseUrl();
   const tell = support || 'your administrator or your provider’s support team';
@@ -389,21 +394,26 @@ export function accountChangeEmail({ to, name = '', change, when, by, support = 
   const notMe =
     change === 'billing_email' || change === 'address'
       ? `If you did not expect this, contact ${tell} straight away.`
+      : change === 'mfa_reset_other'
+        ? `If you do not know why this was done, ask that person now, by telephone. If they do not know either, somebody may be trying to use their sign-in: reset their password, and contact ${tell} straight away.`
       : change === 'email'
         ? `If this was not you, contact ${tell} straight away so the address can be put back.`
         : base
           ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
           : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
 
+  const fine = whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
+
   const lines = [
     name ? `Hello ${name},` : 'Hello,',
     '',
     words.what,
     '',
+    ...(whose ? [`Whose:       ${whose}`] : []),
     `When:        ${when}`,
     `Changed by:  ${by}`,
     '',
-    'If this was you, there is nothing more to do.',
+    fine,
     notMe,
   ];
 
@@ -411,10 +421,11 @@ export function accountChangeEmail({ to, name = '', change, when, by, support = 
     greeting(name),
     p(escapeHtml(words.what)),
     facts([
+      ...(whose ? [['Whose', whose]] : []),
       ['When', when],
       ['Changed by', by],
     ]),
-    p('If this was you, there is nothing more to do.', { size: 14 }),
+    p(fine, { size: 14 }),
     callout('warning', escapeHtml(notMe)),
   ].join('');
 
@@ -725,6 +736,7 @@ export function quoteEmail(proposal) {
         : 'Prices exclude taxes and regulatory fees.'
     }`,
     proposal.valid_until ? `This quote is valid until ${proposal.valid_until}.` : '',
+    proposal.scope_note || '',
     proposal.notes ? `\n${proposal.notes}` : '',
     '',
     proposal.accept_url ? `To accept or decline, open:\n${proposal.accept_url}\n` : '',
@@ -784,6 +796,7 @@ export function quoteEmail(proposal) {
       }${proposal.valid_until ? ` This quote is valid until <strong>${escapeHtml(proposal.valid_until)}</strong>.` : ''}`,
       { muted: true, size: 13 },
     ),
+    proposal.scope_note ? p(escapeHtml(proposal.scope_note), { muted: true, size: 13 }) : '',
     proposal.notes ? p(escapeMultiline(proposal.notes), { size: 14 }) : '',
     proposal.accept_url ? button(proposal.accept_url, 'Review and accept', { color: brand.color }) + linkLine(proposal.accept_url) : '',
     p('Reply to this email with any questions.', { size: 14 }),
@@ -2082,6 +2095,271 @@ export function taxCertificateExpiringEmail({
       body,
       tone: 'warning',
       footer: 'Sent to the reseller who sold the account and the platform’s alert address, once per certificate.',
+    }),
+  };
+}
+
+/** What happens when a term is up, in one sentence. */
+const termAfter = (renews) =>
+  renews ? `renews by itself for ${renews} month${renews === 1 ? '' : 's'}` : 'does not renew by itself';
+
+/** What a month's comparison with the carrier found, or that it could not be made. To the operator. */
+export function carrierComparisonEmail({ month, findings, error = '', link = '' }) {
+  const name = new Date(`${month}-01T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const headline = error
+    ? `The calls of ${name} could not be compared with Telnyx’s records after three tries.`
+    : `The calls of ${name} were compared with Telnyx’s records, and ${findings.length === 1 ? 'one thing does' : `${findings.length} things do`} not match.`;
+  const after = 'No call record and no bill was changed.';
+  const subject = error ? `Calls of ${name} not compared with Telnyx` : `Calls of ${name}: differences from Telnyx’s records`;
+  return {
+    subject,
+    text: nl([headline, '', ...(error ? [error] : findings.map((f) => `- ${f}`)), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Carrier check',
+      title: error ? 'Calls were not compared' : 'Calls do not match',
+      body: [
+        p(escapeHtml(headline)),
+        ...(error ? [p(escapeHtml(error))] : findings.map((f) => p(escapeHtml(f)))),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open the comparison') : '',
+      ].join(''),
+      tone: 'warning',
+    }),
+  };
+}
+
+/** Filing dates the operator confirmed, 30 and 7 days before each, and once when one has gone by. */
+export function filingsDueEmail({ filings, link = '' }) {
+  const left = (f) => (f.daysLeft < 0 ? 'the day has passed' : f.daysLeft === 0 ? 'today' : `in ${f.daysLeft} day${f.daysLeft === 1 ? '' : 's'}`);
+  const one = filings.length === 1 ? filings[0] : null;
+  const headline = one
+    ? `${one.name} ${one.daysLeft < 0 ? 'was' : 'is'} due on ${day(one.dueOn)} (${left(one)}).`
+    : `${filings.length} filings are due soon or past due.`;
+  const after = 'The portal files nothing. Once it is filed, write that down on the Filings page and the next date is set.';
+  const subject = one ? `${one.name}: ${one.daysLeft < 0 ? 'was due' : 'due'} ${day(one.dueOn)}` : `${filings.length} filings due`;
+  return {
+    subject,
+    text: nl([headline, '', ...filings.map((f) => `${f.name}: ${day(f.dueOn)}, ${left(f)}.${f.note ? ` ${f.note}` : ''}`), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Filings',
+      title: one ? (one.daysLeft < 0 ? 'A filing date has passed' : 'A filing is due') : 'Filings are due',
+      body: [
+        p(escapeHtml(headline)),
+        one
+          ? (one.note ? p(escapeHtml(one.note)) : '')
+          : dataTable([{ label: 'Filing' }, { label: 'Due' }, { label: '' }], filings.map((f) => [escapeHtml(f.name), day(f.dueOn), left(f)])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open Filings') : '',
+      ].join(''),
+      tone: filings.some((f) => f.daysLeft < 0) ? 'warning' : 'info',
+      footer: 'Sent to the platform’s alert address, for dates confirmed on the Filings page.',
+    }),
+  };
+}
+
+/** Accounts about to get their first bill on tax rates nobody has marked as checked. To the operator. */
+export function uncheckedTaxEmail({ accounts, link = '' }) {
+  const one = accounts.length === 1 ? accounts[0] : null;
+  const headline = one
+    ? `${one.account} is about to get its first invoice, and the tax for ${one.state} has not been marked as checked.`
+    : `${accounts.length} accounts are about to get their first invoice on tax rates that have not been marked as checked.`;
+  const after = 'The invoices go out on their day all the same. The rates that came with the portal are estimates: check them against a current source, then mark them as verified under Tax rates.';
+  const subject = one ? `Tax for ${one.state} not checked: ${one.account}` : `Tax not checked for ${accounts.length} new accounts`;
+  return {
+    subject,
+    text: nl([headline, '', ...accounts.map((a) => `${a.account} (${a.state}). Not checked: ${a.missing.join(', ')}.`), '', after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Billing',
+      title: 'Tax rates not checked',
+      body: [
+        p(escapeHtml(headline)),
+        dataTable([{ label: 'Account' }, { label: 'State' }, { label: 'Not checked' }], accounts.map((a) => [escapeHtml(a.account), escapeHtml(a.state), escapeHtml(a.missing.join(', '))])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open Tax rates') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Sent to the platform’s alert address, once for each account and state.',
+    }),
+  };
+}
+
+/** Accounts whose calls of one day were unlike their last thirty. To the operator. */
+export function unusualCallsEmail({ day: on, accounts, link = '' }) {
+  const headline = `${accounts.length === 1 ? `${accounts[0].account} called` : `${accounts.length} accounts called`} in an unusual way on ${day(on)}.`;
+  const after = 'No call was stopped and no account was changed. Look at the account’s calls, and ask the customer if they are not what you expect.';
+  const subject = accounts.length === 1 ? `Unusual calling: ${accounts[0].account}` : `Unusual calling on ${accounts.length} accounts`;
+  return {
+    subject,
+    text: nl([headline, '', ...accounts.flatMap((a) => [a.account, ...a.reasons.map((r) => `- ${r}`), '']), after, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand: PLATFORM_BRAND,
+      subject,
+      preheader: headline,
+      eyebrow: 'Unusual calling',
+      title: 'Unusual calling',
+      body: [
+        p(escapeHtml(headline)),
+        dataTable([{ label: 'Account' }, { label: 'What was unusual' }], accounts.map((a) => [escapeHtml(a.account), a.reasons.map(escapeHtml).join('<br>')])),
+        p(escapeHtml(after), { size: 14 }),
+        link ? button(link, 'Open the list') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Sent to the platform’s alert address. Days are counted in UTC. Turn it off under Traceback & trust.',
+    }),
+  };
+}
+
+/**
+ * Contract terms nearly up, to whoever provides the accounts: everything one
+ * address is due, in one message.
+ */
+export function contractsEndingEmail({ contracts, link = '', brand = PLATFORM_BRAND }) {
+  const one = contracts.length === 1 ? contracts[0] : null;
+  const inDays = (n) => `${n} day${n === 1 ? '' : 's'}`;
+  const headline = one
+    ? `The contract term for ${one.account} is up on ${day(one.endsOn)}, in ${inDays(one.daysLeft)}. It ${termAfter(one.renews)}.`
+    : `${contracts.length} accounts have a contract term that is up within ${inDays(Math.max(...contracts.map((c) => c.daysLeft)))}.`;
+  const after =
+    'Nothing changes by itself on the day: the phones keep working and the account is billed as it is now. ' +
+    'If the customer signs again, write down the new start and term on the account (Settings, Status and contract).';
+  const lines = [
+    headline,
+    '',
+    ...contracts.map((c) => `${c.account}: up on ${day(c.endsOn)}, in ${inDays(c.daysLeft)}. It ${termAfter(c.renews)}.`),
+    '',
+    after,
+    ...(link ? ['', link] : []),
+  ];
+  const body = [
+    p(escapeHtml(headline)),
+    dataTable(
+      [{ label: 'Account' }, { label: 'Term up on' }, { label: 'Days left', align: 'right' }, { label: 'Then' }],
+      contracts.map((c) => [escapeHtml(c.account), day(c.endsOn), `${c.daysLeft}`, c.renews ? `Renews, ${c.renews} mo.` : 'Does not renew']),
+    ),
+    p(escapeHtml(after), { size: 14 }),
+    link ? button(link, 'Open customer accounts') : '',
+  ].join('');
+  const subject = one
+    ? `Contract term for ${one.account} is up on ${day(one.endsOn)}`
+    : `${contracts.length} contract terms are nearly up`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Contracts',
+      title: one ? 'A contract term is nearly up' : 'Contract terms are nearly up',
+      context: one?.account ?? '',
+      body,
+      tone: 'info',
+      footer: 'Sent to whoever provides the account, 90, 60 and 30 days before its term is up.',
+    }),
+  };
+}
+
+/** The same to the customer: the date, and the provider's own words. Only sent when the owner turned it on. */
+export function contractCustomerEmail({ tenant, endsOn, renews = null, words = '', brand = PLATFORM_BRAND }) {
+  const headline = `The current term of your phone service contract is up on ${day(endsOn)}. It ${termAfter(renews)}.`;
+  const lines = [`Hello ${tenant?.name ?? ''},`.replace(' ,', ','), '', headline, '', words];
+  const body = [
+    greeting(tenant?.name),
+    p(escapeHtml(headline)),
+    callout('neutral', escapeMultiline(words)),
+  ].join('');
+  const subject = `Your phone service contract: term up on ${day(endsOn)}`;
+  return {
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Your contract',
+      title: `Your term is up on ${day(endsOn)}`,
+      context: tenant?.name ?? '',
+      body,
+      footer: `Sent to the billing contact for ${escapeHtml(tenant?.name ?? 'your account')}.`,
+    }),
+  };
+}
+
+/** `December 2026` for `2026-12`. */
+const monthName = (period) => new Date(`${period}-01T00:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+
+/** A payout statement was issued, to the reseller it pays. Only sent where the operator turned it on. */
+export function payoutStatementEmail({ reseller, number, period, totalCents, dueDate, paid = false, invoices = 0, link = '', brand = PLATFORM_BRAND }) {
+  const total = `$${(totalCents / 100).toFixed(2)}`;
+  const headline = `Your payout statement for ${monthName(period)} is ready: ${total}${invoices ? `, for ${invoices} invoice${invoices === 1 ? '' : 's'}` : ''}.`;
+  const when = paid ? 'It has been marked as paid.' : `It is due ${day(dueDate)}, and is sent to the payout details on file for you.`;
+  const where = 'The invoices behind the amount are on the Payouts page of the portal, where the statement can be downloaded.';
+  const subject = `Payout statement ${number}: ${total}`;
+  return {
+    subject,
+    text: nl([`Hello ${reseller},`, '', headline, when, '', where, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Payouts',
+      title: `Your statement for ${monthName(period)}`,
+      context: reseller,
+      body: [
+        greeting(reseller),
+        p(escapeHtml(headline)),
+        facts([['Statement', number], ['Amount', total], [paid ? 'Status' : 'Due', paid ? 'Paid' : day(dueDate)]]),
+        p(escapeHtml(paid ? where : `${when} ${where}`), { size: 14 }),
+        link ? button(link, 'Open payouts') : '',
+      ].join(''),
+      footer: 'Sent each time a payout statement is issued to you.',
+    }),
+  };
+}
+
+/**
+ * Where a reseller's payouts are sent was changed. To the address that heard
+ * about payouts before the change, so somebody whose sign-in was used by
+ * somebody else finds out while nothing has been sent.
+ */
+export function payoutDetailsChangedEmail({ reseller, from = '', to, by = '', changedOn, holdUntil = null, cancelled = false, link = '', brand = PLATFORM_BRAND }) {
+  const headline = `Where payouts to ${reseller} are sent was changed on ${day(changedOn)}${by ? `, by ${by}` : ''}.`;
+  const hold = cancelled
+    ? 'That change has since been cancelled, and payouts go where they did before.'
+    : holdUntil
+      ? `Nothing is to be sent to the new details before ${day(holdUntil)}.${from ? ' Until then payouts go where they did before.' : ''}`
+      : 'The new details are in use now.';
+  const wrong = `If nobody at ${reseller} asked for this, call us today, on a number you already have for us and not one from an email. Somebody else may be using your sign-in: change its password.`;
+  const rows = [['Before', from || 'Nothing on file'], ['New', to], ...(holdUntil && !cancelled ? [['On hold until', day(holdUntil)]] : [])];
+  const subject = `Payout details changed for ${reseller}`;
+  return {
+    subject,
+    text: nl([headline, '', ...rows.map(([k, v]) => `${k}: ${v}`), '', hold, '', wrong, ...(link ? ['', link] : [])]),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: headline,
+      eyebrow: 'Payouts',
+      title: 'Payout details were changed',
+      context: reseller,
+      body: [
+        p(escapeHtml(headline)),
+        facts(rows),
+        p(escapeHtml(hold)),
+        callout('warning', escapeHtml(wrong)),
+        link ? button(link, 'Open payouts') : '',
+      ].join(''),
+      tone: 'warning',
+      footer: 'Always sent when payout details change: it cannot be turned off.',
     }),
   };
 }

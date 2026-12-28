@@ -31,6 +31,22 @@ the recommendation, and why those two matter more than the recommendation.
 
 ---
 
+## Say what it is
+
+**This is a telephone system. Team chat and video meetings are not included.**
+"UCaaS" and "cloud communications" are sold elsewhere with both in them, and
+somebody comparing your price per seat with one of those is not comparing the
+same thing. What there is: calls, voicemail, menus and queues, conference rooms
+for sound, recording, fax, texting with customers once it is registered, a
+browser phone and a mobile app.
+
+Every quote a prospect reads says so in a sentence under the prices, on the page,
+in the email and in the printed version. The wording is `SCOPE_NOTE` in
+`server/src/services/quotes.js`. If you sell chat or video from somebody else,
+put it on the quote as a line of its own: the sentence allows for that.
+
+---
+
 ## Three rules for an unlimited plan
 
 **1. Unlimited means unlimited *domestic*.** Never international.
@@ -411,13 +427,23 @@ out of their margin however it is used, and one the platform gave leaves the
 margin whole, even when it takes the bill to $0.00. Every charge and credit is in
 the activity log, and both show on the customer's Billing page.
 
-**Part months (proration), off by default.** With `BILLING_PRORATION=true`, a
-person put on a plan or taken off one part way through a billed month adds a
-line to the next invoice for the rest of that month, by the day: "Business - 1
-user added Mar 10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal
-is the same, as a credit. Turning it on also counts the changes made since
-each account's last invoice: they show on that account's next one. Nothing
-from before the last invoice is ever charged.
+**Part months (proration), off by default.** With it on, a person put on a
+plan or taken off one part way through a billed month adds a line to the next
+invoice for the rest of that month, by the day: "Business - 1 user added Mar
+10, 2027: Mar 10, 2027 – Apr 1, 2027, 22 of 31 days". A removal is the same, as
+a credit. Phone numbers are never billed by the day.
+
+Turn it on under **Invoices → Part months**. *See what it would do* lists each
+account's next invoice as it stands, and as it would have been had every change
+since the last one been billed by the day. *Turn on from now* counts only
+changes made from that moment. An earlier one is never charged or credited,
+and neither is a later one that only undoes it: filling a seat that was paid
+for and left empty costs nothing, and removing somebody who was never charged
+for gives nothing back.
+
+`BILLING_PRORATION` in `server/.env` still decides when it is there, either
+way, and the page says so. Turned on there, it also counts the changes already
+made since each account's last invoice, as it always has.
 
 **Usage, off by default.** On *Plans*, edit one of the platform's plans and
 tick *Bill usage on top of the seat price*. Calls are billed at their rated
@@ -438,6 +464,33 @@ update that brought it in, from the date and time on the rates page. Earlier
 calls keep the price they had, on bills already made and on the next one (*Which
 number a call is priced by* in the [README](../README.md)).
 
+**Spreadsheets.** *Export CSV* on **Invoices** (and on a customer's own
+**Billing** page) downloads every invoice the status filter matches, not only
+the ones listed: period, due date, tax, total, paid and balance. It has no
+wholesale figure in it for anybody. Queue figures download from **Call routing
+→ Queues**: one row per queue for the last day, 7, 30 or 90 days, and from a
+queue's *Performance* tab a row per day, per agent or per hour, or every call.
+A person who is not an administrator gets only their own lines' rows, as on
+the screen. Each download is in the activity log.
+
+**Contract terms.** An account's start and term are under **Settings →
+Account → Status and contract**. When the term is up nothing happens by
+itself: the phones work, the billing carries on, and the account is marked
+*out of term* on **Customers**, where a filter lists those and the ones up
+within 90 days. If the signed contract renews by itself, tick *The contract
+renews by itself* and say for how many months; the date then moves on by that
+much each time. No price changes either way.
+
+90, 60 and 30 days before a term is up, a reminder is emailed to the
+reseller's support address, and, for accounts the platform provides, to
+`ALERT_EMAIL` as well (a wholesale reseller's contracts are the reseller's, so
+only they are told). Each goes once. A month-to-month account has no term and
+gets none, and a contract of a month or two only gets the reminders shorter
+than itself. *Invoices → Collections → Settings* turns this off, and can tell
+the customer's billing contact too. That is off, and cannot be turned on until
+you have written what they are told: what must be said about a contract that
+renews is a question for your lawyer.
+
 **Settings**, in `server/.env`:
 
 | Setting | Default | What it does |
@@ -445,7 +498,7 @@ number a call is priced by* in the [README](../README.md)).
 | `BILLING_AUTO` | `true` | `false` turns the automatic run off; overdue marking keeps running |
 | `BILLING_AUTO_STATUS` | `open` | `draft` makes drafts for a person to issue from the Invoices page |
 | `BILLING_SWEEP_MINUTES` | `60` | how often the run looks |
-| `BILLING_PRORATION` | `false` | `true` charges, or credits, part months when people are added or removed mid-month |
+| `BILLING_PRORATION` | — | `true` or `false` decides part months for the whole server; unset, the switch on the Invoices page does |
 
 **Coming from the calendar month.** Accounts that were already in service are
 given the day their first subscriber was added. The month they were last

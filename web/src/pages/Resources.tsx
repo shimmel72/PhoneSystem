@@ -210,7 +210,7 @@ export function Resources() {
           subtitle={`${rows.length} of ${data?.total ?? 0}`}
           action={
             <div className="flex gap-2">
-              <Select value={kind} onChange={(e) => setKind(e.target.value)} className="w-48">
+              <Select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Kind" className="w-48">
                 <option value="">All kinds</option>
                 {Object.entries(KIND_LABEL).map(([v, l]) => (
                   <option key={v} value={v}>
@@ -643,7 +643,7 @@ function FaxLog({
           }
           action={
             <div className="flex gap-2">
-              <Select value={direction} onChange={(e) => setDirection(e.target.value)} className="w-40">
+              <Select value={direction} onChange={(e) => setDirection(e.target.value)} aria-label="Direction" className="w-40">
                 <option value="">Both ways</option>
                 <option value="inbound">Received</option>
                 <option value="outbound">Sent</option>

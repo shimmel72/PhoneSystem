@@ -10,7 +10,7 @@ import { dateTime, money, number, ordinal, phone } from '../lib/format';
 import { TaxPlaceFields } from '../components/tax-surcharges';
 import { TaxExemptionPanel } from '../components/tax-exemption';
 import {
-  AccountStatus, CancelAccountModal, ReactivateAccountModal, type AccountRecord,
+  AccountStatus, CancelAccountModal, ContractBadge, contractEndingSoon, outOfTerm, ReactivateAccountModal, type AccountRecord,
 } from '../components/account-closure';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { KycSection } from '../components/kyc';
@@ -44,6 +44,7 @@ type Tenant = AccountRecord & {
   spend_blocked_at?: string | null;
   /** What the mail server said refusing the billing address, while it still does. */
   billing_bounce?: string | null;
+  billing_bounce_kind?: string | null;
   billing_email: string;
   phone: string;
   address: string;
@@ -119,6 +120,7 @@ export function Customers() {
   // slowly outnumber the customers somebody is actually working on. Hidden
   // unless asked for; a search still finds one by name.
   const [showCancelled, setShowCancelled] = useState(false);
+  const [contracts, setContracts] = useState<'' | 'ending' | 'out'>('');
   // Arriving from a reseller: their book, not the whole platform. Held in the
   // URL rather than in state so the link is shareable and the back button
   // does what it looks like it does.
@@ -147,8 +149,13 @@ export function Customers() {
     (t) =>
       (!search || t.name.toLowerCase().includes(search.toLowerCase())) &&
       (resellerFilter === null || t.reseller_id === resellerFilter) &&
+      (contracts !== 'ending' || contractEndingSoon(t)) &&
+      (contracts !== 'out' || outOfTerm(t)) &&
       (showCancelled || search || t.status !== 'cancelled'),
   );
+  const book = tenants.filter((t) => resellerFilter === null || t.reseller_id === resellerFilter);
+  const endingCount = book.filter(contractEndingSoon).length;
+  const outCount = book.filter(outOfTerm).length;
   const cancelledCount = tenants.filter(
     (t) => t.status === 'cancelled' && (resellerFilter === null || t.reseller_id === resellerFilter),
   ).length;
@@ -173,7 +180,7 @@ export function Customers() {
             <p className="mt-1 flex flex-wrap gap-1">
               {Boolean(t.calling_restricted) && <Badge tone="critical">calls out restricted</Badge>}
               {t.spend_blocked_at && <Badge tone="critical" title="Past its daily limit on outside calls: see Edit">calls out stopped</Badge>}
-              {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>billing email is bouncing</Badge>}
+              {t.billing_bounce && <Badge tone="warning" title={t.billing_bounce}>{t.billing_bounce_kind === 'complaint' ? 'billing email marked as spam' : 'billing email is bouncing'}</Badge>}
             </p>
           )}
         </div>
@@ -182,7 +189,12 @@ export function Customers() {
     {
       key: 'status',
       header: 'Status',
-      render: (t) => <AccountStatus tenant={t} />,
+      render: (t) => (
+        <div className="space-y-1">
+          <AccountStatus tenant={t} />
+          <ContractBadge tenant={t} />
+        </div>
+      ),
     },
     {
       key: 'plan', header: 'Default plan',
@@ -327,6 +339,16 @@ export function Customers() {
               </Link>
             )}
             <Input placeholder="Search accounts" value={search} onChange={(e) => setSearch(e.target.value)} className="w-56" />
+            {/* Only when some account has a term to look at. */}
+            {(endingCount > 0 || outCount > 0 || contracts) && (
+              <div className="w-56">
+                <Select value={contracts} onChange={(e) => setContracts(e.target.value as '' | 'ending' | 'out')} aria-label="Contracts">
+                  <option value="">Every contract</option>
+                  <option value="ending">Term up within 90 days ({endingCount})</option>
+                  <option value="out">Out of term ({outCount})</option>
+                </Select>
+              </div>
+            )}
             {cancelledCount > 0 && (
               <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-neutral-400">
                 <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} />
@@ -606,6 +628,17 @@ function CloseAccountModal({
         </div>
       )}
     </Modal>
+  );
+}
+
+/** The table of rates came with estimates in it. Said where an account is put in a state, and refuses nothing. */
+function TaxUnchecked({ rate, canFix }: { rate?: { name: string; checked?: boolean }; canFix: boolean }) {
+  if (!rate || rate.checked !== false) return null;
+  return (
+    <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+      The tax for {rate.name} is an estimate nobody has checked. Invoices are made on it all the same.{' '}
+      {canFix ? <Link to="/tax" className="font-medium underline">Check it under Tax rates</Link> : 'Ask the platform before you rely on it.'}
+    </p>
   );
 }
 
@@ -901,6 +934,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             </Select>
           </Field>
         </div>
+        <TaxUnchecked rate={states.find((st: any) => st.state === form.billing_state)} canFix={isSuper} />
 
         {/* Where in the state, for a state billed line by line: the county
             and city surcharges need a county and a city. Shows nothing for

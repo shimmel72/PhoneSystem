@@ -2467,16 +2467,15 @@ are waiting and why. Only a message that went, or one refused because the
 address itself does not exist (a bounce), counts as done. Each is sent at
 most once even if two runs overlap.
 
-**Bounces you must watch yourself.** The portal records a refusal the mail
-server gives while a message is being handed over (a 5xx to the recipient),
-which is what an SMTP relay gives for an address that does not exist. It does
-**not** receive bounces that arrive afterwards: a bounce email to `MAIL_FROM`,
-or Amazon SES and Telnyx bounce notifications. With SES or Telnyx as the mail
-driver, most bad addresses show up only that way. Either read the `MAIL_FROM`
-mailbox, or forward SES bounce notifications (SES → *Configuration sets* /
-the identity's *Feedback notifications*) to a mailbox somebody reads, and
-correct the account's billing email when one arrives — the *bouncing* badge
-clears itself the next time a message to the corrected address is accepted.
+**Mail that comes back later.** The portal records a refusal the mail server
+gives while a message is being handed over. Amazon and Telnyx accept the
+message first and find out afterwards. Have them tell the portal: Amazon in
+[amazon-ses.md](amazon-ses.md) part 3, Telnyx in
+[telnyx-email.md](telnyx-email.md) step 6. **Nothing changes until you do.**
+Either way the address is listed under **Settings → System → Mail that came
+back**, and an account whose billing address it is shows *billing email is
+bouncing*. With a plain mail server (SMTP), read the `MAIL_FROM` mailbox for
+those.
 
 ## 9.9 Tax-exempt accounts and the Form 499 worksheet
 
@@ -2707,9 +2706,10 @@ open **Browser phone**, press **Connect**: the badge says *ready for calls*.
 browser phones. If it stays on *connecting*, `sudo ausearch -m AVC -ts recent`
 shows whether SELinux refused the port.
 
-**Recommended:** a TURN relay (`TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in
-`server/.env`, port 3478 open), as for the mobile app. Without one, browser
+**Recommended:** a media relay (TURN), as for the mobile app. Without one, browser
 phones on some home and hotel networks connect calls with no audio.
+`deploy/turn/install-turn.sh` sets one up, best on a small machine of its own:
+see *A media relay* in [browser-phone.md](browser-phone.md#a-media-relay).
 
 ---
 
@@ -3061,10 +3061,10 @@ whether a release starts on your data.
 1. On the live server, take a backup and check it can be restored:
    `sudo systemctl start phonesystem-backup`, then
    `sudo node /opt/phonesystem/app/scripts/restore.mjs verify --latest`.
-2. Build the staging server by [Rebuilding on a blank server](backup-restore.md#rebuilding-on-a-blank-server)
-   from that backup (the data bundle and the key bundle). Give it a
-   different `PUBLIC_BASE_URL`, and **no carrier credentials** — a staging
-   copy must not take or place real calls or send real mail.
+2. Build the staging server from that backup (the data bundle and the key
+   bundle) by [staging.md](staging.md), in the order it gives. A restored
+   backup has the live carrier, mail and payment logins in it, and
+   `scripts/staging.mjs` takes them out **before** the portal is started.
 3. On the staging server, `sudo REF=<the release> ./scripts/update.sh`, sign
    in, and look at what the release changed.
 4. When it is good, run the same command on the live server. Then destroy

@@ -72,6 +72,7 @@ export function MfaEnrolment({
   // them, and they are shown once.
   const finish = async () => {
     setBusy(true);
+    setError(null);
     try {
       const me = await api<{ user: Parameters<typeof completeMfaEnrolment>[0] }>('/auth/me');
       completeMfaEnrolment(me.user);
@@ -85,25 +86,7 @@ export function MfaEnrolment({
 
   if (codes) {
     return (
-      <div className="space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
-          Your backup codes
-        </h2>
-        <p className="text-sm text-slate-600 dark:text-neutral-300">
-          Each one works once, in place of a code from the app, on the day you do not have your
-          phone. <strong>This is the only time they are shown</strong> — only hashes are kept, so a
-          lost set is replaced rather than recovered.
-        </p>
-        <ul className="grid grid-cols-2 gap-1 rounded-lg bg-slate-50 p-3 font-mono text-sm dark:bg-neutral-900">
-          {codes.map((c) => (
-            <li key={c}>{c}</li>
-          ))}
-        </ul>
-        <ErrorNote error={error} />
-        <Button variant="primary" className="w-full" onClick={finish} disabled={busy}>
-          I have saved them
-        </Button>
-      </div>
+      <BackupCodes codes={codes} onDone={finish} error={error} busy={busy} />
     );
   }
 
@@ -146,5 +129,30 @@ export function MfaEnrolment({
         {busy ? 'Checking…' : 'Turn it on'}
       </Button>
     </form>
+  );
+}
+
+/** The codes themselves, the one time that they can be read. */
+export function BackupCodes({ codes, onDone, error, busy = false }: { codes: string[]; onDone: () => void; error?: unknown; busy?: boolean }) {
+  return (
+    <div className="space-y-4">
+      <h2 className="text-sm font-semibold text-slate-900 dark:text-neutral-50">
+        Your backup codes
+      </h2>
+      <p className="text-sm text-slate-600 dark:text-neutral-300">
+        Each one works once, in place of a code from the app, on the day you do not have your
+        phone. <strong>This is the only time they are shown</strong> — only hashes are kept, so a
+        lost set is replaced rather than recovered.
+      </p>
+      <ul className="grid grid-cols-2 gap-1 rounded-lg bg-slate-50 p-3 font-mono text-sm dark:bg-neutral-900">
+        {codes.map((c) => (
+          <li key={c}>{c}</li>
+        ))}
+      </ul>
+      <ErrorNote error={error} />
+      <Button variant="primary" className="w-full" onClick={onDone} disabled={busy}>
+        I have saved them
+      </Button>
+    </div>
   );
 }

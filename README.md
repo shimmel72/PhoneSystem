@@ -5,6 +5,10 @@ service as a **wholesale platform**: you operate the switch, resellers sell it
 under their own brand, and their customers administer their own PBX and pay
 their own bills.
 
+**It is a telephone system.** Team chat, presence and video meetings are not in
+it. How far the portal can be used with a keyboard or a screen reader is in
+[docs/accessibility-statement.md](docs/accessibility-statement.md).
+
 Three consoles, one codebase, one API — each role sees a different slice of the
 same data:
 
@@ -2216,9 +2220,11 @@ date a purge becomes allowed.
 **Contract dates.** Each account carries a contract start, a term in months
 (0 is month to month) and a trial end date, editable by its reseller and the
 platform on the account's Settings page and read-only to the account's own
-administrator. The renewal date is **worked out, not stored**: the first end of
-a term after today, so it can never go stale or disagree with the start and
-term it comes from. The trial end date is shown and nothing acts on it. Turning
+administrator. The day the term is up is **worked out, not stored**, so it can
+never go stale or disagree with the start and term it comes from. Nothing
+renews unless *The contract renews by itself* is ticked; after that day the
+account is marked out of term and carries on as it was. Reminders go 90, 60
+and 30 days before ([docs/pricing.md](docs/pricing.md)). The trial end date is shown and nothing acts on it. Turning
 an accepted quote into an account sets the contract start to the day the quote
 was accepted and the term to the quote's term.
 
@@ -2309,6 +2315,40 @@ left off, is billed exactly as before.
   and its credit lines into account credit. API: `POST /api/billing/charges`
   `{tenant_id, description, unit_cents, quantity?, taxable?}`, `DELETE
   /api/billing/charges/:id`.
+- **Carrier check** — on **Carrier check**, for the platform: a month of call
+  records beside Telnyx's own, call by call. It lists the calls Telnyx charged
+  for that nobody was billed for, the ones it has no record of, and wholesale
+  rates that are too low. Last month is compared by itself on the 3rd and
+  emails you only when something differs. It changes nothing.
+  [docs/voice-billing.md](docs/voice-billing.md).
+- **Filings** — on **Filings**, for the platform: the FCC and USAC dates to
+  confirm, with reminders 30 and 7 days before; an outage log with the user-minutes
+  worked out; and lines by state as a spreadsheet, kept on June 30 and December
+  31. It files nothing. [docs/filing-calendar.md](docs/filing-calendar.md), and
+  a draft for your lawyer on
+  [requests from the police and the courts](docs/legal-requests.md).
+- **Trace a call** — on **Support queue**, for the platform: what the switch did
+  with a call that goes wrong, up to 3 minutes at a time, without passwords,
+  kept 7 days. And a **maintenance notice** (Settings → System) at the top of
+  the portal and on the sign-in page, for everybody or a reseller's customers.
+  [docs/support.md](docs/support.md).
+- **A lost authenticator** — new backup codes for yourself under **Settings**, and
+  **Reset two-step** beside somebody else on **Users** and **Staff logins**: it
+  takes your own password and code, ends their sessions and emails them and the
+  other administrators. [docs/break-glass.md](docs/break-glass.md).
+- **The activity log on your own log system** — on **Activity log**, for the
+  platform: every entry sent on by syslog over TLS or HTTPS. Off until you set
+  it. [docs/security.md](docs/security.md). And a **staging copy** that cannot
+  call, text, email or bill anybody, for trying an update first:
+  [docs/staging.md](docs/staging.md).
+- **Unusual calling** — on **Traceback & trust**: each account's calls of a day
+  against its own last 30 days, by email once a day at most. Nothing is stopped
+  by it. [docs/traceback-runbook.md](docs/traceback-runbook.md).
+- **Paying resellers** — on **Payouts**, inside a reseller: where their money
+  is sent, their W-9, and emailing them each statement. A change of bank
+  details waits three days. The reseller that is really your own direct sales
+  can be marked as that, and earns nothing.
+  [docs/reseller-programme.md](docs/reseller-programme.md).
 - **Account credit** — a goodwill credit, an outage refund that is not a card
   refund. **Give credit** in the same place: an amount and a reason. It comes
   off the account's next invoice, never taking it below zero; what is left
@@ -2322,12 +2362,14 @@ left off, is billed exactly as before.
   invoice and on the customer's Billing page. API: `POST /api/billing/credits`
   `{tenant_id, amount_cents, reason}`, `POST
   /api/billing/invoices/:id/apply-credit`.
-- **Part months (proration)** — **off by default.** Set
+- **Part months (proration)** — **off by default.** Turn it on under
+  **Invoices → Part months**, which first shows what it would have done to each
+  account's next invoice and then counts changes from that moment; or set
   `BILLING_PRORATION=true` in `server/.env` and restart. Then a person put on a
   plan, or taken off one, part way through a billed month adds a line to the
   next invoice for the days left in the month already billed: a charge for an
   addition, a credit for a removal, with the dates and the number of days on
-  the line. Turning it on also counts the changes made since each account's
+  the line. Turning it on in the file also counts the changes made since each account's
   last invoice, which show on that account's next one; nothing from before
   the last invoice is ever charged. A removal worth more than the whole next
   bill leaves a $0.00 invoice, settled as it is issued, and the rest as credit.
@@ -2459,9 +2501,12 @@ it had before this feature existed.
 being sent (a 5xx answer to the recipient — "no such user"), the refusal is
 recorded on that address and the account shows *billing email is bouncing*,
 on the Accounts list and with its billing. The next message the address
-accepts clears it. A bounce that arrives later as an email, or through Amazon
-SES or Telnyx notifications, is **not** received by the portal: watch the
-`MAIL_FROM` mailbox for those (docs/deploy-centos10.md §9.8).
+accepts clears it. Mail that comes back later is recorded the same way once
+Amazon SES or Telnyx is set to say so (`/api/mail-webhooks/amazon` and
+`/telnyx`, signed; docs/amazon-ses.md part 3, docs/telnyx-email.md step 6), and
+is listed under **Settings → System → Mail that came back**. Nothing is ever
+held back because of it. With a plain SMTP server, watch the `MAIL_FROM`
+mailbox for those.
 
 API: `GET|PUT /api/billing/collections/settings` (platform only),
 `GET /api/billing/collections/account?tenantId=`,

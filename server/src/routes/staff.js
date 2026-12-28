@@ -9,6 +9,7 @@ import { audit } from '../lib/audit.js';
 import { sendWelcome } from '../services/user-welcome.js';
 import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
+import { aboutReset, resetAuthenticator, resetThrottle } from '../services/authenticator-reset.js';
 import { assertNotLastOperator } from '../lib/last-admin.js';
 
 /**
@@ -65,6 +66,14 @@ function loadStaff(req) {
 const companyOf = (resellerId) =>
   resellerId ? db.prepare('SELECT name FROM resellers WHERE id = ?').get(resellerId)?.name : portalName();
 
+/**
+ * A login as a list or an answer shows it. Never the password's hash, not even
+ * to the platform operator, and nothing of the second step either: a
+ * technician reads this list, and the hash of a backup code is short enough
+ * to be worked out by somebody who has it.
+ */
+const shown = ({ password_hash, mfa_secret, mfa_backup_codes, ...s }) => ({ ...s, two_step: s.mfa_enabled || s.mfa_sms_enabled ? 1 : 0 });
+
 const requireStaff = (req) => {
   if (!req.user.is_staff) throw new HttpError(403, 'This is a platform and reseller area');
 };
@@ -88,8 +97,7 @@ router.get(
                 WHERE s.reseller_id = ? ORDER BY s.name`,
             )
             .all(req.scope.resellerId);
-    // Never the hash, not even to the platform operator.
-    res.json({ data: rows.map(({ password_hash, ...s }) => s) });
+    res.json({ data: rows.map(shown) });
   }),
 );
 
@@ -150,9 +158,7 @@ router.post(
       entityId: info.lastInsertRowid,
       detail: { email: body.email, role: body.role, welcome: welcome.status },
     });
-    const { password_hash, ...created } = db
-      .prepare('SELECT * FROM staff WHERE id=?')
-      .get(info.lastInsertRowid);
+    const created = shown(db.prepare('SELECT * FROM staff WHERE id=?').get(info.lastInsertRowid));
     res.status(201).json({ data: { ...created, welcome } });
   }),
 );
@@ -229,7 +235,7 @@ router.patch(
       spendResetToken('staff', target.id);
       noticeOfChange({ kind: 'staff', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
     }
-    const { password_hash, ...updated } = db.prepare('SELECT * FROM staff WHERE id=?').get(target.id);
+    const updated = shown(db.prepare('SELECT * FROM staff WHERE id=?').get(target.id));
     res.json({ data: updated });
   }),
 );
@@ -255,6 +261,19 @@ router.post(
     res.json({ ok: true });
   }),
 );
+
+/** A lost phone, on a staff login: a platform administrator only. See services/authenticator-reset.js. */
+const resettable = (req) => {
+  requireStaff(req);
+  if (req.user.role !== 'super_admin') throw new HttpError(403, 'Only a platform administrator can reset two-step sign-in on a staff login');
+  return loadStaff(req);
+};
+router.get('/:id/authenticator-reset', wrap(async (req, res) => {
+  res.json({ data: aboutReset(req, 'staff', resettable(req)) });
+}));
+router.post('/:id/authenticator-reset', resetThrottle, wrap(async (req, res) => {
+  res.json({ data: resetAuthenticator(req, 'staff', resettable(req)) });
+}));
 
 router.delete(
   '/:id',

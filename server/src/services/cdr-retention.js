@@ -58,6 +58,8 @@ export function pruneCallRecords({ env = process.env, now = new Date(), force = 
       removed += n;
       if (n < 1000) break;
     }
+    // The same calls, where a comparison with the carrier listed them.
+    db.prepare('DELETE FROM carrier_comparison_calls WHERE call_at < ?').run(cutoff);
     if (removed) {
       // In the activity log, like any other deletion, as the platform's own act.
       audit({ user: { email: 'system', role: 'system' } }, {

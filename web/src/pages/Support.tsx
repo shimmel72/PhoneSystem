@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { patch, post, useAction } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { Markdown } from '../lib/markdown';
+import { CallTraceCard } from '../components/call-trace';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select } from '../components/ui';
 
 /**
@@ -32,7 +33,7 @@ type Request = {
 const tone = (status: string) => (status === 'open' ? 'warning' : status === 'answered' ? 'info' : 'neutral');
 
 export function Support() {
-  const { isCustomer } = useAuth();
+  const { isCustomer, isSuper } = useAuth();
   const [search, setSearch] = useSearchParams();
   const from = search.get('from') ?? '';
   const [status, setStatus] = useState('');
@@ -65,7 +66,7 @@ export function Support() {
         <CardHeader
           title={isCustomer ? 'Your requests' : 'Requests'}
           action={
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-36 shrink-0 py-1.5 text-xs">
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="w-36 shrink-0 py-1.5 text-xs">
               <option value="">All</option>
               <option value="open">Open</option>
               <option value="answered">Answered</option>
@@ -100,6 +101,8 @@ export function Support() {
           </ul>
         )}
       </Card>
+
+      {isSuper && <CallTraceCard />}
 
       <Card>
         <CardHeader title="Help articles" />

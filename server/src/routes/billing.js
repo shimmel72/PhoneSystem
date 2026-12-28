@@ -18,6 +18,7 @@ import {
   deleteInvoice,
   issueInvoice,
 } from '../services/billing.js';
+import { taxCheck } from '../services/tenant-tax.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   cardOnFile,
@@ -36,11 +37,14 @@ import {
   assertAtOrAboveBuyPrice, assertMayBill, cutStatements, markStatementPaid, payoutsFor, payoutsOverview,
   statementWithLines,
 } from '../services/reseller-payouts.js';
+import { runResellerNotices } from '../services/reseller-notices.js';
 import { brandForTenant } from '../services/branding.js';
 import {
   addCharge, applyCreditToInvoice, chargesFor, creditBalance, creditsFor, issueCredit, keepStranded, removeCharge,
   strandedOn, usageDetailFor, voidInvoice,
 } from '../services/account-billing.js';
+import { RETURN_METHODS, returnCredit, returnsFor, undoPayment, undoReturn } from '../services/payment-corrections.js';
+import { prorationPreview, prorationStatus, setProration } from '../services/proration.js';
 import { csvRow } from '../lib/csv.js';
 import { billingSettings, saveBillingSettings } from '../services/billing-settings.js';
 import { invoicePdf } from '../services/invoice-pdf.js';
@@ -532,18 +536,75 @@ router.get(
 
 // --------------------------------------------------------------- invoices ---
 
+/** Which invoices a caller may read, narrowed by what the page asks for: the list's rule, and the spreadsheet's. */
+function invoiceFilter(req) {
+  const { sql, params } = req.scope.tenantFilter('i.tenant_id');
+  const extra = [];
+  const extraParams = [];
+  if (req.query.tenantId) {
+    req.scope.assertTenant(req.query.tenantId);
+    extra.push('i.tenant_id = ?');
+    extraParams.push(Number(req.query.tenantId));
+  }
+  if (req.query.status) (extra.push('i.status = ?'), extraParams.push(req.query.status));
+  return { sql, params, extra, extraParams };
+}
+
+/**
+ * The invoices the list shows, as a spreadsheet: the same filters and the
+ * same rule about whose, and all of them rather than the newest 200. What an
+ * account may read is its own bill -- nothing here says what a line costs
+ * the platform or the reseller, for anybody.
+ */
+router.get(
+  '/invoices.csv',
+  wrap(async (req, res) => {
+    const { sql, params, extra, extraParams } = invoiceFilter(req);
+    const staff = !req.scope.isCustomer;
+    const rows = db
+      .prepare(
+        `SELECT i.*, t.name AS tenant_name, r.name AS reseller_name,
+                (SELECT coalesce(sum(p.amount_cents),0) FROM payments p
+                  WHERE p.invoice_id = i.id AND p.status='succeeded') AS paid_cents
+           FROM invoices i
+           JOIN tenants t   ON t.id = i.tenant_id
+           JOIN resellers r ON r.id = i.reseller_id
+          WHERE ${sql} ${extra.length ? 'AND ' + extra.join(' AND ') : ''}
+          ORDER BY i.period_start DESC, i.id DESC`,
+      )
+      .all(...params, ...extraParams);
+    const usd = (cents) => (cents / 100).toFixed(2);
+    const lines = [csvRow([
+      'Invoice', ...(staff ? ['Account', 'Reseller'] : []), 'Period from', 'Period to', 'Issued', 'Due', 'Status', 'Paid on',
+      'Before tax (USD)', 'Tax (USD)', 'Total (USD)', 'Paid (USD)', 'Balance (USD)',
+    ])];
+    for (const i of rows) {
+      lines.push(csvRow([
+        i.number, ...(staff ? [i.tenant_name, i.reseller_name] : []), i.period_start, i.period_end, i.issued_at, i.due_date,
+        i.status, String(i.paid_at ?? '').slice(0, 10),
+        usd(i.subtotal_cents), usd(i.tax_cents), usd(i.total_cents), usd(i.paid_cents),
+        // Nothing is owed on a void invoice, whatever it came to.
+        usd(i.status === 'void' ? 0 : Math.max(0, i.total_cents - i.paid_cents)),
+      ]));
+    }
+    audit(req, {
+      action: 'invoices.exported',
+      entity: 'invoice',
+      tenantId: req.query.tenantId ? Number(req.query.tenantId) : req.scope.tenantId,
+      detail: { rows: rows.length, status: String(req.query.status ?? '').slice(0, 20) },
+    });
+    res
+      .type('text/csv; charset=utf-8')
+      .set('content-disposition', `attachment; filename="invoices-${new Date().toISOString().slice(0, 10)}.csv"`)
+      .set('cache-control', 'no-store')
+      .send(`${lines.join('\r\n')}\r\n`);
+  }),
+);
+
 router.get(
   '/invoices',
   wrap(async (req, res) => {
-    const { sql, params } = req.scope.tenantFilter('i.tenant_id');
-    const extra = [];
-    const extraParams = [];
-    if (req.query.tenantId) {
-      req.scope.assertTenant(req.query.tenantId);
-      extra.push('i.tenant_id = ?');
-      extraParams.push(Number(req.query.tenantId));
-    }
-    if (req.query.status) (extra.push('i.status = ?'), extraParams.push(req.query.status));
+    const { sql, params, extra, extraParams } = invoiceFilter(req);
 
     const rows = db
       .prepare(
@@ -674,8 +735,14 @@ router.get(
   wrap(async (req, res) => {
     const { sql, params } = req.scope.tenantFilter('t.id');
     const rows = db.prepare(`SELECT t.* FROM tenants t WHERE ${sql} ORDER BY t.name`).all(...params);
+    const billed = new Set(db.prepare("SELECT DISTINCT tenant_id FROM invoices WHERE status NOT IN ('draft','void')").all().map((r) => r.tenant_id));
     res.json({
-      data: rows.map((t) => ({ name: t.name, status: t.status, ...billingSchedule(t) })),
+      data: rows.map((t) => ({
+        name: t.name, status: t.status, ...billingSchedule(t),
+        // The state whose tax nobody has checked, on an account that has
+        // never had a bill: said before the first one and not on every one.
+        first_bill_tax_unchecked: (billed.has(t.id) ? null : taxCheck(t))?.checked === false ? taxCheck(t).state_name : null,
+      })),
     });
   }),
 );
@@ -818,6 +885,9 @@ router.post(
     for (const s of cut) {
       audit(req, { action: 'payout.statement_cut', entity: 'reseller_statement', entityId: s.id, detail: { number: s.number, reseller_id: s.reseller_id, total_cents: s.total_cents, by: 'hand' } });
     }
+    // Emailed to the resellers who get them. Not waited for: the statements
+    // are cut, and an email that could not go is tried again within the hour.
+    if (cut.length) runResellerNotices().catch((err) => console.error(`[payouts] reseller notices failed: ${err.message}`));
     res.json({ data: { cut } });
   }),
 );
@@ -827,13 +897,13 @@ router.post(
   '/payouts/statements/:id/paid',
   requireRole('super_admin'),
   wrap(async (req, res) => {
-    const { reference } = parse(z.object({ reference: z.string().max(200).optional() }), req.body ?? {});
-    const statement = markStatementPaid(req.params.id, { reference: reference ?? '', by: req.user.name || req.user.email });
+    const { reference, another_way } = parse(z.object({ reference: z.string().max(200).optional(), another_way: z.boolean().optional() }), req.body ?? {});
+    const statement = markStatementPaid(req.params.id, { reference: reference ?? '', by: req.user.name || req.user.email, another_way });
     audit(req, {
       action: 'payout.statement_paid',
       entity: 'reseller_statement',
       entityId: statement.id,
-      detail: { number: statement.number, reseller_id: statement.reseller_id, total_cents: statement.total_cents, reference: statement.paid_reference },
+      detail: { number: statement.number, reseller_id: statement.reseller_id, total_cents: statement.total_cents, reference: statement.paid_reference, ...(another_way ? { while_details_on_hold: 'paid another way' } : {}) },
     });
     res.json({ data: statement });
   }),
@@ -1306,8 +1376,13 @@ router.delete(
  */
 function creditFor(req, credit) {
   if (req.scope.isCustomer) {
-    const { id, reason, amount_cents, used_cents, remaining_cents, created_at } = credit;
-    return { id, reason, amount_cents, used_cents, remaining_cents, created_at };
+    const { id, reason, amount_cents, used_cents, remaining_cents, returned_cents, undone_cents, created_at } = credit;
+    return {
+      id, reason, amount_cents, used_cents, remaining_cents, created_at,
+      // Only where there is some: every other credit reads as it always did.
+      ...(returned_cents ? { returned_cents } : {}),
+      ...(undone_cents ? { undone_cents } : {}),
+    };
   }
   const { buy_cents, ...rest } = credit;
   return rest;
@@ -1319,7 +1394,14 @@ router.get(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     const credits = creditsFor(tenant.id);
-    res.json({ data: { credits: credits.map((c) => creditFor(req, c)), balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0) } });
+    res.json({
+      data: {
+        credits: credits.map((c) => creditFor(req, c)),
+        balance_cents: credits.reduce((t, c) => t + c.remaining_cents, 0),
+        // What was sent back to them, for whoever records it.
+        ...(req.scope.isCustomer ? {} : { returns: returnsFor(tenant.id) }),
+      },
+    });
   }),
 );
 
@@ -1356,6 +1438,116 @@ router.post(
       detail: { amount_cents: credit.amount_cents, reason: credit.reason, funded_by: credit.funded_by },
     });
     res.status(201).json({ data: creditFor(req, credit) });
+  }),
+);
+
+/** A day the calendar has: 2026-02-30 is not one, and JavaScript would make it March 2nd. */
+const isRealDate = (v) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+
+/** The credit, if it is on an account this caller bills. Somebody else's is not there. */
+function loadCredit(req) {
+  const credit = db.prepare('SELECT * FROM account_credits WHERE id = ?').get(Number(req.params.id));
+  if (!credit) throw new HttpError(404, 'Credit not found');
+  try {
+    req.scope.assertTenant(credit.tenant_id);
+  } catch {
+    throw new HttpError(404, 'Credit not found');
+  }
+  assertMayBill(req, credit.tenant_id);
+  return credit;
+}
+
+/**
+ * Records money sent back to a customer who had paid more than their bills.
+ *
+ * It sends nothing. Somebody posted a cheque or made a transfer, and this is
+ * where they write it down, so the same money is not also taken off the next
+ * bill. Open to a cancelled account, which is when it is mostly needed.
+ */
+router.post(
+  '/credits/:id/return',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const credit = loadCredit(req);
+    const body = parse(
+      z.object({
+        amount_cents: z.coerce.number().int('Enter the amount in whole cents').min(1, 'Enter an amount').max(10_000_000),
+        returned_on: z.string().refine(isRealDate, 'Choose the day it was sent'),
+        method: z.enum(RETURN_METHODS),
+        reference: z.string().trim().max(200, 'Keep the reference under 200 characters').default(''),
+      }),
+      req.body,
+    );
+    const done = returnCredit(credit.id, {
+      amountCents: body.amount_cents, on: body.returned_on, method: body.method, reference: body.reference, by: req.user.email,
+    });
+    audit(req, {
+      action: 'credit.returned',
+      entity: 'account_credit',
+      entityId: credit.id,
+      tenantId: credit.tenant_id,
+      detail: { amount_cents: done.amount_cents, returned_on: done.returned_on, method: done.method, reference: done.reference },
+    });
+    res.status(201).json({ data: returnsFor(credit.tenant_id).find((r) => r.id === done.id) });
+  }),
+);
+
+/** Takes back a record of money returned that was not. A second entry, so both stay on record. */
+router.post(
+  '/credits/:id/returns/:returnId/undo',
+  ...mayChangeBill,
+  wrap(async (req, res) => {
+    const credit = loadCredit(req);
+    const row = db.prepare('SELECT 1 FROM credit_returns WHERE id = ? AND credit_id = ?').get(Number(req.params.returnId), credit.id);
+    if (!row) throw new HttpError(404, 'There is no record of that money being returned');
+    const done = undoReturn(req.params.returnId, { by: req.user.email });
+    audit(req, {
+      action: 'credit.return_undone',
+      entity: 'account_credit',
+      entityId: credit.id,
+      tenantId: credit.tenant_id,
+      detail: { amount_cents: done.returned.amount_cents, returned_on: done.returned.returned_on, used: done.used },
+    });
+    liftIfPaid(credit.tenant_id, { req });
+    res.json({ data: { used: done.used, returns: returnsFor(credit.tenant_id) } });
+  }),
+);
+
+/**
+ * Takes back a payment somebody recorded by mistake, by writing a second one
+ * of minus the amount. Never a card payment: that is refunded.
+ */
+router.post(
+  '/payments/:id/undo',
+  // Whoever may record a payment may take one back.
+  requireRole('reseller_admin'),
+  wrap(async (req, res) => {
+    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(Number(req.params.id));
+    if (!payment) throw new HttpError(404, 'Payment not found');
+    try {
+      req.scope.assertTenant(payment.tenant_id);
+    } catch {
+      throw new HttpError(404, 'Payment not found');
+    }
+    assertMayBill(req, payment.tenant_id);
+    const { reason } = parse(
+      z.object({ reason: z.string().trim().min(2, 'Say what was wrong with it').max(200, 'Keep this under 200 characters') }),
+      req.body ?? {},
+    );
+    const done = undoPayment(payment.id, { reason, by: req.user.email });
+    audit(req, {
+      action: 'payment.undone',
+      entity: 'payment',
+      entityId: payment.id,
+      tenantId: payment.tenant_id,
+      detail: {
+        amount_cents: done.amount_cents, invoice_id: payment.invoice_id, reason,
+        ...(done.credit_taken_back_cents ? { credit_taken_back_cents: done.credit_taken_back_cents } : {}),
+        ...(done.owed.length ? { owed_again: done.owed.map((i) => i.number) } : {}),
+      },
+    });
+    res.json({ data: done });
   }),
 );
 
@@ -1434,6 +1626,38 @@ function loadInvoice(req) {
  * a late fee and restricting calling for non-payment. The platform's own, so
  * the platform's alone to read and change. All of them start off.
  */
+/**
+ * Part months: whether a seat added or removed mid-month is billed by the
+ * day. The platform's to decide, for every account at once.
+ */
+router.get(
+  '/proration',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: prorationStatus() });
+  }),
+);
+
+/** Each account's next invoice with and without it, worked out and not kept. */
+router.get(
+  '/proration/preview',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => {
+    res.json({ data: await prorationPreview() });
+  }),
+);
+
+router.put(
+  '/proration',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { on } = parse(z.object({ on: z.boolean() }), req.body);
+    const { changed, ...status } = setProration(on, { by: req.user.email });
+    if (changed) audit(req, { action: on ? 'billing.proration_on' : 'billing.proration_off', entity: 'billing_settings', detail: status });
+    res.json({ data: status });
+  }),
+);
+
 router.get(
   '/collections/settings',
   requireRole('super_admin'),
@@ -1472,6 +1696,9 @@ const settingsSchema = z
     auto_restrict: z.boolean(),
     restrict_notice_days: z.coerce.number().int().min(1).max(365),
     restrict_grace_days: z.coerce.number().int().min(1).max(90),
+    contract_reminders: z.boolean(),
+    contract_customer_emails: z.boolean(),
+    contract_words: z.string().trim().max(2000, 'Keep the words under 2,000 characters'),
   })
   .partial();
 
@@ -1488,6 +1715,12 @@ router.put(
         next.late_fee_kind === 'fixed' ? 'Enter the late fee, or turn it off' : 'Enter the late fee percentage, or turn it off',
         next.late_fee_kind === 'fixed' ? { late_fee_cents: 'More than $0.00' } : { late_fee_pct: 'More than 0%' },
       );
+    }
+    // Customers are told in the owner's words or not at all.
+    if (next.contract_customer_emails && !next.contract_words) {
+      throw new HttpError(422, 'Write what customers are told when their contract term is nearly up, or turn that email off', {
+        contract_words: 'Needed before customers are emailed',
+      });
     }
     const { changed, settings } = saveBillingSettings(body, { by: String(req.user.email ?? '') });
     audit(req, { action: 'billing.collections_settings_changed', entity: 'billing_settings', detail: { changed } });

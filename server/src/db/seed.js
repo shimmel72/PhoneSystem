@@ -73,15 +73,17 @@ if (FORCE) {
   }
 
   const tables = [
-    'audit_log', 'billing_notices', 'mail_bounces', 'billing_settings',
+    'audit_log', 'billing_notices', 'contract_notices', 'carrier_comparison_calls', 'carrier_comparisons',
+    'filing_history', 'filings', 'operator_notices', 'outages', 'subscriber_counts', 'unusual_calls',
+    'mail_bounces', 'billing_settings',
     'tax_exemption_certificates', 'tax_exemptions',
-    'invoice_usage', 'usage_events', 'billing_charges', 'account_credits',
+    'invoice_usage', 'usage_events', 'billing_charges', 'credit_returns', 'account_credits',
     'payments', 'payment_methods', 'invoice_items', 'invoices', 'recordings',
     'recording_settings', 'voicemail_messages', 'voicemail_boxes', 'queue_calls',
     'queue_members', 'cdrs', 'fax_messages', 'fax_lines', 'quote_items', 'quotes',
     'rates', 'rate_decks', 'ivrs', 'queues', 'ring_groups', 'port_events', 'port_numbers',
     'port_orders', 'dids', 'e911_carrier_leftovers', 'e911_locations', 'devices', 'extensions', 'trunks', 'users', 'staff', 'tenants',
-    'plans', 'resellers',
+    'plans', 'reseller_notices', 'reseller_payout_details', 'reseller_tax_forms', 'resellers',
     // Last: emptying `users` writes a row here for every seat it removes.
     'seat_events',
   ];

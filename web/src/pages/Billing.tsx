@@ -3,12 +3,12 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, download } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { del, post, useAction } from '../lib/hooks';
+import { fieldErrors, del, post, useAction } from '../lib/hooks';
 import { date, money, number } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
-  PageHeader, Select, StatusDot, statusTone, Toggle, useToast,
+  PageHeader, Select, StatusDot, statusTone, Toggle, useToast, cx,
 } from '../components/ui';
 
 /** What the portal can do about cards, and how the account being looked at pays. */
@@ -58,6 +58,7 @@ const PAYMENT_WORDS: Record<string, string> = {
   refund: 'refund to card',
   credit: 'account credit',
   to_credit: 'not needed here, kept',
+  undone: 'payment undone',
 };
 
 /** How money arrived, as the person recording it would say it. */
@@ -226,14 +227,15 @@ export function Billing() {
                   the account's state is billed line by line; one figure
                   otherwise. */}
               {usage.tax?.itemised && usage.tax.lines?.length ? (
-                <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-neutral-800">
-                  {usage.tax.lines.map((l: TaxLine) => (
-                    <div key={l.code} className="flex justify-between gap-2">
-                      <dt className="text-slate-500 dark:text-neutral-400">{taxLineLabel(l)}</dt>
-                      <dd className="tnum">{money(l.amount_cents)}</dd>
-                    </div>
-                  ))}
-                </div>
+                usage.tax.lines.map((l: TaxLine, i: number) => (
+                  <div
+                    key={l.code}
+                    className={cx('flex justify-between gap-2', i === 0 && 'border-t border-slate-200 pt-2 dark:border-neutral-800')}
+                  >
+                    <dt className="text-slate-500 dark:text-neutral-400">{taxLineLabel(l)}</dt>
+                    <dd className="tnum">{money(l.amount_cents)}</dd>
+                  </div>
+                ))
               ) : (
                 <div className="flex justify-between gap-2 border-t border-slate-200 pt-2 dark:border-neutral-800">
                   <dt className="text-slate-500 dark:text-neutral-400">Tax</dt>
@@ -281,7 +283,24 @@ export function Billing() {
         </Card>
 
         <Card>
-          <CardHeader title="Invoices" subtitle="Statements for the last twelve periods" />
+          <CardHeader
+            title="Invoices"
+            subtitle="Statements for the last twelve periods"
+            action={
+              invoices.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    download('/billing/invoices.csv', 'invoices.csv').catch((err) =>
+                      toast(err?.message ?? 'Could not download the invoices', 'critical'),
+                    )
+                  }
+                >
+                  Export CSV
+                </Button>
+              )
+            }
+          />
           <DataTable
             rows={invoices}
             rowKey={(i: any) => i.id}
@@ -562,6 +581,24 @@ export function InvoiceDetail({
     if (confirm(`Send ${money(cents)} back to the card? This cannot be undone from the portal.`)) refund.mutate({ id: p.id, amount_cents: cents });
   };
 
+  // A payment typed wrongly, or on the wrong account. Taken back by a second
+  // entry; one taken by card is refunded instead.
+  const [undoing, setUndoing] = useState<any>(null);
+  const [undoWhy, setUndoWhy] = useState('');
+  const undo = useAction({
+    request: () => post(`/billing/payments/${undoing.id}/undo`, { reason: undoWhy.trim() }),
+    invalidate: [...fresh, ['invoice'], ['credits']],
+    success: (d: any) =>
+      d.owed.length ? `Payment undone. Owed again: ${d.owed.map((i: any) => `${i.number}, ${money(i.owed_cents)}`).join('; ')}` : 'Payment undone',
+    onDone: () => {
+      setUndoing(null);
+      setUndoWhy('');
+    },
+  });
+  const undoable = (p: any) =>
+    p.status === 'succeeded' && p.amount_cents > 0 && !p.processor_id && !p.credit_id && !p.undoes_payment_id && p.method !== 'to_credit' &&
+    !invoice.payments.some((r: any) => r.undoes_payment_id === p.id);
+
   const payable = invoice && (invoice.status === 'open' || invoice.status === 'overdue');
   // A paid invoice with nothing paid is one credit brought to $0.00 as it
   // was made, and can be taken back like any other run made by mistake.
@@ -692,7 +729,7 @@ export function InvoiceDetail({
             </p>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-neutral-800">
+          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-neutral-800">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 dark:bg-neutral-800/60">
                 <tr>
@@ -804,7 +841,7 @@ export function InvoiceDetail({
                 {invoice.payments.map((p: any) => (
                   <li key={p.id} className="flex items-center justify-between gap-3 text-slate-600 dark:text-neutral-300">
                     <span className="min-w-0 truncate">
-                      {date(p.created_at)} · {PAYMENT_WORDS[p.method] ?? p.method}
+                      {date(p.created_at)} · {p.method === 'to_credit' && p.amount_cents > 0 ? 'brought back from credit' : (PAYMENT_WORDS[p.method] ?? p.method)}
                       {p.reference && p.method !== 'refund' && !/^pi_/.test(p.reference) ? ` · ${p.reference}` : ''}
                       {p.status === 'reversed' ? ' · given back to the account' : ''}
                     </span>
@@ -816,11 +853,37 @@ export function InvoiceDetail({
                           Refund
                         </Button>
                       )}
+                      {manage && undoable(p) && (
+                        <Button size="sm" variant="ghost" onClick={() => setUndoing(p)}>
+                          Undo
+                        </Button>
+                      )}
                       <span className={p.amount_cents < 0 ? 'tnum text-amber-700 dark:text-amber-400' : 'tnum'}>{money(p.amount_cents)}</span>
                     </span>
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {undoing && (
+            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-neutral-800">
+              <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">
+                Undo the {money(undoing.amount_cents)} recorded {date(undoing.created_at)}
+              </p>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+                For a payment recorded by mistake. Both entries stay on record, and what it paid is owed again, here and
+                on any other invoice the extra was used on. It moves no money.
+              </p>
+              <Field label="What was wrong with it" error={fieldErrors(undo.error).reason} hint="Shown beside the correction. The customer can see it.">
+                <Input value={undoWhy} maxLength={200} onChange={(e) => setUndoWhy(e.target.value)} placeholder="Typed $1,000.00 for $100.00" />
+              </Field>
+              <div className="flex justify-end gap-2">
+                <Button size="sm" onClick={() => setUndoing(null)}>Cancel</Button>
+                <Button size="sm" variant="danger" disabled={undo.isPending || undoWhy.trim().length < 2} onClick={() => undo.mutate(undefined)}>
+                  {undo.isPending ? 'Undoing…' : 'Undo payment'}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -854,7 +917,7 @@ export function InvoiceDetail({
             </div>
           )}
 
-          <ErrorNote error={pay.error ?? keepStranded.error ?? applyCredit.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
+          <ErrorNote error={pay.error ?? undo.error ?? keepStranded.error ?? applyCredit.error ?? voidIt.error ?? payNow.error ?? chargeCard.error ?? emailIt.error ?? refund.error ?? issue.error ?? remove.error} />
         </div>
       )}
     </Modal>

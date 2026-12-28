@@ -6,6 +6,7 @@
  *
  *   sudo node scripts/telnyx-email.mjs --domain yourdomain.com
  *   sudo node scripts/telnyx-email.mjs --domain yourdomain.com --create
+ *   sudo node scripts/telnyx-email.mjs --domain yourdomain.com --bounces https://portal.yourdomain.com
  *   sudo node scripts/telnyx-email.mjs --to you@example.com
  *   sudo node scripts/telnyx-email.mjs --to you@example.com --attach
  *
@@ -48,6 +49,7 @@ const attaching = Boolean(flag('attach'));
 const domain = typeof flag('domain') === 'string' ? flag('domain') : null;
 const creating = Boolean(flag('create'));
 const verifying = Boolean(flag('verify'));
+const bounces = flag('bounces');
 
 console.log('');
 if (!to && !domain) {
@@ -56,6 +58,7 @@ if (!to && !domain) {
   console.log('    --domain yourdomain.com   set up and check your own sending domain');
   console.log('      --create                  add the domain to your account if it is not there');
   console.log('      --verify                  ask Telnyx to check the DNS records again');
+  console.log('      --bounces https://...     your portal: have Telnyx tell it which mail came back');
   console.log('    --to you@example.com      send one real message through it');
   console.log('');
   process.exit(1);
@@ -393,10 +396,45 @@ async function domainMode(name) {
   const driver = (process.env.MAIL_DRIVER || '').toLowerCase();
   step(4, 'MAIL_DRIVER', driver === 'telnyx', driver || 'not set -- add MAIL_DRIVER=telnyx');
 
+  if (bounces !== null) await bounceNotices(`${found.path}/${mine.id}/webhooks`, step);
+
   console.log('');
   console.log('  When every line above is ok, send a real one:');
   console.log(`    sudo node scripts/telnyx-email.mjs --to you@example.com`);
   console.log('');
+}
+
+/**
+ * Has Telnyx tell the portal which mail came back. It takes one webhook for
+ * each domain, and running this twice does not make a second.
+ * https://developers.telnyx.com/docs/messaging/email/webhooks-events
+ */
+async function bounceNotices(at, step) {
+  const events = ['email.bounced', 'email.complained', 'email.delivered'];
+  let portal;
+  try {
+    portal = new URL(String(bounces));
+  } catch {
+    // Said below, with the wrong scheme.
+  }
+  if (portal?.protocol !== 'https:') return step(5, 'mail that came back', false, 'give the address of your portal: --bounces https://portal.yourdomain.com');
+  const url = `${portal.origin}/api/mail-webhooks/telnyx`;
+  const listed = await call('GET', at);
+  if (!listed.ok) return step(5, 'mail that came back', false, refusal(listed));
+  const have = (listed.json?.data ?? []).find((w) => w.url === url);
+  const missing = have ? events.filter((e) => !have.events?.includes(e)) : events;
+  const done = !missing.length
+    ? listed
+    : have
+      ? await call('PATCH', `${at}/${have.id}`, { events: [...new Set([...(have.events ?? []), ...events])] })
+      : await call('POST', at, { url, events });
+  step(5, 'mail that came back', done.ok, done.ok ? `Telnyx tells ${url}` : refusal(done));
+  if (!process.env.TELNYX_PUBLIC_KEY) {
+    console.log('');
+    console.log('    TELNYX_PUBLIC_KEY is not set, so the portal will refuse every notice. It is in the');
+    console.log('    Telnyx portal under Keys & Credentials -> Public Key. Put it in server/.env and');
+    console.log('    restart the portal.');
+  }
 }
 
 async function findDomainsPath() {

@@ -5,6 +5,7 @@ import { landingPath, useTenant } from './lib/tenant';
 import { Layout, PBX_ONLY_PATHS } from './components/Layout';
 import { LoadingBlock } from './components/ui';
 import { AcknowledgementGate } from './components/Acknowledgement';
+import { SoftphoneDock, SoftphoneProvider } from './components/softphone';
 import { useDocumentBrand } from './components/Brand';
 
 import { Login } from './pages/Login';
@@ -27,6 +28,8 @@ import { Resources } from './pages/Resources';
 import { LiveCalls } from './pages/LiveCalls';
 import { CallHistory } from './pages/CallHistory';
 import { Recordings } from './pages/Recordings';
+import { CarrierCheck } from './pages/CarrierCheck';
+import { Filings } from './pages/Filings';
 import { Compliance } from './pages/Compliance';
 import { Voicemail } from './pages/Voicemail';
 import { Plans } from './pages/Plans';
@@ -96,12 +99,17 @@ export function App() {
   // Somebody who only has a phone: a web page of their own, and no other route
   // even by typing it. The server refuses the rest whatever is asked for here.
   if (user.role === 'customer_user') {
-    if (user.password_due) return <ChoosePassword />;
+    // Their browser phone is around all of it, for the reasons given below.
     return (
+      <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
+      {user.password_due ? <><ChoosePassword /><SoftphoneDock /></> : (
       <Routes>
-        <Route path="/q/:token" element={<PublicQuote />} />
-        <Route path="/set-password" element={<SetPassword />} />
-        <Route path="/status" element={<StatusPage />} />
+        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route element={<><Outlet /><SoftphoneDock /></>}>
+          <Route path="/q/:token" element={<PublicQuote />} />
+          <Route path="/set-password" element={<SetPassword />} />
+          <Route path="/status" element={<StatusPage />} />
+        </Route>
         <Route element={<AcknowledgementGate />}>
           <Route element={<Layout />}>
             <Route index element={<MyPhone />} />
@@ -116,20 +124,28 @@ export function App() {
           </Route>
         </Route>
       </Routes>
+      )}
+      </SoftphoneProvider>
     );
   }
 
   const isAdmin = user.role === 'super_admin' || user.role === 'reseller_admin';
 
   return (
+    // Around every route, because the browser's Back button can lead to any of
+    // them during a call. Another person's phone is another one.
+    <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
     <Routes>
-      <Route path="/q/:token" element={<PublicQuote />} />
-      {/* Kept on the signed-in side too: somebody already holding a session
-          may still be following a link for a *different* account, and
-          redirecting them home would silently drop it. */}
-      <Route path="/set-password" element={<SetPassword />} />
       <Route path="/login" element={<Navigate to="/" replace />} />
-      <Route path="/status" element={<StatusPage />} />
+      {/* Without the shell, and still with the call that is up. */}
+      <Route element={<><Outlet /><SoftphoneDock /></>}>
+        <Route path="/q/:token" element={<PublicQuote />} />
+        {/* Kept on the signed-in side too: somebody already holding a session
+            may still be following a link for a *different* account, and
+            redirecting them home would silently drop it. */}
+        <Route path="/set-password" element={<SetPassword />} />
+        <Route path="/status" element={<StatusPage />} />
+      </Route>
       {/* Where a new tab lands to become one customer's phone system. Outside
           the shell: the shell decides its nav by whether an account is
           entered, and this is the moment that changes. */}
@@ -205,6 +221,8 @@ export function App() {
         {isAdmin && <Route path="quotes" element={<Quotes />} />}
         {isAdmin && <Route path="trunks" element={<Trunks />} />}
         {isAdmin && <Route path="rates" element={<RateDecks />} />}
+        {user.role === 'super_admin' && <Route path="carrier-check" element={<CarrierCheck />} />}
+        {user.role === 'super_admin' && <Route path="filings" element={<Filings />} />}
         {isAdmin && <Route path="tax" element={<TaxRates />} />}
         {/* Every reseller's earnings and every customer's bill side by side:
             the platform operator's alone. Opened in its own tab from Invoices. */}
@@ -225,6 +243,7 @@ export function App() {
       </Route>
       </Route>
     </Routes>
+    </SoftphoneProvider>
   );
 }
 

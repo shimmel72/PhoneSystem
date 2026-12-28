@@ -6,7 +6,7 @@ import { createDefaultOrbit } from '../lib/parking.js';
 import { uniqueSlug } from '../lib/slug.js';
 import { earningsOn, resellerAgreement } from './billing.js';
 import { carryQuoteOneTime } from './account-billing.js';
-import { isCoop } from './reseller-payouts.js';
+import { platformBills } from './reseller-payouts.js';
 import { mailer, nextDeliveryState, sqlTime } from './mailer.js';
 import { taxOn } from './tax.js';
 import { quoteEmail, quoteReminderEmail, quoteDecisionEmail } from './email-templates.js';
@@ -181,7 +181,7 @@ export function detailFor(quoteId) {
   const quote = db
     .prepare(
       `SELECT q.*, r.name AS reseller_name, r.brand_name, r.brand_color, r.support_email, r.support_phone,
-              r.reseller_plan_id, r.wholesale_discount_pct, r.margin_cents,
+              r.reseller_plan_id, r.wholesale_discount_pct, r.margin_cents, r.house,
               t.name AS tenant_name, c.name AS converted_tenant_name
          FROM quotes q
          JOIN resellers r      ON r.id = q.reseller_id
@@ -217,6 +217,17 @@ export function detailFor(quoteId) {
 }
 
 /**
+ * What is being sold, in one sentence, on every quote a prospect reads.
+ *
+ * "Cloud communications" is sold elsewhere with chat and video in it, and a
+ * quote that does not say otherwise is where somebody finds out after signing.
+ * Texting is not mentioned because it is included. Change this when the portal
+ * has either of the others.
+ */
+export const SCOPE_NOTE =
+  'This quote is for a telephone service. Team chat and video meetings are not included, unless a line above says so.';
+
+/**
  * The customer's view: the offer, and nothing about what it cost to make.
  *
  * A separate shape rather than the same object with fields the UI is trusted
@@ -246,12 +257,16 @@ export function proposalFor(quoteId) {
         reseller_plan_id: full.reseller_plan_id,
         wholesale_discount_pct: full.wholesale_discount_pct,
         margin_cents: full.margin_cents,
+        house: full.house,
       })
         ? 'reseller'
         : 'platform',
     },
     valid_until: full.valid_until,
     term_months: full.term_months,
+    // Not on one that is answered already: what somebody signed does not grow
+    // a sentence afterwards.
+    scope_note: ['accepted', 'declined'].includes(full.status) ? '' : SCOPE_NOTE,
     notes: full.notes,
     created_at: full.created_at,
     // A credit is money off, so it is a minus here: on the prospect's page, in
@@ -375,7 +390,7 @@ function nextReference() {
 function refuseBelowBuyPrice(quoteId, { byPlatform = false } = {}) {
   if (byPlatform) return;
   const quote = db.prepare('SELECT * FROM quotes WHERE id = ?').get(Number(quoteId));
-  if (!quote || !isCoop(db.prepare('SELECT * FROM resellers WHERE id = ?').get(quote.reseller_id))) return;
+  if (!quote || !platformBills(db.prepare('SELECT * FROM resellers WHERE id = ?').get(quote.reseller_id))) return;
   const totals = totalsFor(itemsOf(quote.id), {
     discountPct: quote.discount_pct,
     billingState: quote.billing_state,
@@ -387,7 +402,7 @@ function refuseBelowBuyPrice(quoteId, { byPlatform = false } = {}) {
   throw new HttpError(
     422,
     `This quote comes to ${money(totals.monthly_cents)} a month and costs you ${money(totals.wholesale_monthly_cents)}. ` +
-      'Under the Co-Op agreement a deal can be priced anywhere at or above your buy price: raise a price or lower the discount.',
+      'A deal can be priced anywhere at or above your buy price: raise a price or lower the discount.',
     { discount_pct: 'Takes the deal below your buy price' },
   );
 }

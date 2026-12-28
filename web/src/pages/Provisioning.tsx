@@ -1054,7 +1054,7 @@ function VendorConsole() {
           subtitle="What the vendor's cloud actually holds, checked against what this portal believes"
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <Select value={vendor} onChange={(e) => setVendor(e.target.value)}>
+              <Select value={vendor} onChange={(e) => setVendor(e.target.value)} aria-label="Vendor">
                 <option value="fanvil">Fanvil (FDPS)</option>
                 <option value="yealink">Yealink (RPS / YMCS)</option>
               </Select>

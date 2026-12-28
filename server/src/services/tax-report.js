@@ -1,5 +1,6 @@
 import { db } from '../db/index.js';
 import { earningsOn, receivedSql, resellerAgreement } from './billing.js';
+import { paidToResellers } from './reseller-programme.js';
 import { rateFor } from './tax.js';
 import { csvRow } from '../lib/csv.js';
 
@@ -450,6 +451,32 @@ export function taxReport(year) {
         'It is in "collected" once, when it arrived, and counts towards a reseller\'s payout on the invoice that used it.',
     );
   }
+  const returned = db
+    .prepare(`SELECT coalesce(sum(amount_cents), 0) AS n FROM credit_returns WHERE kind = 'returned' AND substr(returned_on, 1, 4) = ?`)
+    .get(String(y)).n;
+  if (returned) {
+    notes.push(
+      `$${dollars(returned)} that customers had paid beyond their bills was recorded as returned to them during the year. ` +
+        'It is not taken out of "collected", which is what arrived.',
+    );
+  }
+  // A payment that was a mistake, taken back in another year. Each line stays
+  // in the year it was written in, so that a year already filed does not
+  // change by itself; both years say what is in the other.
+  const undone = db
+    .prepare(
+      `SELECT substr(p.created_at, 1, 4) AS arrived, substr(u.created_at, 1, 4) AS undone, sum(p.amount_cents) AS n
+         FROM payments u JOIN payments p ON p.id = u.undoes_payment_id
+        WHERE arrived != undone AND ? IN (arrived, undone) GROUP BY arrived, undone ORDER BY arrived, undone`,
+    )
+    .all(String(y));
+  for (const u of undone) {
+    notes.push(
+      Number(u.arrived) === y
+        ? `$${dollars(u.n)} in "collected" was recorded by mistake and undone in ${u.undone}. It never arrived. It is still counted in ${y}, and is taken off ${u.undone} instead: take it off ${y} yourself if this year is not filed yet.`
+        : `$${dollars(u.n)} has been taken off "collected" for payments recorded by mistake in ${u.arrived} and undone in ${y}. It belongs to ${u.arrived}: add it back here if you take it off there.`,
+    );
+  }
   if (summary.estimated) {
     notes.push(
       `${summary.estimated} invoice${summary.estimated === 1 ? ' was' : 's were'} issued before the tax split was kept on the invoice. ` +
@@ -471,6 +498,9 @@ export function taxReport(year) {
     // schedule for the states billed line by line.
     by_surcharge: surchargesIn(y),
     by_reseller: [...resellers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
+    // What left the bank, where by_reseller is what was earned: the figure a
+    // reseller's own tax form reports.
+    paid_to_resellers: paidToResellers(y),
     by_customer: [...customers.values()].map(settle).sort((a, b) => b.total_cents - a.total_cents),
     invoices,
     payments,
@@ -513,7 +543,7 @@ const bucketColumns = (first) => [
   { header: 'Estimated invoices', value: (r) => r.estimated },
 ];
 
-export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'surcharges', 'resellers', 'customers', 'invoices', 'payments', 'calls'];
+export const CSV_SECTIONS = ['summary', 'months', 'quarters', 'states', 'surcharges', 'resellers', 'paid-resellers', 'customers', 'invoices', 'payments', 'calls'];
 
 /** One section of the report as CSV. */
 export function taxReportCsv(report, section) {
@@ -556,6 +586,15 @@ export function taxReportCsv(report, section) {
         { header: 'Rate', value: (r) => r.rate ?? '' },
         { header: 'Wholesale value (USD)', value: (r) => dollars(r.wholesale_cents) },
         ...bucketColumns({ header: 'Period', value: () => `Tax year ${report.year}` }).slice(1),
+      ]);
+    case 'paid-resellers':
+      return csv(report.paid_to_resellers, [
+        { header: 'Reseller', value: (r) => r.name },
+        { header: 'Name on the tax form', value: (r) => r.tax_form?.legal_name ?? '' },
+        { header: 'Tax form', value: (r) => ({ w9: 'W-9', w8: 'W-8' })[r.tax_form?.kind] ?? 'none on file' },
+        { header: 'Tax number, last four', value: (r) => r.tax_form?.last4 ?? '' },
+        { header: 'Statements paid', value: (r) => r.statements },
+        { header: `Paid in ${report.year} (USD)`, value: (r) => dollars(r.paid_cents) },
       ]);
     case 'customers':
       return csv(report.by_customer, [

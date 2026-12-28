@@ -86,6 +86,7 @@ describe('the settings', () => {
     assert.equal(s.media['recordings-archive'], '/var/spool/asterisk/recordings-archive');
     assert.equal(s.media.voicemail, '/var/spool/asterisk/voicemail');
     assert.equal(s.media.fax, '/var/spool/asterisk/fax');
+    assert.equal(s.media['reseller-forms'], '/opt/phonesystem/data/reseller-forms');
     assert.equal(s.mediaDir, '/mnt/backup/media');
   });
 

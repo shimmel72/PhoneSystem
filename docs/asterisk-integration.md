@@ -519,17 +519,21 @@ was never once used.
   quickest way to tell "no digits arrived" from "the wrong digits arrived"
   from "the mailbox was never found".
 - **Where a key stopped: `sudo node scripts/call-trace.mjs`.** It adds a log
-  channel of its own (`logger add channel`, Asterisk 16+), turns on the SIP
-  logger and RTP debugging, waits while you make the call, turns all three off
+  channel of its own (`logger add channel`, Asterisk 16+), has the SIP logger
+  write to a file of its own (`pjsip set logger pcap`, so that no other log on
+  the server gets the messages), turns on RTP debugging, waits while you make
+  the call, turns all three off
   again (on Ctrl-C too), and reads the call back: each leg's SIP exchange with
   the codecs and `telephone-event` both sides offered, the keys each RTP stream
   or SIP INFO carried, the keys the switch read on each channel, what the
   dialplan did, and what is wrong with each leg (refused, answered but never
   ACKed, BYE never answered, no `telephone-event`). Strangers' registrations
-  and INVITEs are counted, not shown. The raw log holds digest
-  authentication, so it is deleted once read; the printed report has those
-  headers removed and can be pasted, and the full exchange is kept in
-  `/var/log/asterisk/call-trace-<time>.txt`, root-only.
+  and INVITEs are counted, not shown. What it reads holds digest
+  authentication, so it is deleted once read. The printed report has those
+  headers removed, and more than three keys in a row are counted rather than
+  shown, because they could be a PIN; it does have the numbers people called.
+  The full exchange is kept in `/var/log/asterisk/call-trace-<time>.txt`,
+  root-only. The same from the portal: [support.md](support.md#tracing-a-call).
 
 ## 4c. BLF keys
 
@@ -939,23 +943,24 @@ the Telnyx console:
   belong to the platform's Telnyx account. The API refuses all of them
   (`AGENT_SETTINGS` in `server/src/services/ai-receptionist.js`), and a value
   stored before a rule existed is dropped at push time rather than sent.
-- **Creating one works like Telnyx's own dialog.** *New AI receptionist*
-  asks first how it is written — **Single prompt** (Telnyx's "Classic") or
+- **Creating one starts from a template.** *New AI receptionist* asks first
+  how it is written — **Single prompt** (Telnyx's "Classic") or
   **Conversation workflow** — then shows the templates of that kind, browsed
-  by use case (Healthcare, Sales & Lead Gen, Scheduling & Booking, Payments &
-  Collections, Customer Service & Routing, Multilingual), each card with the
-  tools it ships with; tools that do not come across are struck through.
-  Continue fills the form from the template, and the first save creates the
-  agent at Telnyx. On an existing receptionist, *Start again from a
-  template…* saves and pushes the chosen template at once, after saying what
-  it replaces (name, numbers, transfer options and fallbacks stay).
-- **The templates are Telnyx's.** Telnyx's API has no endpoint for them —
-  they are data inside Mission Control's front-end code — so
-  `npm run telnyx-templates` reads them from there into
-  `server/src/services/telnyx-library.json`: it parses the code with acorn
-  (`npm install --no-save acorn` first) and never runs it, writes nothing if
-  it cannot find them, and reports anything it could not read. Run it when
-  Telnyx changes its templates. After Telnyx's come any assistants on the
+  by use case. Continue fills the form from the template and says what to do
+  before callers reach it; the first save creates the agent at Telnyx. On an
+  existing receptionist, *Start again from a template…* saves and pushes the
+  chosen template at once, after saying what it replaces (name, numbers,
+  transfer options and fallbacks stay).
+- **The templates are our own**, sixteen of them, in
+  `server/src/data/receptionist-templates.js`. Each says that it is an
+  automated assistant, sends an emergency to 911, offers a person, and gives
+  no price, medical or legal advice; the tests hold a new one to the same.
+  They are starting copies: changing the file changes no receptionist that
+  exists. After reading one through again, put the month in its `reviewed`;
+  `npm run doctor` mentions any left for 18 months. A message a caller leaves
+  with the agent stays with the conversation at Telnyx and is sent to nobody,
+  so give the receptionist a voicemail box under *When it can't help*.
+  After ours come any assistants on the
   platform's Telnyx account a login may start from, under *Your Telnyx
   account*: never one that already answers for a receptionist; the operator
   sees the rest, resellers and customers only those tagged `template`.
@@ -1258,7 +1263,8 @@ app's equivalent of the provisioning file a desk phone fetches by MAC address.
 
 **TURN is not optional**
 
-`STUN_URL`, and then `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD`. STUN alone
+`STUN_URL`, and then `TURN_URL` with `TURN_SECRET`
+([how to set one up](browser-phone.md#a-media-relay)). STUN alone
 does not traverse carrier-grade NAT, which is what every mobile network puts a
 handset behind, so without a relay a real share of calls connect and then carry
 no audio in one or both directions. It reads as a codec fault or a firewall

@@ -509,7 +509,7 @@ export function Routing() {
           const fields = { ...choice.form, agent_settings: { ...(choice.form.agent_settings ?? {}), mode: choice.mode } };
           setAiStart({
             form: { ...fields, ...(/^blank/i.test(choice.source.name) ? {} : { name: choice.source.name }) },
-            applied: { name: choice.source.name, skipped: choice.skipped, variables: choice.variables },
+            applied: { name: choice.source.name, skipped: choice.skipped, variables: choice.variables, setup: choice.setup },
           });
           setChoosingTemplate(false);
           setCreating(true);

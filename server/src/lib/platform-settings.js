@@ -21,6 +21,34 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   // account it was holding. Accounts older than that are never held.
   kyc_hold_international: '',
   kyc_hold_international_since: '',
+  // '1' while seats added or removed part way through a month are charged or
+  // credited by the day, for changes made at or after billing_proration_since
+  // (UTC). Turning it on again starts from that moment. BILLING_PRORATION in
+  // the settings file decides instead whenever it is there.
+  billing_proration: '',
+  billing_proration_since: '',
+  // '0' while last month's calls are not compared with the carrier's records
+  // by themselves on the 3rd (services/carrier-comparison.js). It only reads.
+  carrier_comparison: '1',
+  // '0' while nobody is emailed about an account whose calls look unusual
+  // (services/unusual-calls.js). The page lists them either way.
+  unusual_calls_email: '1',
+  // The last day (UTC) that was looked at.
+  unusual_calls_through: '',
+  // The Amazon SNS topic that says which mail came back, and when Amazon was
+  // told this portal wants it (routes/mail-webhooks.js). With no topic,
+  // everything sent to that address is refused.
+  amazon_mail_topic: '',
+  amazon_mail_confirmed_at: '',
+  amazon_mail_last_at: '',
+  telnyx_mail_last_at: '',
+  // Where a copy of the activity log is sent, the key for it (one encrypt()
+  // value), the last entry that was taken, and how it is going
+  // (services/log-shipping.js). Empty is off.
+  log_shipping: '',
+  log_shipping_secret: '',
+  log_shipping_position: '',
+  log_shipping_status: '',
   // The platform's daily calling limits (services/toll-guard.js for
   // international and premium, services/spend-guard.js for every outside
   // call). Blank follows the built-in figure, and blocking is off. The same

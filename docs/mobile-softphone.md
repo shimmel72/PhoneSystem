@@ -178,7 +178,13 @@ do it. It can: `POST /auth/mfa/setup` returns a secret and an `otpauth://` URI,
 and `POST /auth/mfa/enable` with `{ secret, code }` turns it on and returns ten
 backup codes — shown once. Both accept the half-signed-in token. Enrolling
 also satisfies the challenge, so the app goes straight on to
-`/auth/mobile/verify`.
+`/auth/mobile/verify`. It is only for a login that has no second step: with
+`mfa: "required"` these answer 401 (409 from `setup`) until the code has been
+given, because otherwise the password alone would be enough to replace the app.
+`POST /auth/change-password` answers 401 to the half-signed-in token too, and a
+welcome link sets the password without signing in wherever a code is wanted.
+An administrator can take a lost authenticator off; the app is then signed out,
+and the next sign-in answers `mfa: "enrol"`.
 
 #### Why `config` is withheld rather than the API being refused
 
@@ -552,7 +558,7 @@ phone that rings when it is in somebody's pocket.
 | `MOBILE_TRANSPORT` | `transport-tls` | The transport apps are issued. Not `SIP_DEFAULT_TRANSPORT` — see below. `transport-wss` for a WebRTC client |
 | `SIP_PORT_WSS` | `8089` | Where the WebSocket listener is, on Asterisk's HTTP server |
 | `STUN_URL` | `stun:<registrar>:3478` | Reflection, for a WebRTC client |
-| `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` | — | The relay. Not optional off wifi |
+| `TURN_URL`, and `TURN_SECRET` or `TURN_USERNAME` with `TURN_PASSWORD` | — | The relay. Not optional off wifi. *A media relay* in [browser-phone.md](browser-phone.md) sets one up |
 | `MOBILE_CODECS` | `opus,ulaw,alaw` | What an app is offered |
 | `MOBILE_REGISTER_SECONDS` | `600` | Registration interval given to the app |
 
@@ -598,8 +604,11 @@ Three things that are only true here:
 **TURN is not optional once anyone uses the app off wifi.** Mobile networks sit
 behind carrier-grade NAT, so with STUN alone a real share of calls set up, ring,
 answer — and carry no audio in one or both directions. That reads as a codec
-fault and is neither. `TURN_URL` / `TURN_USERNAME` / `TURN_PASSWORD`; the
-config payload warns when it is unset.
+fault and is neither. `deploy/turn/install-turn.sh` sets one up
+([how](browser-phone.md#a-media-relay)); the config payload warns when
+`TURN_URL` is unset. With `TURN_SECRET` the username and password differ for each
+phone and last 30 days, so an app takes them from the payload each time it is
+opened and does not keep them.
 
 ### Apps get TLS, and that has a prerequisite
 

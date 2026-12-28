@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, phoneBusy } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
 import { SignInBrand, type OwnBrand } from '../components/Brand';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 
 type Check = {
   valid: boolean;
@@ -21,8 +22,9 @@ type Check = {
 
 /**
  * What setting the password answered. A welcome link signs the person in on
- * the spot; a "forgot password" link does not (`signin`), and sends them to
- * sign in with the new password and their two-step code instead.
+ * the spot where a password is all a sign-in takes. A "forgot password" link
+ * does not, nor does any link where there is a second step (`signin`): they
+ * sign in with the new password, and set up or give their code there.
  */
 type SetResult = {
   token: string | null;
@@ -48,6 +50,7 @@ type SetResult = {
  * finding out at submit is how a person concludes they typed something wrong.
  */
 export function SetPassword() {
+  useEffect(() => setPageTitle('Set your password'), []);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { adopt } = useAuth();
@@ -73,6 +76,8 @@ export function SetPassword() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // It may sign another person in here, whose phone takes the place of this one.
+    if (phoneBusy('911')) return setError(new Error('There is a 911 call on this page. Set the password when it is over.'));
     setBusy(true);
     setError(null);
     try {
@@ -81,15 +86,15 @@ export function SetPassword() {
         body: { token, password },
       });
       if (res.signin || !res.token || !res.user) {
-        // A reset link proves only that somebody can read the mailbox, so it
-        // is not a sign-in: the person signs in as usual, code and all.
+        // A link proves only that somebody can read the mailbox, so it is not
+        // a sign-in: the person signs in as usual, code and all.
         setReset({ email: res.email ?? check?.email ?? '', portal: res.portal || !!res.personal_portal, apps: !!res.personal_portal });
       } else if (res.portal) {
         // Signed in on the spot. Having just proved they hold the address the
         // link was sent to and chosen a password, sending them to a sign-in
         // form to type it again is a step that only ever loses people.
         adopt(res.token, res.user);
-        navigate('/');
+        navigate('/', { replace: true });
       } else {
         // A phone account cannot use the portal, and a token it can do nothing
         // with is worse than none: it would land them on a screen that refuses
@@ -118,13 +123,18 @@ export function SetPassword() {
       ) : reset ? (
         reset.portal ? (
           <Note
-            title="Password changed"
-            body={`Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.${reset.apps ? ' Your phone apps ask for the new password too.' : ''}`}
+            title={check?.reset ? 'Password changed' : 'Password set'}
+            body={
+              (check?.reset
+                ? `Sign in as ${reset.email} with your new password. If your login has two-step sign-in, you will be asked for your code as usual.`
+                : `Now sign in as ${reset.email} with the password you just chose. You are then asked for your two-step code, or shown how to set it up.`) +
+              (reset.apps ? ' Your phone apps ask for the new password too.' : '')
+            }
             signIn
           />
         ) : (
           <Note
-            title="Password changed"
+            title={check?.reset ? 'Password changed' : 'Password set'}
             body={`Open the mobile or desktop app and sign in as ${reset.email} with your new password.`}
           />
         )
@@ -185,7 +195,7 @@ export function SetPassword() {
               />
             </Field>
             <Button type="submit" variant="primary" className="w-full" disabled={busy || !ready}>
-              {busy ? 'Setting…' : check.reset ? 'Change password' : 'Set password and sign in'}
+              {busy ? 'Setting…' : check.reset ? 'Change password' : 'Set password'}
             </Button>
           </form>
 
@@ -203,7 +213,7 @@ export function SetPassword() {
 /** The same card the sign-in page uses, so this does not look like a different product. */
 function Shell({ children, brand }: { children: React.ReactNode; brand?: OwnBrand }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <Card className="w-full max-w-md p-7">
         <div className="mb-6">
           <h1><SignInBrand own={brand} /></h1>
@@ -211,7 +221,7 @@ function Shell({ children, brand }: { children: React.ReactNode; brand?: OwnBran
         </div>
         {children}
       </Card>
-    </div>
+    </main>
   );
 }
 

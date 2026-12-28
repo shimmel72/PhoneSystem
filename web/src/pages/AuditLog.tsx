@@ -5,6 +5,7 @@ import { useAuth } from '../lib/auth';
 import { usePaging } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { useTenant } from '../lib/tenant';
+import { LogShipping } from '../components/log-shipping';
 import { Badge, Button, Card, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader } from '../components/ui';
 
 const TONE = (action: string) =>
@@ -113,6 +114,8 @@ export function AuditLog() {
           {state.file ? ` Also written to ${state.file.path} (${mb(state.file.bytes)}).` : ''}
         </p>
       )}
+
+      {isSuper && !entered && <LogShipping />}
 
       <Card className="mb-4 p-4">
         <form

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { del, patch, post, useAction } from '../lib/hooks';
+import { del, patch, post, put, useAction } from '../lib/hooks';
 import { useReseller } from '../lib/reseller';
 import { money, number } from '../lib/format';
 import {
@@ -30,6 +30,7 @@ type Reseller = {
   seat_count: number;
   did_count: number;
   revenue_cents: number;
+  house: number;
 };
 
 type Agreement = { id: number; name: string; model: string; rate: number; description: string };
@@ -122,10 +123,10 @@ export function Resellers() {
       render: (r) => (
         <div>
           <p className="text-xs font-medium text-slate-800 dark:text-neutral-200">
-            {r.agreement_name ?? 'Legacy discount'}
+            {r.house ? 'Our own direct sales' : (r.agreement_name ?? 'Legacy discount')}
           </p>
           <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
-            {r.agreement_name ? rateSummary(r.agreement_model, r.agreement_rate) : `${r.wholesale_discount_pct}%`}
+            {r.house ? 'earns nothing' : r.agreement_name ? rateSummary(r.agreement_model, r.agreement_rate) : `${r.wholesale_discount_pct}%`}
           </p>
         </div>
       ),
@@ -148,7 +149,7 @@ export function Resellers() {
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => confirm(`Delete ${r.name}? This only works with zero customers.`) && remove.mutate(r)}
+            onClick={() => confirm(`Delete ${r.name}? This only works with zero customers. Its payout statements, bank details and tax forms go with it: download its payout records first (open the reseller, then Payouts).`) && remove.mutate(r)}
           >
             Delete
           </Button>
@@ -299,6 +300,8 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
           </Field>
         </div>
 
+        {reseller && <OwnSales reseller={reseller} />}
+
         {/* An existing reseller edits the logins it has, rather than being
             offered a second one it does not need. */}
         {reseller && <ResellerLogins resellerId={reseller.id} name={reseller.name} />}
@@ -341,6 +344,49 @@ function ResellerModal({ reseller, onClose }: { reseller: Reseller | null; onClo
         )}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Marks this reseller as the platform's own direct sales. Its own button and
+ * not a field of the form: it stops the reseller being paid, so what is owed
+ * is said first, and nothing else being saved can do it by accident.
+ */
+function OwnSales({ reseller }: { reseller: Reseller }) {
+  const [on, setOn] = useState(Boolean(reseller.house));
+  const save = useAction({
+    request: (body: { house: boolean; leave_unpaid?: boolean }) => put(`/resellers/${reseller.id}/house`, body),
+    invalidate: [['resellers'], ['dashboard'], ['payouts']],
+    success: (_d, v) => (v.house ? `${reseller.name} is now your own direct sales` : `${reseller.name} is an ordinary reseller again`),
+    onDone: (_d, v) => setOn(v.house),
+  });
+  // Said before it is marked, because marking it leaves that unpaid.
+  const { data: payouts } = useQuery({
+    queryKey: ['payouts', reseller.id],
+    queryFn: () => api<{ pending: { total_cents: number }; due_cents: number }>(`/billing/payouts?resellerId=${reseller.id}`),
+  });
+  const owed = payouts ? payouts.pending.total_cents + payouts.due_cents : 0;
+  return (
+    <div className="space-y-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
+      <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">Our own direct sales</p>
+      <p className="text-xs text-slate-500 dark:text-neutral-400">
+        {on
+          ? 'This is where the customers you sold yourself live. It earns nothing, and is in no payout or total of what resellers were paid.'
+          : 'For the one reseller that is really you, holding the customers you sold yourself. It earns nothing, is never paid out, and its customers see your name and are billed by you.'}
+      </p>
+      <Button
+        size="sm"
+        disabled={save.isPending || !payouts}
+        onClick={() => {
+          if (confirm(on ? `Make ${reseller.name} an ordinary reseller again? What it had earned before is owed again.` : `Mark ${reseller.name} as your own direct sales? It stops earning and is not paid out.${owed > 0 ? ` ${money(owed)} it has earned was never paid, and stays unpaid.` : ''}`)) {
+            save.mutate({ house: !on, ...(!on && owed > 0 ? { leave_unpaid: true } : {}) });
+          }
+        }}
+      >
+        {on ? 'Make it an ordinary reseller' : 'Mark as our own direct sales'}
+      </Button>
+      <ErrorNote error={save.error} />
+    </div>
   );
 }
 

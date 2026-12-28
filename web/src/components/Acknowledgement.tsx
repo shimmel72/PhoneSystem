@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, phoneBusy } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Markdown } from '../lib/markdown';
+import { SoftphoneDock } from './softphone';
 import { Button, ErrorNote, Field, Input, LoadingBlock } from './ui';
 
 /**
@@ -59,7 +60,8 @@ export function LegalDocumentView({ doc }: { doc: LegalDocument }) {
           {doc.dated ? ` · ${doc.dated}` : ''}
         </span>
       </div>
-      <div className="max-h-[45vh] overflow-y-auto px-4 py-3 print:max-h-none">
+      {/* Scrolled with the arrow keys as well, which takes the focus. */}
+      <div tabIndex={0} role="region" aria-label={doc.title} className="max-h-[45vh] overflow-y-auto px-4 py-3 print:max-h-none">
         <Markdown source={doc.markdown} />
       </div>
     </div>
@@ -93,6 +95,9 @@ export function AcceptBox({
  * it could not reach its own server would be locking them out of their
  * phone system over a page that only asks.
  *
+ * The browser phone goes on running behind it, so both of its own pages show the
+ * call: one that is up can be ended there, and one that rings answered.
+ *
  * An account administrator, and an ordinary person who has been given a web
  * page of their own: they are asked about 911, not about the service terms.
  */
@@ -111,14 +116,19 @@ export function AcknowledgementGate() {
   if (!customer) return <Outlet />;
   if (pending.isPending) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <LoadingBlock label="Loading" />
-      </div>
+      <>
+        <div className="flex min-h-screen items-center justify-center">
+          <LoadingBlock label="Loading" />
+        </div>
+        <SoftphoneDock />
+      </>
     );
   }
   const documents = pending.data?.documents ?? [];
-  if (pending.isError || !documents.length) return <Outlet />;
-  return <AcknowledgementStep documents={documents} />;
+  // Not while the browser phone is on a 911 call, or may be rung back after one:
+  // it runs in the page that these would take the place of.
+  if (pending.isError || !documents.length || phoneBusy('911') || phoneBusy('callback')) return <Outlet />;
+  return <><AcknowledgementStep documents={documents} /><SoftphoneDock /></>;
 }
 
 function AcknowledgementStep({ documents }: { documents: LegalDocument[] }) {
@@ -195,7 +205,7 @@ function AcknowledgementStep({ documents }: { documents: LegalDocument[] }) {
             <Button variant="primary" disabled={busy || !everyBox || !name.trim()} onClick={accept}>
               {busy ? 'Saving…' : 'Accept and continue'}
             </Button>
-            <Button variant="ghost" onClick={logout}>
+            <Button variant="ghost" onClick={() => logout()}>
               Sign out
             </Button>
             {!everyBox && (

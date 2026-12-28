@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, forgetWhyEnded, whyEnded } from '../lib/api';
+import { api, forgetWhyEnded, hasSession, whyEnded } from '../lib/api';
 import { useAuth, type MfaMethod } from '../lib/auth';
 import { Button, Card, ErrorNote, Field, Input, cx } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 import { MfaEnrolment } from '../components/MfaEnrolment';
 import { SignInBrand } from '../components/Brand';
+import { MaintenanceBanner } from '../components/maintenance';
 
 type DemoAccount = { email: string; name: string; role: string; reseller: string | null; tenant: string | null };
 
@@ -28,7 +30,10 @@ const SSO_ERRORS: Record<string, string> = {
 };
 
 export function Login() {
+  useEffect(() => setPageTitle('Sign in'), []);
   const { login, verifyMfa } = useAuth();
+  // Always in place of this page: to somebody signed in, Back would come to it
+  // and only be sent on again.
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -159,7 +164,7 @@ export function Login() {
       .then((res) => {
         setMethods(res.methods);
         setReason(res.reason);
-        if (res.next === 'done') navigate('/');
+        if (res.next === 'done') navigate('/', { replace: true });
         else setStep(res.next);
       })
       .catch(setError)
@@ -176,7 +181,7 @@ export function Login() {
       const res = await login(creds?.email ?? email, creds?.password ?? password);
       setMethods(res.methods);
       setReason(res.reason);
-      if (res.next === 'done') navigate('/');
+      if (res.next === 'done') navigate('/', { replace: true });
       else setStep(res.next);
     } catch (err) {
       setError(err);
@@ -190,11 +195,16 @@ export function Login() {
     setBusy(true);
     setError(null);
     try {
-      await verifyMfa(code.trim(), remember);
-      navigate('/');
+      const res = await verifyMfa(code.trim(), remember);
+      if (res.next === 'done') return navigate('/', { replace: true });
+      setReason(res.reason);
+      setCode('');
+      setStep(res.next);
     } catch (err) {
       setError(err);
       setCode('');
+      // Half signed in for too long, so no code will do: back to the password.
+      if (!hasSession()) setStep('password');
     } finally {
       setBusy(false);
     }
@@ -218,6 +228,7 @@ export function Login() {
     } catch (err) {
       setError(err);
       setTexted('');
+      if (!hasSession()) setStep('password');
     } finally {
       setSending(false);
     }
@@ -229,9 +240,10 @@ export function Login() {
     .filter(Boolean) as DemoAccount[];
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+    <main className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <div className="grid w-full max-w-5xl gap-6 lg:grid-cols-[minmax(0,380px)_1fr]">
-        <Card className="p-7">
+        <Card className="min-w-0 p-7">
+          <MaintenanceBanner from="/notices" className="mb-5 rounded-lg border px-3 py-2" />
           {/* The logo, rather than the letter P a rename left behind. This is
               the one screen where the platform's own name is the right one to
               show: nobody has signed in yet, so there is no reseller whose
@@ -250,8 +262,10 @@ export function Login() {
               <p className="text-sm text-slate-600 dark:text-neutral-300">
                 {methods.includes('totp')
                   ? 'Enter the six-digit code from your authenticator app.'
-                  : 'Enter the six-digit code we text you.'}{' '}
-                If you have lost the phone, one of your backup codes works here instead.
+                  : methods.includes('sms')
+                    ? 'Press “Text me a code”, then enter the six digits.'
+                    : 'Codes cannot be texted from here at the moment. Enter one of your backup codes, or ask an administrator to reset your two-step sign-in.'}{' '}
+                {methods.length > 0 && 'If you have lost the phone, one of your backup codes works here instead.'}
               </p>
               <Field label="Code">
                 <Input
@@ -307,7 +321,7 @@ export function Login() {
             </form>
           ) : step === 'enrol' ? (
             <MfaEnrolment
-              onDone={() => navigate('/')}
+              onDone={() => navigate('/', { replace: true })}
               // The server's own words for why, not this page's guess at
               // them. The sentence that used to be hardcoded here talked
               // about health information, which stopped being the reason
@@ -448,6 +462,6 @@ export function Login() {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

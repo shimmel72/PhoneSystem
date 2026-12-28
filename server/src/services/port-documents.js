@@ -38,6 +38,41 @@ const TYPES = {
 };
 
 /**
+ * What a scan somebody uploaded is, as [content type, extension], read from
+ * its own bytes. Refuses anything that is not a PDF or a picture.
+ */
+export function scanType(buffer) {
+  if (!buffer?.length) throw new HttpError(422, 'That file is empty. Choose it again.');
+  if (buffer.length > DOCUMENT_MAX_BYTES) {
+    throw new HttpError(413, 'That file is over 10 MB. Scan it at a lower resolution, or save it as a PDF, and try again.');
+  }
+  const is = certificateKind(buffer) ?? documentKind(buffer);
+  if (!is) {
+    throw new HttpError(422, 'This has to be a PDF, or a JPEG, PNG or TIFF scan. That file is none of them, whatever its name says.');
+  }
+  return TYPES[is];
+}
+
+/** A name for a file as somebody typed it, safe to hand back in a header. */
+export const scanName = (typed, fallback, ext) => {
+  const base = String(typed ?? '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '').replace(/[^\w .-]+/g, '').trim().slice(0, 80);
+  return `${base || fallback}.${ext}`;
+};
+
+/** Writes a scan encrypted, or not at all: one that could not be sealed is not left in the clear. */
+export function writeSealed(full, buffer, what) {
+  fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o700 });
+  try {
+    fs.writeFileSync(full, buffer, { mode: 0o600 });
+    return sealFile(full);
+  } catch (err) {
+    fs.rmSync(full, { force: true });
+    console.error(`${what}: ${err.message}`);
+    throw new HttpError(500, 'The file could not be stored on this server. Check the free space on its disk, then upload it again.');
+  }
+}
+
+/**
  * Beside the database, not beside the recordings. The recordings are usually
  * in Asterisk's own directory, which the portal's service is only allowed to
  * read; the database's directory is the one place it can always write.
@@ -69,29 +104,9 @@ const rowFor = (orderId, kind) =>
  */
 export function storeDocument(order, { kind, buffer, filename = '', by = '' }) {
   if (!KINDS[kind]) throw new HttpError(422, 'Say which document this is: loa or invoice');
-  if (!buffer?.length) throw new HttpError(422, 'That file is empty. Choose it again.');
-  if (buffer.length > DOCUMENT_MAX_BYTES) {
-    throw new HttpError(413, 'That file is over 10 MB. Scan it at a lower resolution, or save it as a PDF, and try again.');
-  }
-  const is = certificateKind(buffer) ?? documentKind(buffer);
-  if (!is) {
-    throw new HttpError(422, 'This has to be a PDF, or a JPEG, PNG or TIFF scan. That file is none of them, whatever its name says.');
-  }
-  const [contentType, ext] = TYPES[is];
-  const base = String(filename ?? '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '').replace(/[^\w .-]+/g, '').trim().slice(0, 80);
+  const [contentType, ext] = scanType(buffer);
   const relative = path.join(String(order.id), `${kind}-${crypto.randomBytes(8).toString('hex')}.${ext}`);
-  const full = resolveDocument(relative);
-  fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o700 });
-  let stored;
-  try {
-    fs.writeFileSync(full, buffer, { mode: 0o600 });
-    stored = sealFile(full);
-  } catch (err) {
-    // Never left in the clear: a document that could not be encrypted was not stored.
-    fs.rmSync(full, { force: true });
-    console.error(`[porting] could not store a document for order ${order.id}: ${err.message}`);
-    throw new HttpError(500, 'The file could not be stored on this server. Check the free space on its disk, then upload it again.');
-  }
+  const stored = writeSealed(resolveDocument(relative), buffer, `[porting] could not store a document for order ${order.id}`);
 
   const before = rowFor(order.id, kind);
   const id = db.transaction(() => {
@@ -100,7 +115,7 @@ export function storeDocument(order, { kind, buffer, filename = '', by = '' }) {
         `INSERT INTO port_documents (order_id, kind, filename, content_type, path, bytes, sha256, uploaded_by)
          VALUES (?,?,?,?,?,?,?,?)`,
       )
-      .run(order.id, kind, `${base || kind}.${ext}`, contentType, relative, stored.bytes, stored.sha256, by);
+      .run(order.id, kind, scanName(filename, kind, ext), contentType, relative, stored.bytes, stored.sha256, by);
     if (before) db.prepare('DELETE FROM port_documents WHERE id = ?').run(before.id);
     // The id of the file this replaces: left there, the next submission would
     // attach the old scan.

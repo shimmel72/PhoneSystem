@@ -82,7 +82,8 @@ staff see what they always did. The rule is in
 - **Account-change notices (47 CFR 64.2010(f)).** The person concerned is
   emailed at once when their password is set or changed (by themselves, an
   administrator, support staff, or a reset or welcome link), when two-step
-  sign-in is turned on (which also replaces their backup codes) or off, when a
+  sign-in is turned on (which also replaces their backup codes), off, or reset
+  by an administrator, when they make new backup codes, when a
   phone for sign-in codes is added or removed, and when the email address they
   sign in with changes — to the old address and the new one. On a customer
   account, a change of the billing contact address is told to both addresses
@@ -91,10 +92,16 @@ staff see what they always did. The rule is in
   says what changed, when, and by whom in general terms, never the new value,
   and what to do if it was not them. The wording is in
   `server/src/services/email-templates.js` (`ACCOUNT_CHANGES`) and can be
-  previewed on the **Email templates** page. Today nobody can reset another
-  person's two-step sign-in or make new backup codes on their own from the
-  portal, so there is nothing to notify for those; the wording for both is
-  ready for the day such a button is added.
+  previewed on the **Email templates** page. A reset of two-step sign-in is
+  told to the other administrators as well.
+- **A lost authenticator.** Another administrator of the same account can take
+  it off (**Users → Reset two-step**), after typing their own password and code.
+  Nobody can do it for themselves. Staff from outside the account have to write
+  down who asked and how they were identified, which the account can read in its
+  own activity log, and for an account's only administrator that the emergency
+  procedure was followed ([break-glass.md](break-glass.md)). It ends the
+  person's sessions, and the next sign-in still needs the password and sets up a
+  new authenticator.
 - **Password reset without a support call.** "Forgot password?" emails a
   single-use link that lasts 30 minutes to the address on file — never to an
   address the requester supplies — and gives the same answer whether or not

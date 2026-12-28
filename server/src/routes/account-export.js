@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { creditsFor } from '../services/account-billing.js';
 import { callCostFor } from '../lib/call-cost.js';
-import { logRowForCustomer } from '../lib/own-lines.js';
+import { LOG_ROWS_FOR_CUSTOMER, logRowForCustomer } from '../lib/own-lines.js';
 
 export const router = Router();
 
@@ -63,7 +63,7 @@ const PICK = {
   invoices: ['id', 'number', 'period_start', 'period_end', 'status', 'subtotal_cents', 'tax_cents', 'total_cents', 'issued_at', 'due_date', 'paid_at'],
   invoiceItems: ['invoice_number', 'kind', 'description', 'quantity', 'unit_cents', 'amount_cents'],
   payments: ['id', 'invoice_number', 'amount_cents', 'method', 'reference', 'status', 'created_at'],
-  credits: ['id', 'reason', 'amount_cents', 'used_cents', 'remaining_cents', 'created_at'],
+  credits: ['id', 'reason', 'amount_cents', 'used_cents', 'returned_cents', 'undone_cents', 'remaining_cents', 'created_at'],
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
@@ -76,7 +76,7 @@ const ACCOUNT_FIELDS = [
   'id', 'name', 'slug', 'sip_domain', 'billing_email', 'phone', 'address', 'timezone', 'status', 'created_at',
   'emergency_notify', 'default_outbound_cid', 'international_enabled', 'premium_enabled', 'max_channels',
   'phi_mode', 'fax_retention_days', 'voicemail_retention_days', 'billing_state', 'billing_county', 'billing_city',
-  'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'trial_ends',
+  'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'contract_renew_months', 'trial_ends',
 ];
 
 /**
@@ -177,7 +177,7 @@ async function sendExport(req, res, tenant) {
   );
   const credits = { rows: creditsFor(t), cut: false };
   await breathe();
-  const activity = capped('SELECT * FROM audit_log WHERE tenant_id = ? ORDER BY id DESC', [t]);
+  const activity = capped(`SELECT * FROM audit_log a WHERE tenant_id = ? AND ${LOG_ROWS_FOR_CUSTOMER} ORDER BY id DESC`, [t]);
   for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
   for (const p of payments.rows) p.reference = customerReference(p);
 
@@ -193,8 +193,8 @@ async function sendExport(req, res, tenant) {
     ],
     ['invoices.csv', PICK.invoices, invoices, 'Invoices. Amounts are in cents.'],
     ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
-    ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, and credit is money or credit from there used on an invoice.'],
-    ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used and what is left. Amounts are in cents.'],
+    ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, credit is money or credit from there used on an invoice, and undone takes back a payment recorded by mistake.'],
+    ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used, what was returned to you, what came from a payment since undone, and what is left. Amounts are in cents.'],
     ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
   ];
   const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);

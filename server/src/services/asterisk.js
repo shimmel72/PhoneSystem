@@ -7672,7 +7672,7 @@ const SERVICE_PRIORITY = 1000;
  * DIAL_711_AS can name a state relay's. Anything that is not a plain
  * telephone number is ignored rather than written into a Dial.
  */
-const serviceDialTarget = (number) => {
+export const serviceDialTarget = (number) => {
   const raw = String(process.env[`DIAL_${number}_AS`] || '').trim();
   return /^\+?\d{3,15}$/.test(raw) ? raw : number;
 };

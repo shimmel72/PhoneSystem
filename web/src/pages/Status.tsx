@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card } from '../components/ui';
+import { setPageTitle } from '../lib/title';
 import { SignInBrand } from '../components/Brand';
 
 /**
@@ -25,6 +27,7 @@ const WORDS: Record<string, [string, string]> = {
 const pct = (n: number | null) => (n === null ? '—' : `${n}%`);
 
 export function StatusPage() {
+  useEffect(() => setPageTitle('System status'), []);
   const { data, error, isLoading } = useQuery({
     queryKey: ['public-status'],
     queryFn: async (): Promise<Status | null> => {
@@ -37,9 +40,9 @@ export function StatusPage() {
   });
 
   return (
-    <div className="min-h-screen bg-slate-100 px-4 py-10 dark:bg-neutral-950">
+    <main className="min-h-screen bg-slate-100 px-4 py-10 dark:bg-neutral-950">
       <div className="mx-auto max-w-2xl space-y-4">
-        <SignInBrand />
+        <h1><SignInBrand /></h1>
         {isLoading ? null : error || !data ? (
           <Card className="p-6 text-sm text-slate-600 dark:text-neutral-300">There is no public status page here.</Card>
         ) : (
@@ -105,6 +108,6 @@ export function StatusPage() {
           </>
         )}
       </div>
-    </div>
+    </main>
   );
 }

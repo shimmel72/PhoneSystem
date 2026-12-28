@@ -54,6 +54,20 @@
 
   --color-brandcyan-400: #22d3ee;
   --color-brandcyan-500: #06b6d4;
+
+  /*
+   * The two quiet greys, for words only: borders and backgrounds keep
+   * Tailwind's own. Its lighter one is 2.6 to 1 on white and small notes were
+   * written in it all over the portal; 4.5 to 1 is what people with weaker
+   * sight need (WCAG 1.4.3), on the tinted panels as well as on white.
+   */
+  --text-color-slate-400: var(--ink-faint);
+  --text-color-slate-500: var(--ink-quiet);
+  /* Its opposite number on the dark pages, 3.8 to 1 as it came. */
+  --text-color-neutral-500: #969696;
+  /* The words of a warning and of money in, 3.2 and 3.7 to 1 on white. */
+  --text-color-amber-600: var(--color-amber-700);
+  --text-color-emerald-600: var(--color-emerald-700);
 }
 
 /*
@@ -61,6 +75,8 @@
  * are stepped separately for the dark surface rather than flipped.
  */
 :root {
+  --ink-faint: #5d6c82;
+  --ink-quiet: #526076;
   --surface-1: #ffffff;
   --surface-2: #f7f7f6;
   --chart-grid: #e7e7e4;
@@ -75,6 +91,8 @@
 }
 
 .dark {
+  --ink-faint: var(--color-slate-400);
+  --ink-quiet: #8795ac;
   --surface-1: #1a1a19;
   --surface-2: #232322;
   --chart-grid: #34342f;

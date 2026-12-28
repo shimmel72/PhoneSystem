@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
 import { HttpError, wrap } from '../lib/http.js';
 import { decrypt } from '../lib/secrets.js';
-import { registrarHost, websocketUri, iceServers } from '../lib/sip.js';
+import { registrarHost, websocketUri, iceServers, APP_RELAY_DAYS } from '../lib/sip.js';
 import { assertCanUseApp } from '../lib/mobile.js';
 
 export const router = Router();
@@ -118,7 +118,7 @@ router.get(
         // Short enough that a phone coming back onto the network re-registers
         // promptly, long enough not to be a wakeup every minute.
         register_expires: 300,
-        ice_servers: iceServers(),
+        ice_servers: iceServers({ who: line.id, days: APP_RELAY_DAYS }),
         // Not a preference the app may override: the endpoint is generated
         // with webrtc=yes, so the switch will not complete a call without it.
         srtp: true,

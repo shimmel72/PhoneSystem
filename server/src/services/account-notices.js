@@ -187,6 +187,41 @@ export function noticeOfChange({ kind, id, change, actor, recipients = null }) {
 }
 
 /**
+ * The same change, told to the other people who administer the login. For the
+ * one kind of change that the person themselves may be the last to hear of:
+ * whoever takes a lost phone's place may have their mailbox too.
+ */
+export function noticeToOthers({ kind, id, change, actor, recipients }) {
+  const label = `${change} on ${kind} ${id}`;
+  try {
+    const ctx = contextFor(kind, id);
+    if (!ctx) return;
+    const own = String(ctx.account.email).toLowerCase();
+    const when = whenFor(ctx.zone);
+    const by = changedBy(actor, kind, ctx.account);
+    deliver(
+      recipientsOf(recipients)
+        .filter((address) => address.toLowerCase() !== own)
+        .map((address) =>
+          accountChangeEmail({
+            to: address,
+            change,
+            whose: `${ctx.account.name} (${ctx.account.email})`,
+            when,
+            by,
+            support: supportFor(ctx.brand),
+            tenant: ctx.tenant,
+            brand: ctx.brand,
+          }),
+        ),
+      label,
+    );
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+  }
+}
+
+/**
  * The account's own administrators: the people who can put a contact detail
  * back. Told when there is no earlier address to tell, so a notice never goes
  * to the new address alone.

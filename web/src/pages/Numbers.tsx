@@ -206,7 +206,7 @@ export function Numbers() {
         actions={
           <>
             {!isCustomer && !entered && (
-              <Select value={filter} onChange={(e) => setFilter(e.target.value)} className="w-44">
+              <Select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Which numbers" className="w-44">
                 <option value="all">All numbers</option>
                 <option value="assigned">{current ? current.name : 'Selected customer'}</option>
                 <option value="spare">Unassigned inventory</option>

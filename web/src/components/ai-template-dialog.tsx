@@ -4,17 +4,15 @@ import { api } from '../lib/api';
 import { Button, ErrorNote, LoadingBlock, Modal, cx } from './ui';
 
 /**
- * Creating an AI receptionist the way Telnyx creates an assistant: first how
- * it is written -- one prompt, or a conversation workflow -- then a template
- * of that kind, browsed by use case.
+ * Creating an AI receptionist: first how it is written -- one prompt, or a
+ * conversation workflow -- then a template of that kind, browsed by use case.
  *
- * Laid out like Telnyx's own "Choose a template" dialog: use cases down the
- * left with counts, the templates as cards on the right, each with its use
- * case and the tools it ships with. The templates are Telnyx's (copied from
- * Mission Control, see server/src/services/telnyx-library.js) and, after
- * them, any assistant on the platform's Telnyx account this login may start
- * from. Continue loads the chosen one and hands its fields back; whoever
- * opened the dialog decides what saving means.
+ * Use cases down the left with counts, the templates as cards on the right,
+ * each with its use case and the tools it ships with. The templates are our
+ * own (server/src/data/receptionist-templates.js) and, after them, any
+ * assistant on the platform's Telnyx account this login may start from.
+ * Continue loads the chosen one and hands its fields back; whoever opened the
+ * dialog decides what saving means.
  */
 
 export type AgentMode = 'single' | 'workflow';
@@ -24,6 +22,8 @@ export type TemplateChoice = {
   source: { id: string; name: string };
   skipped: string[];
   variables?: { name: string; description: string }[];
+  /** What to do before callers reach it. */
+  setup?: string[];
   mode: AgentMode;
 };
 
@@ -38,14 +38,15 @@ type Template = {
   tools?: { type: string; carried: boolean }[];
 };
 
-/** Telnyx's names for its use cases, in its order. */
+/** The use cases, in the order they are listed. One with no templates is not shown. */
 const USE_CASES: { id: string; label: string; badge: string }[] = [
-  { id: 'healthcare', label: 'Healthcare', badge: 'border-emerald-400 text-emerald-700 dark:border-emerald-600 dark:text-emerald-300' },
-  { id: 'sales', label: 'Sales & Lead Gen', badge: 'border-sky-400 text-sky-700 dark:border-sky-600 dark:text-sky-300' },
-  { id: 'scheduling', label: 'Scheduling & Booking', badge: 'border-violet-400 text-violet-700 dark:border-violet-600 dark:text-violet-300' },
-  { id: 'payments', label: 'Payments & Collections', badge: 'border-amber-400 text-amber-700 dark:border-amber-600 dark:text-amber-300' },
-  { id: 'support', label: 'Customer Service & Routing', badge: 'border-cyan-400 text-cyan-700 dark:border-cyan-600 dark:text-cyan-300' },
-  { id: 'multilingual', label: 'Multilingual', badge: 'border-rose-400 text-rose-700 dark:border-rose-600 dark:text-rose-300' },
+  { id: 'general', label: 'Any business', badge: 'border-cyan-400 text-cyan-700 dark:border-cyan-600 dark:text-cyan-300' },
+  { id: 'healthcare', label: 'Health care', badge: 'border-emerald-400 text-emerald-700 dark:border-emerald-600 dark:text-emerald-300' },
+  { id: 'professional', label: 'Offices', badge: 'border-sky-400 text-sky-700 dark:border-sky-600 dark:text-sky-300' },
+  { id: 'home', label: 'Homes & property', badge: 'border-violet-400 text-violet-700 dark:border-violet-600 dark:text-violet-300' },
+  { id: 'shops', label: 'Shops & food', badge: 'border-amber-400 text-amber-700 dark:border-amber-600 dark:text-amber-300' },
+  { id: 'community', label: 'Schools & churches', badge: 'border-lime-500 text-lime-700 dark:border-lime-600 dark:text-lime-300' },
+  { id: 'multilingual', label: 'Two languages', badge: 'border-rose-400 text-rose-700 dark:border-rose-600 dark:text-rose-300' },
   { id: 'account', label: 'Your Telnyx account', badge: 'border-slate-400 text-slate-700 dark:border-neutral-500 dark:text-neutral-300' },
 ];
 const useCase = (id?: string) => USE_CASES.find((u) => u.id === id);
@@ -101,7 +102,7 @@ export function TemplateDialog({
   }, [open, initialMode]);
 
   const list = useQuery({
-    queryKey: ['ai-receptionists', 'telnyx-templates'],
+    queryKey: ['ai-receptionists', 'templates'],
     queryFn: () =>
       api<{ available: boolean; problem: string | null; note?: string; templates: Template[] }>(
         '/routing/ai-receptionists/telnyx/templates',
@@ -117,7 +118,7 @@ export function TemplateDialog({
   }, [ofMode]);
   const shown = category === 'all' ? ofMode : ofMode.filter((t) => (t.categories ?? [t.category]).includes(category));
 
-  // Blank first and chosen, as Telnyx's dialog does: Continue always has
+  // The first one, a blank, is chosen to begin with: Continue always has
   // something to continue with.
   useEffect(() => {
     if (step === 'template' && !picked && ofMode.length) setPicked(ofMode[0].id);
@@ -240,7 +241,7 @@ export function TemplateDialog({
             <ErrorNote error={error ?? list.error} />
             {list.data?.problem && (
               <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
-                Showing Telnyx’s templates only — {list.data.problem}
+                Showing the built-in templates only — {list.data.problem}
               </p>
             )}
             {list.isLoading ? (
@@ -301,10 +302,13 @@ export function TemplateDialog({
                 )}
               </div>
             )}
-            <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
-              Tools struck through do not come across: a receptionist puts callers through with its own options, and does
-              not text from the platform’s numbers.
-            </p>
+            {/* Only an assistant from the Telnyx account can have one. */}
+            {shown.some((t) => t.tools?.some((tool) => !tool.carried)) && (
+              <p className="mt-3 text-xs text-slate-500 dark:text-neutral-400">
+                Tools struck through do not come across: a receptionist puts callers through with its own options, and
+                does not text from the platform’s numbers.
+              </p>
+            )}
           </div>
         </div>
       )}

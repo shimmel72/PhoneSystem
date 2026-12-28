@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
-import { dateTime, duration, phone } from '../lib/format';
+import { date, dateTime, duration, phone } from '../lib/format';
 import { CallingLimitsCard } from '../components/toll-guard';
 import {
-  Badge, Button, Card, CardHeader, DataTable, EmptyState, ErrorNote, Field, Input, PageHeader, Toggle,
+  Badge, Button, Card, CardHeader, DataTable, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Toggle,
   type Column,
 } from '../components/ui';
 
@@ -50,6 +50,7 @@ export function Trust() {
       />
       <SignupsCard />
       <TracebackCard />
+      <UnusualCard />
       <DnoCard />
       <HoldCard />
       <CallingLimitsCard />
@@ -83,6 +84,73 @@ function SignupsCard() {
           </li>
         ))}
       </ul>
+    </Card>
+  );
+}
+
+type Unusual = {
+  id: number; day: string; account: string; reseller: string; account_status: string;
+  reasons: { key: string; text: string }[]; looked_by: string; looked_at: string | null; note: string;
+};
+
+/** Accounts whose calls of a day were unlike their own last thirty. A report: nothing is stopped by it. */
+function UnusualCard() {
+  const [open, setOpen] = useState<Unusual | null>(null);
+  const [note, setNote] = useState('');
+  const list = useQuery({
+    queryKey: ['unusual-calls'],
+    queryFn: () => api<{ rows: Unusual[]; email: boolean; through: string | null }>('/trust/unusual-calls'),
+  });
+  const email = useAction({ request: (on: boolean) => put('/trust/unusual-calls/email', { on }), invalidate: [['unusual-calls']], success: 'Saved' });
+  const save = useAction({
+    request: () => put(`/trust/unusual-calls/${open!.id}`, { note }),
+    invalidate: [['unusual-calls']],
+    success: 'Written down',
+    onDone: () => setOpen(null),
+  });
+  const columns: Column<Unusual>[] = [
+    { key: 'day', header: 'Day (UTC)', render: (u) => <span className="whitespace-nowrap">{date(u.day)}</span> },
+    { key: 'account', header: 'Account', render: (u) => <div><p className="font-medium">{u.account}</p><p className="text-xs text-slate-500 dark:text-neutral-400">{u.reseller}</p></div> },
+    { key: 'why', header: 'What was unusual', render: (u) => <ul className="max-w-xl space-y-1">{u.reasons.map((r) => <li key={r.key}>{r.text}</li>)}</ul> },
+    {
+      key: 'looked', header: 'Looked at',
+      render: (u) => u.looked_at
+        ? <div className="max-w-xs"><p className="break-words">{u.note}</p><p className="break-all text-xs text-slate-500 dark:text-neutral-400">{u.looked_by}, {dateTime(u.looked_at)}</p></div>
+        : <Badge tone="warning">Not yet</Badge>,
+    },
+    { key: 'do', header: '', render: (u) => <Button size="sm" onClick={() => { setNote(u.note); setOpen(u); }}>{u.looked_at ? 'Edit' : 'Mark looked at'}</Button> },
+  ];
+  return (
+    <Card>
+      <CardHeader title="Unusual calling" subtitle="Each account’s calls of a day against its own last 30 days. Nothing is stopped because of it." />
+      <div className="space-y-3 p-5">
+        <Toggle label="Email me when an account calls in an unusual way" checked={list.data?.email ?? true} disabled={!list.data || email.isPending} onChange={(on) => email.mutate(on)} />
+        <p className="text-xs text-slate-500 dark:text-neutral-400">
+          {list.data?.through ? `Looked at through ${date(list.data.through)}.` : 'The first look is within the hour.'}
+        </p>
+        <ErrorNote error={list.error || email.error} />
+      </div>
+      {list.data && <DataTable columns={columns} rows={list.data.rows} rowKey={(u) => u.id} paginate="unusual-calls" empty="Nothing unusual so far" />}
+      {open && (
+        <Modal
+          open
+          onClose={() => setOpen(null)}
+          title={`${open.account}, ${date(open.day)}`}
+          footer={
+            <div className="flex w-full justify-between gap-2">
+              <Button onClick={() => setOpen(null)}>Cancel</Button>
+              <Button variant="primary" disabled={!note.trim() || save.isPending} onClick={() => save.mutate(undefined)}>Save</Button>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <ErrorNote error={save.error} />
+            <Field label="What you found">
+              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Spoke to the owner: appointment reminders" />
+            </Field>
+          </div>
+        </Modal>
+      )}
     </Card>
   );
 }
@@ -291,6 +359,7 @@ function DnoCard() {
               <Input value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <textarea
+              aria-label="Numbers, one on each line"
               className="h-40 w-full rounded-lg border border-slate-300 bg-white p-2 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-900"
               value={text}
               onChange={(e) => setText(e.target.value)}

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download } from '../lib/api';
 import { ProgrammeRecords } from '../components/reseller-programme';
+import { PaidTo, ResellerMoney } from '../components/reseller-money';
 import { useAuth } from '../lib/auth';
 import { useReseller } from '../lib/reseller';
 import { post, useAction } from '../lib/hooks';
@@ -55,6 +56,8 @@ type Statement = {
 type Mine = {
   reseller: { id: number; name: string };
   coop: boolean;
+  /** The platform's own direct sales: earns nothing. */
+  house?: boolean;
   /** On wholesale terms: buys from the platform and bills its own customers. */
   wholesale?: boolean;
   coop_since: string | null;
@@ -68,7 +71,13 @@ type Mine = {
 type Overview = {
   minimum_cents: number;
   next_payout_date: string;
-  resellers: { reseller_id: number; reseller_name: string; coop: boolean; pending_cents: number; due_cents: number; paid_cents: number }[];
+  /** The platform's own direct sales, in none of these figures. */
+  house: { id: number; name: string } | null;
+  resellers: {
+    reseller_id: number; reseller_name: string; coop: boolean; pending_cents: number; due_cents: number; paid_cents: number;
+    details: { method_name: string | null; last4: string; hold_until: string | null };
+    tax_form: { kind: string } | null;
+  }[];
   due: Statement[];
 };
 
@@ -98,7 +107,7 @@ const lineColumns: Column<Line>[] = [
 ];
 
 export function Payouts() {
-  const { isSuper } = useAuth();
+  const { isSuper, user } = useAuth();
   const viewing = useReseller();
   // The operator outside any reseller sees everybody; anyone else sees one.
   const everybody = isSuper && !viewing.viewing;
@@ -201,6 +210,7 @@ export function Payouts() {
             columns={[
               { key: 'name', header: 'Reseller', mobile: 'title', render: (r) => <span className="font-medium text-slate-900 dark:text-neutral-100">{r.reseller_name}</span> },
               { key: 'terms', header: 'Agreement', render: (r) => (r.coop ? <Badge tone="info">Co-Op</Badge> : <Badge tone="neutral">other terms</Badge>) },
+              { key: 'to', header: 'Paid to', render: (r) => (r.coop || r.details.method_name || r.details.hold_until ? <PaidTo details={r.details} form={r.tax_form} /> : '—') },
               { key: 'pending', header: 'Earned, not yet paid out', align: 'right', render: (r) => <span className="tnum">{money(r.pending_cents)}</span> },
               { key: 'due', header: 'Due', align: 'right', render: (r) => <span className="tnum">{money(r.due_cents)}</span> },
               { key: 'paid', header: 'Paid', align: 'right', render: (r) => <span className="tnum">{money(r.paid_cents)}</span> },
@@ -210,6 +220,11 @@ export function Payouts() {
             dense
             empty="No resellers yet"
           />
+          {o.house && (
+            <p className="border-t border-slate-200 px-5 py-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">
+              {o.house.name} is your own direct sales: it earns nothing and is in none of these figures.
+            </p>
+          )}
         </Card>
 
         {open && <StatementDetail id={open} onClose={() => setOpen(null)} />}
@@ -240,8 +255,14 @@ export function Payouts() {
       {!mine.coop ? (
         <Card className="px-5 py-4">
           <p className="text-sm text-slate-700 dark:text-neutral-200">
-            {isSuper ? 'This reseller is' : 'You are'} not on the Co-Op agreement, so nothing is paid out from here.
-            Payouts are for resellers whose customers are billed by the platform.
+            {mine.house ? (
+              'These are the platform’s own direct sales, so nothing is earned on them and nothing is paid out.'
+            ) : (
+              <>
+                {isSuper ? 'This reseller is' : 'You are'} not on the Co-Op agreement, so nothing is paid out from here.
+                Payouts are for resellers whose customers are billed by the platform.
+              </>
+            )}
           </p>
         </Card>
       ) : (
@@ -286,6 +307,10 @@ export function Payouts() {
         </>
       )}
 
+      {/* Not for a technician with pricing access: that is for quoting, and
+          the server keeps bank details to administrators. */}
+      {user?.role !== 'reseller_tech' && !mine.house && !mine.wholesale && <ResellerMoney resellerId={mine.reseller.id} isSuper={isSuper} />}
+
       <ProgrammeRecords resellerId={mine.reseller.id} isSuper={isSuper} wholesale={!mine.coop && Boolean(mine.wholesale)} />
 
       {open && <StatementDetail id={open} onClose={() => setOpen(null)} />}
@@ -323,8 +348,18 @@ function StatementDetail({ id, onClose }: { id: number; onClose: () => void }) {
 
 function MarkPaid({ statement, onClose }: { statement: Statement; onClose: () => void }) {
   const [reference, setReference] = useState('');
+  const [another, setAnother] = useState(false);
+  // Where it goes, and whether that was changed in the last three days.
+  const { data: where } = useQuery({
+    queryKey: ['reseller-money', statement.reseller_id],
+    queryFn: () =>
+      api<{
+        details: { method_name: string; account_last4: string } | null;
+        held: { hold_until: string; account_last4: string } | null;
+      }>(`/reseller-programme/${statement.reseller_id}/money`),
+  });
   const paid = useAction({
-    request: () => post(`/billing/payouts/statements/${statement.id}/paid`, { reference }),
+    request: () => post(`/billing/payouts/statements/${statement.id}/paid`, { reference, ...(where?.held ? { another_way: another } : {}) }),
     invalidate: [['payouts']],
     success: `${statement.number} marked paid`,
     onDone: onClose,
@@ -337,7 +372,7 @@ function MarkPaid({ statement, onClose }: { statement: Statement; onClose: () =>
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={paid.isPending} onClick={() => paid.mutate(undefined)}>
+          <Button variant="primary" disabled={paid.isPending || Boolean(where?.held && !another)} onClick={() => paid.mutate(undefined)}>
             {paid.isPending ? 'Saving…' : `Mark ${money(statement.total_cents)} paid`}
           </Button>
         </>
@@ -348,6 +383,24 @@ function MarkPaid({ statement, onClose }: { statement: Statement; onClose: () =>
           This records that you have sent {statement.reseller_name} {money(statement.total_cents)}. It does not move any
           money: send the payment from your bank first.
         </p>
+        {where?.details && (
+          <p className="text-sm text-slate-600 dark:text-neutral-300">
+            Payouts go by {where.details.method_name.toLowerCase().replace('ach', 'ACH')}
+            {where.details.account_last4 ? `, to the account ending ${where.details.account_last4}` : ''}.
+          </p>
+        )}
+        {where?.held && (
+          <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+            <p>
+              Their payout details were changed, and the new ones{where.held.account_last4 ? ` (ending ${where.held.account_last4})` : ''} are on hold until{' '}
+              {dateTime(where.held.hold_until)}. Send nothing to them before then.
+            </p>
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-0.5" checked={another} onChange={(e) => setAnother(e.target.checked)} />
+              {where.details ? 'I paid it to the details from before, or another way' : 'I paid it another way'}
+            </label>
+          </div>
+        )}
         <Field label="Reference" hint="The transfer or cheque number, so the payment can be found later. Optional.">
           <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="ACH 4417" maxLength={200} />
         </Field>

@@ -29,7 +29,7 @@ import { ceilingAlertEmail } from './email-templates.js';
 const COOLDOWN_MINUTES = Math.max(1, Number(process.env.CEILING_ALERT_COOLDOWN_MIN || 60));
 
 /** Where alerts go when nothing more specific is configured. */
-const platformAlertEmail = () =>
+export const platformAlertEmail = () =>
   String(process.env.ALERT_EMAIL || process.env.MAIL_FROM || '').trim();
 
 /**

@@ -30,12 +30,13 @@ const RESELLER_FOR_TENANT = `SELECT r.*, t.id AS tenant_id, t.name AS tenant_nam
 const RESELLER_BY_ID = `SELECT * FROM resellers WHERE id = ?`;
 
 /** The agreements under which the platform, not the reseller, is the customer's provider. */
-const PLATFORM_IS_PROVIDER = new Set(['revshare', 'coop']);
+const PLATFORM_IS_PROVIDER = new Set(['revshare', 'coop', 'house']);
 
 /**
  * Whether a reseller is its customers' provider.
  *
- * Under revenue share and Co-Op the platform is the provider. Every other
+ * Under revenue share and Co-Op the platform is the provider, and so it is
+ * for the customers it sold itself (house). Every other
  * model -- markup, and the legacy discount terms a reseller with no
  * agreement is read as -- has the reseller buying at wholesale and selling
  * as its own.

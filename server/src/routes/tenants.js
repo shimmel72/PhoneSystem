@@ -22,6 +22,7 @@ import { noteServiceStarted, localDate } from '../services/billing.js';
 import {
   carrierRegistrations, closureSummary, keptRecords, purgeAfter, contractRenewsOn, retentionYears,
 } from '../services/account-closure.js';
+import { contractFields } from '../services/contracts.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
 import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
@@ -112,7 +113,14 @@ router.get(
                           (SELECT u3.email FROM users u3
                             WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
                             ORDER BY u3.id LIMIT 1)))
-                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce,
+                (SELECT b.kind FROM mail_bounces b
+                  WHERE b.cleared_at IS NULL
+                    AND b.address = lower(coalesce(nullif(t.billing_email, ''),
+                          (SELECT u3.email FROM users u3
+                            WHERE u3.tenant_id = t.id AND u3.role = 'customer_admin' AND u3.status = 'active'
+                            ORDER BY u3.id LIMIT 1)))
+                  ORDER BY b.id DESC LIMIT 1) AS billing_bounce_kind
            FROM tenants t
            JOIN resellers r ON r.id = t.reseller_id
            LEFT JOIN plans p ON p.id = t.plan_id
@@ -120,7 +128,7 @@ router.get(
           ORDER BY t.name`,
       )
       .all(...params, ...(search ? [search, search] : []));
-    res.json({ data: rows.map((r) => asSeenBy(req, r)) });
+    res.json({ data: rows.map((r) => asSeenBy(req, { ...r, ...contractFields(r) })) });
   }),
 );
 
@@ -156,6 +164,8 @@ router.get(
         // Worked out from the start and the term each time; see
         // contractRenewsOn for why it is not a stored column.
         contract_renews_on: contractRenewsOn(detail),
+        // Where that leaves it: in term, out of term, and until when.
+        ...contractFields(detail),
         // The first day a cancelled account's records may be purged.
         purge_after: detail.status === 'cancelled' ? purgeAfter(detail) : null,
       }),
@@ -306,6 +316,12 @@ const tenantSchema = z.object({
   contract_term_months: z.preprocess(
     (v) => (v === '' || v === null || v === undefined ? null : v),
     z.coerce.number().int().min(0, 'A term is 0 (month to month) or more months').max(120, 'A term is at most 120 months').nullable(),
+  ).optional(),
+  // The months it renews for by itself when the term is up, because the
+  // signed contract says so. Empty, the default: it does not.
+  contract_renew_months: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined || v === 0 || v === '0' ? null : v),
+    z.coerce.number().int().min(1, 'It renews for 1 month or more').max(120, 'It renews for at most 120 months').nullable(),
   ).optional(),
   // When a trial ends. Shown beside the account; nothing happens by itself
   // on the day.
@@ -575,7 +591,7 @@ router.patch(
          'after_hours_type', 'after_hours_id',
          // The contract is what was sold, so it is upstream's to record; the
          // account's own administrator reads it and cannot change it.
-         'contract_start', 'contract_term_months', 'trial_ends'];
+         'contract_start', 'contract_term_months', 'contract_renew_months', 'trial_ends'];
     if (req.scope.isCustomer && req.user.role !== 'customer_admin') {
       throw new HttpError(403, 'Only account administrators can change company settings');
     }

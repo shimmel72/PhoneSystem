@@ -1,0 +1,26 @@
+# Notice when a super administrator asks for a call trace in the portal.
+#
+# The portal leaves a request in /run/phonesystem/trace and this starts the
+# service below, which is allowed to talk to Asterisk's console and is not the
+# sync: a trace takes minutes, and every change saved in the portal would wait
+# behind it if the two shared a unit.
+#
+# scripts/update.sh installs both units. By hand:
+#   sudo cp deploy/systemd/phonesystem-trace.{path,service} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now phonesystem-trace.path
+#
+# Without them the page gives the command to run on the server instead.
+
+[Unit]
+Description=Watch for call trace requests from the PhoneSystem portal
+Documentation=file:///opt/phonesystem/app/docs/support.md
+
+[Path]
+# A request, not "the folder is not empty": the answer sits in the same folder
+# until the portal collects it, and would start this over and over meanwhile.
+PathExistsGlob=/run/phonesystem/trace/*.req
+Unit=phonesystem-trace.service
+
+[Install]
+WantedBy=multi-user.target

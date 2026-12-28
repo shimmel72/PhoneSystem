@@ -5,17 +5,19 @@ import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
 import {
-  Badge, Button, Card, CardHeader, cx, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
-  Select, StatusDot, Toggle, useToast,
+  Badge, Button, Card, CardHeader, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader,
+  Select, StatusDot, Toggle, useToast, type Column,
 } from '../components/ui';
-import { currentZone, duration, relative } from '../lib/format';
+import { currentZone, dateTime, duration, relative } from '../lib/format';
 import { MfaEnrolment } from '../components/MfaEnrolment';
+import { OwnBackupCodes } from '../components/two-step';
 import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { MediaLibrary } from '../components/media-picker';
+import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
 import { PersonalPortalCard } from '../components/personal-portal';
 
@@ -109,7 +111,7 @@ export function Settings() {
         ))}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
         {active === 'you' && (
           <>
             <ProfileCard />
@@ -217,8 +219,10 @@ export function Settings() {
             {/* The mail card asks an endpoint that answers staff only, so a
                 customer administrator was shown a card that could only fail. */}
             {canEdit && !isCustomer && <MailCard />}
+            {isSuper && <ReturnedMailCard />}
             {isSuper && <SwitchCard />}
             {isSuper && <PlatformOptionsCard />}
+            {(isSuper || user?.role === 'reseller_admin') && <MaintenanceCard />}
 
             {tenantId && (
               <Card className="lg:col-span-2">
@@ -228,6 +232,7 @@ export function Settings() {
                   action={
                     <div className="flex gap-2">
                       <Select
+                        aria-label="Which file"
                         value={configKind}
                         onChange={(e) => setConfigKind(e.target.value as any)}
                         className="py-1.5 text-xs"
@@ -400,6 +405,99 @@ function SwitchCard() {
       {!data?.connected && data?.error && (
         <p className="px-5 pb-5 text-xs text-rose-600 dark:text-rose-400">{data.error}</p>
       )}
+    </Card>
+  );
+}
+
+type ReturnedMail = {
+  driver: string;
+  amazon: { url: string; topic: string; confirmed_at: string | null; last_at: string | null };
+  telnyx: { url: string; key: boolean; last_at: string | null };
+  addresses: { id: number; address: string; kind: string; source: string; detail: string; created_at: string; used_for: { what: string; account: string }[] }[];
+};
+
+const USED_FOR: Record<string, string> = { 911: '911 notices', billing: 'Billing', user: 'User' };
+
+/** The address to paste at Amazon or Telnyx. */
+function PasteThere({ url }: { url: string }) {
+  if (!url) return <p className="text-sm text-amber-700 dark:text-amber-400">Set PUBLIC_BASE_URL on the server first.</p>;
+  return <code className="block break-all rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:bg-neutral-900 dark:text-neutral-300">{url}</code>;
+}
+
+/**
+ * Mail that came back. Amazon and Telnyx accept every message and find out
+ * later that the address is bad, and say so only if they are asked to.
+ */
+function ReturnedMailCard() {
+  const { data } = useQuery({ queryKey: ['returned-mail'], queryFn: () => api<ReturnedMail>('/system/mail/returned') });
+  const [typed, setTyped] = useState<string | null>(null);
+  const topic = typed ?? data?.amazon.topic ?? '';
+  const save = useAction({
+    request: () => put('/system/mail/amazon-topic', { topic }),
+    invalidate: [['returned-mail']],
+    success: 'Saved',
+    onDone: () => setTyped(null),
+  });
+  const clear = useAction({
+    request: (id: number) => post(`/system/mail/returned/${id}/clear`),
+    invalidate: [['returned-mail'], ['tenants'], ['collections-account']],
+    success: 'Taken off the list',
+  });
+  if (!data) return null;
+  const { amazon, telnyx } = data;
+  const columns: Column<ReturnedMail['addresses'][number]>[] = [
+    { key: 'address', header: 'Address', render: (r) => <span className="block min-w-44 break-all font-medium">{r.address}</span> },
+    { key: 'what', header: 'What happened', render: (r) => (
+      <div className="max-w-md">
+        <Badge tone="warning">{r.kind === 'complaint' ? 'Marked as spam' : 'Came back'}</Badge>
+        <p className="mt-1 break-words text-xs text-slate-500 dark:text-neutral-400">{r.detail || 'No reason given'}</p>
+      </div>
+    ) },
+    { key: 'used', header: 'Used for', render: (r) => r.used_for.length
+      ? <ul>{r.used_for.map((u, i) => <li key={i}>{USED_FOR[u.what]}{u.account && `, ${u.account}`}</li>)}</ul>
+      : <span className="text-slate-500 dark:text-neutral-400">Nothing now</span> },
+    { key: 'when', header: 'Last time', render: (r) => <span className="whitespace-nowrap">{dateTime(r.created_at)}</span> },
+    { key: 'do', header: '', render: (r) => <Button size="sm" disabled={clear.isPending} onClick={() => clear.mutate(r.id)}>Clear</Button> },
+  ];
+  return (
+    <Card className="lg:col-span-2">
+      <CardHeader title="Mail that came back" subtitle="Addresses that refused an email or marked one as spam. The portal still sends to them." />
+      <div className="space-y-3 p-5">
+        {(data.driver === 'ses' || amazon.topic) && (
+          <div className="space-y-3">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              Amazon
+              <Badge tone={amazon.confirmed_at ? 'good' : 'neutral'}>{!amazon.topic ? 'Not set up' : amazon.confirmed_at ? 'Connected' : 'Waiting for Amazon'}</Badge>
+              {amazon.last_at && <span className="text-xs font-normal text-slate-500 dark:text-neutral-400">Last notice {dateTime(amazon.last_at)}</span>}
+            </p>
+            <ErrorNote error={save.error} />
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="SNS topic" hint="Save it before you add the address below to the topic" className="min-w-0 flex-1 basis-72">
+                <Input value={topic} onChange={(e) => setTyped(e.target.value)} placeholder="arn:aws:sns:us-east-2:123456789012:mail-bounces" />
+              </Field>
+              <Button className="mb-5" disabled={save.isPending || topic.trim() === amazon.topic} onClick={() => save.mutate(undefined)}>Save</Button>
+            </div>
+            <PasteThere url={amazon.url} />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">The steps are in docs/amazon-ses.md.</p>
+          </div>
+        )}
+        {data.driver === 'telnyx' && (
+          <div className="space-y-3">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              Telnyx
+              <Badge tone={telnyx.last_at ? 'good' : 'neutral'}>{telnyx.last_at ? 'Connected' : 'Nothing received yet'}</Badge>
+              {telnyx.last_at && <span className="text-xs font-normal text-slate-500 dark:text-neutral-400">Last notice {dateTime(telnyx.last_at)}</span>}
+            </p>
+            {!telnyx.key && <p className="text-sm text-amber-700 dark:text-amber-400">Set TELNYX_PUBLIC_KEY on the server first. Without it every notice is refused.</p>}
+            <PasteThere url={telnyx.url} />
+            <p className="text-xs text-slate-500 dark:text-neutral-400">The steps are in docs/telnyx-email.md.</p>
+          </div>
+        )}
+        {data.driver !== 'ses' && data.driver !== 'telnyx' && !amazon.topic && (
+          <p className="text-sm text-slate-600 dark:text-neutral-400">Your mail server says at once when it refuses an address. A message returned later goes to the mailbox in MAIL_FROM.</p>
+        )}
+      </div>
+      <DataTable columns={columns} rows={data.addresses} rowKey={(r) => r.id} paginate="returned-mail" empty="No address is refusing mail" />
     </Card>
   );
 }
@@ -825,6 +923,8 @@ export function SecondFactorCard() {
             )}
           </div>
         ) : null}
+
+        {(on || smsOn) && !enrolling ? <OwnBackupCodes byText={!on} /> : null}
 
         {on && devices.data?.data?.length ? (
           <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
@@ -1825,6 +1925,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
                   <Input
                     type="time"
                     className="w-32"
+                    aria-label={`${d.label} opens`}
                     value={rows[d.id].open_time}
                     disabled={!canEdit}
                     onChange={(e) => setDay(d.id, { open_time: e.target.value })}
@@ -1833,6 +1934,7 @@ function HoursCard({ tenant, canEdit }: { tenant: any; canEdit: boolean }) {
                   <Input
                     type="time"
                     className="w-32"
+                    aria-label={`${d.label} closes`}
                     value={rows[d.id].close_time}
                     disabled={!canEdit}
                     onChange={(e) => setDay(d.id, { close_time: e.target.value })}

@@ -138,7 +138,7 @@ export function Quality() {
               : 'Across every account on this switch'
         }
         actions={
-          <Select value={days} onChange={(e) => setDays(e.target.value)} className="w-40">
+          <Select value={days} onChange={(e) => setDays(e.target.value)} aria-label="Period" className="w-40">
             <option value="1">Last 24 hours</option>
             <option value="7">Last 7 days</option>
             <option value="30">Last 30 days</option>

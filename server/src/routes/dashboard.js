@@ -100,7 +100,7 @@ async function platformDashboard() {
 
   const byReseller = db
     .prepare(
-      `SELECT r.id, r.name, r.brand_color, rp.name AS agreement_name, rp.model AS agreement_model,
+      `SELECT r.id, r.name, r.brand_color, r.house, rp.name AS agreement_name, rp.model AS agreement_model,
               count(t.id) AS tenants,
               (SELECT count(*) FROM extensions e JOIN tenants t2 ON t2.id=e.tenant_id
                 WHERE t2.reseller_id = r.id) AS extensions,

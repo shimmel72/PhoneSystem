@@ -11,7 +11,7 @@ import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
 import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
-import { PROVIDER_PRICE_ROWS, logRowForCustomer } from '../lib/own-lines.js';
+import { TRIMMED_FOR_CUSTOMER, logRowForCustomer, logRowsFor } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -25,6 +25,10 @@ import { qualityReport } from '../services/call-quality.js';
 import { endpointOf } from '../services/protected-calls.js';
 import { orbitView } from '../lib/parking.js';
 import { watchdogView } from '../lib/watchdog-state.js';
+import { platformSetting, setPlatformSetting } from '../lib/platform-settings.js';
+import { topicRegion } from '../lib/sns-message.js';
+import { dismissBounce, listBounces } from '../services/mail-bounces.js';
+import { publicBase } from '../services/payments.js';
 
 export const router = Router();
 
@@ -530,6 +534,8 @@ function auditQuery(req) {
     where.push('a.tenant_id = ?');
     params.push(s.tenantId);
   }
+  const theirs = logRowsFor(req.user, s);
+  if (theirs) where.push(theirs);
   if (req.query.tenantId) {
     s.assertTenant(req.query.tenantId);
     where.push('a.tenant_id = ?');
@@ -541,7 +547,7 @@ function auditQuery(req) {
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
                  OR a.entity_id LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\'
-                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${PROVIDER_PRICE_ROWS}` : ''}))`);
+                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${TRIMMED_FOR_CUSTOMER}` : ''}))`);
     params.push(...Array(6).fill(like(q)));
   }
   const action = text(req.query.action);
@@ -700,6 +706,69 @@ router.get(
     res.json({
       data: { driver: driver.name, via: driver.describe, why: driver.why, configured: driver.configured },
     });
+  }),
+);
+
+/**
+ * Mail that came back, and where Amazon or Telnyx is to say so
+ * (routes/mail-webhooks.js). The platform's, because an address belongs to
+ * whoever's account it is on.
+ */
+const returnedMail = () => {
+  const base = publicBase();
+  const driver = mailer().name;
+  return {
+    driver,
+    amazon: {
+      url: base ? `${base}/api/mail-webhooks/amazon` : '',
+      topic: platformSetting('amazon_mail_topic'),
+      confirmed_at: platformSetting('amazon_mail_confirmed_at') || null,
+      last_at: platformSetting('amazon_mail_last_at') || null,
+    },
+    telnyx: {
+      url: base ? `${base}/api/mail-webhooks/telnyx` : '',
+      key: Boolean(process.env.TELNYX_PUBLIC_KEY),
+      last_at: platformSetting('telnyx_mail_last_at') || null,
+    },
+    addresses: listBounces(),
+  };
+};
+
+router.get(
+  '/mail/returned',
+  requireRole('super_admin'),
+  wrap(async (_req, res) => res.json({ data: returnedMail() })),
+);
+
+router.put(
+  '/mail/amazon-topic',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const { topic } = parse(
+      z.object({
+        topic: z.string().trim().max(400).refine((v) => v === '' || topicRegion(v), 'It looks like arn:aws:sns:us-east-2:123456789012:mail-bounces. A FIFO topic cannot be used.'),
+      }),
+      req.body,
+    );
+    const before = platformSetting('amazon_mail_topic');
+    if (topic !== before) {
+      setPlatformSetting('amazon_mail_topic', topic, req.user.email);
+      setPlatformSetting('amazon_mail_confirmed_at', '', req.user.email);
+      setPlatformSetting('amazon_mail_last_at', '', req.user.email);
+      audit(req, { action: 'mail.amazon_topic', entity: 'mail', detail: { before, after: topic } });
+    }
+    res.json({ data: returnedMail() });
+  }),
+);
+
+router.post(
+  '/mail/returned/:id/clear',
+  requireRole('super_admin'),
+  wrap(async (req, res) => {
+    const row = dismissBounce(req.params.id);
+    if (!row) throw new HttpError(404, 'That address is no longer on the list');
+    audit(req, { action: 'mail.bounce_cleared', entity: 'mail', entityId: row.id, tenantId: row.tenant_id, detail: { address: row.address, kind: row.kind, said: row.detail } });
+    res.json({ data: returnedMail() });
   }),
 );
 

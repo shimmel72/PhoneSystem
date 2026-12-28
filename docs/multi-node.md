@@ -391,6 +391,19 @@ its portal after twenty seconds, but if its portal will not stop, or if
 takes over. Until the first one stops, its portal can answer whoever still
 reaches it, and what they change there is lost.
 
+The same is true when only the guard hangs (`phonesystem-ha.service`: stopped
+in its tracks, starved of the processor, or caught in the kernel by a disk
+that does not answer) and the rest of the server does not. The guard is what
+stops the portal, so the portal goes on. The claim is no longer renewed, and
+after its wait the standby takes over and starts its own. The first portal
+stops within seconds of the guard waking. **This is the one known way that both
+portals answer at the same time without anybody having overridden a refusal.**
+Phones and people follow the address, which is with one of them only, so
+what is at risk is a change made in a browser that was still connected to the
+other. If `ha.mjs status` on the active server says it has not been heard from
+while its portal still answers, stop that portal by hand
+(`sudo systemctl stop phonesystem`) before you let the standby go on.
+
 ## Added since: which new work is leader-only
 
 - **Webhooks** (Settings → Integrations) are sent by the leader only. Each

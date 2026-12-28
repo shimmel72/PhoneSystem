@@ -1,4 +1,5 @@
 import { db } from '../db/index.js';
+import { localDate } from './billing.js';
 
 /**
  * Call queues.
@@ -258,4 +259,44 @@ export function hourlyVolume(queueId, { days = 7 } = {}) {
         GROUP BY hour ORDER BY hour`,
     )
     .all(Number(queueId), `-${Number(days)} days`);
+}
+
+// ----------------------------------------------------------- spreadsheets ---
+
+/**
+ * The same figures a day at a time, for a spreadsheet: one row for each of
+ * the account's own days that had a call. Over the same window and with the
+ * same calls left out as stats(), so its columns add up to the screen.
+ */
+export function dailyFigures(queueId, { days = 7 } = {}) {
+  const queue = db
+    .prepare('SELECT q.service_level, t.timezone FROM queues q JOIN tenants t ON t.id = q.tenant_id WHERE q.id = ?')
+    .get(Number(queueId));
+  if (!queue) return [];
+  const rows = db
+    .prepare(
+      // The database reads the time, because it is written in two forms.
+      `SELECT cast(strftime('%s', entered_at) AS INTEGER) AS at, outcome, wait_seconds, talk_seconds FROM queue_calls
+        WHERE queue_id = ? AND entered_at >= datetime('now', ?) AND outcome NOT IN (${UNSETTLED})
+        ORDER BY entered_at`,
+    )
+    .iterate(Number(queueId), `-${Number(days)} days`);
+  const byDay = new Map();
+  for (const r of rows) {
+    const day = localDate(queue.timezone, new Date(r.at * 1000));
+    if (!byDay.has(day)) {
+      byDay.set(day, { day, offered: 0, answered: 0, abandoned: 0, overflowed: 0, within_sla: 0, longest_wait: 0, wait: 0, talk_seconds: 0 });
+    }
+    const d = byDay.get(day);
+    d.offered += 1;
+    d.talk_seconds += r.talk_seconds;
+    d.longest_wait = Math.max(d.longest_wait, r.wait_seconds);
+    if (r.outcome === 'answered') {
+      d.answered += 1;
+      d.wait += r.wait_seconds;
+      if (r.wait_seconds <= queue.service_level) d.within_sla += 1;
+    } else if (r.outcome === 'abandoned') d.abandoned += 1;
+    else d.overflowed += 1;
+  }
+  return [...byDay.values()].map(({ wait, ...d }) => ({ ...d, avg_wait: d.answered ? Math.round(wait / d.answered) : 0 }));
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyse, parseSdp, redactSip, report } from '../../scripts/lib/call-trace.mjs';
+import { analyse, analyser, parseSdp, redactSip, report, scrub, sipMessages } from '../../scripts/lib/call-trace.mjs';
 
 /**
  * scripts/call-trace.mjs reads one test call back out of Asterisk's log. The
@@ -72,9 +72,10 @@ describe('reading a call trace', () => {
     const r = analyse(log);
     const raw = r.dialogs[0].raw.join('\n');
     assert.doesNotMatch(raw, /0123456789abcdef|nonce/);
-    assert.match(raw, /Authorization: \[removed\]/);
+    assert.doesNotMatch(raw, /Authorization|Authenticate/);
+    assert.match(raw, /\[a credential was removed here\]/);
     assert.doesNotMatch(report(r), /0123456789abcdef|nonce/);
-    assert.deepEqual(redactSip(['Proxy-Authorization: Digest x', 'To: <sip:a@b>']), ['Proxy-Authorization: [removed]', 'To: <sip:a@b>']);
+    assert.deepEqual(redactSip(['Proxy-Authorization: Digest x', 'To: <sip:a@b>']), ['[a credential was removed here]', 'To: <sip:a@b>']);
   });
 
   test("strangers' INVITEs and registrations are counted, not shown", () => {
@@ -133,4 +134,82 @@ describe('reading a call trace', () => {
     const sdp = parseSdp(['v=0', 'c=IN IP4 10.0.0.5', 'm=audio 4000 RTP/AVP 0 8', 'a=sendonly']);
     assert.deepEqual(sdp, { address: '10.0.0.5', port: 4000, codecs: ['PCMU', 'PCMA'], events: [], direction: 'sendonly' });
   });
+});
+
+/** One message as "pjsip set logger pcap" writes it: the switch's own side of it is left empty. */
+const packet = ({ seconds = 1_767_225_600, received, address, port, lines }) => {
+  const v6 = address.includes(':');
+  const payload = Buffer.from(lines.join('\r\n'));
+  const ip = Buffer.alloc(v6 ? 40 : 20);
+  const bytes = v6
+    ? Buffer.from(address.split(':').map((h) => h.padStart(4, '0')).join(''), 'hex')
+    : Buffer.from(address.split('.').map(Number));
+  bytes.copy(ip, received ? (v6 ? 8 : 12) : (v6 ? 24 : 16));
+  const udp = Buffer.alloc(8);
+  udp.writeUInt16BE(port, received ? 0 : 2);
+  const eth = Buffer.alloc(14);
+  eth.writeUInt16BE(v6 ? 0x86dd : 0x0800, 12);
+  const body = Buffer.concat([eth, ip, udp, payload]);
+  const head = Buffer.alloc(16);
+  head.writeUInt32LE(seconds, 0);
+  head.writeUInt32LE(body.length, 8);
+  head.writeUInt32LE(body.length, 12);
+  return Buffer.concat([head, body]);
+};
+const capture = (...packets) => {
+  const head = Buffer.alloc(24);
+  head.writeUInt32LE(0xa1b2c3d4, 0);
+  return Buffer.concat([head, ...packets]);
+};
+const invite = (id, user, extra = []) => [
+  'INVITE sip:1002@pbx SIP/2.0', `Call-ID: ${id}`, 'CSeq: 1 INVITE', `From: <sip:${user}@pbx>;tag=a`, 'To: <sip:1002@pbx>', ...extra, '', '',
+];
+
+describe('the capture the switch writes to a file of its own', () => {
+  test('both directions, both kinds of address, and one cut short', () => {
+    const file = capture(
+      packet({ received: true, address: '192.0.2.7', port: 5062, lines: invite('a@x', '1001') }),
+      packet({ received: false, address: '2001:db8:0:0:0:0:0:9', port: 5060, lines: ['SIP/2.0 486 Busy Here', 'Call-ID: a@x', 'CSeq: 1 INVITE', '', ''] }),
+    );
+    const [one, two, ...none] = [...sipMessages(file)];
+    assert.equal(none.length, 0);
+    assert.match(one.text, /^<--- Received SIP request \(\d+ bytes\) from SIP:192\.0\.2\.7:5062 --->$/);
+    assert.match(two.text, /^<--- Transmitting SIP response \(\d+ bytes\) to SIP:\[2001:db8:0:0:0:0:0:9\]:5060 --->$/);
+    assert.equal([...sipMessages(file.subarray(0, file.length - 5))].length, 1, 'the whole ones before the cut');
+    assert.equal([...sipMessages(Buffer.from('not a capture at all, at all'))].length, 0);
+  });
+
+  test('read into the same report, with the authentication gone', () => {
+    const calls = analyser();
+    const secret = 'Proxy-Authorization: Digest username="1001", realm="pbx", nonce="abc", uri="sip:1002@pbx", response="0123456789abcdef"';
+    const from = { received: true, address: '192.0.2.7', port: 5062 };
+    const to = { received: false, address: '192.0.2.7', port: 5062 };
+    for (const m of sipMessages(capture(
+      packet({ ...from, lines: invite('a@x', '1001', [secret]) }),
+      packet({ ...to, lines: ['SIP/2.0 486 Busy Here', 'Call-ID: a@x', 'CSeq: 1 INVITE', 'From: <sip:1001@pbx>;tag=a', 'To: <sip:1002@pbx>;tag=b', '', ''] }),
+    ))) calls.sip(m);
+    const r = calls.end();
+    assert.equal(r.dialogs.length, 1);
+    const text = `${report(r)}\n${r.dialogs[0].raw.join('\n')}`;
+    assert.match(text, /486 Busy Here/);
+    assert.doesNotMatch(text, /Authorization|0123456789abcdef|nonce/);
+  });
+
+  test('looking for one number leaves out everybody else\'s calls', () => {
+    const from = { received: true, address: '192.0.2.7', port: 5062 };
+    const calls = analyser({ match: '1001' });
+    for (const m of sipMessages(capture(
+      packet({ ...from, lines: invite('mine@x', '1001') }),
+      packet({ ...from, lines: invite('other@x', '4400') }),
+    ))) calls.sip(m);
+    calls.line('[Nov  6 10:00:01] DTMF[7][C-00000009] channel.c: DTMF end \'5\' received on PJSIP/other-4400-00000001, duration 100 ms');
+    const r = calls.end();
+    assert.deepEqual(r.dialogs.map((d) => d.callId), ['mine@x']);
+    assert.doesNotMatch(report(r), /4400/);
+  });
+});
+
+test('nothing that names a credential gets through the last look, wherever it came from', () => {
+  const out = scrub('fine\n  Authorization: Digest username="a"\nWWW-Authenticate: Digest realm="r", nonce="n"\nx response="dead"');
+  assert.deepEqual(out.split('\n').slice(1), Array(3).fill('[a credential was removed here]'));
 });

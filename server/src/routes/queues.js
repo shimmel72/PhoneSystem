@@ -16,7 +16,9 @@ import { QUEUE_MEDIA, assertMediaRefs, brokenRefs } from '../services/media.js';
 import {
   STRATEGIES, JOIN_EMPTY, LEAVE_WHEN_EMPTY, ANNOUNCE_POSITION, ANNOUNCE_HOLD_TIME, AUTOPAUSE,
   OVERFLOW_TYPES, configWarnings, membersOf, tiersOf, readiness, stats, agentStats, hourlyVolume,
+  dailyFigures,
 } from '../services/queues.js';
+import { csvRow } from '../lib/csv.js';
 
 export const router = Router();
 
@@ -191,6 +193,120 @@ router.get(
         // The name is from before it was this; the count is the wallboard's.
         waiting_today: offeredToday(q.id, tenant.timezone),
       })),
+    });
+  }),
+);
+
+/** How far back a figure is asked for: what the screen offers, and at most a quarter. */
+const daysAsked = (req) => Math.min(Math.max(1, Math.floor(Number(req.query.days)) || 7), 90);
+
+/** Sends rows as a spreadsheet, and records that somebody took them. */
+function sendCsv(req, res, { filename, rows, action, tenantId, entityId, detail }) {
+  audit(req, { action, entity: 'queue', entityId, tenantId, detail: { ...detail, rows: rows.length - 1 } });
+  res
+    .type('text/csv; charset=utf-8')
+    .set('content-disposition', `attachment; filename="${filename}"`)
+    .set('cache-control', 'no-store')
+    .send(`${rows.map(csvRow).join('\r\n')}\r\n`);
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const pct = (v) => (v === null || v === undefined ? '' : v);
+
+/**
+ * Every queue of the account over a period, one row each: the figures the
+ * Performance tab shows a queue at a time. Before /:id, which would take
+ * the name for a queue's id.
+ */
+router.get(
+  '/export.csv',
+  wrap(async (req, res) => {
+    const tenant = req.scope.resolveTenant(req);
+    const days = daysAsked(req);
+    const rows = [[
+      'Queue', 'Name', 'Days', 'Calls offered', 'Answered', 'Gave up', 'Sent elsewhere', 'Answered in target',
+      'Target (s)', 'Service level (%)', 'Answer rate (%)', 'Gave up (%)', 'Average wait (s)', 'Longest wait (s)',
+      'Average talk (s)', 'Total talk (s)',
+    ]];
+    for (const q of db.prepare('SELECT id, number, name FROM queues WHERE tenant_id = ? ORDER BY number').all(tenant.id)) {
+      const s = stats(q.id, { days });
+      rows.push([
+        q.number, q.name, days, s.offered, s.answered, s.abandoned, s.overflowed, s.within_sla, s.service_level,
+        pct(s.service_level_pct), pct(s.answer_rate_pct), pct(s.abandon_rate_pct), s.avg_wait, s.longest_wait,
+        s.avg_talk, s.talk_seconds,
+      ]);
+    }
+    sendCsv(req, res, { filename: `queues-${days}-days-${today()}.csv`, rows, action: 'queues.exported', tenantId: tenant.id, detail: { days } });
+  }),
+);
+
+/** What became of a call, in the words the screens use. */
+const OUTCOME = {
+  answered: 'Answered', abandoned: 'Gave up', timeout: 'Waited too long', full: 'Queue was full',
+  joinempty: 'Nobody to answer', leaveempty: 'Agents left', waiting: 'Waiting', unknown: 'Not known',
+};
+
+/** As many calls as one file takes; more is asked for in shorter periods. */
+const CALLS_LIMIT = 50_000;
+
+/**
+ * One queue's figures as a spreadsheet: by day, by agent, by hour, or the
+ * calls themselves -- `what` says which, `days` how far back.
+ *
+ * The same rows the screen may show this person and no others: a plain
+ * user's agents and calls are their own lines (lib/own-lines.js).
+ */
+router.get(
+  '/:id/export.csv',
+  wrap(async (req, res) => {
+    const queue = loadQueue(req);
+    const days = daysAsked(req);
+    const { what } = parse(z.object({ what: z.enum(['days', 'agents', 'hours', 'calls']).default('days') }), { what: req.query.what || undefined });
+    const mine = isPlainUser(req) ? ownLineIds(req.user.id, queue.tenant_id) : null;
+    let rows;
+    if (what === 'days') {
+      rows = [
+        ['Day', 'Calls offered', 'Answered', 'Gave up', 'Sent elsewhere', 'Answered in target', 'Target (s)', 'Average wait (s)', 'Longest wait (s)', 'Total talk (s)'],
+        ...dailyFigures(queue.id, { days }).map((d) => [
+          d.day, d.offered, d.answered, d.abandoned, d.overflowed, d.within_sla, queue.service_level, d.avg_wait, d.longest_wait, d.talk_seconds,
+        ]),
+      ];
+    } else if (what === 'agents') {
+      rows = [
+        ['Extension', 'Agent', 'Answered', 'Average talk (s)', 'Total talk (s)', 'Average wait of their callers (s)'],
+        ...agentStats(queue.id, { days })
+          .filter((a) => !mine || mine.includes(a.extension_id))
+          .map((a) => [a.agent_number, a.display_name ?? '', a.answered, a.avg_talk, a.talk_seconds, a.avg_wait]),
+      ];
+    } else if (what === 'hours') {
+      rows = [
+        ['Hour (UTC)', 'Calls offered', 'Gave up', 'Average wait (s)'],
+        ...hourlyVolume(queue.id, { days }).map((h) => [`${String(h.hour).padStart(2, '0')}:00`, h.offered, h.abandoned, h.avg_wait]),
+      ];
+    } else {
+      const own = !mine ? '1=1' : mine.length ? `c.extension_id IN (${mine.map(() => '?').join(',')})` : '0=1';
+      rows = [
+        ['Entered (UTC)', 'Caller', 'Caller name', 'Outcome', 'Waited (s)', 'Talked (s)', 'Extension', 'Agent', 'Place in line'],
+        ...db
+          .prepare(
+            `SELECT c.*, e.display_name AS agent_name FROM queue_calls c LEFT JOIN extensions e ON e.id = c.extension_id
+              WHERE c.queue_id = ? AND c.entered_at >= datetime('now', ?) AND ${own}
+              ORDER BY c.entered_at DESC, c.id DESC LIMIT ${CALLS_LIMIT}`,
+          )
+          .all(queue.id, `-${days} days`, ...(mine ?? []))
+          .map((c) => [
+            String(c.entered_at).replace(/T(.{8}).*/, ' $1'), c.caller_num, c.caller_name, OUTCOME[c.outcome] ?? c.outcome, c.wait_seconds, c.talk_seconds,
+            c.agent_number, c.agent_name ?? '', c.position,
+          ]),
+      ];
+    }
+    sendCsv(req, res, {
+      filename: `queue-${queue.number}-${what}-${today()}.csv`,
+      rows,
+      action: 'queue.exported',
+      tenantId: queue.tenant_id,
+      entityId: queue.id,
+      detail: { queue: queue.name, what, days },
     });
   }),
 );

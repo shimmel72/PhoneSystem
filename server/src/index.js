@@ -25,6 +25,14 @@ import { markOverdueInvoices, runAutomaticBilling } from './services/billing.js'
 import { runCollections } from './services/payments.js';
 import { runExemptionWarnings } from './services/tax-exemptions.js';
 import { runDunning } from './services/collections.js';
+import { runMonthlyComparison } from './services/carrier-comparison.js';
+import { runFilingReminders } from './services/filings.js';
+import { collect as collectTraces, expireTraces } from './services/call-trace.js';
+import { shipAuditLog } from './services/log-shipping.js';
+import { runUnusualCalls } from './services/unusual-calls.js';
+import { runContractReminders } from './services/contracts.js';
+import { runResellerNotices } from './services/reseller-notices.js';
+import { forgetReplacedNumbers } from './services/reseller-payout-details.js';
 import { cutStatements, reconcileEarnings } from './services/reseller-payouts.js';
 import { processorConfig } from './services/payment-processor.js';
 import { sweepExpired as sweepVoicemail, expireTempGreetings } from './services/voicemail.js';
@@ -45,6 +53,11 @@ import { tellOfMissingAddresses } from './services/e911-missing.js';
 
 import { router as authRoutes } from './routes/auth.js';
 import { router as complianceRoutes } from './routes/compliance.js';
+import { router as carrierComparisonRoutes } from './routes/carrier-comparison.js';
+import { router as filingRoutes } from './routes/filings.js';
+import { router as callTraceRoutes } from './routes/call-trace.js';
+import { router as logShippingRoutes } from './routes/log-shipping.js';
+import { router as maintenanceRoutes, publicRouter as maintenancePublicRoutes } from './routes/maintenance.js';
 import { router as legalRoutes } from './routes/legal.js';
 import { router as dashboardRoutes } from './routes/dashboard.js';
 import { router as resellerRoutes } from './routes/resellers.js';
@@ -83,6 +96,7 @@ import { router as provisioningPublicRoutes } from './routes/provisioning-public
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
+import { router as mailWebhookRoutes } from './routes/mail-webhooks.js';
 import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
@@ -175,6 +189,9 @@ app.use(cors({ origin: process.env.CORS_ORIGIN || true }));
 // They are also before the auth middleware: a webhook is unauthenticated by
 // definition, and the signature is what stands in for a session.
 app.use('/api/webhooks', express.raw({ type: '*/*', limit: '1mb' }), webhookRoutes);
+// Mail that came back, from Amazon or Telnyx. A signature too, with a limit
+// and a smaller body of its own inside the router.
+app.use('/api/mail-webhooks', mailWebhookRoutes);
 
 // The two routes that carry a file, before the general parser so their own
 // limit is the one that applies.
@@ -210,6 +227,8 @@ app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12m
 // A port's signed LOA or bill copy: 10 MB at most, said by the route, with the
 // same headroom.
 app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
+// A reseller's W-9, the same.
+app.use('/api/reseller-programme/:id/tax-form', express.json({ limit: '20mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -423,6 +442,9 @@ app.use('/api/quotes', quotePublicRouter);
 // this is: the sign-in page needs them before anybody has signed in. Only
 // what that page shows. Changing them is under /api/branding, signed in.
 app.use('/api/brand', brandPublicRoutes);
+// Planned work, for the sign-in page. Under a name of its own, so the brand's
+// answer keeps its shape.
+app.use('/api/notices', maintenancePublicRoutes);
 // A business signing itself up, when the operator has opened that; 404
 // otherwise. Limited per address inside the router.
 app.use('/api/signup', signupRoutes);
@@ -518,10 +540,17 @@ secured.use('/provisioning/test-phones', testPhoneRoutes);
 secured.use('/provisioning', provisioningRoutes);
 secured.use('/recordings', recordingRoutes);
 secured.use('/voicemail', voicemailRoutes);
+// Our call records against the carrier's, and the operator's own filings and
+// outage log. Ahead of the router their paths sit under.
+secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
+secured.use('/platform/filings', filingRoutes);
+secured.use('/platform/call-traces', callTraceRoutes);
+secured.use('/platform/log-shipping', logShippingRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
 secured.use('/branding', brandRoutes);
+secured.use('/maintenance', maintenanceRoutes);
 // The new-account checklist, the spreadsheet import, and onboarding switches.
 secured.use('/onboarding', onboardingRoutes);
 // Signed reseller agreements, payout statement downloads, wholesale statements.
@@ -1173,6 +1202,25 @@ function runBillingSweep() {
       for (const e of errors) console.log(`[billing] tax exemption warning for account ${e.tenant_id} not sent: ${e.error}`);
     })
     .catch((err) => console.error(`[billing] tax exemption warnings failed: ${err.message}`));
+  // Contract terms with 90, 60 or 30 days left: whoever provides the account
+  // is told, once for each. A chain of its own, for the same reason.
+  runContractReminders()
+    .then(({ told, customers, errors }) => {
+      for (const t of told) console.log(`[billing] told ${t.to} that the contract term is nearly up for ${t.accounts.join(', ')}`);
+      if (customers.length) console.log(`[billing] told ${customers.length} customer(s) that their contract term is nearly up`);
+      for (const e of errors) console.log(`[billing] contract reminders: ${e.tenant_id ? `account ${e.tenant_id}: ` : ''}${e.error}`);
+    })
+    .catch((err) => console.error(`[billing] contract reminders failed: ${err.message}`));
+  // Statement emails for the resellers who get them, and any notice of
+  // changed payout details the mail server could not take when it happened.
+  // Then the bank account numbers nobody needs any more are emptied.
+  runResellerNotices()
+    .then(({ sent, errors }) => {
+      for (const s of sent) console.log(`[payouts] emailed ${s.to} (${s.kind === 'statement' ? 'a statement was issued' : 'payout details changed'})`);
+      for (const e of errors) console.log(`[payouts] could not email ${e.to}: ${e.error}`);
+    })
+    .then(() => forgetReplacedNumbers())
+    .catch((err) => console.error(`[payouts] reseller notices failed: ${err.message}`));
 }
 
 // Said once at start, so the log answers "are cards on, and for real money?"
@@ -1201,6 +1249,60 @@ async function runCallReports() {
 }
 setInterval(leaderOnly('runCallReports', runCallReports), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runCallReports', runCallReports), 90_000).unref?.();
+
+// Last month's calls against the carrier's own records, from the 3rd
+// (services/carrier-comparison.js). Does nothing the rest of the month.
+async function runCarrierComparison() {
+  try {
+    const { ran, told } = await runMonthlyComparison();
+    if (ran) console.log(`[carrier] compared last month's calls with the carrier's: ${ran.status === 'done' ? `${ran.findings.length} finding(s)` : ran.error}`);
+    if (told?.error) console.warn(`[carrier] ${told.error}`);
+  } catch (err) {
+    console.error(`[carrier] the call comparison failed: ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runCarrierComparison', runCarrierComparison), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runCarrierComparison', runCarrierComparison), 120_000).unref?.();
+
+// The operator's filing dates and first bills on unchecked tax
+// (services/filings.js), and yesterday's unusual calling
+// (services/unusual-calls.js). Both only report.
+async function runOperatorReports() {
+  try {
+    const { told, errors, counted } = await runFilingReminders();
+    if (told.length) console.log(`[filings] sent ${told.length} reminder(s)`);
+    if (counted) console.log(`[filings] kept the lines by state as of ${counted}`);
+    for (const e of errors) console.warn(`[filings] ${e}`);
+  } catch (err) {
+    console.error(`[filings] the reminders failed: ${err.message}`);
+  }
+  try {
+    const { day, found, error } = await runUnusualCalls();
+    if (day && found.length) console.log(`[calls] ${found.length} account(s) called in an unusual way on ${day}`);
+    if (error) console.warn(`[calls] ${error}`);
+  } catch (err) {
+    console.error(`[calls] the look at unusual calling failed: ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runOperatorReports', runOperatorReports), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runOperatorReports', runOperatorReports), 150_000).unref?.();
+
+// Call traces are kept a week (services/call-trace.js). At start, whatever a
+// restart cut short is marked so, or the next one could not begin.
+function runTraceSweep() {
+  try {
+    collectTraces();
+    expireTraces();
+  } catch (err) {
+    console.error(`[trace] ${err.message}`);
+  }
+}
+setInterval(leaderOnly('runTraceSweep', runTraceSweep), 60 * 60_000).unref?.();
+setTimeout(leaderOnly('runTraceSweep', runTraceSweep), 30_000).unref?.();
+
+// The activity log to the operator's own log system, where one is set
+// (services/log-shipping.js). One read of a setting where none is.
+setInterval(leaderOnly('shipAuditLog', shipAuditLog), Number(process.env.LOG_SHIPPING_MS) || 10_000).unref?.();
 
 const billingTimer = setInterval(leaderOnly('runBillingSweep', runBillingSweep), BILLING_SWEEP_MS);
 billingTimer.unref?.();

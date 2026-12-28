@@ -1,4 +1,5 @@
 import { rateFor } from './tax.js';
+import { resolveBillingPlace, surchargesFor } from './tax-surcharges.js';
 
 /**
  * The tax that goes on top of wholesale for one account.
@@ -136,3 +137,29 @@ export function applyTenantTax({ db, tenant, force = false } = {}) {
 
   return { state, source, tax_pct: pct, known: Boolean(rate), changed: true, warning };
 }
+
+/**
+ * Whether the tax rates an account is billed on have been marked as checked,
+ * or null for an account with no state, which is billed no tax and says so
+ * where the state is chosen.
+ *
+ * The table came with estimates in it and a bill made from one looks like
+ * any other. Said, and never a reason to refuse: `unchecked` names what
+ * nobody has looked at, in the words the Tax rates page uses.
+ */
+export function taxCheck(tenant) {
+  const state = asState(tenant?.billing_state);
+  if (!state) return null;
+  const rate = rateFor(state);
+  if (!rate) return { state, state_name: state, checked: false, unchecked: ['no rate is set'] };
+  const unchecked = rate.verified_at ? [] : [rate.itemised ? '911 fee' : 'tax rate and 911 fee'];
+  if (rate.itemised) {
+    const { county, city } = resolveBillingPlace(tenant);
+    unchecked.push(...surchargesFor({ state, county, city }).filter((r) => !r.verified_at).map((r) => r.name));
+  }
+  return { state, state_name: rate.name, checked: !unchecked.length, unchecked };
+}
+
+/** Which states are fully checked, for a list of them: the surcharges every account in the state pays, and its rate. */
+export const stateChecked = (rate) =>
+  Boolean(rate.verified_at) && (!rate.itemised || surchargesFor({ state: rate.state }).every((r) => r.verified_at));

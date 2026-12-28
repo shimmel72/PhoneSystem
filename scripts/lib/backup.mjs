@@ -138,6 +138,8 @@ export function backupSettings({ env = process.env, serverDir }) {
           : path.join(path.dirname(dbPath), 'texting'),
       ),
       porting: dir('PORTING_DIR', path.join(path.dirname(dbPath), 'porting')),
+      // The tax forms resellers sent (services/reseller-tax-forms.js).
+      'reseller-forms': path.join(path.dirname(dbPath), 'reseller-forms'),
     },
   };
 }
@@ -395,6 +397,8 @@ export const ENCRYPTED_COLUMNS = [
   ['extensions', 'voicemail_pin'],
   ['trunks', 'password'],
   ['port_orders', 'account_pin'],
+  ['reseller_payout_details', 'account_number'],
+  ['reseller_tax_forms', 'tax_id'],
 ];
 
 /**

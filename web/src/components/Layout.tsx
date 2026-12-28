@@ -1,15 +1,18 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, ROLE_LABEL } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
-import { Badge, Button, cx, StatusDot } from './ui';
+import { Badge, Button, cx, Modal, StatusDot } from './ui';
 import { PlatformCorner } from './Brand';
 import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
-import { SignOutWaits, SoftphoneDock, SoftphoneProvider, useSoftphoneStatus } from './softphone';
+import { MaintenanceBanner } from './maintenance';
+import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
+import { Phone } from '../pages/Phone';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
 type Mode = 'staff' | 'pbx' | 'both';
@@ -63,6 +66,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // rate deck is that per destination.
       { to: '/trunks', label: 'SIP trunks', icon: 'link', roles: ['super_admin'] },
       { to: '/rates', label: 'Wholesale rates', icon: 'tag', roles: ['super_admin'] },
+      // Our call records against Telnyx's: what every call cost.
+      { to: '/carrier-check', label: 'Carrier check', icon: 'chart', roles: ['super_admin'] },
       // Provisioning templates belong to the platform and to each reseller,
       // never to one customer's phone system, so the screen lives with the
       // operator's other tools. It was listed under Phone system as well, and
@@ -79,6 +84,8 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Finding who placed a call when a carrier asks, and the numbers no
       // call may present. Reads every account's calls, so the operator's alone.
       { to: '/trust', label: 'Traceback & trust', icon: 'shield', roles: ['super_admin'] },
+      // Filing dates, the outage log and lines by state: every account's.
+      { to: '/filings', label: 'Filings', icon: 'list', roles: ['super_admin'] },
       // Every email the portal sends, rendered with sample data, so the
       // look of them can be checked before a customer sees one.
       { to: '/email-templates', label: 'Email templates', icon: 'mail', roles: ['super_admin'] },
@@ -250,8 +257,10 @@ export function Layout() {
   const location = useLocation();
   const [dark, setDark] = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
-  // Sign out was pressed during a 911 call, and waits for it.
-  const [signingOut, setSigningOut] = useState(false);
+  // The session is over and the page has stayed for its browser phone, so that
+  // is all it shows, wherever a click goes: nothing of the person who is signed
+  // out can be looked through, and 911 can be called again.
+  const onlyPhone = useSyncExternalStore(onSessionOver, sessionOver);
 
   if (!user) return null;
 
@@ -294,15 +303,23 @@ export function Layout() {
     .filter((s) => s.items.length);
 
   return (
-    <SoftphoneProvider>
+    <>
     <div className="flex min-h-screen">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-white focus:px-3 focus:py-2 focus:text-sm focus:text-brand-700"
+      >
+        Skip to the page
+      </a>
       {/* ------------------------------------------------------- sidebar --- */}
       <aside
+        aria-label="Menu"
         className={cx(
           'fixed inset-y-0 left-0 z-40 w-60 shrink-0 overflow-y-auto border-r border-slate-200 bg-white',
           'transition-transform lg:static lg:translate-x-0',
           'dark:border-neutral-800 dark:bg-neutral-900',
-          mobileOpen ? 'translate-x-0' : '-translate-x-full',
+          // Out of sight has to be out of reach of the Tab key as well.
+          mobileOpen ? 'translate-x-0' : '-translate-x-full max-lg:invisible',
         )}
       >
         {/*
@@ -389,9 +406,9 @@ export function Layout() {
 
       {/* ---------------------------------------------------------- main --- */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/90">
+        <header className="sticky top-0 z-20 flex items-center gap-3 max-[359px]:flex-wrap border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/90">
           <Button variant="ghost" size="sm" className="lg:hidden" onClick={() => setMobileOpen(true)}
-            aria-label="Open navigation">
+            aria-label="Open navigation" aria-expanded={mobileOpen}>
             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2}>
               <path d="M3 6h18M3 12h18M3 18h18" />
             </svg>
@@ -505,30 +522,8 @@ export function Layout() {
                 {user.reseller.code}
               </span>
             )}
-            <Button
-              size="sm"
-              // The account name beside it can be long, and a flex row shares
-              // the shortfall out -- so "Sign out" wrapped to two lines and
-              // made the header taller than the content it sits above. It is
-              // two words and should stay on one line; the name truncates
-              // instead, which is what truncation is for.
-              className="shrink-0 whitespace-nowrap"
-              disabled={signingOut}
-              onClick={() => {
-                if (logout()) navigate('/login');
-                else setSigningOut(true);
-              }}
-            >
-              Sign out
-            </Button>
+            <SignOut />
           </div>
-          {/* Hung under the header, which stays in view: on a phone the page
-              is most often scrolled down to the call. */}
-          {signingOut && (
-            <p role="status" className="absolute inset-x-0 top-full border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
-              <SignOutWaits />
-            </p>
-          )}
         </header>
 
         {/* Carrier features this production server is only simulating, E911
@@ -537,17 +532,73 @@ export function Layout() {
             Platform staff only: the component asks nothing and draws nothing
             for a reseller or a customer. */}
         <SimulatedBanner />
+        {/* Planned work. In the page, not over it, so it hides nothing. On the
+            phone it goes underneath: one that appears while somebody is
+            dialling must not move the keys under their finger. */}
+        {location.pathname !== '/phone' && <MaintenanceBanner from="/maintenance/current" />}
 
-        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main" tabIndex={-1} className="flex-1 px-4 focus:outline-none py-6 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-7xl">
-            <Outlet />
+            {onlyPhone && location.pathname !== '/phone' ? <Phone /> : <Outlet />}
           </div>
         </main>
+        {location.pathname === '/phone' && <MaintenanceBanner from="/maintenance/current" />}
       </div>
     </div>
     {/* A browser phone call in the corner of every page but its own. */}
-    <SoftphoneDock hidden={location.pathname === '/phone'} />
-    </SoftphoneProvider>
+    <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
+    </>
+  );
+}
+
+/**
+ * Sign out. For half an hour after a 911 call it asks first, because the browser
+ * phone goes with the page and the dispatcher may be about to ring it.
+ */
+function SignOut() {
+  const { logout } = useAuth();
+  const navigate = useNavigate();
+  const phone = useSoftphone();
+  const [asking, setAsking] = useState(false);
+  // Pressed during a 911 call, and waits for it.
+  const [signingOut, setSigningOut] = useState(false);
+  const leave = () => {
+    setAsking(false);
+    if (logout()) navigate('/login');
+    else setSigningOut(true);
+  };
+  const stay = () => setAsking(false);
+  // Out of the way of a call that comes in while it is asking.
+  if (asking && phone?.onEmergency) setAsking(false);
+  return (
+    <>
+      <Button
+        size="sm"
+        // The account name beside it can be long, and a flex row shares
+        // the shortfall out -- so "Sign out" wrapped to two lines and
+        // made the header taller than the content it sits above. It is
+        // two words and should stay on one line; the name truncates
+        // instead, which is what truncation is for.
+        className="shrink-0 whitespace-nowrap"
+        disabled={signingOut}
+        onClick={() => (phoneBusy('callback') && !phoneBusy('911') ? setAsking(true) : leave())}
+      >
+        Sign out
+      </Button>
+      {/* On the page itself: the header is drawn as a sheet of its own, and would hold the dialog in it. */}
+      {createPortal(<Modal open={asking} title="911 may still ring you back" onClose={stay}>
+        <div className="space-y-4 text-sm text-slate-700 dark:text-neutral-300">
+          <p>
+            You called 911 from this browser phone less than 30 minutes ago. If you sign out, it disconnects, and the
+            dispatcher will not be able to ring this phone back.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="primary" onClick={stay}>Stay</Button>
+            <Button onClick={leave}>Sign out anyway</Button>
+          </div>
+        </div>
+      </Modal>, document.body)}
+    </>
   );
 }
 

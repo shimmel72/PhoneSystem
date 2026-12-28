@@ -178,3 +178,17 @@ The button still works, one step short: the portal asks the switch to re-read
 the generated files it already has — those are the ones the timer last wrote,
 up to a minute ago — and the answer says exactly that, rather than reporting
 "applied" about a file that was not written.
+
+# Tracing a call from the portal
+
+`phonesystem-trace.path` watches `/run/phonesystem/trace`. A super
+administrator who presses **Start** on the Support queue page leaves a request
+there, and `phonesystem-trace.service` runs `scripts/call-trace.mjs` as root,
+because Asterisk's console answers nobody else. It is not part of the sync: a
+trace takes minutes, and every saved change would wait behind it.
+
+`sudo scripts/update.sh` installs both and switches the path unit on once. To
+have none of it: `sudo systemctl disable --now phonesystem-trace.path`; an update
+does not switch it back on. The page then gives the command to type instead.
+What it does is in `docs/support.md`; `journalctl -u phonesystem-trace` has
+what went wrong.

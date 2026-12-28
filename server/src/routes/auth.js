@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { portalName } from '../lib/brand.js';
-import { isCoop } from '../services/reseller-payouts.js';
+import { platformBills } from '../services/reseller-payouts.js';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -15,7 +15,8 @@ import {
   driftSteps, STEP_SECONDS,
 } from '../lib/totp.js';
 import {
-  endSession, endAllSessions, markMfaOk, liveSessions, idleLimitFor, maxLifetimeFor, sessionById,
+  endSession, endAllSessions, markMfaOk, markFactorShown, sessionById, liveSessions, idleLimitFor, maxLifetimeFor,
+  HANDSET_AUDIENCES,
 } from '../lib/sessions.js';
 import {
   rememberDevice, deviceIsTrusted, forgetAllDevices, listDevices, revoke as revokeDevice,
@@ -24,9 +25,10 @@ import {
 import {
   sendCode, verifyCode, forgetNumber, maskNumber, smsFactorAvailable, requiresStrongFactor,
 } from '../lib/mfa-sms.js';
+import { confirmSelf } from '../lib/confirm-self.js';
 import { toE164 } from '../services/sms.js';
 import { carriesPhi } from '../lib/phi.js';
-import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
+import { HttpError, unauthorised, wrap, parse, signInPassword } from '../lib/http.js';
 import { newPassword, refusePersonalPassword } from '../lib/password-rules.js';
 import { audit } from '../lib/audit.js';
 import { throttle, countHit } from '../middleware/throttle.js';
@@ -186,7 +188,7 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
       ...(how === 'password' ? {} : { detail: { via: how } }),
     });
     if (skipSecondFactor) {
-      return res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
+      return res.json({ token: signToken(user, 'portal', { req, mfaOk: true, passwordDue }), user: shown() });
     }
 
     // The second factor, when this account has one or has to get one.
@@ -202,8 +204,14 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
     // second factor is one where a SIM swap would be a breach, and a texted
     // code is exactly what a SIM swap defeats -- so those accounts enrol an
     // app, and may keep a number beside it. See lib/mfa-sms.js.
+    //
+    // One that has a number and no app yet is asked for the texted code
+    // first, and told to set up the app once it has given it. Sent straight
+    // to the setting up, whoever had the password alone was let in by doing
+    // it, and the phone was never asked.
     const needs = mfaRequirement(user);
-    if (needs.required && !user.mfa_enabled) {
+    const appMissing = needs.required && !user.mfa_enabled;
+    if (appMissing && !numberComesFirst(user)) {
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false, passwordDue }),
         user: shown(),
@@ -228,13 +236,13 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
       // nothing on its own -- it turns a correct password into a full session
       // rather than a challenge -- so a stolen one is worth one factor, which
       // is what a stolen phone is worth too.
-      if (deviceIsTrusted({ user, token: req.body?.device_token, req })) {
+      if (!appMissing && deviceIsTrusted({ user, token: req.body?.device_token, req })) {
         audit(req, {
           action: 'auth.mfa_remembered_device',
           entity: user.is_staff ? 'staff' : 'user',
           entityId: user.id,
         });
-        return res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
+        return res.json({ token: signToken(user, 'portal', { req, mfaOk: true, passwordDue }), user: shown() });
       }
       return res.json({
         token: signToken(user, 'portal', { req, mfaOk: false, passwordDue }),
@@ -249,7 +257,7 @@ export function finishSignIn(req, res, user, { skipSecondFactor = false, how = '
       });
     }
 
-    res.json({ token: signToken(user, 'portal', { req, passwordDue }), user: shown() });
+    res.json({ token: signToken(user, 'portal', { req, mfaOk: true, passwordDue }), user: shown() });
 }
 
 /**
@@ -274,6 +282,26 @@ const hasTotp = (u) => Boolean(u?.mfa_enabled);
 const hasSmsFactor = (u) => Boolean(u?.mfa_sms_enabled && u?.mfa_sms_number);
 const hasFactor = (u) => hasTotp(u) || hasSmsFactor(u);
 
+/**
+ * Whether a login's number has to be answered for before anything else is
+ * added to it.
+ *
+ * Always, except where it has to have an app and there is no way left to
+ * answer: this server has stopped texting codes, and no backup code is
+ * unused. Asking would then shut the person out for good, so they set up the
+ * app instead, as somebody with no second step does. Neither of the two is
+ * anything that somebody holding only the password can bring about.
+ */
+function numberComesFirst(u) {
+  if (!hasSmsFactor(u)) return false;
+  if (smsFactorAvailable() || !mfaRequirement(u).required) return true;
+  try {
+    return JSON.parse(u.mfa_backup_codes || '[]').length > 0;
+  } catch {
+    return false;
+  }
+}
+
 const factorsFor = (u) => {
   const methods = [];
   if (hasTotp(u)) methods.push('totp');
@@ -293,6 +321,45 @@ const factorsFor = (u) => {
  * what makes the half-signed-in state usable for exactly this and nothing
  * else.
  */
+
+/**
+ * Refuses to put a new second step on a login that has one, to somebody who
+ * has shown only the password.
+ *
+ * The half-signed-in token reaches the setting-up routes, because somebody
+ * with no second step has to be able to make one there. For somebody who has
+ * one it was also the way round it: whoever had the password could set up an
+ * authenticator of their own in place of the real one, and was signed in by
+ * doing so. Where an app is required and there is only a number, the texted
+ * code comes first (passFactor), and then the app.
+ */
+function assertMayAddFactor(req) {
+  const session = sessionById(req.sessionId);
+  if (session?.mfa_ok) return;
+  if (hasTotp(req.user) || (numberComesFirst(req.user) && !session?.factor_shown)) {
+    throw new HttpError(401, hasTotp(req.user) ? 'Finish signing in with your authenticator app' : 'Finish signing in with the code we text you');
+  }
+}
+
+/**
+ * Whether a texted or backup code is only half of this sign-in, because the
+ * login has to have an app and has none. The phone apps' doors ask for one
+ * factor of either kind (appChallengeFor), so there it is all of it.
+ */
+const appStillNeeded = (req) =>
+  !HANDSET_AUDIENCES.has(req.tokenAudience) && !hasTotp(req.user) && mfaRequirement(req.user).required;
+
+/** The code was right. Signed in, or allowed to go on and set up the app. */
+function passFactor(req) {
+  if (appStillNeeded(req)) markFactorShown(req.sessionId);
+  else markMfaOk(req.sessionId);
+}
+
+/** Added to an answer when the app is still to be set up, in the words /login uses. */
+const nextStep = (req) =>
+  !sessionById(req.sessionId)?.mfa_ok && appStillNeeded(req)
+    ? { mfa: 'enrol', mfa_reason: mfaRequirement(req.user).reason }
+    : {};
 
 /** A new secret to put in an authenticator app. Enrolling is the next call. */
 router.post(
@@ -322,6 +389,12 @@ router.post(
   authenticate,
   throttle({ name: 'mfa-enable', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
+    // The same refusal as setup's, here too: setup is not the only way to a
+    // secret, and a session left open must not be enough to swap the app.
+    if (req.user.mfa_enabled) {
+      throw new HttpError(409, 'This account already has an authenticator. Remove it first.');
+    }
     const body = parse(
       z.object({ secret: z.string().min(16), code: z.string().min(6).max(8) }),
       req.body,
@@ -333,9 +406,9 @@ router.post(
     const codes = newBackupCodes();
     db.prepare(
       req.user.is_staff
-        ? `UPDATE staff SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+        ? `UPDATE staff SET mfa_secret = ?, mfa_enabled = 1, mfa_must_enrol = 0, mfa_backup_codes = ?,
                             mfa_enrolled_at = datetime('now') WHERE id = ?`
-        : `UPDATE users SET mfa_secret = ?, mfa_enabled = 1, mfa_backup_codes = ?,
+        : `UPDATE users SET mfa_secret = ?, mfa_enabled = 1, mfa_must_enrol = 0, mfa_backup_codes = ?,
                             mfa_enrolled_at = datetime('now') WHERE id = ?`,
     ).run(encrypt(body.secret), JSON.stringify(codes.map(hashBackupCode)), req.user.id);
 
@@ -354,6 +427,50 @@ router.post(
   }),
 );
 
+/** How many backup codes are left. Never the codes: only their hashes are kept. */
+router.get(
+  '/mfa/backup-codes',
+  authenticate,
+  requireMfaComplete,
+  wrap(async (req, res) => {
+    let left = 0;
+    try {
+      left = JSON.parse(req.user.mfa_backup_codes || '[]').length;
+    } catch {
+      // Not readable is none that work.
+    }
+    res.json({ data: { left } });
+  }),
+);
+
+/**
+ * A new set of one's own backup codes, for a card that is lost or used up.
+ * The old ones stop. It takes the password and a code from the app, because
+ * ten new ways in are worth more than a session somebody walked away from.
+ */
+router.post(
+  '/mfa/backup-codes',
+  authenticate,
+  requireMfaComplete,
+  throttle({ name: 'mfa-backup-codes', limit: 10, windowMs: 60_000, keyBy: (r) => `${r.user.is_staff ? 'staff' : 'user'}:${r.user.id}` }),
+  wrap(async (req, res) => {
+    confirmSelf(req, parse(
+      z.object({ password: z.string().min(1, 'Type your password'), code: z.string().trim().min(6, 'Type the code').max(20) }),
+      req.body, signInPassword,
+    ));
+    const codes = newBackupCodes();
+    db.prepare(`UPDATE ${req.user.is_staff ? 'staff' : 'users'} SET mfa_backup_codes = ? WHERE id = ?`)
+      .run(JSON.stringify(codes.map(hashBackupCode)), req.user.id);
+    audit(req, {
+      action: 'auth.backup_codes_made',
+      entity: req.user.is_staff ? 'staff' : 'user',
+      entityId: req.user.id,
+    });
+    noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'backup_codes', actor: req.user });
+    res.json({ data: { backup_codes: codes } });
+  }),
+);
+
 /** The second step of signing in. */
 router.post(
   '/mfa/verify',
@@ -369,8 +486,10 @@ router.post(
     // Issued only on the way out of a *successful* check, below, and only when
     // asked for. Minting it before the code is verified would hand a token to
     // whoever guessed at the form.
+    // Nor for a sign-in that has yet to set up the app: that is not finished.
+    const next = () => nextStep(req);
     const remembered = () =>
-      remember ? { device_token: rememberDevice({ user: req.user, req }), device_days: TRUST_DAYS } : {};
+      remember && !next().mfa ? { device_token: rememberDevice({ user: req.user, req }), device_days: TRUST_DAYS } : {};
 
     const accepted = acceptFactor(req, code);
     if (!accepted) {
@@ -379,7 +498,7 @@ router.post(
         entity: req.user.is_staff ? 'staff' : 'user',
         entityId: req.user.id,
       });
-      throw new HttpError(401, refusalFor(req.user, code));
+      throw unauthorised('kept', refusalFor(req.user, code));
     }
 
     res.json({
@@ -391,6 +510,7 @@ router.post(
         ? { backup_codes_left: accepted.backup_codes_left }
         : {}),
       ...remembered(),
+      ...next(),
     });
   }),
 );
@@ -422,7 +542,7 @@ function acceptFactor(req, code) {
   if (hasSmsFactor(req.user)) {
     const texted = verifyCode({ user: req.user, code, purpose: 'login' });
     if (texted.ok) {
-      markMfaOk(req.sessionId);
+      passFactor(req);
       audit(req, {
         action: 'auth.mfa_sms_used',
         entity: req.user.is_staff ? 'staff' : 'user',
@@ -452,7 +572,7 @@ function acceptFactor(req, code) {
         ? 'UPDATE staff SET mfa_backup_codes = ? WHERE id = ?'
         : 'UPDATE users SET mfa_backup_codes = ? WHERE id = ?',
     ).run(JSON.stringify(spent.remaining), req.user.id);
-    markMfaOk(req.sessionId);
+    passFactor(req);
     audit(req, {
       action: 'auth.mfa_backup_code_used',
       entity: req.user.is_staff ? 'staff' : 'user',
@@ -556,6 +676,7 @@ router.post(
   authenticate,
   smsCodeThrottle,
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
     const { number } = parse(z.object({ number: z.string().min(7).max(24) }), req.body);
     const parsed = toE164(number);
     if (!parsed.ok) throw new HttpError(422, parsed.reason);
@@ -584,6 +705,7 @@ router.post(
   authenticate,
   throttle({ name: 'mfa-sms-confirm', limit: 10, windowMs: 60_000, keyBy: (r) => r.user?.id ?? r.ip }),
   wrap(async (req, res) => {
+    assertMayAddFactor(req);
     const { code } = parse(z.object({ code: z.string().min(6).max(8) }), req.body);
     const check = verifyCode({ user: req.user, code, purpose: 'enrol' });
     if (!check.ok) {
@@ -613,7 +735,8 @@ router.post(
 
     // This session has now presented the factor -- which matters for somebody
     // enrolling from the half-signed-in state rather than from their profile.
-    markMfaOk(req.sessionId);
+    // A number is not an app, though, where an app is what is asked for.
+    passFactor(req);
     audit(req, {
       action: 'auth.mfa_sms_enabled',
       entity: req.user.is_staff ? 'staff' : 'user',
@@ -621,7 +744,7 @@ router.post(
       detail: { to: maskNumber(check.to) },
     });
     noticeOfChange({ kind: req.user.is_staff ? 'staff' : 'user', id: req.user.id, change: 'sms_added', actor: req.user });
-    res.json({ ok: true, masked: maskNumber(check.to), backup_codes: codes });
+    res.json({ ok: true, masked: maskNumber(check.to), backup_codes: codes, ...nextStep(req) });
   }),
 );
 
@@ -672,7 +795,7 @@ router.post(
   wrap(async (req, res) => {
     const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
-      throw new HttpError(401, 'That password is not right.');
+      throw unauthorised('kept', 'That password is not right.');
     }
     // Refused where it would leave the account with no factor at all and one
     // is required. Removing the app is already refused for these accounts; the
@@ -772,7 +895,7 @@ router.post(
   wrap(async (req, res) => {
     const { password } = parse(z.object({ password: z.string().min(1) }), req.body, signInPassword);
     if (!bcrypt.compareSync(password, req.user.password_hash)) {
-      throw new HttpError(401, 'That password is not right.');
+      throw unauthorised('kept', 'That password is not right.');
     }
     // Refused wherever it is required, and the refusal says which rule is
     // doing the refusing rather than guessing at health information -- that
@@ -910,7 +1033,7 @@ router.post(
       });
     }
 
-    res.json({ token: signToken(user, 'app', { req }), user: publicUser(user) });
+    res.json({ token: signToken(user, 'app', { req, mfaOk: true }), user: publicUser(user) });
   }),
 );
 
@@ -1044,7 +1167,7 @@ router.post(
     });
 
     res.json({
-      token: signToken(user, 'mobile', { req }),
+      token: signToken(user, 'mobile', { req, mfaOk: true }),
       user: publicUser(user),
       // Everything needed to register, in the same response. See appConfig().
       config: appConfig(user, device),
@@ -1418,8 +1541,13 @@ router.post(
      * rows takes them off the list of where this login is signed in. The
      * link is forgotten too, so it cannot be used again even before the
      * fingerprint check would refuse it.
+     *
+     * A welcome link does the same for a login that has a second step, or has
+     * to have one. It can be sent again to somebody who has been here for
+     * years, and proves no more than the other: only that the mailbox is read.
      */
-    if (check.reset) {
+    const secondStep = audience === 'app' ? Boolean(appChallengeFor(actor)) : hasFactor(actor) || mfaRequirement(actor).required;
+    if (check.reset || secondStep) {
       spendResetToken(check.kind, check.id);
       endAllSessions({ actor: check.kind === 'staff' ? 'staff' : 'user', actorId: check.id, reason: 'password_changed' });
       return res.json({
@@ -1442,7 +1570,7 @@ router.post(
     // and a portal token would let it hold a session it can do nothing with.
     res.json({
       data: {
-        token: signToken(actor, audience, { req }),
+        token: signToken(actor, audience, { req, mfaOk: true }),
         user: publicUser(actor),
         // Which door they are now behind. A phone account setting a password
         // needs to be told to open the app, not sent to the portal that will
@@ -1527,6 +1655,9 @@ const passwordSchema = z.object({
 router.post(
   '/change-password',
   authenticate,
+  // The answer is a new session, so it takes one that is signed in. With only
+  // the password behind it, this was a way past the second factor.
+  requireMfaComplete,
   wrap(async (req, res) => {
     const { current_password, new_password } = parse(passwordSchema, req.body, signInPassword);
     if (!bcrypt.compareSync(current_password, req.user.password_hash)) {
@@ -1587,13 +1718,7 @@ router.post(
     });
     res.json({
       ok: true,
-      // As far in as the session it replaces, and no further. This handed back
-      // a whole session whatever it was given, so a password alone could be
-      // traded, by changing it, for a session past the second factor.
-      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', {
-        req,
-        mfaOk: Boolean(session?.mfa_ok ?? 1),
-      }),
+      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req, mfaOk: true }),
       // Reported rather than done quietly. Somebody who had four machines
       // remembered has just made all four ask for a code again, and finding
       // that out at a laptop in another office is worse than being told here.
@@ -1663,7 +1788,7 @@ export function publicUser(u) {
     // Whether the platform, not this person's reseller, bills their
     // customers (the Co-Op agreement). The screens use it to leave out the
     // billing buttons the server would refuse, not to decide anything.
-    platform_bills: Boolean(u.is_staff && u.reseller_id && isCoop(db.prepare('SELECT * FROM resellers WHERE id = ?').get(u.reseller_id))),
+    platform_bills: Boolean(u.is_staff && u.reseller_id && platformBills(db.prepare('SELECT * FROM resellers WHERE id = ?').get(u.reseller_id))),
     account_kind: u.account_kind ?? 'portal',
     // Which portal this login belongs in: staff get the reseller/platform
     // console, everyone else the PBX for their account.

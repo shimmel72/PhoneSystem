@@ -63,8 +63,11 @@ the **Devices** page stays off until it is switched back on there.
   other call out, and a number abroad is refused where the account does not
   allow it.
 - Call waiting: a second call shows with **Answer, hold this one** or
-  **Decline**; a third gets busy. When one of the two ends, the other is on the
-  page with **Resume**.
+  **Decline**; a third gets busy. When one of the two ends, the other is the call,
+  to be resumed or hung up. The phone goes on ringing for as long as either of them
+  is still ringing.
+- The 911 notice and the service terms, when they come up during a call, show the
+  call with them, so it can still be hung up, or answered.
 - **Your voicemail** under the phone: the newest six messages left for you, with
   **Play** and **Call back**. For an administrator too it is only their own;
   **All voicemail** is the full page.
@@ -72,8 +75,8 @@ the **Devices** page stays off until it is switched back on there.
   "Browser phone", and on their own page it is shown as included with their
   service rather than as a handset on the plan (like the mobile app).
 - **It stays connected.** Once you have pressed **Connect** in a browser, the
-  phone connects there by itself whenever the portal is open: after a reload, in
-  a new tab, the next morning. **Disconnect** ends that.
+  phone connects there by itself whenever the portal is open and you are signed
+  in: after a reload, in a new tab, the next morning. **Disconnect** ends that.
 - One tab at a time. The other tabs say it is running in another one, and take
   over by themselves when that tab is closed. **Use it here** moves it to the tab
   you are in, unless there is a call on it in the other.
@@ -86,6 +89,25 @@ the **Devices** page stays off until it is switched back on there.
   enough. Calls are shown all the same.
 - Closing or reloading the page during a call ends the call, so the browser asks
   first.
+- **Signing out disconnects it**, and ends an ordinary call. Signing out in another
+  tab of the same browser does too, after the call that is up. It connects again by
+  itself after the next sign-in.
+- A session ended by somebody (*End my other sessions*, a changed password, a reset
+  authenticator, a web page, a login or an account that was switched off) disconnects
+  it within two minutes, or at the next click, and ends an ordinary call. The sign-in
+  page says why. That holds for a session that had run out before, too.
+- A session that only ran out leaves the phone connected until the next click in the
+  portal, so somebody waiting for calls goes on getting them. During a call the page
+  stays until the call is over.
+- **Once the session has ended it calls 911 and 933 and nobody else**, and says so.
+  Before any other number, before either way of transferring, before **Put … through**,
+  and before * and # on the keypad, which start the switch's own transfers, it asks
+  the portal whether the person is still signed in. When the portal does not answer
+  within three seconds, the call goes out.
+- What counts is the page's own session. Somebody typing the email and password in
+  another tab, and not the code, changes nothing here.
+
+A 911 call, and the half hour after one, are different: see below.
 
 ## 911
 
@@ -115,15 +137,33 @@ phone or the office.
   when, is recorded on the device and in the activity log.
 - **Nothing in the portal hangs up a 911 call.** If the browser phone is
   switched off by an administrator during one, the call carries on and the
-  phone disconnects when it ends. The same if the person's session ends during
-  one: the page goes to the sign-in form after the call, not during it. **Sign
-  out** pressed during one waits for the end of the call as well, and says so,
-  and **Disconnect** cannot be pressed. Nor can **Connect**, during any call: the
+  phone disconnects when it ends.
+- **Nor does signing out, or a session that has ended**, however it ended: by time
+  (an hour without use, 15 minutes on a health-information account), by **Sign out**
+  here or in another tab, or by an administrator. The session ends at once; the page
+  shows the browser phone and nothing else, and goes when the call is over.
+  **Disconnect** cannot be pressed, nor can **Connect**, during any call: the
   phone system can refuse the browser phone in the middle of one, which leaves
-  the call up, and connecting again would end it. What ends it is **Hang up**, or closing
-  the page, which the browser asks about first.
+  the call up, and connecting again would end it. The call can only be passed on by
+  speaking to somebody first. What ends it is **Hang up**, or closing the page, which
+  the browser asks about first. The browser's **Back** button goes back through the
+  portal with the call still up. A 911 call that was put on hold to answer another is
+  the call again when the other one ends.
 - 911 is known however it is typed: 911, 9911, +911, +1911, with dashes, or with
   *67 in front, which is left out. The same for 933.
+- **For 30 minutes after a 911 call the dispatcher can ring back.** Any call that
+  comes in then may be the dispatcher, so it is treated like a 911 call. A session
+  that runs out in that time, or is signed out in another tab, leaves the phone
+  connected until the time is up. A session ended by somebody does not.
+  - **Sign out** asks first: *"the dispatcher will not be able to ring this phone
+    back"*. **Stay**, or **Sign out anyway**.
+  - Only another 911 call starts the time again; 933 and calls that come in do not.
+  - The same person signing in in another tab carries on here, and the phone never
+    disconnects. **Sign in now** on this page disconnects it.
+  - The time is kept in the browser, so it goes on after a reload and in the tab
+    that takes over. Somebody else's browser phone does not take over from another
+    tab until it is up. **Disconnect** ends it. A browser on another computer does
+    not know of it.
 
 ## Transfers and call recording
 
@@ -160,7 +200,7 @@ What it needs, in short:
 | Port 8089/tcp open | `firewall-cmd` |
 | Asterisk's opus converter (optional, for the best sound on a poor connection) | `sudo node scripts/opus-check.mjs` says whether it is there and how to install it |
 | Asterisk allowed to listen on 8089 under SELinux | `semanage port` (only if Asterisk runs confined) |
-| A TURN relay (recommended) | `TURN_URL`, `TURN_USERNAME`, `TURN_PASSWORD` in `server/.env` |
+| A media relay, also called TURN (recommended) | `TURN_URL` and `TURN_SECRET` in `server/.env`; see *A media relay* below |
 
 Without the opus converter, which Asterisk does not come with, browser phones use
 G.722 or G.711 instead. Calls work the same, 911 included; Settings says that it
@@ -169,6 +209,74 @@ is missing. Opus is offered by itself once the converter is loaded.
 The certificate must be one browsers trust (Let's Encrypt is fine). A
 self-signed certificate does not work: the browser refuses the WebSocket
 without saying why on the page.
+
+## A media relay
+
+A browser sends its sound straight to the phone system. Some networks do not
+allow that: many mobile networks, guest Wi-Fi, offices with a strict firewall.
+A call from there connects and is silent, in one direction or both. A relay is
+a small program with a public address that passes the sound on. The mobile app
+uses the same one, and so will meetings.
+
+**Without one nothing changes**: calls that work today go on working. You need
+one when somebody reports silent calls from a browser or the app on one network
+and not on others.
+
+**Where to put it.** A small machine of its own is best. It can run on the phone server, with
+one thing to know: what it passes on arrives from the server's own address, so
+your firewall's rules for outside traffic do not apply to it. It is told to
+send to the phone system's own address and nowhere else, but there it can reach
+any UDP port, and only somebody signed in to a browser phone or an app has a
+password.
+
+**Set it up.** Give the relay a name in DNS that points at the machine, copy
+`deploy/turn/` to it, and then:
+
+```bash
+sudo ./install-turn.sh --check
+sudo certbot certonly --standalone -d turn.example.com   # --nginx where nginx runs
+sudo ./install-turn.sh --name turn.example.com --media 203.0.113.10
+```
+
+`--media` is the public address of your **phone system**. Behind a cloud
+provider's address translation add `--public` with the relay's own outside
+address. The script installs coturn from your distribution, writes its settings
+to `/etc/phonesystem-turn/`, runs it as `phonesystem-turn.service` under a user
+of its own, and prints what is left: two firewall commands, and two lines to
+copy into `server/.env` on the phone server. Restart the portal afterwards
+(`sudo systemctl restart phonesystem`). Running the script again keeps the
+secret. `--remove` takes all of it away.
+
+**Ask it whether it works**, on the phone server:
+
+```bash
+cd /opt/phonesystem && npm run turn-check
+```
+
+That asks as a phone would, and also asks for what must be refused: an address
+without a password, and private networks. `node scripts/asterisk-doctor.mjs`
+asks the same.
+
+**Port 443.** A few networks allow web pages and nothing else. `--port-443`
+makes the relay answer there. It needs an address on which no web server
+listens, so on the phone server it takes a second address or, better, a second
+machine; the script stops and says so when 443 is taken, and never changes the
+web server.
+
+**Passwords.** With `TURN_SECRET` every phone gets its own password, which runs
+out: after a day for a browser phone, which fetches a new one every hour, and
+after 30 days for the app, which fetches one whenever it is opened. A call that
+is up when the password ends goes on. Somebody whose login you close can use
+the relay until the last one runs out, and all it reaches is your phone system.
+To end every password at once, delete `/etc/phonesystem-turn/turnserver.conf`,
+run the script again and copy the new secret. `TURN_USERNAME` and
+`TURN_PASSWORD`, one fixed pair for everybody, work as they did and are ignored
+once `TURN_SECRET` is set. `TURN_URL` may list several addresses, with commas.
+
+**Keep it updated.** Several faults have been found in coturn, most of them ways
+round the list of refused addresses. The settings here switch off the parts
+those used (relaying over TCP and IPv6), and `dnf upgrade` or
+`apt-get upgrade` does the rest.
 
 ## How it is built
 
@@ -248,6 +356,27 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   third phone, hang-up; the call carried on another page; a second tab refused;
   and a 911 call with no address going down the unregistered emergency route.
 
-Not tested from here: a call through a real carrier, and a TURN relay across
-a real NAT. Once it is on, call your own mobile from a browser phone and have
+- A session that ended during a call: `server/test/session-end-web.test.js`, and in
+  a browser against Asterisk 22.8.2 with a made-up carrier: calls to 911, 9911, +911,
+  +1911, *67 911 and 933, and a call back from the dispatcher, stayed up through a
+  click after the time limit, a sign-out in the same tab and in another, a session
+  ended by an administrator, a login switched off and the browser phone switched
+  off. The page went afterwards, or stayed for the half hour, as said above.
+  On an ended session 911, 9911 and 933 went out, and other numbers, a transfer and
+  the switch's own transfer keys did not. Signing in from such a page by password,
+  with two steps, by company sign-in (the provider was made up) and after a welcome
+  link worked, as the same person and as another. With half a sign-in in another tab
+  it called 911 and nobody else, and an administrator ending the sessions or
+  switching the login off ended the phone. **Back** during a 911 call kept it, and a
+  911 call held for a second caller was resumed and hung up.
+- Which call the buttons work on, and what the phone may call:
+  `server/test/browser-phone.test.js`.
+- The media relay: `server/test/turn-installer.test.js`, and calls from a browser
+  that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
+  password the portal made: sound both ways through coturn 4.19.2 over UDP, over
+  TCP, and encrypted on port 443. Private addresses, other public addresses, an
+  old password and no password were all refused.
+
+Not tested from here: a call through a real carrier, a relay across a real NAT,
+and the installer on a whole machine of its own. Once it is on, call your own mobile from a browser phone and have
 somebody call the browser phone from outside.

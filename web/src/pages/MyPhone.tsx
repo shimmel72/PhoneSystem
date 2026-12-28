@@ -292,7 +292,7 @@ export function ChoosePassword() {
           </Button>
           <button
             type="button"
-            onClick={logout}
+            onClick={() => logout()}
             className="w-full text-center text-sm text-brand-600 hover:underline dark:text-brand-400"
           >
             Not now, sign out

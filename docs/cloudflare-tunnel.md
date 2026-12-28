@@ -608,7 +608,9 @@ https://portal.cloudpathway.org/api/webhooks/telnyx
 ```
 
 Deliveries are signature-verified against `TELNYX_PUBLIC_KEY`, so set that
-too or every one is refused.
+too or every one is refused. Notices of mail that came back arrive at
+`/api/mail-webhooks/telnyx` or `/api/mail-webhooks/amazon` ([Telnyx](telnyx-email.md),
+[Amazon](amazon-ses.md)) and need nothing more from the tunnel.
 
 ---
 

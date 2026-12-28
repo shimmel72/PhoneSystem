@@ -5,6 +5,7 @@ import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
 import { del, patch, post, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
+import { ResetTwoStep } from '../components/two-step';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, PasswordField, Select, StatusDot, statusTone, useToast,
@@ -22,6 +23,7 @@ type StaffMember = {
   last_login_at: string | null;
   welcome_status?: string;
   welcome_error?: string;
+  two_step?: 0 | 1;
   created_at: string;
 };
 
@@ -55,6 +57,7 @@ export function Staff() {
   const [editing, setEditing] = useState<StaffMember | null>(null);
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<StaffMember | null>(null);
+  const [lostPhone, setLostPhone] = useState<StaffMember | null>(null);
 
   const { data: staff = [], isLoading } = useQuery({
     queryKey: ['staff'],
@@ -156,6 +159,11 @@ export function Staff() {
             <Button size="sm" onClick={() => setResetting(s)}>
               Reset password
             </Button>
+            {isSuper && s.two_step && s.id !== user?.id ? (
+              <Button size="sm" onClick={() => setLostPhone(s)}>
+                Reset two-step
+              </Button>
+            ) : null}
             {s.id !== user?.id && (
               <Button
                 size="sm"
@@ -220,6 +228,7 @@ export function Staff() {
         />
       )}
       {resetting && <ResetModal member={resetting} onClose={() => setResetting(null)} />}
+      {lostPhone && <ResetTwoStep of="staff" target={lostPhone} onClose={() => setLostPhone(null)} />}
     </>
   );
 }

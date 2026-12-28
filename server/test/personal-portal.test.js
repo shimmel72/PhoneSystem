@@ -443,10 +443,18 @@ describe('switching it off', () => {
     const app = await portal.call('/auth/app/login', { method: 'POST', body: { email: USER, password: NEW } });
     assert.equal(app.status, 200, app.text);
     assert.equal((await call('/my', token)).status, 200);
+    // Another page of theirs, which had run out a moment before.
+    const idle = (await signIn(USER, NEW)).body.token;
+    const jti = JSON.parse(Buffer.from(idle.split('.')[1], 'base64url')).jti;
+    portal.inDb(`db.prepare("UPDATE sessions SET ended_at = datetime('now'), ended_reason = 'idle' WHERE id = '${jti}'").run()`);
+    assert.equal((await call('/softphone', idle)).body.session, 'idle');
     const off = await person(ids.pat, 'off');
     assert.equal(off.status, 200);
     const gone = await call('/my', token);
     assert.equal(gone.status, 401);
+    // What the page's browser phone goes by: ended by somebody, and not by time.
+    assert.equal(gone.body.session, 'portal_off');
+    assert.equal((await call('/softphone', idle)).body.session, 'portal_off');
     assert.equal((await signIn(USER, NEW)).status, 403);
     assert.equal((await call('/auth/me', app.body.token)).status, 200);
     assert.deepEqual(

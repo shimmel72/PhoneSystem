@@ -23,9 +23,33 @@ export type AccountRecord = {
   contract_start?: string | null;
   contract_term_months?: number | null;
   contract_renews_on?: string | null;
+  /** Months it renews for by itself when the term is up; null when it does not. */
+  contract_renew_months?: number | null;
+  contract_state?: 'none' | 'monthly' | 'in_term' | 'out_of_term';
+  /** The day the term is up, and how many days that is from today. */
+  contract_ends_on?: string | null;
+  contract_days_left?: number | null;
   trial_ends?: string | null;
   purge_after?: string | null;
 };
+
+/** Whether an account's term is up within 90 days, which is when the first reminder goes. */
+export const contractEndingSoon = (t: AccountRecord) =>
+  t.status !== 'cancelled' && t.contract_state === 'in_term' && (t.contract_days_left ?? Infinity) <= 90;
+export const outOfTerm = (t: AccountRecord) => t.status !== 'cancelled' && t.contract_state === 'out_of_term';
+
+/** Said beside an account only when its contract needs somebody: the term is up, or nearly. */
+export function ContractBadge({ tenant }: { tenant: AccountRecord }) {
+  if (outOfTerm(tenant)) {
+    return <Badge tone="warning" title={`The term was up on ${date(tenant.contract_ends_on)}. Service and billing carry on.`}>out of term</Badge>;
+  }
+  if (!contractEndingSoon(tenant)) return null;
+  return (
+    <Badge tone="neutral" title={tenant.contract_renew_months ? `Renews by itself for ${tenant.contract_renew_months} months` : 'Does not renew by itself'}>
+      {tenant.contract_renew_months ? 'renews' : 'term up'} {date(tenant.contract_ends_on)}
+    </Badge>
+  );
+}
 
 /** The account's status, with the day a cancellation took effect. */
 export function AccountStatus({ tenant }: { tenant: AccountRecord }) {
@@ -204,6 +228,8 @@ export function ContractPanel({ tenant, canEdit, canCancel }: { tenant: AccountR
     contract_start: tenant.contract_start ?? '',
     contract_term_months: tenant.contract_term_months ?? '',
     trial_ends: tenant.trial_ends ?? '',
+    renews: Boolean(tenant.contract_renew_months),
+    contract_renew_months: String(tenant.contract_renew_months || tenant.contract_term_months || 12),
   });
   const [cancelling, setCancelling] = useState(false);
   const [reactivating, setReactivating] = useState(false);
@@ -214,6 +240,7 @@ export function ContractPanel({ tenant, canEdit, canCancel }: { tenant: AccountR
         contract_start: form.contract_start,
         contract_term_months: form.contract_term_months === '' ? null : Number(form.contract_term_months),
         trial_ends: form.trial_ends,
+        contract_renew_months: form.renews ? Number(form.contract_renew_months) : null,
       }),
     invalidate: [['tenant'], ['tenants']],
     success: 'Contract saved',
@@ -280,6 +307,34 @@ export function ContractPanel({ tenant, canEdit, canCancel }: { tenant: AccountR
               onChange={(e) => setForm((f) => ({ ...f, trial_ends: e.target.value }))}
             />
           </Field>
+          <div className="space-y-2 sm:col-span-3">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={form.renews}
+                onChange={(e) => setForm((f) => ({ ...f, renews: e.target.checked }))}
+              />
+              <span>
+                The contract renews by itself when the term is up
+                <span className="block text-xs text-slate-500 dark:text-neutral-400">
+                  Only when the signed contract says so. It changes the date shown and what the reminders say: no price
+                  and no service changes on the day either way.
+                </span>
+              </span>
+            </label>
+            {form.renews && (
+              <Field label="Renews for, in months" className="max-w-48">
+                <Input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={form.contract_renew_months}
+                  onChange={(e) => setForm((f) => ({ ...f, contract_renew_months: e.target.value }))}
+                />
+              </Field>
+            )}
+          </div>
         </div>
       ) : null}
 
@@ -287,7 +342,12 @@ export function ContractPanel({ tenant, canEdit, canCancel }: { tenant: AccountR
         {[
           ['Contract start', tenant.contract_start ? date(tenant.contract_start) : 'Not recorded'],
           ['Term', term],
-          ['Renews on', tenant.contract_renews_on ? date(tenant.contract_renews_on) : '—'],
+          [
+            tenant.contract_renew_months ? 'Renews on' : 'Term up on',
+            tenant.contract_ends_on
+              ? `${date(tenant.contract_ends_on)}${tenant.contract_state === 'out_of_term' ? ' — out of term' : ''}`
+              : '—',
+          ],
           ['Trial ends', tenant.trial_ends ? date(tenant.trial_ends) : '—'],
         ].map(([k, v]) => (
           <div key={k}>
@@ -297,12 +357,19 @@ export function ContractPanel({ tenant, canEdit, canCancel }: { tenant: AccountR
         ))}
       </dl>
       <p className="text-xs text-slate-500 dark:text-neutral-400">
-        The renewal date is the end of the current term, worked out from the start and the term, assuming it
-        renews for the same term.
+        {tenant.contract_renew_months
+          ? `It renews by itself for ${tenant.contract_renew_months} month${tenant.contract_renew_months === 1 ? '' : 's'} at a time.`
+          : tenant.contract_state === 'out_of_term'
+            ? 'The term is up and does not renew by itself. Service and billing carry on as they are.'
+            : 'It does not renew by itself. When the term is up, service and billing carry on as they are.'}
       </p>
 
       {canEdit && (
-        <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+        <Button
+          variant="primary"
+          disabled={save.isPending || (form.renews && !(Number(form.contract_renew_months) >= 1))}
+          onClick={() => save.mutate(undefined)}
+        >
           {save.isPending ? 'Saving…' : 'Save contract'}
         </Button>
       )}

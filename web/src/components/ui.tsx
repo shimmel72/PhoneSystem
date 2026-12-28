@@ -1,9 +1,11 @@
 import {
   createContext, useContext, useEffect, useRef, useState,
   type AnchorHTMLAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode,
-  type SelectHTMLAttributes,
+  type RefObject,
+  type KeyboardEvent as ReactKeyboardEvent, type SelectHTMLAttributes,
 } from 'react';
 import { headlineFor, problemsIn } from '../lib/errors';
+import { setPageTitle } from '../lib/title';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -29,7 +31,7 @@ export function CardHeader({
   return (
     <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-neutral-800">
       <div className="min-w-0">
-        <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-100">{title}</h3>
+        <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-100">{title}</h2>
         {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">{subtitle}</p>}
       </div>
       {action}
@@ -40,6 +42,7 @@ export function CardHeader({
 export function PageHeader({
   title, subtitle, actions, className,
 }: { title: string; subtitle?: ReactNode; actions?: ReactNode; className?: string }) {
+  useEffect(() => setPageTitle(title), [title]);
   return (
     <header className={cx('mb-6 flex flex-wrap items-end justify-between gap-3', className)}>
       <div>
@@ -147,13 +150,14 @@ export const Select = (p: SelectHTMLAttributes<HTMLSelectElement>) => (
 );
 
 export function Toggle({
-  checked, onChange, label, disabled,
-}: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+  checked, onChange, label, disabled, name,
+}: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; /** What it is, read out, where no label is drawn. */ name?: string }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={label ? undefined : name}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className="flex items-center gap-2.5 text-left text-sm text-slate-700 disabled:opacity-60 dark:text-neutral-300"
@@ -346,6 +350,28 @@ export type Paging = {
   setPageSize: (size: number) => void;
 };
 
+const STOPS = 'a[href],button,input,select,textarea,summary,audio[controls],[tabindex="0"]';
+
+/**
+ * Whether a box scrolls and holds nothing the keyboard can go to. Such a box
+ * has to take the focus itself, or its far end is for people with a mouse.
+ * Only then: every table would otherwise be one more stop on the way.
+ */
+function useUnreachable(ref: RefObject<HTMLElement | null>, there: boolean) {
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!there || !el || typeof ResizeObserver === 'undefined') return;
+    const look = new ResizeObserver(() =>
+      setStuck((el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) && !el.querySelector(STOPS)),
+    );
+    look.observe(el);
+    if (el.firstElementChild) look.observe(el.firstElementChild);
+    return () => look.disconnect();
+  }, [ref, there]);
+  return stuck;
+}
+
 export function DataTable<T>({
   columns, rows, empty = 'Nothing here yet', rowKey, onRowClick, dense, paginate,
 }: {
@@ -382,6 +408,22 @@ export function DataTable<T>({
   const page = server ? server.page : client ? Math.min(ownPage, pageCount - 1) : 0;
 
   const shown = client ? rows.slice(page * pageSize, page * pageSize + pageSize) : rows;
+
+  const frame = useRef<HTMLDivElement>(null);
+  const stuck = useUnreachable(frame, shown.length > 0);
+
+  // A row that opens something opens from the keyboard too. Only when the row
+  // itself has the focus: Enter on a button inside it is that button's.
+  const opens = (row: T) =>
+    onRowClick
+      ? {
+          onClick: () => onRowClick(row),
+          tabIndex: 0,
+          onKeyDown: (e: ReactKeyboardEvent) => {
+            if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(row);
+          },
+        }
+      : {};
 
   const footer = paginate ? (
     <TableFooter
@@ -432,7 +474,7 @@ export function DataTable<T>({
         return (
           <li
             key={rowKey(row, i)}
-            onClick={onRowClick ? () => onRowClick(row) : undefined}
+            {...opens(row)}
             className={cx('px-4 py-3.5', onRowClick && 'cursor-pointer active:bg-slate-50 dark:active:bg-neutral-800/60')}
           >
             {title.map(([c]) => (
@@ -467,7 +509,11 @@ export function DataTable<T>({
       })}
     </ul>
 
-    <div className="hidden overflow-x-auto md:block">
+    <div
+      ref={frame}
+      className="relative hidden overflow-x-auto md:block"
+      {...(stuck ? { tabIndex: 0, role: 'group', 'aria-label': 'Table' } : {})}
+    >
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-slate-200 text-left dark:border-neutral-800">
@@ -480,7 +526,8 @@ export function DataTable<T>({
                   c.align === 'center' && 'text-center',
                 )}
               >
-                {c.header}
+                {/* A column of buttons has no heading to look at, and still one to hear. */}
+                {c.header || <span className="sr-only">{c.key === 'status' ? 'Status' : 'Actions'}</span>}
               </th>
             ))}
           </tr>
@@ -489,7 +536,7 @@ export function DataTable<T>({
           {shown.map((row, i) => (
             <tr
               key={rowKey(row, i)}
-              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              {...opens(row)}
               className={cx(
                 'transition-colors',
                 onRowClick && 'cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800/60',
@@ -604,6 +651,45 @@ export function Modal({
     };
   }, [open, onClose]);
 
+  // The keyboard goes into the dialog with the person, stays in it, and goes
+  // back to the button that opened it. Apart from the effect above, which runs
+  // again on every keystroke of a form whose parent makes a new onClose.
+  const box = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const stuck = useUnreachable(body, open);
+  // Noted while drawing: by the time an effect runs, a field in the dialog may
+  // have taken the focus already.
+  const opener = useRef<HTMLElement | null>(null);
+  if (!open) opener.current = null;
+  else if (!opener.current) opener.current = document.activeElement as HTMLElement | null;
+  useEffect(() => {
+    if (!open) return;
+    const from = opener.current;
+    // The dialog and not its first field, which on a phone would bring the
+    // keyboard up over it. A field that asked for the focus keeps it.
+    if (!box.current?.contains(document.activeElement)) box.current?.focus();
+    return () => {
+      if (from?.isConnected) from.focus();
+    };
+  }, [open]);
+  const stayInside = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'Tab' || !box.current) return;
+    // A call in the corner of the page must stay within reach.
+    if (document.querySelector('[aria-label="Browser phone call"]')) return;
+    const stops = Array.from(
+      box.current.querySelectorAll<HTMLElement>(STOPS),
+    ).filter((el) => !(el as HTMLButtonElement).disabled && el.offsetParent !== null);
+    const last = stops[stops.length - 1];
+    const at = document.activeElement;
+    if (e.shiftKey && (at === stops[0] || at === box.current)) {
+      e.preventDefault();
+      last?.focus();
+    } else if (!e.shiftKey && at === last) {
+      e.preventDefault();
+      stops[0]?.focus();
+    }
+  };
+
   if (!open) return null;
   return (
     <div
@@ -617,11 +703,14 @@ export function Modal({
     >
       <div
         className={cx(
-          'flex max-h-full w-full flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl',
+          'flex max-h-full w-full flex-col rounded-t-2xl border border-slate-200 bg-white shadow-xl focus:outline-none',
           'sm:my-auto sm:rounded-xl',
           'dark:border-neutral-800 dark:bg-neutral-900',
           size === 'wider' ? 'max-w-5xl' : wide ? 'max-w-3xl' : 'max-w-lg',
         )}
+        ref={box}
+        tabIndex={-1}
+        onKeyDown={stayInside}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -657,6 +746,8 @@ export function Modal({
           typed into ends up under the keyboard with no way to reach it.
         */}
         <div
+          ref={body}
+          tabIndex={stuck ? 0 : undefined}
           className={cx(
             'min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4',
             // A table wants to be read as a table: at 65vh a twenty-row
@@ -691,7 +782,7 @@ export function ErrorNote({ error }: { error: unknown }) {
   const headline = headlineFor(error, problems.length);
 
   return (
-    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
       <p className={problems.length ? 'font-medium' : undefined}>{headline}</p>
       {problems.length > 0 && (
         <ul className="mt-1.5 list-disc space-y-1 pl-5">
@@ -722,7 +813,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={push}>
       {children}
-      <div className="pointer-events-none fixed right-4 bottom-4 z-100 flex flex-col gap-2">
+      <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-100 flex flex-col gap-2">
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -748,7 +839,7 @@ export function Skeleton({ className }: { className?: string }) {
 
 export function LoadingBlock({ label = 'Loading' }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-slate-500 dark:text-neutral-400">
+    <div role="status" className="flex items-center justify-center gap-2 px-5 py-12 text-sm text-slate-500 dark:text-neutral-400">
       <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" />
       {label}…
     </div>

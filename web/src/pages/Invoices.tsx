@@ -1,16 +1,17 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../lib/api';
+import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { post, useAction } from '../lib/hooks';
 import { date, dateTime, money, number, ordinal } from '../lib/format';
 import {
   Badge, Button, Card, CardHeader, Column, DataTable, Field, Input, LoadingBlock, Modal, PageHeader, Select,
-  StatusDot, statusTone,
+  StatusDot, statusTone, useToast,
 } from '../components/ui';
 import { InvoiceDetail, type CardPayments } from './Billing';
 import { AccountCharges } from '../components/account-charges';
 import { AccountCollections, CollectionsSettings } from '../components/collections';
+import { PartMonths } from '../components/proration';
 
 type Invoice = {
   id: number;
@@ -35,6 +36,7 @@ type Schedule = {
   period: { start: string; end: string } | null;
   billed: { id: number; number: string; status: string } | null;
   next_bill_on: string | null;
+  first_bill_tax_unchecked: string | null;
 };
 
 type RunResult = {
@@ -54,6 +56,7 @@ export function Invoices() {
   const [running, setRunning] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const { isSuper, user, canPrice } = useAuth();
+  const toast = useToast();
   // Under Co-Op the platform bills this reseller's customers. They read the
   // invoices here and are paid from Payouts; the buttons that change an
   // invoice are the platform's, and are not offered.
@@ -165,7 +168,7 @@ export function Invoices() {
         subtitle="Billing across every account you manage"
         actions={
           <>
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40">
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="w-40">
               <option value="">All statuses</option>
               <option value="draft">Draft</option>
               <option value="open">Open</option>
@@ -173,6 +176,16 @@ export function Invoices() {
               <option value="paid">Paid</option>
               <option value="void">Void</option>
             </Select>
+            {/* Every invoice the filter matches, not only the ones listed. */}
+            <Button
+              onClick={() =>
+                download(`/billing/invoices.csv${qs({ status })}`, 'invoices.csv').catch((err) =>
+                  toast(err?.message ?? 'Could not download the invoices', 'critical'),
+                )
+              }
+            >
+              Export CSV
+            </Button>
             {bills && (
               <Button variant="primary" onClick={() => setRunning(true)}>
                 Run billing now
@@ -208,14 +221,15 @@ export function Invoices() {
         <Card className="mb-6 px-5 py-4">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-neutral-100">Billed for you</h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
-            Under your Co-Op agreement your customers are invoiced and collected from for you. These are their
-            invoices, to read. What you earn on each one, once it is paid, is under{' '}
+            The platform invoices your customers and collects from them. These are their invoices, to read. What
+            you earn on each one, once it is paid, is under{' '}
             <a href="/payouts" className="font-medium text-indigo-600 underline dark:text-indigo-400">Payouts</a>.
           </p>
         </Card>
       )}
       <CardPaymentStatus />
       {isSuper && <CollectionsSettings />}
+      {isSuper && <PartMonths />}
       <BillingSchedule onOpen={setOpen} />
       <ChargesAndCredit manage={bills && canPrice} />
 
@@ -315,6 +329,7 @@ function CardPaymentStatus() {
  * invoice, and the date the automatic run next acts on it.
  */
 function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
+  const { isSuper } = useAuth();
   const [shown, setShown] = useState(false);
   const { data: rows = [] } = useQuery({
     queryKey: ['billing-schedule'],
@@ -322,6 +337,7 @@ function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
   });
   const inService = rows.filter((r) => r.billing_day);
   const due = inService.filter((r) => r.status === 'active' && r.period && !r.billed);
+  const unchecked = inService.filter((r) => r.status === 'active' && r.first_bill_tax_unchecked);
 
   const columns: Column<Schedule>[] = [
     {
@@ -380,6 +396,20 @@ function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
         }
         action={<Button size="sm" onClick={() => setShown((s) => !s)}>{shown ? 'Hide schedule' : 'Show schedule'}</Button>}
       />
+      {unchecked.length > 0 && (
+        <div className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900 last:rounded-b-xl last:border-b-0 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+          <p>
+            {unchecked.length === 1 ? 'One account gets' : `${unchecked.length} accounts get`} a first invoice on a tax rate nobody has checked.
+            {isSuper ? <> <a className="font-medium underline" href="/tax">Check it under Tax rates</a> before it goes out.</> : ' Ask the platform before you rely on it.'}
+          </p>
+          <ul className="mt-1.5 list-disc pl-5">
+            {unchecked.slice(0, 8).map((r) => (
+              <li key={r.tenant_id}>{r.name}: {r.first_bill_tax_unchecked}{r.next_bill_on ? `, ${date(r.next_bill_on)}` : ''}</li>
+            ))}
+            {unchecked.length > 8 && <li>and {unchecked.length - 8} more</li>}
+          </ul>
+        </div>
+      )}
       {shown && <DataTable columns={columns} rows={rows} rowKey={(r) => r.tenant_id} dense empty="No accounts yet" paginate="billing-schedule" />}
     </Card>
   );

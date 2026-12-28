@@ -129,7 +129,8 @@ export const PLAIN_USER_HIDDEN_TENANT_FIELDS = Object.freeze([
   'processor_customer_id', 'processor_customer_of', 'billing_email', 'billing_state', 'billing_county',
   'billing_city', 'billing_auto_through', 'tax_state', 'tax_pct', 'tax_set_at', 'default_plan_price_cents',
   'sold_seats', 'max_subscriptions', 'subscriptions_held', 'subscribed_users', 'contract_start',
-  'contract_term_months', 'contract_renews_on', 'provisioning_token', 'provisioning_user',
+  'contract_term_months', 'contract_renews_on', 'contract_renew_months', 'contract_state', 'contract_ends_on',
+  'contract_days_left', 'provisioning_token', 'provisioning_user',
   'provisioning_password', 'telnyx_connection_id',
 ]);
 
@@ -164,11 +165,41 @@ const IN_CARRIER_PRICES = /^(cost_cents|limit_cents|(total_)?limit_dollars|was_r
 // a changed price is filed under the account that has the number.
 const BUY_PRICE = /^wholesale_/;
 
-/** A row of the activity log as the account it is about may read it: the same figures are left out. */
+/**
+ * Rows of the activity log that a reader is not given at all, as SQL on an
+ * `audit_log` alias.
+ *
+ *   - what the platform operator wrote after looking into an account's unusual
+ *     calling. Nobody is told that it was looked into (services/unusual-calls.js),
+ *     and the account may be the one that is suspected, or its reseller;
+ *   - the operator's tidying of returned mail, which quotes the mail server and
+ *     says who marked a message as spam. The reseller sees both already;
+ *   - which bank a reseller is paid at and its tax form. Those pages are for its
+ *     administrators and not its technicians.
+ */
+const OPERATOR_ONLY = `a.action NOT LIKE 'unusual\\_calls.%' ESCAPE '\\'`;
+export const LOG_ROWS_FOR_CUSTOMER = `(${OPERATOR_ONLY} AND a.action != 'mail.bounce_cleared')`;
+export function logRowsFor(user, scope) {
+  if (scope.isCustomer) return LOG_ROWS_FOR_CUSTOMER;
+  if (!scope.byReseller) return '';
+  return user.role === 'reseller_admin'
+    ? OPERATOR_ONLY
+    : `(${OPERATOR_ONLY} AND a.action NOT LIKE 'payout.details%' AND a.action NOT LIKE 'reseller.tax\\_form%' ESCAPE '\\')`;
+}
+
+// Why staff cancelled an account or stopped its calls, in their own words. The
+// form says that the customer does not see it, and no page shows it to them.
+const STAFF_REASON_ROWS = ['tenant.cancelled', 'tenant.reactivated', 'tenant.calling_restricted'];
+
+/** The rows a customer is given with something left out: a search must not find them by what that is. */
+export const TRIMMED_FOR_CUSTOMER = `(${PROVIDER_PRICE_ROWS} OR a.action IN (${STAFF_REASON_ROWS.map((r) => `'${r}'`).join(', ')}))`;
+
+/** A row of the activity log as the account it is about may read it: the same figures and words are left out. */
 export function logRowForCustomer(row) {
   const aboutALimit = ABOUT_A_LIMIT.test(row.action);
-  if (!row.detail || !(aboutALimit || row.detail.includes('"wholesale_'))) return row;
-  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key));
+  const hasReason = STAFF_REASON_ROWS.includes(row.action);
+  if (!row.detail || !(aboutALimit || hasReason || row.detail.includes('"wholesale_'))) return row;
+  const hidden = (key) => BUY_PRICE.test(key) || (aboutALimit && IN_CARRIER_PRICES.test(key)) || (hasReason && key === 'reason');
   try {
     return { ...row, detail: JSON.stringify(JSON.parse(row.detail, (key, value) => (hidden(key) ? undefined : value))) };
   } catch {

@@ -344,4 +344,81 @@ describe('charges, credits and usage over the API', () => {
     const next = (await api('/billing/invoices/generate', { token: tokens.r2, method: 'POST', body: { tenant_id: 2, period_start: '2027-06-05' } })).body.data.created[0];
     assert.equal(next.status, 'paid');
   });
+
+  test('money returned and a payment undone: by whoever bills the account, and nobody else', async () => {
+    const post = (p, token, body = {}) => api(p, { token: tokens[token], method: 'POST', body });
+    const make = async (token, tenant, period) =>
+      (await post('/billing/invoices/generate', token, { tenant_id: tenant, period_start: period })).body.data.created[0];
+    const inv = await make('r1', 1, '2027-08-05');
+    const paid = await post(`/billing/invoices/${inv.id}/pay`, 'r1', { amount_cents: 50000, method: 'check', reference: '9' });
+    assert.equal(paid.body.data.status, 'paid', JSON.stringify(paid.body));
+    const list = (await api('/billing/credits?tenantId=1', { token: tokens.r1 })).body.data;
+    const credit = list.credits.find((c) => c.funded_by === 'customer' && c.remaining_cents > 1000);
+    assert.deepEqual(list.returns, []);
+
+    const back = { amount_cents: 1000, returned_on: '2026-12-01', method: 'check', reference: 'chq 12' };
+    const url = `/billing/credits/${credit.id}/return`;
+    for (const [who, want] of [['r2', 404], ['r3', 404], ['acme', 403], ['other', 403], ['tech', 403]]) {
+      assert.equal((await post(url, who, back)).status, want, who);
+    }
+    for (const bad of [{ amount_cents: 0 }, { amount_cents: 1.5 }, { amount_cents: 9_999_999 }, { returned_on: '2026-02-30' }, { returned_on: '2026-13-45' }, { returned_on: '2999-01-01' }, { method: 'bitcoin' }]) {
+      assert.equal((await post(url, 'r1', { ...back, ...bad })).status, 422, JSON.stringify(bad));
+    }
+    const made = await post(url, 'r1', back);
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    // The account reads that some was returned, not who wrote it down or how.
+    const own = (await api('/billing/credits', { token: tokens.acme })).body.data;
+    assert.equal(own.credits.find((c) => c.id === credit.id).returned_cents, 1000);
+    assert.ok(!('returns' in own));
+
+    const payment = peek("SELECT id FROM payments WHERE invoice_id = ? AND method = 'check'", inv.id)[0].id;
+    const undo = `/billing/payments/${payment}/undo`;
+    for (const [who, want] of [['r2', 404], ['r3', 404], ['acme', 403]]) {
+      assert.equal((await post(undo, who, { reason: 'wrong' })).status, want, who);
+    }
+    assert.equal((await post(undo, 'r1', {})).status, 422, 'it has to say why');
+    const refused = await post(undo, 'r1', { reason: 'Typed wrongly' });
+    assert.equal(refused.status, 409);
+    assert.match(refused.body.error.message ?? refused.body.error, /recorded as returned to the customer/);
+
+    const wrongCredit = await post(`/billing/credits/${credit.id + 1000}/returns/${made.body.data.id}/undo`, 'r1');
+    assert.equal(wrongCredit.status, 404);
+    assert.equal((await post(`/billing/credits/${credit.id}/returns/${made.body.data.id}/undo`, 'r2')).status, 404);
+    assert.equal((await post(`/billing/credits/${credit.id}/returns/${made.body.data.id}/undo`, 'r1')).status, 200);
+    const undone = await post(undo, 'r1', { reason: 'Typed wrongly' });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.ok(undone.body.data.owed.some((i) => i.number === inv.number && i.owed_cents === inv.total_cents));
+    assert.equal((await post(undo, 'r1', { reason: 'Again' })).status, 409);
+    for (const action of ['credit.returned', 'credit.return_undone', 'payment.undone']) {
+      assert.equal(peek('SELECT count(*) AS n FROM audit_log WHERE action = ? AND tenant_id = 1', action)[0].n, 1, action);
+    }
+
+    // Under Co-Op the platform keeps the books: the reseller reads them.
+    const coop = await make('super', 3, '2027-08-05');
+    await post(`/billing/invoices/${coop.id}/pay`, 'super', { method: 'transfer', reference: 'T1' });
+    const theirs = peek('SELECT id FROM payments WHERE invoice_id = ?', coop.id)[0].id;
+    assert.equal((await post(`/billing/payments/${theirs}/undo`, 'r3', { reason: 'wrong' })).status, 403);
+    assert.equal((await post(`/billing/payments/${theirs}/undo`, 'super', { reason: 'wrong' })).status, 200);
+  });
+
+  test('part months are the platform’s to turn on, and it is recorded', async () => {
+    const put = (token, body) => api('/billing/proration', { token: tokens[token], method: 'PUT', body });
+    for (const who of ['r1', 'tech', 'acme']) {
+      assert.equal((await api('/billing/proration', { token: tokens[who] })).status, 403, who);
+      assert.equal((await api('/billing/proration/preview', { token: tokens[who] })).status, 403, who);
+      assert.equal((await put(who, { on: true })).status, 403, who);
+    }
+    assert.deepEqual((await api('/billing/proration', { token: tokens.super })).body.data, { on: false, decided_by: 'portal', since: null });
+    const invoices = peek('SELECT count(*) AS n FROM invoices')[0].n;
+    const seen = (await api('/billing/proration/preview', { token: tokens.super })).body.data;
+    assert.ok(seen.accounts.some((a) => a.name === 'Acme') && !seen.accounts.some((a) => a.name === 'Gone'));
+    assert.equal(peek('SELECT count(*) AS n FROM invoices')[0].n, invoices);
+    assert.equal((await put('super', { on: 'yes' })).status, 422);
+    const on = (await put('super', { on: true })).body.data;
+    assert.equal(on.on, true);
+    assert.ok(on.since);
+    assert.equal((await put('super', { on: true })).body.data.since, on.since);
+    assert.equal((await put('super', { on: false })).body.data.on, false);
+    assert.deepEqual(peek("SELECT action FROM audit_log WHERE action IN ('billing.proration_on', 'billing.proration_off') ORDER BY id").map((r) => r.action), ['billing.proration_on', 'billing.proration_off']);
+  });
 });

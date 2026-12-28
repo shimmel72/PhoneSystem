@@ -30,6 +30,7 @@ type Point = Record<string, string | number>;
 type ResellerRow = {
   id: number;
   name: string;
+  house: number;
   brand_color: string | null;
   agreement_name: string | null;
   tenants: number;
@@ -123,7 +124,7 @@ function PlatformView({ d }: { d: PlatformDashboard }) {
     },
     {
       key: 'agreement', header: 'Earns by',
-      render: (r) => <span className="text-xs">{r.agreement_name ?? 'Legacy discount'}</span>,
+      render: (r) => <span className="text-xs">{r.house ? 'Our own direct sales' : (r.agreement_name ?? 'Legacy discount')}</span>,
     },
     { key: 'tenants', header: 'Customers', align: 'right', render: (r) => <span className="tnum">{r.tenants}</span> },
     { key: 'seats', header: 'Subscribers', align: 'right', render: (r) => <span className="tnum">{number(r.seats)}</span> },

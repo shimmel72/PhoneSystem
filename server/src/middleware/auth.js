@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
-import { HttpError } from '../lib/http.js';
+import { HttpError, unauthorised } from '../lib/http.js';
 import { startSession, touchSession, sessionById, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { personalGate } from '../lib/personal-portal.js';
 import { carriesPhi } from '../lib/phi.js';
@@ -37,8 +37,11 @@ export const ttlFor = (audience) => (HANDSET_AUDIENCES.has(audience) ? APP_TOKEN
  * desktop app. It is on the token rather than inferred from the role because
  * the two populations are told apart at the door, and a token should say what
  * it was issued for rather than leave that to be reconstructed.
+ *
+ * `mfaOk` is said by every caller. Left out, the token has only the password
+ * behind it, so one that forgets cannot hand out a way past the second factor.
  */
-export function signToken(user, audience = 'portal', { req = null, mfaOk = true, passwordDue = false } = {}) {
+export function signToken(user, audience = 'portal', { req = null, mfaOk = false, passwordDue = false } = {}) {
   // Every token names a session row, so that signing out, revoking access and
   // the idle timeout are all possible -- none of which a bare signature can
   // do. See lib/sessions.js.
@@ -105,7 +108,7 @@ export function withinTenancy(viewer, tenantId) {
 export function authenticate(req, _res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return next(new HttpError(401, 'Sign in to continue'));
+  if (!token) return next(unauthorised('none', 'Sign in to continue'));
 
   // An account's API key: acts as the administrator who made it, within the
   // areas keys may reach. There is no session behind it, so nothing that
@@ -131,7 +134,7 @@ export function authenticate(req, _res, next) {
     // no future default -- and no token claiming another -- is ever accepted.
     claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch {
-    return next(new HttpError(401, 'Your session has expired. Sign in again to continue.'));
+    return next(unauthorised('expired', 'Your session has expired. Sign in again to continue.'));
   }
 
   // A token issued before staff and users were separate tables cannot be
@@ -140,7 +143,7 @@ export function authenticate(req, _res, next) {
   // customer user. Signing those sessions out is a re-login after an upgrade;
   // guessing would authenticate somebody as a person they are not.
   if (claims.actor !== 'staff' && claims.actor !== 'user') {
-    return next(new HttpError(401, 'Please sign in again to continue.'));
+    return next(unauthorised('unknown', 'Please sign in again to continue.'));
   }
 
   // Re-read the account so role/status changes take effect without waiting
@@ -151,14 +154,14 @@ export function authenticate(req, _res, next) {
     claims.actor === 'staff'
       ? asActor(db.prepare('SELECT * FROM staff WHERE id = ?').get(claims.sub))
       : db.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub);
-  if (!user) return next(new HttpError(401, 'This account no longer exists'));
+  if (!user) return next(unauthorised('gone', 'This account no longer exists'));
   // A 401 to the phone and desktop apps, a 403 to the portal. A disabled
   // person's app has to stop, and a 401 is the one answer every build of it
   // acts on by signing out: builds before 1.2.0 log a 403 and carry on, and
   // carrying on means registering with a SIP account the switch has dropped,
   // every refusal counted by the SIP jail against the address the phone is on.
   if (user.status !== 'active') {
-    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, 'This account is disabled'));
+    return next(unauthorised('disabled', 'This account is disabled', HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403));
   }
   // The same for a person whose company's account has been cancelled: every
   // session they already hold stops on its next request, the apps included,
@@ -166,7 +169,7 @@ export function authenticate(req, _res, next) {
   // rather than carrying on. Staff belong to no account and pass straight on.
   const closed = closedAccountMessage(user);
   if (closed) {
-    return next(new HttpError(HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403, closed));
+    return next(unauthorised('closed', closed, HANDSET_AUDIENCES.has(claims.aud_kind) ? 401 : 403));
   }
 
   // A session older than the account's last password change is over.
@@ -194,7 +197,7 @@ export function authenticate(req, _res, next) {
     Number.isFinite(claims.iat) &&
     claims.iat < Math.floor(changedAt / 1000)
   ) {
-    return next(new HttpError(401, 'Your password was changed. Sign in again to continue.'));
+    return next(unauthorised('password_changed', 'Your password was changed. Sign in again to continue.'));
   }
 
   // The session behind the token: still open, and not idle.
@@ -205,9 +208,11 @@ export function authenticate(req, _res, next) {
   // The audience is not passed in: touchSession reads it off the session row,
   // which is the session's own record of the door it came in by rather than a
   // claim the caller repeats.
-  const over = touchSession(claims.jti, user);
+  // A page asking on a timer says so (web/src/lib/api.ts), and is not somebody
+  // using the portal.
+  const over = touchSession(claims.jti, user, { renew: req.headers['x-background'] !== '1' });
   if (over) {
-    return next(new HttpError(401, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
+    return next(unauthorised(over, SESSION_MESSAGES[over] ?? SESSION_MESSAGES.ended));
   }
 
   // An ordinary person on the web reaches their own page and nothing else.
@@ -270,6 +275,16 @@ export function authenticate(req, _res, next) {
  */
 export function mfaRequirement(user) {
   if (!user) return { required: false, reason: '' };
+
+  // An administrator took theirs off because it was lost. Before the rules
+  // below, because it is so on a server that asks nobody for one, and because
+  // it is the reason this person would recognise.
+  if (user.mfa_must_enrol && !user.mfa_enabled) {
+    return {
+      required: true,
+      reason: 'Your two-step sign-in was reset by an administrator. Set up a new authenticator app to go on.',
+    };
+  }
 
   // PHI first, because it is the one that cannot be switched off. Even a
   // deployment that sets MFA_REQUIRED=false keeps it here.

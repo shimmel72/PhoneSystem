@@ -104,11 +104,12 @@ test('signing out, or a session that has ended, waits for a 911 call; and why it
 test('neither Connect nor Disconnect stops the phone before looking for a 911 call', () => {
   // Pressed on a real one in a browser when this was written. The switch can
   // refuse the phone in the middle of a call, and Connect is offered then.
+  // test/browser-phone.test.js presses both.
   const read = (file) => fs.readFileSync(new URL(`../../web/src/${file}`, import.meta.url), 'utf8');
   const phone = read('components/softphone.tsx');
   for (const [name, ends] of [['connect', 'stop();'], ['disconnect', 'drop();']]) {
     const start = phone.indexOf(`const ${name} = useCallback(`);
-    const looks = phone.indexOf('if (emergencyUp.current', start);
+    const looks = phone.indexOf("if (phoneBusy('911')", start);
     assert.ok(start > 0 && looks > start && looks < phone.indexOf(ends, start), name);
   }
   assert.match(read('pages/Phone.tsx'), /disabled=\{phone\.onEmergency \|\| callGoesOn\} onClick=\{connect\}/);

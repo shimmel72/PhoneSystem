@@ -1,0 +1,33 @@
+[Unit]
+Description=Media relay for browser phones and meetings
+Documentation=file:///etc/phonesystem-turn/turnserver.conf
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=phonesystem-turn
+Group=phonesystem-turn
+RuntimeDirectory=phonesystem-turn
+ExecStart=/usr/bin/turnserver -c /etc/phonesystem-turn/turnserver.conf
+# Reads a renewed certificate without dropping the calls it is carrying.
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+# It faces the internet and needs nothing on this machine but its own files.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

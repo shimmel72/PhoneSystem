@@ -14,6 +14,7 @@ import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
 import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
 import { switchOffBrowserPhones } from '../lib/softphone.js';
+import { aboutReset, resetAuthenticator, resetThrottle } from '../services/authenticator-reset.js';
 import { assertNotLastAdmin } from '../lib/last-admin.js';
 import { endPersonalSessions, personalPortalOn, personalPortalSql } from '../lib/personal-portal.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -41,6 +42,7 @@ router.get(
              u.account_kind, u.can_monitor,
                       u.last_login_at, u.created_at, t.name AS tenant_name, r.name AS reseller_name,
                       u.welcome_status, u.welcome_error, u.welcome_at,
+                      (u.mfa_enabled = 1 OR u.mfa_sms_enabled = 1) AS two_step,
                       u.plan_id, p.name AS plan_name, p.monthly_price_cents, p.max_extensions
                  FROM users u
                  LEFT JOIN tenants t   ON t.id = u.tenant_id
@@ -602,6 +604,24 @@ router.post(
     res.json({ ok: true });
   }),
 );
+
+/**
+ * A lost phone: the authenticator taken off somebody else's login. The rules
+ * are in services/authenticator-reset.js; who may ask is here. Their own
+ * administrators, and an administrator of the reseller or the platform;
+ * never a technician, who cannot change logins either.
+ */
+const resettable = (req) => {
+  const target = assertManageable(req, req.params.id);
+  if (req.user.is_staff && !can(req.user, 'manage_staff')) throw new HttpError(403, 'Only an administrator can reset two-step sign-in');
+  return target;
+};
+router.get('/:id/authenticator-reset', wrap(async (req, res) => {
+  res.json({ data: aboutReset(req, 'user', resettable(req)) });
+}));
+router.post('/:id/authenticator-reset', resetThrottle, wrap(async (req, res) => {
+  res.json({ data: resetAuthenticator(req, 'user', resettable(req)) });
+}));
 
 /**
  * What deleting this person would take with them.

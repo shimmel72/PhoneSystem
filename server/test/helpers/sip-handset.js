@@ -18,6 +18,7 @@ import { answerChallenge, formatMessage, header, headersNamed, parseChallenge, p
  *                         `headers` are [name, value] pairs to send with it
  *     .rung            -> what it was sent an INVITE for, and .invites the whole of each
  *     .cancelled       -> which of those the caller then gave up on
+ *     .hungUp          -> { id, at } of each call the switch ended
  *     .on(invite)      -> the call one of .invites brought, once it was answered
  *     .taken           -> the calls it answered, each as `call` below
  *     .serve(port)     -> the switch is on this port; for a handset made before it was
@@ -46,7 +47,7 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
   const waiting = new Map();
   const ringing = new Map();
   const over = new Set();
-  const state = { port: mine, rung: [], invites: [], cancelled: [], taken: [] };
+  const state = { port: mine, rung: [], invites: [], cancelled: [], taken: [], hungUp: [] };
 
   const send = (text, to = { port, address: '127.0.0.1' }) => socket.send(text, to.port, to.address);
   const request = (method, uri, id, n, to, extra = [], body = '') => send(formatMessage(`${method} ${uri} SIP/2.0`, [
@@ -68,7 +69,10 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
     if (!m) return;
     if (!m.method) return void waiting.get(header(m, 'call-id'))?.(m);
     if (m.method === 'ACK') return;
-    if (m.method === 'BYE') over.add(header(m, 'call-id'));
+    if (m.method === 'BYE') {
+      over.add(header(m, 'call-id'));
+      state.hungUp.push({ id: header(m, 'call-id'), at: Date.now() });
+    }
     let answer = { status: 200, reason: 'OK' };
     if (m.method === 'INVITE') {
       state.rung.push(m.uri);
@@ -159,7 +163,8 @@ export async function sipHandset({ port, user = 'carrier', password = '', shows 
     },
   });
 
-  state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '120']])).status;
+  // Nothing signs in a second time, so once has to outlast the longest suite on a busy machine.
+  state.register = async () => (await ask('REGISTER', `sip:${domain}`, [['Expires', '1800']])).status;
   state.dial = (number, headers = []) => ask('INVITE', `sip:${number}@${domain}`, [...headers, ['Content-Type', 'application/sdp']], sdp(address, speaks));
   // The call that `m`, one of .invites, brought in and `reply` answered.
   state.on = (m) => answered({ id: header(m, 'call-id'), body: m.body, n: 1, to: header(m, 'from'), uri: /<([^>]+)>/.exec(header(m, 'contact'))?.[1] });

@@ -274,7 +274,7 @@ export function WorkflowEditor({
                 const cmp = e.condition.type === 'expression' ? readComparison(e.condition.expression) ?? { name: '', op: '==', value: '' } : null;
                 return (
                   <div key={e.id} className="grid items-start gap-2 sm:grid-cols-[170px_150px_1fr_auto]">
-                    <Select value={e.target.node_id} onChange={(ev) => setEdge(e.id, { target: { type: 'node', node_id: ev.target.value } })}>
+                    <Select value={e.target.node_id} aria-label="Next step" onChange={(ev) => setEdge(e.id, { target: { type: 'node', node_id: ev.target.value } })}>
                       {flow.nodes.map((t) => (
                         <option key={t.id} value={t.id}>
                           go to {t.name || t.id}
@@ -282,6 +282,7 @@ export function WorkflowEditor({
                       ))}
                     </Select>
                     <Select
+                      aria-label="When"
                       value={e.condition.type}
                       onChange={(ev) => {
                         const type = ev.target.value;
@@ -308,6 +309,7 @@ export function WorkflowEditor({
                     ) : cmp ? (
                       <div className="grid grid-cols-[1fr_90px_1fr] gap-2">
                         <Input
+                          aria-label="Variable"
                           value={cmp.name}
                           placeholder="customer_tier"
                           onChange={(ev) =>
@@ -315,6 +317,7 @@ export function WorkflowEditor({
                           }
                         />
                         <Select
+                          aria-label="Compared how"
                           value={cmp.op}
                           onChange={(ev) => setEdge(e.id, { condition: { type: 'expression', expression: writeComparison(cmp.name, ev.target.value, cmp.value) } })}
                         >
@@ -325,6 +328,7 @@ export function WorkflowEditor({
                           ))}
                         </Select>
                         <Input
+                          aria-label="Compared with"
                           value={cmp.value}
                           placeholder="enterprise"
                           onChange={(ev) => setEdge(e.id, { condition: { type: 'expression', expression: writeComparison(cmp.name, cmp.op, ev.target.value) } })}
