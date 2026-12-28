@@ -965,9 +965,11 @@ renaming a customer loses nothing.
 
 Before changing or deleting anything, the portal reads that name. A phone that
 is there under any other name, because you added it yourself or because it is
-another customer's, is left as it is and the row says so. A phone that is
-already in your GDMS under a name of yours is taken over only if the serial
-number here is the one GDMS holds; it is then renamed.
+another customer's, is left as it is, whatever serial number is recorded here,
+and the row says so without naming whose it is. If a phone you manage in GDMS or
+ZTP by hand should come here, delete it there; it is then registered within a
+quarter of an hour, or at once with **Register**. The vendor console and the two
+commands below show a full administrator the name it is under.
 
 In GDMS a phone is sent four settings, by the numbers Grandstream's own
 configuration templates give them: P212 (HTTPS), P237 (the address), P1360 and

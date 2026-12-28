@@ -248,6 +248,29 @@ export function redactForTrace(text) {
     .replace(SECRET_ATTRIBUTE, (_m, before) => `${before}"<redacted>"`);
 }
 
+/**
+ * The same, for a maker's own words on their way to a person, and with the
+ * secrets themselves struck out wherever they stand.
+ *
+ * What a maker answers is put on the phone's row, in the account's activity log
+ * and in front of whoever pressed the button, who may be a customer; the
+ * account is the platform's. A service that cannot read a request often quotes
+ * it, and nothing says it will do it in a form a list of field names catches.
+ */
+function withoutSecrets(text, secrets) {
+  // First, and by field name after: a password with a quote in it ends the
+  // field early, and leaves its other half standing.
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    const plain = String(secret ?? '');
+    // Too short to be told from an ordinary word.
+    if (plain.length < 4) continue;
+    const written = [plain, xmlText(plain), JSON.stringify(plain).slice(1, -1), encodeURIComponent(plain), new URLSearchParams({ x: plain }).toString().slice(2)];
+    for (const w of new Set(written)) out = out.replaceAll(w, '<redacted>');
+  }
+  return redactForTrace(out);
+}
+
 export function traceRequest(vendor, method, url, body) {
   if (!tracing()) return;
   console.log(`[redirect:trace] ${vendor} -> ${method} ${redactForTrace(url)}${body ? ` ${redactForTrace(body)}` : ''}`);
@@ -1751,6 +1774,19 @@ function notOurs(message) {
   return new HttpError(502, message, { not_ours: true });
 }
 
+/**
+ * The same, for a phone the maker holds under a name that is not this
+ * account's. The name is not said: one the portal wrote has another customer in
+ * it, one the owner wrote may too, and whoever typed in this MAC may be anybody.
+ * A full administrator reads it in the vendor console, or with the commands.
+ */
+function heldElsewhere(maker, name) {
+  return notOurs(MAKER_REFERENCE.test(String(name ?? ''))
+    ? 'This phone is registered from another account on this portal, so it was left alone. Deregister it there first.'
+    : `${maker} already holds this phone, and this portal did not put it there, so it was left alone. `
+      + `Whoever runs the ${maker} account has to delete it there before it can be registered here.`);
+}
+
 const xmlText = (value) =>
   String(value ?? '')
     // Characters XML 1.0 has no way to carry at all.
@@ -1822,6 +1858,10 @@ export class PolyZtp {
     this.sent = 0;
   }
 
+  #clean(text) {
+    return withoutSecrets(text, [this.secret]);
+  }
+
   /** One command. Resolves with the answer's text, or throws Poly's own words. */
   async #call(command, inner) {
     if (!this.keyId || !this.secret) {
@@ -1842,9 +1882,9 @@ export class PolyZtp {
       res = await vendorFetch(this.vendor, url, { method: 'POST', headers, body, signal: deadline() });
       text = await res.text();
     } catch (err) {
-      throw new HttpError(502, `Could not reach Poly (${this.baseUrl}): ${err.message}`, { retry: true });
+      throw new HttpError(502, `Could not reach Poly (${this.baseUrl}): ${this.#clean(err.message)}`, { retry: true });
     }
-    traceResponse('Poly ZTP', res.status, text);
+    traceResponse('Poly ZTP', res.status, this.#clean(text));
 
     const code = xmlAttribute(text, 'status', 'ErrorCode');
     if (code === null) {
@@ -1854,14 +1894,15 @@ export class PolyZtp {
         502,
         res.status === 401 || res.status === 403
           ? `Poly refused the API user name or password (HTTP ${res.status})`
-          : `Poly's answer was not one its guide describes (HTTP ${res.status}): ${text.replace(/\s+/g, ' ').slice(0, 120)}`,
+          : `Poly's answer was not one its guide describes (HTTP ${res.status}): ${this.#clean(text).replace(/\s+/g, ' ').slice(0, 120)}`,
         { http_status: res.status, path: command, retry: res.status >= 500 },
       );
     }
     if (!/^0+$/.test(code)) {
-      const said = String(xmlAttribute(text, 'status', 'ErrorMessage') || `code ${code}`).trim();
+      const number = this.#clean(code).slice(0, 40);
+      const said = this.#clean(xmlAttribute(text, 'status', 'ErrorMessage') || `code ${number}`).trim();
       throw new HttpError(502, `Poly refused ${command}: ${said}`, {
-        vendor_code: code, http_status: res.status, path: command, said,
+        vendor_code: number, http_status: res.status, path: command, said,
       });
     }
     return text;
@@ -1920,12 +1961,7 @@ export class PolyZtp {
 
     const held = await this.#holderOf(mac);
     if (held.reference) {
-      if (!sameMakerReference(held.reference, reference)) {
-        throw notOurs(
-          `Poly already holds this phone under the reference "${held.reference}", which this account did not make. `
-            + 'Nothing was changed. Whoever put it there has to release it in the ZTP console first.',
-        );
-      }
+      if (!sameMakerReference(held.reference, reference)) throw heldElsewhere('Poly', held.reference);
       await this.#callFor('modify-sip-device', held.reference, `${this.#device(mac)}${profileParts}${packageData}`);
       return { ok: true, mac, server_id: held.reference, replaced: true };
     }
@@ -1997,12 +2033,7 @@ export class PolyZtp {
     const held = await this.#holderOf(mac);
     if (held.absent) return { ok: true, mac };
     if (held.unsure) throw new HttpError(502, held.unsure, { path: 'query-accountid-by-mac' });
-    if (!sameMakerReference(held.reference, reference)) {
-      throw notOurs(
-        `Poly holds this phone under the reference "${held.reference}", which this account did not make, so it was `
-          + 'left alone. If it should go, delete it in the ZTP console.',
-      );
-    }
+    if (!sameMakerReference(held.reference, reference)) throw heldElsewhere('Poly', held.reference);
     await this.#callFor('delete-sip-device', held.reference, this.#device(mac));
     return { ok: true, mac };
   }
@@ -2103,8 +2134,9 @@ export function grandstreamPointer({ url, user, password }) {
  * GDMS the four settings that send it to this portal.
  *
  * The serial is not optional there, and a wrong one is refused. A phone already
- * in the owner's GDMS is only taken over when the serial recorded here is the
- * one GDMS holds, and it is renamed so the portal knows it again.
+ * in the owner's GDMS is never taken over, right serial or not: the serial is
+ * printed under the phone, and the owner may be running that phone by hand, 911
+ * with it. Deleting it there first is the owner saying it may come here.
  */
 export class GrandstreamGdms {
   get vendor() {
@@ -2122,6 +2154,10 @@ export class GrandstreamGdms {
     this.place = null;
   }
 
+  #clean(text) {
+    return withoutSecrets(text, [this.secret, this.passwordDigest, this.token, this.signature, this.handing]);
+  }
+
   async #send(url, init, path) {
     this.lastRequest = {
       method: init.method, url: redactForTrace(url), headers: init.headers ?? {},
@@ -2134,15 +2170,17 @@ export class GrandstreamGdms {
       res = await vendorFetch(this.vendor, url, { ...init, signal: deadline() });
       text = await res.text();
     } catch (err) {
-      throw new HttpError(502, `Could not reach Grandstream (${this.baseUrl}): ${redactForTrace(err.message)}`, { retry: true });
+      throw new HttpError(502, `Could not reach Grandstream (${this.baseUrl}): ${this.#clean(err.message)}`, { retry: true });
     }
-    traceResponse('Grandstream GDMS', res.status, text);
+    traceResponse('Grandstream GDMS', res.status, this.#clean(text));
     try {
-      return { res, json: text ? JSON.parse(text) : {} };
+      const json = text ? JSON.parse(text) : {};
+      if (json === null || typeof json !== 'object') throw new Error('not an answer');
+      return { res, json };
     } catch {
       throw new HttpError(
         502,
-        `Grandstream's answer could not be read (HTTP ${res.status}): ${text.replace(/\s+/g, ' ').slice(0, 120)}`,
+        `Grandstream's answer could not be read (HTTP ${res.status}): ${this.#clean(text).replace(/\s+/g, ' ').slice(0, 120)}`,
         { http_status: res.status, path, retry: res.status >= 500 },
       );
     }
@@ -2169,9 +2207,10 @@ export class GrandstreamGdms {
     }, path);
     const token = json.access_token ?? json.data?.access_token;
     if (!token) {
-      const said = json.error_description || json.msg || json.error || `HTTP ${res.status}`;
+      const said = this.#clean(json.error_description || json.msg || json.error || `HTTP ${res.status}`);
+      const code = json.error ?? json.retCode;
       throw new HttpError(502, `Grandstream refused the sign-in: ${said}`, {
-        vendor_code: json.error ?? json.retCode ?? null, http_status: res.status, path,
+        vendor_code: code === undefined || code === null ? null : this.#clean(code).slice(0, 40), http_status: res.status, path,
       });
     }
     this.token = token;
@@ -2204,6 +2243,7 @@ export class GrandstreamGdms {
       init.headers['Content-Type'] = 'application/json';
     }
     const signature = gdmsSignature({ params: signed, clientId: this.keyId, clientSecret: this.secret, body: text });
+    this.signature = signature;
     const url = `${this.baseUrl}${path}?${new URLSearchParams({ ...params, signature })}`;
     const { res, json } = await this.#send(url, init, path);
 
@@ -2218,7 +2258,9 @@ export class GrandstreamGdms {
     return json.data;
   }
 
-  #refusal(code, said, status, path) {
+  #refusal(number, message, status, path) {
+    const code = typeof number === 'number' ? number : this.#clean(number).slice(0, 40);
+    const said = this.#clean(message);
     const words = GDMS_CODES[code];
     return new HttpError(
       502,
@@ -2250,9 +2292,15 @@ export class GrandstreamGdms {
       const data = await this.#call('POST', '/oapi/v1.0.0/device/list', {
         body: { pageNum: page, pageSize: per, order: '', type: '', orgId },
       });
-      const batch = Array.isArray(data?.result) ? data.result : [];
-      rows.push(...batch);
       const total = Number(data?.total ?? 0);
+      const batch = Array.isArray(data?.result) ? data.result : null;
+      // Not being on this list is what makes a phone "gone" and its removal
+      // done, so half a list and one nobody can read are not a list.
+      if (!batch ? Number(data?.total ?? NaN) !== 0 : !batch.length && rows.length < total) {
+        throw new HttpError(502, 'Grandstream\'s list of phones could not be read, so it is not known whether this phone is on it. Nothing was changed.', { path: '/oapi/v1.0.0/device/list' });
+      }
+      if (!batch) break;
+      rows.push(...batch);
       // By the total when there is one: a page may be shorter than was asked for.
       if (!batch.length || (total ? rows.length >= total : batch.length < per)) break;
     }
@@ -2267,6 +2315,7 @@ export class GrandstreamGdms {
   async register({ mac, serial = '', reference, url, user, password, inService = false }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     const sn = String(serial).trim();
+    this.handing = password;
     if (!sn) throw this.#refusal(30003, '', undefined, '/oapi/v1.0.0/device/add');
     const { orgId, siteId } = await this.#where();
     const address = fanvilMac(mac);
@@ -2282,19 +2331,14 @@ export class GrandstreamGdms {
       if (code !== 30007) throw err;
       const held = await this.#record(mac);
       if (!held) throw new HttpError(502, 'Grandstream says it already has this phone, and does not list it in this GDMS account', err.details);
+      if (!sameMakerReference(held.deviceName, reference)) throw heldElsewhere('GDMS', held.deviceName);
       if (String(held.sn ?? '').trim().toLowerCase() !== sn.toLowerCase()) {
         throw notOurs(
           'This phone is already in GDMS with a different serial number, so it was left alone. '
             + 'Check the serial against the label under the phone.',
         );
       }
-      if (MAKER_REFERENCE.test(String(held.deviceName ?? '')) && !sameMakerReference(held.deviceName, reference)) {
-        throw notOurs('This phone is registered from another account on this portal. Deregister it there first.');
-      }
-      already = sameMakerReference(held.deviceName, reference);
-      if (!already) {
-        await this.#call('POST', '/oapi/v1.0.0/device/edit', { body: { ...entry, siteId: held.siteId ?? siteId } });
-      }
+      already = true;
     }
 
     // A phone that is working and already points here is not sent its address
@@ -2316,12 +2360,7 @@ export class GrandstreamGdms {
     if (!mac) return { ok: false };
     const held = await this.#record(mac);
     if (!held) return { ok: true, mac };
-    if (!sameMakerReference(held.deviceName, reference)) {
-      throw notOurs(
-        `GDMS holds this phone as "${held.deviceName ?? ''}", which this account did not write, so it was left alone. `
-          + 'If it should go, delete it in GDMS.',
-      );
-    }
+    if (!sameMakerReference(held.deviceName, reference)) throw heldElsewhere('GDMS', held.deviceName);
     const { orgId } = await this.#where();
     const data = await this.#call('POST', '/oapi/v1.0.0/device/delete', { body: { macList: [fanvilMac(mac)], orgId } });
     const refused = Array.isArray(data?.errorMacList) ? data.errorMacList[0] : null;

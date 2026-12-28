@@ -34,7 +34,7 @@ async function serve(handler) {
 export async function polyCloud({ user = 'inbound-user', password = 'inb<ound&"pw\'1', company = 'OurCompany' } = {}) {
   const state = {
     user, password, company, calls: [], subscribers: new Map(), phones: new Map(), profiles: new Set(),
-    /** Set to make every answer something no guide describes. */
+    /** Set to make every answer something no guide describes. `body` may be made from the request. */
     broken: null,
     /** The older spelling for the commands whose examples use it. */
     oldSpelling: false,
@@ -54,7 +54,7 @@ export async function polyCloud({ user = 'inbound-user', password = 'inb<ound&"p
     state.calls.push({ command, xml, method: req.method, path: req.url, type: req.headers['content-type'] });
     if (state.broken) {
       res.writeHead(state.broken.status, { 'content-type': 'text/html' });
-      return res.end(state.broken.body);
+      return res.end(typeof state.broken.body === 'function' ? state.broken.body(xml) : state.broken.body);
     }
     const answer = (code, message, inner = '') => {
       res.writeHead(200, { 'content-type': 'text/xml' });
@@ -120,6 +120,8 @@ export async function gdmsCloud({
   const state = {
     clientId, clientSecret, user, password, calls: [], phones: new Map(), stickers: new Map(), elsewhere: new Set(),
     tokens: new Set(), issued: 0, clock: 0, pageSize: 100,
+    /** Set to answer in the reference's place: given the call, the text to send, or nothing to leave it be. */
+    instead: null,
   };
   const { base, close } = await serve((req, res, raw) => {
     const url = new URL(req.url, 'http://x');
@@ -132,6 +134,11 @@ export async function gdmsCloud({
     const no = (retCode, msg = '') => send(200, { data: null, msg, retCode });
     const call = { method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), type, raw: raw.toString('utf8') };
     state.calls.push(call);
+    const instead = state.instead?.({ ...call, url: req.url });
+    if (instead !== undefined && instead !== null) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(instead);
+    }
 
     if (url.pathname === '/oapi/oauth/token') {
       const f = new URLSearchParams(raw.toString('utf8'));

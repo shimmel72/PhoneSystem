@@ -380,9 +380,15 @@ export function Provisioning() {
             removed
           </Badge>
         ) : canAutoRegister(p.vendor) && p.redirect_waits ? (
-          <span className="text-xs text-slate-400" title={p.redirect_waits}>
-            press Register
-          </span>
+          <div>
+            <span className="text-xs text-slate-400" title={p.redirect_waits}>
+              press Register
+            </span>
+            {/* What came of it, when somebody did. */}
+            {p.redirect_error && (
+              <p className="mt-1 max-w-[16rem] text-[11px] leading-snug text-slate-500 dark:text-neutral-400">{p.redirect_error}</p>
+            )}
+          </div>
         ) : canAutoRegister(p.vendor) ? (
           <span className="text-xs text-slate-400" title="Registered automatically; this one has not been done yet">
             queued

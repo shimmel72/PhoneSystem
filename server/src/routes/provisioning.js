@@ -1570,6 +1570,8 @@ router.post(
       }
       const missing = makerNeeds(device, tenant, vendor);
       if (missing) {
+        // On its row as well, where the answer sends people to look.
+        db.prepare('UPDATE devices SET redirect_error = ? WHERE id = ?').run(missing, device.id);
         failed.push({ device_id: device.id, label: device.label, error: missing });
         return;
       }

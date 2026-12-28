@@ -74,8 +74,11 @@ describe('Poly ZTP', () => {
   test('one that is somebody else\'s is neither moved nor deleted', async () => {
     for (const id of ['order-1207', THEIRS]) {
       cloud.phones.set('0004f2aabbcc', { id, profile: 'x' });
-      await assert.rejects(poly.register(phone), (err) => err.details.not_ours && /did not make/.test(err.message));
-      await assert.rejects(poly.unregister(phone), (err) => err.details.not_ours === true);
+      // And is not named: the one is another customer, the other may be one too.
+      const said = (err) => err.details.not_ours === true && !JSON.stringify([err.message, err.details]).includes(id.slice(0, 10))
+        && (id === THEIRS ? /registered from another account on this portal/ : /this portal did not put it there/).test(err.message);
+      await assert.rejects(poly.register(phone), said);
+      await assert.rejects(poly.unregister(phone), said);
       assert.deepEqual(cloud.phones.get('0004f2aabbcc'), { id, profile: 'x' });
     }
   });
@@ -123,6 +126,25 @@ describe('Poly ZTP', () => {
     await assert.rejects(poly.checkMac(phone.mac), (err) => err.details.retry === true);
   });
 
+  test('an answer that quotes the request back does not carry the password to whoever reads it', async () => {
+    const quotes = [
+      (xml) => xml,
+      (xml) => `<html>cannot parse ${xml.replace(/["']/g, '')}</html>`,
+      () => `Error for user ${cloud.user} / ${cloud.password}`,
+      (xml) => `<response><status ErrorCode='9' ErrorMessage="${xml.replaceAll('"', '&quot;').replaceAll('<', '&lt;')}"/></response>`,
+      () => `<response><status ErrorCode='9' ErrorMessage='bad: ${encodeURIComponent(cloud.password)}'/></response>`,
+    ];
+    for (const body of quotes) {
+      cloud.broken = { status: 200, body };
+      for (const ask of [() => poly.register(phone), () => poly.unregister(phone), () => poly.test(), () => poly.checkMac(phone.mac).then((r) => { throw new Error(JSON.stringify(r)); })]) {
+        await assert.rejects(ask(), (err) => {
+          const text = JSON.stringify([err.message, err.details ?? null]);
+          return !/pw(?:'|&|%27)/.test(text) || assert.fail(text);
+        }, String(body));
+      }
+    }
+  });
+
   test('nothing in what is kept for diagnosis is the password', async () => {
     await poly.register(phone);
     assert.match(poly.lastRequest.body, /password="<redacted>"/);
@@ -150,6 +172,7 @@ describe('Grandstream GDMS', () => {
     cloud.stickers.set('000b82aabbcc', '20EZ123456');
     cloud.clock = 0;
     cloud.pageSize = 100;
+    cloud.instead = null;
     gdms = driver();
   });
   const held = () => cloud.phones.get('000b82aabbcc');
@@ -183,14 +206,69 @@ describe('Grandstream GDMS', () => {
     assert.equal(cloud.phones.size, 0);
   });
 
-  test('a phone the owner added by hand is taken over only on the right serial', async () => {
+  test('a phone the owner added by hand is never taken over nor deleted, right serial or not', async () => {
     cloud.phones.set('000b82aabbcc', { mac: '00:0B:82:AA:BB:CC', sn: '20EZ123456', deviceName: 'Lobby', siteId: 77, orgId: 48 });
-    await assert.rejects(gdms.register({ ...phone, serial: 'GUESS' }), (err) => err.details.not_ours === true);
+    const left = (err) => err.details.not_ours === true && !err.message.includes('Lobby') && /did not put it there/.test(err.message);
+    for (const serial of ['GUESS', phone.serial]) await assert.rejects(gdms.register({ ...phone, serial }), left);
+    await assert.rejects(gdms.unregister(phone), left);
     assert.equal(held().deviceName, 'Lobby');
     assert.equal(held().settings, undefined);
+    // Deleted there by whoever runs that account, it may come.
+    cloud.phones.delete('000b82aabbcc');
     await gdms.register(phone);
     assert.equal(held().deviceName, OURS);
-    assert.equal(held().siteId, 77, 'and stays at the site it was at');
+  });
+
+  test('a list of phones nobody can read is not a list without this phone on it', async () => {
+    await gdms.register(phone);
+    const list = (data) => ({ path: at }) => (at === '/oapi/v1.0.0/device/list' ? JSON.stringify({ retCode: 0, msg: '', data }) : null);
+    for (const data of [null, {}, [], { result: null }, { result: null, total: 1 }, { result: 'none', total: 1 }, { result: [], total: 1 }]) {
+      cloud.instead = list(data);
+      await assert.rejects(gdms.unregister(phone), /list of phones could not be read/, JSON.stringify(data));
+      await assert.rejects(gdms.checkMac(phone.mac), /list of phones could not be read/);
+    }
+    for (const data of [{ result: [], total: 0 }, { result: null, total: 0 }, { result: [] }]) {
+      cloud.instead = list(data);
+      assert.equal((await gdms.checkMac(phone.mac)).absent, true, JSON.stringify(data));
+    }
+    // The second page of two.
+    const two = [{ mac: '000B82000001' }];
+    cloud.instead = (call) => (/list$/.test(call.path) && /device/.test(call.path) ? JSON.stringify({ retCode: 0, data: { total: 2, result: JSON.parse(call.raw).pageNum === 1 ? two : [] } }) : null);
+    await assert.rejects(gdms.unregister(phone), /list of phones could not be read/);
+    cloud.instead = null;
+    assert.ok(held());
+    // Nor is an answer that is nothing at all explained in a program's words.
+    cloud.instead = () => 'null';
+    await assert.rejects(gdms.unregister(phone), /answer could not be read \(HTTP 200\)/);
+    await assert.rejects(driver().test(), /answer could not be read/);
+  });
+
+  test('an answer that quotes the request back carries no secret to whoever reads it', async () => {
+    const digest = gdmsPasswordDigest(cloud.password);
+    const quotes = [
+      (c) => `<html>${c.url} ${c.raw}</html>`,
+      (c) => JSON.stringify({ retCode: 5, msg: `cannot read ${c.url} ${c.raw}` }),
+      (c) => JSON.stringify({ retCode: 5, msg: `values: ${[...Object.values(c.query), ...new URLSearchParams(c.raw).values()].join(' ')}` }),
+      (c) => JSON.stringify({ error: `${c.url} ${c.raw}`, error_description: Object.values(c.query).join(' ') }),
+    ];
+    for (const quote of quotes) {
+      for (const all of [true, false]) {
+        const d = driver();
+        let sent = [];
+        cloud.instead = (c) => {
+          if (!all && c.path === '/oapi/oauth/token') return null;
+          sent = [cloud.clientSecret, digest, c.query.access_token, c.query.signature, 'p<w&', 'p&lt;w'].filter(Boolean);
+          return quote(c);
+        };
+        for (const ask of [() => d.register(phone), () => d.unregister(phone), () => d.test()]) {
+          await assert.rejects(ask(), (err) => {
+            const text = JSON.stringify([err.message, err.details ?? null]);
+            for (const secret of sent) assert.ok(!text.includes(secret), `${secret} in ${text}`);
+            return true;
+          });
+        }
+      }
+    }
   });
 
   test('another customer\'s phone is not taken, even with the right serial, nor deleted', async () => {
@@ -522,6 +600,56 @@ describe('in the portal', () => {
     assert.equal((await row(oldPoly)).provisioning_user, '', 'and it can still fetch as it always did');
   });
 
+  test('what is told about a phone somebody else has names nobody, and the wrong answer is nowhere', async () => {
+    const theirs = await inDb(`return db.prepare("SELECT u.email, t.slug, t.id, (SELECT user_id FROM extensions WHERE tenant_id = t.id AND user_id IS NOT NULL ORDER BY id LIMIT 1) AS holder FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.email = 'admin@sunrise.demo.com'").get();`);
+    const theirToken = await portal.login(theirs.email);
+    await inDb(`db.prepare("UPDATE tenants SET provisioning_token = CASE provisioning_token WHEN '' THEN '${'d'.repeat(32)}' ELSE provisioning_token END, provisioning_user = 'prov-s', provisioning_password = '', poly_profile = 'S', poly_profile_login = 'prov-s' WHERE id = ${theirs.id}").run();`);
+    poly.profiles.add('S');
+    gdms.stickers.set('000b82000040', 'SN-40');
+    const ours = await addPhone({ label: 'Ours', phone_model_id: models.grandstream.id, mac_address: '000b82000040', serial_number: 'SN-40' });
+    assert.equal((await row(ours)).redirect_status, 'registered');
+    const slug = await inDb(`return db.prepare('SELECT slug FROM tenants WHERE id = ${acme}').get().slug;`);
+    const add = async (over) => {
+      const res = await send('POST', '/devices', { label: 'Copy', kind: 'desk_phone', user_id: theirs.holder, ...over }, theirToken);
+      assert.equal(res.status, 201, res.text);
+      return [res.body.data?.id ?? res.body.data?.device?.id, res.text];
+    };
+    for (const over of [
+      { phone_model_id: models.edge.id, mac_address: '0004f2000020' },
+      { phone_model_id: models.grandstream.id, mac_address: '000b82000040', serial_number: 'SN-40' },
+    ]) {
+      const [id, added] = await add(over);
+      const seen = [added];
+      for (const method of ['POST', 'DELETE']) {
+        const res = await send(method, `/provisioning/devices/${id}/redirect`, method === 'POST' ? {} : undefined, theirToken);
+        assert.equal(res.status, 502, res.text);
+        assert.match(res.body.error, /registered from another account on this portal/);
+        seen.push(res.text, (await get('/provisioning/status', theirToken)).text, JSON.stringify(await row(id)));
+      }
+      // And if the maker quotes what it was sent, that is not passed on either.
+      poly.broken = { status: 200, body: (xml) => xml };
+      gdms.instead = (c) => (c.path === '/oapi/oauth/token' ? null : `<p>${c.url}</p>`);
+      seen.push((await send('POST', `/provisioning/devices/${id}/redirect`, {}, theirToken)).text, JSON.stringify(await row(id)));
+      poly.broken = null;
+      gdms.instead = null;
+      seen.push(JSON.stringify(await inDb(`return db.prepare("SELECT detail FROM audit_log WHERE entity_id = '${id}'").all();`)));
+      for (const text of seen) {
+        assert.ok(!text.includes(`skyway-${slug}`), text);
+        assert.ok(!/access_token=tok|inb&lt;ound|inb<ound/.test(text), text);
+      }
+      assert.equal((await send('DELETE', `/devices/${id}`, undefined, theirToken)).status, 200);
+    }
+    assert.ok(poly.phones.has('0004f2000020') && gdms.phones.has('000b82000040'));
+    await inDb(`db.prepare('DELETE FROM redirect_orphans').run();`);
+  });
+
+  test('"Register all" leaves its reason on the row it tells people to look at', async () => {
+    await inDb(`db.prepare("UPDATE devices SET serial_number = '' WHERE id = ?").run(${oldGrandstream});`);
+    const all = await send('POST', '/provisioning/redirect/bulk', {}, adminToken);
+    assert.ok(all.body.data.failed.some((p) => p.device_id === oldGrandstream));
+    assert.match((await row(oldGrandstream)).redirect_error, /no serial number is recorded/);
+  });
+
   test('typing in another customer\'s MAC takes nothing from them', async () => {
     const other = await inDb(`const t = db.prepare("SELECT * FROM tenants WHERE id != ? AND status = 'active' ORDER BY id LIMIT 1").get(${acme});
       const token = t.provisioning_token || 'c'.repeat(32);
@@ -535,7 +663,7 @@ describe('in the portal', () => {
     assert.equal((await send('POST', `/provisioning/devices/${other.id}/redirect`, {}, adminToken)).status, 404);
     await sweep();
     assert.equal((await row(other.id)).redirect_status, 'failed');
-    assert.match((await row(other.id)).redirect_error, /did not make/);
+    assert.match((await row(other.id)).redirect_error, /registered from another account/);
     assert.equal((await send('DELETE', `/devices/${other.id}?tenantId=${other.tenant}`)).status, 200);
     await drain();
     assert.deepEqual(poly.phones.get('0004f2000020'), held);
