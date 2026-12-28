@@ -87,6 +87,8 @@ the **Devices** page stays off until it is switched back on there.
 - After a reload most browsers play no sound until the page has been clicked on.
   The page says so while that is the case, on every page; one click anywhere is
   enough. Calls are shown all the same.
+- **Hang up** ends the call on the phone system too, also when the other side
+  answers in that very moment.
 - Closing or reloading the page during a call ends the call, so the browser asks
   first.
 - **Signing out disconnects it**, and ends an ordinary call. Signing out in another
@@ -306,6 +308,13 @@ those used (relaying over TCP and IPv6), and `dnf upgrade` or
   `Replaces` naming the second (RFC 3891): the switch joins the two and hangs up
   both of this phone's. Nothing is hung up here before the switch has said it
   worked.
+- **Hang up as the call is answered:** the answer can be on its way when the call
+  is taken back. JsSIP 3.13.9 then ignores it, and the switch keeps the call for 32
+  seconds with nobody on this end. The page marks a call that was taken back from
+  here (`_is_canceled`, the library's own mark for one taken back even earlier),
+  and the library accepts the answer and hangs up. The mark is not part of what the
+  library promises to keep, so `server/test/browser-phone.test.js` tries it with the
+  real library: run it before moving to another version.
 - **Connecting by itself:** each browser makes up a name for itself and keeps it
   (`phonesystem.browserphone` in its storage; it opens nothing). Connect writes
   that name to `devices.webrtc_browser`, and a page whose browser has that name
@@ -379,6 +388,10 @@ PUT  /api/softphone/people/:id    administrators: { enabled } for one person
   911 while an administrator switched the web page off or reset the password.
 - Which call the buttons work on, and what the phone may call:
   `server/test/browser-phone.test.js`.
+- **Hang up**, **Disconnect** and going back to a caller on hold, pressed as the
+  other side answers: aimed tries in a browser against Asterisk 22.8.2 with a
+  made-up carrier, on calls to 911, 933 and an ordinary number. Before, the switch
+  kept each of them for 32 seconds. Now both sides are gone at once.
 - The media relay: `server/test/turn-installer.test.js`, and calls from a browser
   that was allowed to use nothing but the relay, against Asterisk 22.8.2, with a
   password the portal made: sound both ways through coturn 4.19.2 over UDP, over
