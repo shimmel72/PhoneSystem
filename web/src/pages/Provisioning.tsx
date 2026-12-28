@@ -12,6 +12,7 @@ import {
 } from '../components/ui';
 import { TemplateTest } from '../components/test-phone';
 import { PhoneDirectoryCard } from '../components/phone-directory';
+import { TransportMoveCard } from '../components/transport-move';
 import { TestPhones } from './TestPhones';
 
 /**
@@ -655,6 +656,8 @@ export function Provisioning() {
       {entered && <ServerCard server={server} params={params} />}
 
       {entered && <PhoneDirectoryCard key={current?.id ?? 'none'} params={params} canChange={canEdit} />}
+
+      {entered && canEdit && <TransportMoveCard key={`encryption-${current?.id ?? 'none'}`} params={params} />}
 
       {/* The vendor account that makes zero-touch possible. Reseller/platform
           only -- it is their relationship with the hardware vendor, and a

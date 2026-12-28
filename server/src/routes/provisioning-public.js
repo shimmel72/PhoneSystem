@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
 import { decideFetch, decidePhonebook, macIn, mayCarryPassword } from '../services/provisioning-access.js';
+import { noteFetched } from '../lib/transport-stage.js';
 import { PROGRAM, redeemSetupCode } from '../lib/setup-code.js';
 
 export const router = Router();
@@ -385,6 +386,7 @@ router.get('/:token/:file', (req, res) => {
       agent,
       answer.fetched,
     );
+    noteFetched(answer.fetched, answer.result?.stage);
   }
   if (answer.audit) record({ req, ...answer.audit });
   if (answer.refusal) noteRefusal(answer.refusal.deviceId, answer.refusal.reason);

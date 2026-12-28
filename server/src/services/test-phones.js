@@ -190,7 +190,7 @@ export function liveReady() {
  * being able to reach itself by its public name; then at its network address,
  * for a switch that listens only there. Never from a phone's file.
  */
-function switchHosts() {
+export function switchHosts() {
   const set = String(process.env.VIRTUAL_PHONE_SWITCH ?? '').trim();
   if (set) return [set];
   const registrar = registrarHost().host;
