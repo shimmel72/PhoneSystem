@@ -1267,7 +1267,11 @@ router.post(
     const before = locationFor(device.id);
 
     if (body.answer === 'keep') {
-      if (!isComplete(before)) throw new HttpError(409, 'This phone has no complete 911 address to keep. Set one.');
+      if (!isDispatchable(before)) {
+        throw new HttpError(409, isComplete(before)
+          ? `This phone's 911 address, ${formatAddress(before)}, is saved and not registered, so a 911 call from it carries no address. Register it, or another one.`
+          : 'This phone has no complete 911 address to keep. Set one.');
+      }
       db.prepare('UPDATE devices SET site_check = ? WHERE id = ?').run(siteAddress(site) ? keptMark(site) : '', device.id);
       audit(req, {
         action: 'e911.site_address_kept',

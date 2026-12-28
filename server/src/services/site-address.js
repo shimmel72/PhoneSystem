@@ -1,6 +1,6 @@
 import { db } from '../db/index.js';
 import { EMERGENCY_KINDS, canCall911 } from '../lib/emergency-only.js';
-import { formatAddress, isComplete, locationFor } from './e911.js';
+import { formatAddress, isComplete, isDispatchable, locationFor } from './e911.js';
 
 /**
  * A site's address, and whether each phone on the site is really there.
@@ -47,7 +47,9 @@ export const keptMark = (site) => `${site.id}|${PARTS.map((p) => plain(site[p]))
  *
  *   offers   the site's address in one line, or '' when the site has none
  *   reason   why it is asked, in words
- *   may_keep whether it has an address that could be right as it is
+ *   may_keep whether it has an address that could be right as it is: one the
+ *            carrier has. An address that is only saved here is not where
+ *            responders would go, and "keep it" would sound as if it were
  *
  * `device` needs kind, status and site_check; `location` is its row in
  * e911_locations or null.
@@ -57,10 +59,12 @@ export function siteCheck(device, site, location) {
   const has = isComplete(location);
   const now = formatAddress(location);
   const offered = siteAddress(site);
-  const asked = { site_id: site.id, site: site.name, may_keep: has };
+  const registered = isDispatchable(location);
+  const asked = { site_id: site.id, site: site.name, may_keep: registered };
   if (!offered) {
     // Nothing to offer, but a phone that was moved may have the old office's.
-    if (device.site_check !== 'ask' || !has) return null;
+    // One with nothing registered is on the list of those already.
+    if (device.site_check !== 'ask' || !registered) return null;
     return { ...asked, offers: '', reason: `It was put on ${site.name}, and its 911 address is ${now}. Is it still there?` };
   }
   if (has && same(offered, location)) return null;
@@ -68,8 +72,10 @@ export function siteCheck(device, site, location) {
   return {
     ...asked,
     offers: formatAddress(offered),
-    reason: has
+    reason: registered
       ? `It is on ${site.name}, and its 911 address is ${now}. Responders would be sent there.`
+      : has
+      ? `It is on ${site.name}. Its own 911 address, ${now}, is saved and not registered, so a 911 call from it carries no address.`
       : `It is on ${site.name} and has no complete 911 address of its own.`,
   };
 }

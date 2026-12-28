@@ -63,6 +63,7 @@ What stays as it was:
 
 - **911 and 933** always send the number and address of the phone they are
   dialled from. A site's number is never used for them.
+- **988 and 711** show the site's number, as any other call does.
 - `*67` in front of a number hides whatever would have been shown.
 - At a [hot desk](hot-desking.md) the number goes with whoever is signed in, so
   their site's, not the desk's.
@@ -73,7 +74,8 @@ What stays as it was:
 
 A person's page (**Users**, then the person) says under Caller ID which number
 their calls show now, and where it comes from. The caller name (CNAM) belongs
-to the number, so a site's calls show the name published for the site's number.
+to the number, so a site's calls show the name published for the site's number,
+and no company name if none has been published for it (**Phone numbers**).
 
 ### A site's address, and 911
 
@@ -88,7 +90,8 @@ asked, for that phone:
   phone before (its callback number, the name sent, notes) stays.
 - **Keep the address it has** is for a phone that is on the site and somewhere
   else, or on another floor. It is not asked about again unless the phone is
-  moved or the site's address changes.
+  moved or the site's address changes. It is offered only where that address
+  is registered: one that is only saved is not where responders would go.
 - **Type another address** opens the phone's own form, which has a button to
   fill in the site's.
 
@@ -99,7 +102,9 @@ answer is what a dispatcher is told about one phone.
 moved from Cleveland to Akron still sends responders to Cleveland, and that is
 said in red on the Devices page and listed under **Phones on a site** on the
 Emergency (E911) page until it is answered. Correcting a site's address asks
-again about the phones there and changes none of them.
+again about the phones there and changes none of them. Taking the phone off its
+site, or removing the site, drops the question unanswered: the phone keeps the
+address it had.
 
 If the carrier does not accept the site's address, a phone that was registered
 keeps its registration and you are told what is wrong. A phone that had none

@@ -216,6 +216,23 @@ describe('phones on a site, and 911', () => {
     assert.deepEqual(rows('SELECT site_id, site_check FROM devices WHERE id = ?', desks[0])[0], { site_id: null, site_check: '' });
   });
 
+  test('an address that is saved and not registered is not said to be where responders go, nor kept', async () => {
+    await ok(ADMIN, `/e911/${desks[4]}`, { ...AKRON, street: '1400 Carnegie Ave', city: 'Cleveland', postal_code: '44115' }, 'PUT');
+    const [check] = (await place([desks[4]], toledo)).site_checks;
+    assert.match(check.reason, /1400 Carnegie Ave.* is saved and not registered, so a 911 call from it carries no address/);
+    assert.doesNotMatch(check.reason, /Responders/);
+    assert.equal(check.may_keep, false);
+    const kept = await answer(desks[4], { answer: 'keep' });
+    assert.equal(kept.status, 409);
+    assert.match(kept.body.error, /saved and not registered/);
+    // Registered, there is something to keep.
+    await ok(ADMIN, `/e911/${desks[4]}/register`, {});
+    const [now] = (await asked()).filter((c) => c.device_id === desks[4]);
+    assert.deepEqual([now.may_keep, /Responders would be sent there/.test(now.reason)], [true, true]);
+    run('DELETE FROM e911_locations WHERE device_id = ?', desks[4]);
+    await place([desks[4]], null);
+  });
+
   test('a site with no address asks only about a phone that was put there with one', async () => {
     const { site_checks } = await place([desks[0], desks[4]], bare);
     assert.deepEqual(site_checks.map((c) => [c.device_id, c.offers]), [[desks[0], '']]);

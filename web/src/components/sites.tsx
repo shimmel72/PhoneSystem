@@ -257,7 +257,7 @@ export function SitesCard({ sites, params }: { sites: Site[]; params: Params }) 
                   disabled={remove.isPending}
                   onClick={() =>
                     confirm(
-                      `Remove ${s.name}? Its people and phones are then on no site${s.caller_id ? ', and their calls stop showing its number' : ''}. No phone’s 911 address changes.`,
+                      `Remove ${s.name}? Its people and phones are then on no site${s.caller_id ? ', and their calls stop showing its number' : ''}. No phone’s 911 address changes, and any question still open about one is dropped: check the phones that were moved here.`,
                     ) && remove.mutate(s)
                   }
                 >
@@ -320,6 +320,7 @@ function SiteModal({ site, params, onClose }: { site: Site | null; params: Param
     queryKey: ['caller-id-numbers', params],
     queryFn: () => api<any[]>(`/caller-id/numbers${qs(params)}`),
   });
+  const nameless = Boolean(form.caller_id) && numbers.some((n) => n.e164 === form.caller_id && !n.live);
   const gone = form.caller_id && !numbers.some((n) => n.e164 === form.caller_id);
   // Written before a site's address was kept in parts: shown, and kept as it
   // is until the parts are filled in.
@@ -376,6 +377,11 @@ function SiteModal({ site, params, onClose }: { site: Site | null; params: Param
                 </option>
               ))}
             </Select>
+            {nameless && (
+              <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+                No caller name is published for this number, so calls that show it do not carry your company’s name. Phone numbers is where one is published.
+              </span>
+            )}
           </Field>
         </div>
         <div>
