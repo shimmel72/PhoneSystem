@@ -7,6 +7,7 @@ import { numberToCall } from '../lib/dial';
 import { toastMessage } from '../lib/errors';
 import { phone as shown } from '../lib/format';
 import { post } from '../lib/hooks';
+import { isLive, useLive } from '../lib/live';
 import { useSoftphone, useSoftphoneStatus } from './softphone';
 import { Button, Field, Select, cx, useToast } from './ui';
 
@@ -141,21 +142,35 @@ export function ClickToCallProvider({ children }: { children: ReactNode }) {
     );
   }, [toast]);
 
-  // Did they pick it up? The answer to placing the call cannot say.
+  // Did they pick it up? The answer to placing the call cannot say. The server
+  // does, at once, over the live connection, and it is asked as well: at the
+  // pace it always was where there is no such connection.
   const id = call?.state === 'ringing' ? call.id : '';
+  const early = useRef<Placed | null>(null);
+  const became = useCallback((d: Placed) => {
+    if (d.state === 'ringing') return;
+    setCall((c) => (c?.id === d.call_id && c.state === 'ringing' ? { ...c, state: d.state === 'answered' ? 'answered' : 'failed', message: d.message } : c));
+  }, []);
+  useLive('click.result', (d: Placed) => {
+    early.current = d;
+    became(d);
+  }, call?.state === 'asking' || call?.state === 'ringing');
   useEffect(() => {
     if (!id) return;
+    // It can be over before the answer to placing it is here.
+    if (early.current?.call_id === id) return became(early.current);
     const until = Date.now() + ASK_FOR_MS;
-    const over = (patch: Partial<Shown>) => setCall((c) => (c?.id === id ? { ...c, ...patch } : c));
+    let turn = 0;
     const t = window.setInterval(() => {
-      if (Date.now() > until) return over({ state: 'failed', message: 'The phone system did not say what became of this call.' });
-      api<Placed>(`/system/originate/${id}`, { background: true }).then(
-        (d) => d.state !== 'ringing' && over({ state: d.state === 'answered' ? 'answered' : 'failed', message: d.message }),
-        () => undefined, // asked again in a moment
-      );
+      if (Date.now() > until) {
+        return setCall((c) => (c?.id === id ? { ...c, state: 'failed', message: 'The phone system did not say what became of this call.' } : c));
+      }
+      // The first time always: the connection may be newer than the answer.
+      if (turn++ % 4 && isLive()) return;
+      api<Placed>(`/system/originate/${id}`, { background: true }).then(became, () => undefined); // asked again in a moment
     }, 1500);
     return () => window.clearInterval(t);
-  }, [id]);
+  }, [id, became]);
   const done = call?.state === 'answered' && !touched;
   useEffect(() => {
     if (!done) return;

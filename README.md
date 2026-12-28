@@ -3192,6 +3192,11 @@ it is stated in the source. It exists for the ordinary case — a looping client
 a scanner, a slow password list — not to stop a determined attacker, who is
 already stopped by bcrypt and by 256-bit link tokens.
 
+An open page can be told something at once instead of asking for it, over one
+long answer to an ordinary request: no port and no proxy setting, 300 at a time
+unless `LIVE_STREAMS_MAX` says otherwise, and every page works without it.
+What it needs of nginx when there are more: [docs/live-connection.md](docs/live-connection.md).
+
 Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer` (full URLs would otherwise leak media and quote
 tokens through the `Referer` header), `Cross-Origin-Opener-Policy` and a

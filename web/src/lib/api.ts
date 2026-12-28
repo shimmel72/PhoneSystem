@@ -255,7 +255,7 @@ export const keepSession = () => {
 export const hasSession = () => mine !== null;
 
 /** Who a session belongs to. Read for comparing only; the server decides what it opens. */
-function accountOf(token: string | null) {
+export function accountOf(token: string | null) {
   try {
     const { actor, sub } = JSON.parse(atob(token!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
     return `${actor}:${sub}`;

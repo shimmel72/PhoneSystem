@@ -109,6 +109,8 @@ import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
 import { router as myRoutes } from './routes/my.js';
+import { router as liveRoutes, nobodyIsThere } from './routes/live.js';
+import { closeStreams, watchForChanges } from './lib/live-stream.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
@@ -241,6 +243,8 @@ app.use(express.json({ limit: '1mb' }));
 // whether or not its route recorded it -- see middleware/audit-all.js. Ahead
 // of every router so it sees them all; it writes once the response is sent.
 app.use('/api', auditEveryChange());
+// Whatever was changed may have ended somebody's right to be told things live.
+app.use('/api', watchForChanges());
 
 /**
  * Which carrier integrations are live, and whether they are configured.
@@ -488,6 +492,9 @@ app.use(
   provisioningPublicRoutes,
 );
 
+// The live connection of an open page asks as nobody: see routes/live.js.
+app.use('/api/live', nobodyIsThere);
+
 // Everything below requires a session and carries a tenancy scope.
 // Exported for test/platform-roles.test.js, which walks the routes there are.
 export const secured = express.Router();
@@ -571,6 +578,8 @@ secured.use('/softphone', softphoneRoutes);
 // What an ordinary person's own web page shows about them. See
 // lib/personal-portal.js for everything else that page may reach.
 secured.use('/my', myRoutes);
+// What an open page is told without asking (lib/live-stream.js).
+secured.use('/live', liveRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);
@@ -1429,6 +1438,9 @@ function shutdown(signal) {
   }
   stopping = true;
   console.log(`[api] ${signal} -- shutting down`);
+
+  // First: each open page holds a connection that would otherwise be waited for.
+  closeStreams();
 
   clearInterval(retentionTimer);
   clearInterval(cnamTimer);

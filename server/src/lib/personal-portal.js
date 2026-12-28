@@ -91,6 +91,8 @@ export const PERSONAL_ROUTES = [
   'GET /api/my/phones',
   'POST /api/system/originate',
   'GET /api/system/originate/:call',
+  // Being told of it at once, on the same terms (lib/live-stream.js).
+  'GET /api/live/stream',
   'PATCH /api/extensions/:id',
   // Their voicemail.
   'GET /api/voicemail',

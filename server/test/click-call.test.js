@@ -305,11 +305,29 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     await quiet();
   });
 
-  test('busy is busy, not a success', async () => {
+  test('busy is busy, not a success, and the open page of whoever pressed it hears so at once', async () => {
+    const { signToken } = await import('../src/middleware/auth.js');
+    const { openStream, closeStreams } = await import('../src/lib/live-stream.js');
+    const page = (name) => {
+      const id = db.prepare("INSERT INTO users (tenant_id, email, name, role, account_kind, password_hash) VALUES (?, ?, ?, 'customer_admin', 'portal', 'x')").run(T, `${name}@example.com`, name).lastInsertRowid;
+      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      const got = [];
+      openStream(
+        { user, tokenAudience: 'portal', headers: { authorization: `Bearer ${signToken(user, 'portal', { mfaOk: true })}` } },
+        { on() {}, writeHead() {}, write: (t) => got.push(t), end() {}, destroy() {}, writableLength: 0 },
+      );
+      return { user, got };
+    };
+    const [mine, colleague] = [page('presses'), page('colleague')];
     answer = busy;
-    const call = await place('2125550143');
-    assert.equal((await ends(call.call_id)).state, 'busy');
+    const req = { ...REQ, user: { ...mine.user, is_staff: false } };
+    const call = await placeCall({ req, tenant: tenant(), line: '1002', to: '2125550143' });
+    await until('the page to hear', () => mine.got.length > 1);
+    assert.deepEqual(JSON.parse(mine.got[1].split('data: ')[1]), placedCall({ req, id: call.call_id }));
+    assert.equal(placedCall({ req, id: call.call_id }).state, 'busy');
+    assert.equal(colleague.got.length, 1);
     assert.deepEqual(left, []);
+    closeStreams();
   });
 
   test('rung out is not picked up; and the line is not rung twice at once', async () => {

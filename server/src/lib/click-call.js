@@ -7,6 +7,7 @@ import { holderOf, parkedNumbers } from './numbering.js';
 import { isPlainUser, ownLineNumbers } from './own-lines.js';
 import { devicesOnLine, realDevices, silenced } from './ring-set.js';
 import { emergencyNumberIn, withoutHideCode, serviceNumber } from './service-numbers.js';
+import { publish } from './live-stream.js';
 import { countHit } from '../middleware/throttle.js';
 import { asterisk } from '../services/asterisk.js';
 
@@ -228,7 +229,10 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
   if (!answer.success) call.state = 'not_connected';
   const reply = { ...answer, ...shown(call), message: answer.success ? CALL_STATES.ringing : answer.message || CALL_STATES.not_connected };
   outcome?.then((state) => {
-    if (call.state === 'ringing') call.state = state in CALL_STATES ? state : 'unknown';
+    if (call.state !== 'ringing') return;
+    call.state = state in CALL_STATES ? state : 'unknown';
+    // To the open page of whoever pressed the number, and to nobody else's.
+    if (!req.user.is_staff && !req.apiKey) publish({ tenantId: tenant.id, userIds: [req.user.id], event: 'click.result', data: shown(call) });
   });
   return reply;
 }
