@@ -829,7 +829,7 @@ CREATE TABLE IF NOT EXISTS transport_moves (
   -- preparing the switch is being told to take it either way
   -- sent      the phone has been told
   -- checking  it is on the encrypted connection; no encrypted call heard yet
-  -- moved     done
+  -- moved     done; it has its old connection in reserve
   -- put_back  on its old setting again; `note` says why
   status         TEXT    NOT NULL DEFAULT 'waiting',
   open           INTEGER NOT NULL DEFAULT 0,

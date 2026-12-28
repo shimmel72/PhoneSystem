@@ -27,7 +27,7 @@ const TRANSPORTS = path.join(process.env.ASTERISK_ETC, 'pjsip.conf');
 fs.writeFileSync(TRANSPORTS, '[transport-tls]\ntype=transport\nprotocol=tls\n');
 
 const { db, migrate } = await import('../src/db/index.js');
-const { asterisk, renderPjsipConf } = await import('../src/services/asterisk.js');
+const { AmiDriver, asterisk, renderPjsipConf } = await import('../src/services/asterisk.js');
 const { renderForDevice } = await import('../src/services/provisioning.js');
 const { noteFetched, withStandby } = await import('../src/lib/transport-stage.js');
 const moves = await import('../src/services/transport-move.js');
@@ -75,7 +75,7 @@ class Switch {
     const on = this.phones.get(endpoint);
     return {
       transport: /^transport=(.*)$/m.exec(text)[1], either_way: /^media_encryption_optimistic=yes$/m.test(text), idle: this.busy !== endpoint,
-      contacts: on === undefined ? [] : [{ encrypted: on, answers: true }],
+      contacts: on === undefined ? [] : [{ encrypted: on, answers: !this.silent, known: !this.silent }],
     };
   }
   async notifyEndpoint(endpoint, event) { this.told.push([endpoint, event]); return this.hears ? { success: true, message: '' } : { success: false, message: 'nobody there' }; }
@@ -190,6 +190,59 @@ describe('the order', () => {
     for (let i = 0; i < 4; i++) await pass();
     assert.equal(count('sent') + count('preparing'), 5, 'the base among them');
     assert.equal(count('waiting'), 3);
+  });
+
+  test('one that was moved keeps both connections, and is put back when it loses the encrypted one for ten minutes', async () => {
+    const d = add();
+    pbx.signIn(d);
+    put(d);
+    await pass();
+    await through(d);
+    const both = () => /^account\.1\.sip_server\.1\.transport_type = 2$/m.test(renderForDevice(d.id).body) && /^account\.1\.sip_server\.2\.transport_type = 0$/m.test(renderForDevice(d.id).body);
+    noteFetched(d.id, renderForDevice(d.id).stage);
+    assert.ok(both());
+    // Every phone moved so far stays on the list. One that is where it should be is not asked about.
+    pbx.contacts.set(d.sip_username, { registered: true, reachable: true, uri: `sip:${d.sip_username}@192.0.2.1:5061;transport=TLS` });
+    const ask = pbx.phoneConnections;
+    let asked = 0;
+    pbx.phoneConnections = (e) => { asked += 1; return ask.call(pbx, e); };
+    for (let i = 0; i < 5; i++) await pass({ now: Date.now() + i * 86_400_000 });
+    assert.deepEqual([asked, row(d).status, row(d).open], [0, 'moved', 1]);
+
+    pbx.signIn(d, false);
+    await pass();
+    assert.equal(row(d).status, 'sent');
+    assert.equal(db.prepare('SELECT transport FROM devices WHERE id = ?').get(d.id).transport, 'transport-udp');
+    assert.ok(both(), 'and it can still go back to it');
+    pbx.signIn(d, true);
+    await pass();
+    await pass();
+    assert.equal(row(d).status, 'moved', 'with no second call to make');
+    pbx.signIn(d, false);
+    await pass();
+    await pass({ now: Date.now() + 11 * 60_000 });
+    assert.equal(row(d).status, 'put_back');
+    assert.ok(!both());
+  });
+
+  test('a phone put back is followed until it has answered the switch where it is now', async () => {
+    const d = add();
+    pbx.signIn(d);
+    put(d);
+    await pass();
+    await through(d);
+    moves.putBack(req(), account(1), d.id);
+    noteFetched(d.id, renderForDevice(d.id).stage);
+    pbx.signIn(d, false);
+    const asked = [];
+    pbx.askIfThere = async (e) => { asked.push(e); };
+    pbx.silent = true;
+    for (let i = 0; i < 3; i++) await pass();
+    assert.equal(row(d).open, 1);
+    assert.ok(asked.length);
+    pbx.silent = false;
+    await pass();
+    assert.equal(row(d).open, 0);
   });
 
   test('nothing is said to a phone before the switch takes it either way', async () => {
@@ -392,4 +445,14 @@ describe('who may ask, on a running portal', () => {
     assert.equal((await as(ADMIN, `/devices/${desk.id}`, { transport: 'transport-udp', label: 'Front' }, 'PATCH')).status, 200);
     assert.equal((await as(ADMIN, `${BASE}/${desk.id}/put-back`, {})).status, 409);
   });
+});
+
+test('a switch that cannot say yet how a call sounds is asked again, and one that never says is not guessed for', async () => {
+  const driver = new AmiDriver({ host: '127.0.0.1', port: 9, username: 'u', password: 'p', reconnect: false });
+  for (const [says, answer] of [[['', '', '1'], true], [['', '0'], false], [['1'], true], [[], null]]) {
+    let asked = 0;
+    driver.client.action = async () => ({ Response: 'Success', Value: says[asked++] ?? '' });
+    assert.equal(await driver.soundEncrypted('PJSIP/acme-1-00000001'), answer);
+    assert.equal(asked, says.length || 5);
+  }
 });

@@ -39,27 +39,37 @@ rest, one step at a time:
    not answer, the phone goes to the second by itself.
 3. Once it is signed in on the encrypted one, **make a call from it**, to its
    voicemail for example. The switch listens for whether that call was
-   encrypted. Only then is the phone finished, and only after it has read its
-   last file does the switch insist on encryption.
+   encrypted. Only then is the phone counted as moved.
+
+**A phone moved this way keeps its old connection in reserve, for good.** If the
+encrypted one is closed to it on any later day (a new firewall, the phone carried
+to another office), it is on its old one by itself and 911 goes out. For the
+same reason the switch goes on taking its calls either way, and does not insist on
+encryption as it does for a phone that was new here: a call it makes from its
+old connection is not encrypted, and the list says so. Where a phone must
+never make a call that is not encrypted, put it back and move it by hand,
+below, knowing that it is silent, 911 included, whenever that one connection
+is closed to it.
 
 A phone cannot make a call for the minute or two it takes to restart, 911
 included. At every other moment 911 goes out from it, whichever connection it
-is on. A call *to* it can miss it for the few seconds between the phone changing
-over and the switch being told.
+is on. A call *to* it can miss it between the phone changing over and the
+switch being told, usually a few seconds and at most about twenty.
 
 - One phone of each model on the account goes first, all the way through its
   call. After that at most five phones on the whole server restart at a time.
 - A phone on a call is left alone until it has hung up. After a 911 call from
   an account, its phones are left alone for an hour.
-- A phone that is not on the encrypted connection ten minutes after it was told
-  is put back to its old setting and listed with the reason, and the account's
-  phones still waiting are not started. Usually a firewall blocks port 5061, or
-  the phone's firmware does not know the certificate's authority.
+- A phone that is not on the encrypted connection for ten minutes, after it was
+  told or on any later day, is put back to its old setting and listed with the
+  reason, and the account's phones still waiting are not started. Start it again
+  when the reason has gone. Usually a firewall blocks port 5061, or the phone's
+  firmware does not know the certificate's authority.
 - A phone that has gone quiet is marked in red. Go and look at it: switched on
   again it uses its old connection.
-- *Put back* undoes it for a phone on its way. *Start no more* takes the ones
-  not yet told off the list. Stopping the portal or the switch in the middle
-  loses nothing: it goes on from where each phone was.
+- *Put back* undoes it, for a phone on its way or one that was moved. *Start no
+  more* takes the ones not yet told off the list. Stopping the portal or the
+  switch in the middle loses nothing: it goes on from where each phone was.
 
 It needs the switch's encrypted port to answer with a certificate a phone would
 accept: from a public authority, for the name in `SIP_REGISTRAR_HOST`, with a

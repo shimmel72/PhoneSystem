@@ -152,7 +152,9 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
       const last = this.sip.calls.get(await this.sip.dial(number));
       const out = { answered: last.state === 'answered', reason: last.reason, secure: last.secure, sent: sent.slice(before), last };
       if (stay || !out.answered) return out;
-      await new Promise((r) => setTimeout(r, 250));
+      // Voicemail is listened to for a moment: the portal asks the switch how
+      // the call sounds, and one already hung up tells it nothing.
+      await new Promise((r) => setTimeout(r, number === '*97' ? 2000 : 250));
       await this.sip.hangup(last.id);
       await until('the call to end', () => !pbx.cli('core show channels concise').trim());
       return out;
@@ -203,6 +205,13 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     await moves.sweepMoves({ now: Date.now() + now });
     return row(phone)?.status === status;
   }, 20_000);
+  /** Told, and perhaps signed in on the new connection already: it can take less than a pass. */
+  const isTold = (phone) => until(`${phone.device.label} to have been told`, async () => {
+    await moves.sweepMoves();
+    return ['sent', 'checking'].includes(row(phone)?.status);
+  }, 20_000);
+  /** The portal hears of a call a moment after the phone does. */
+  const isHeard = (phone) => until('the portal to have heard the call', () => render.asterisk().onThePhone(phone.device.sip_username));
   const settles = (phone) => until('the switch to have its last word', async () => {
     await moves.sweepMoves();
     return row(phone)?.open === 0;
@@ -273,6 +282,22 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     carriers.forEach((c) => c.close());
   });
 
+  /** On the encrypted connection, its call heard: finished. */
+  const moved = async (phone) => {
+    await start(phone);
+    await isTold(phone);
+    await isBack(phone);
+    await reaches(phone, 'checking');
+    await until('the switch to know', () => endpoint(phone).transport === 'transport-tls');
+    assert.equal((await phone.call('*97')).secure, true);
+    await reaches(phone, 'moved');
+  };
+  /** Rung again and again until it rings, as people would who call it. */
+  const soonRings = async (phone, ms) => {
+    const began = Date.now();
+    while (!(await phone.rings())) assert.ok(Date.now() - began < ms, `it does not ring after ${Date.now() - began} ms`);
+  };
+
   test('a phone that can: 911 goes out at every step, and at the end everything is encrypted', async () => {
     const phone = await desk();
     assert.deepEqual(await moves.checkCertificate(), { ok: true, reason: '' });
@@ -284,7 +309,7 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     await reaches911(phone, 'while the switch is being told');
     assert.equal(phone.restarts, 0);
 
-    await reaches(phone, 'sent');
+    await isTold(phone);
     await isBack(phone);
     assert.equal(phone.over, 'tls');
     // Before the portal has looked, and before the switch has been told.
@@ -301,20 +326,89 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     const { answered, secure } = await phone.call('*97');
     assert.deepEqual({ answered, secure }, { answered: true, secure: true });
     await reaches(phone, 'moved');
-    assert.ok(endpoint(phone).either, 'until it has read its last file');
-    await reaches911(phone, 'moved, and not read yet');
-    await readsAgain(phone);
-    assert.equal(phone.settings['account.1.srtp_encryption'], '2');
-    assert.equal(phone.settings['account.1.sip_server.2.transport_type'], '2');
-    assert.equal(phone.settings['account.1.sip_server.1.expires'], '3600');
+    await reaches911(phone, 'moved');
+    db.prepare("DELETE FROM emergency_calls").run();
+    const was = { ...phone.settings };
     phone.unplug();
-    assert.equal(await phone.connect(), 'tls');
-    await settles(phone);
-    await until('the switch to insist', () => !endpoint(phone).either);
-    assert.equal(endpoint(phone).encrypts, true);
+    assert.equal(await phone.plugIn(), 'tls');
+    assert.deepEqual(phone.settings, was, 'its old connection stays in its file, in reserve');
+    for (let i = 0; i < 3; i++) await moves.sweepMoves();
+    assert.deepEqual([row(phone).status, row(phone).open], ['moved', 1]);
+    assert.deepEqual(endpoint(phone), { transport: 'transport-tls', either: true, encrypts: true });
     await reaches911(phone, 'at the end');
     assert.deepEqual(await phone.rings(), { secure: true });
     assert.equal(phone.restarts, 1);
+  });
+
+  test('a phone moved long ago whose encrypted connection is closed to it is on its old one, 911 included, and put back', async () => {
+    const phone = await desk();
+    await moved(phone);
+    // A new firewall: it loses the connection, and goes to the other by itself.
+    phone.blocked = true;
+    phone.unplug();
+    assert.equal(await phone.connect(), 'udp');
+    await reaches911(phone, 'fallen back, before the portal has looked');
+    // It reads its file as it does all day, before and after the portal knows.
+    for (let i = 0; i < 2; i++) {
+      phone.unplug();
+      assert.equal(await phone.plugIn(), 'udp', 'its file has its old connection in it still');
+      await reaches911(phone, 'its file read again');
+      await reaches(phone, 'sent');
+    }
+    assert.equal(device(phone).transport, 'transport-udp', 'not counted as encrypted');
+    // Open again: it is where it was, with nothing asked of anybody.
+    phone.blocked = false;
+    phone.unplug();
+    assert.equal(await phone.connect(), 'tls');
+    await reaches(phone, 'moved');
+    assert.equal(device(phone).transport, 'transport-tls');
+    // And closed for good.
+    phone.blocked = true;
+    phone.unplug();
+    assert.equal(await phone.connect(), 'udp');
+    await reaches(phone, 'sent');
+    await reaches(phone, 'put_back', LATER);
+    await readsAgain(phone);
+    phone.unplug();
+    assert.equal(await phone.connect(), 'udp');
+    await settles(phone);
+    await reaches911(phone, 'put back');
+    await soonRings(phone, 10_000);
+  });
+
+  test('a moved phone switched off, and on again behind a firewall, reads its file first and still calls 911', async () => {
+    const phone = await desk();
+    await moved(phone);
+    phone.unplug();
+    phone.blocked = true;
+    // The switch thinks it is where it was: nobody has told it otherwise.
+    await moves.sweepMoves();
+    assert.equal(row(phone).status, 'moved');
+    assert.equal(await phone.plugIn(), 'udp');
+    await reaches911(phone, 'on again');
+    await reaches(phone, 'sent');
+    await until('the switch to know', () => endpoint(phone).transport === 'transport-udp');
+    await soonRings(phone, 20_000);
+  });
+
+  test('a phone put back by a person rings again within seconds', async () => {
+    const phone = await desk();
+    await moved(phone);
+    assert.ok(await phone.rings());
+    moves.putBack(boss, tenant, phone.device.id);
+    await readsAgain(phone);
+    phone.unplug();
+    assert.equal(await phone.connect(), 'udp');
+    const timer = setInterval(() => moves.sweepMoves(), 5000);
+    try {
+      await soonRings(phone, 25_000);
+      await until('the switch to have its last word', () => row(phone).open === 0);
+      await soonRings(phone, 10_000);
+    } finally {
+      clearInterval(timer);
+    }
+    assert.equal(endpoint(phone).encrypts, false);
+    await reaches911(phone, 'put back');
   });
 
   test('a phone the firewall stops: it is on its old connection within its restart, and put back', async () => {
@@ -373,7 +467,7 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
   test('a phone switched off after it read its file, then on, with the portal not looking', async () => {
     const phone = await desk();
     await start(phone);
-    await reaches(phone, 'sent');
+    await isTold(phone);
     await isBack(phone);
     assert.equal(phone.over, 'tls');
     phone.unplug();
@@ -399,6 +493,7 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
   test('a phone on a call is not told until it has hung up', async () => {
     const phone = await desk();
     const { last } = await phone.call('*97', { stay: true });
+    await isHeard(phone);
     await start(phone);
     for (let i = 0; i < 3; i++) await moves.sweepMoves();
     assert.equal(row(phone).status, 'waiting');
@@ -411,14 +506,14 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     assert.equal(row(phone).status, 'preparing');
     assert.equal(second.last.state, 'answered', 'the switch being told did not end it');
     await phone.sip.hangup(second.last.id);
-    await reaches(phone, 'sent');
+    await isTold(phone);
   });
 
   test('nothing is told, and no file changes, during a 911 call and in the hour after one', async () => {
     const phone = await desk();
     const other = await desk({ model: 'W70B 146.86.0.10' }, DECT);
     await start(phone, other);
-    await reaches(phone, 'sent');
+    await isTold(phone);
     await isBack(phone);
     assert.equal(phone.over, 'tls');
     await reaches(phone, 'checking');
@@ -436,18 +531,19 @@ describe('phones moved to encryption, on a real switch', { skip: NO_SWITCH }, ()
     for (let i = 0; i < 3; i++) await moves.sweepMoves();
     if (['waiting', 'preparing'].includes(told)) assert.equal(row(other).status, told);
     assert.equal(other.restarts, restarts);
+    moves.putBack(boss, tenant, phone.device.id);
     await phone.read();
     assert.deepEqual(phone.settings, was, 'nor in the hour after it');
     db.prepare("UPDATE emergency_calls SET at = datetime('now', '-61 minutes')").run();
     await phone.read();
-    assert.equal(phone.settings['account.1.srtp_encryption'], '2');
+    assert.equal(phone.settings['account.1.srtp_encryption'], '0');
   });
 
   test('a phone that signs in and cannot encrypt is never insisted on', async () => {
     const phone = await desk();
     phone.cannotEncrypt = true;
     await start(phone);
-    await reaches(phone, 'sent');
+    await isTold(phone);
     await reaches(phone, 'checking');
     const { answered, secure } = await phone.call('*97');
     assert.deepEqual({ answered, secure }, { answered: true, secure: false });

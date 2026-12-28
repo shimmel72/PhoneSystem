@@ -29,10 +29,12 @@ import { switchHosts } from './test-phones.js';
  *              has made a call from it that the switch heard was encrypted: a
  *              phone can sign in and not be able to encrypt, and after this it
  *              would be refused every call, 911 with them
- *   moved      its file has the encrypted connection only, and once it has
- *              read that the switch insists on encryption
- *   put_back   what it had before, because it did not come back in ten minutes
- *              or because somebody said so
+ *   moved      done. It keeps its old connection in reserve and the switch
+ *              goes on taking it either way, so the day the encrypted one is
+ *              closed to it, it is on its old one, and 911 goes out from it
+ *   put_back   what it had before, because it was not on the encrypted one for
+ *              ten minutes, at first or on any later day, or because somebody
+ *              said so
  *
  * No step is taken on a guess. Every pass asks the switch how the phone stands,
  * and one that cannot ask decides nothing, so a portal or a switch that was
@@ -175,10 +177,11 @@ export async function overview(tenant) {
         note: d.note ?? '',
         since: d.step_at ?? null,
         asked_by: d.asked_by ?? '',
-        // Has not yet read the file that says it is finished.
+        // Has not yet read the file that puts it back.
         settling: Boolean(d.open) && d.fetched_stage === 'both',
-        // Signed in nowhere after being told: somebody has to go and look.
-        silent: Boolean(d.open) && !driver.contacts?.get(d.sip_username)?.reachable,
+        // Signed in nowhere after being told: somebody has to go and look. One
+        // that was moved long ago and is off is a phone that is off.
+        silent: Boolean(d.open) && d.move !== 'moved' && !driver.contacts?.get(d.sip_username)?.reachable,
         can_move: reason === null && (!d.move || d.move === 'put_back'),
         reason,
       };
@@ -227,7 +230,6 @@ export function stopMoves(req, tenant) {
 export function putBack(req, tenant, deviceId) {
   const row = db.prepare('SELECT * FROM transport_moves WHERE device_id = ? AND tenant_id = ?').get(deviceId, tenant.id);
   if (!row) throw new HttpError(404, 'That phone is not being moved');
-  if (row.status === 'moved') throw new HttpError(409, 'This phone has been moved. Change its connection under Devices, with somebody beside the phone.');
   if (row.status === 'put_back') throw new HttpError(409, 'This phone has its old setting already.');
   if (['waiting', 'preparing'].includes(row.status)) takeOff(row, 'Stopped before it was told.');
   else goBack(row, `Put back by ${req.user.email}.`, req);
@@ -285,7 +287,7 @@ askBeforeChanging((device) => held(device));
 /** When this process first got an answer about each phone, without a gap since. */
 const watched = new Map();
 
-/** One phone that has been started, or has not yet read that it is finished. */
+/** One phone that has been started, or moved, or has not yet read that it was put back. */
 async function tend(row, { driver, now, ready }) {
   const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(row.device_id);
   if (!sameHandset(row, device)) {
@@ -357,12 +359,16 @@ async function tend(row, { driver, now, ready }) {
     return undefined;
   }
 
+  if (['checking', 'moved'].includes(row.status) && on === 0) {
+    // Whenever it happens. The ten minutes start again, so it is put back if it
+    // stays there.
+    setTransport(row, row.from_transport);
+    step(row, 'sent', { note: 'It lost the encrypted connection and is on its old one. It is trying again.' });
+    return configurationTouched();
+  }
+  if (row.status === 'moved') return undefined;
+
   if (row.status === 'checking') {
-    if (on === 0) {
-      setTransport(row, row.from_transport);
-      step(row, 'sent', { note: 'It lost the encrypted connection and is on its old one. It is trying again.' });
-      return configurationTouched();
-    }
     if (row.call_encrypted === 1) {
       step(row, 'moved');
       record(row, 'device.encryption_moved');
@@ -371,9 +377,10 @@ async function tend(row, { driver, now, ready }) {
     return undefined;
   }
 
-  // Finished, one way or the other. Closed once it has read the file that says
-  // so and is where that file puts it.
-  if (row.fetched_stage !== 'both' && on === Number(sdesTransport(device.transport))) {
+  // Put back. Closed once it has read the file that says so, is where that file
+  // puts it, and has answered the switch there: nothing asks it again before
+  // the switch's own once a minute, and until it has answered it does not ring.
+  if (row.fetched_stage !== 'both' && on === Number(sdesTransport(device.transport)) && contacts.some((c) => c.known)) {
     db.prepare('UPDATE transport_moves SET open = 0 WHERE device_id = ?').run(row.device_id);
     watched.delete(row.device_id);
     configurationTouched();
@@ -443,8 +450,18 @@ export async function sweepMoves(options = {}) {
   return undefined;
 }
 
+/**
+ * Moved, and by the switch's last word still answering on the encrypted
+ * connection. That is every phone moved so far, for good, so they are not each
+ * asked about every time.
+ */
+function settled(row, driver) {
+  const contact = driver.contacts?.get(row.sip_username);
+  return row.status === 'moved' && row.on_tls === 1 && Boolean(row.same_handset) && Boolean(contact?.reachable) && /;transport=tls\b/i.test(contact.uri ?? '');
+}
+
 async function pass({ driver = asterisk(), now = Date.now(), ready } = {}) {
-  const rows = db.prepare(`SELECT * FROM transport_moves WHERE status IN ('waiting', 'preparing', 'sent', 'checking') OR open = 1`).all();
+  const rows = db.prepare(`SELECT v.*, d.sip_username, d.mac_address = v.mac_address AND d.phone_model_id IS v.phone_model_id AS same_handset FROM transport_moves v JOIN devices d ON d.id = v.device_id WHERE v.status IN ('waiting', 'preparing', 'sent', 'checking') OR v.open = 1`).all();
   if (!rows.length || !driver.phoneConnections) return;
   listen(driver);
   if (driver.connected === false) {
@@ -452,7 +469,7 @@ async function pass({ driver = asterisk(), now = Date.now(), ready } = {}) {
     return;
   }
   const certificate = ready ?? (rows.some((r) => ['waiting', 'preparing'].includes(r.status)) ? await certificateReady() : { ok: false });
-  for (const row of rows) if (row.status !== 'waiting') await tend(row, { driver, now, ready: certificate });
+  for (const row of rows) if (row.status !== 'waiting' && !settled(row, driver)) await tend(row, { driver, now, ready: certificate });
   if (certificate.ok) startNext({ driver, now });
 }
 

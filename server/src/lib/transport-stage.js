@@ -21,13 +21,19 @@ import { sipPort } from './sip.js';
  *   either have no such setting or do not say which connection it would use,
  *   which is why their phones are moved by hand or not at all.
  *
+ * Both stay for good on a phone that has been moved. A phone given the
+ * encrypted connection and nothing else is silent the day that connection is
+ * closed to it: a new firewall, a phone carried to another office. The portal
+ * cannot rule that out by looking first, because a phone that was switched off
+ * reads its file before it signs in anywhere.
+ *
  * Read by the two things that write files, services/asterisk.js and
  * services/provisioning.js. A phone with no row here gets what it always got,
  * to the letter. Who is moved and when is in services/transport-move.js.
  */
 
-/** Told, or on the new connection and not yet heard making an encrypted call. */
-export const ON_THE_WAY = ['sent', 'checking'];
+/** From the moment it is told, and for as long as it is on the new connection. */
+const HAS_BOTH = ['sent', 'checking', 'moved'];
 
 const ROW = 'SELECT * FROM transport_moves';
 
@@ -64,13 +70,13 @@ export const sameHandset = (row, device) =>
  * Which file a phone gets: 'both' connections, or the 'one' the device is on
  * with the second server put back to match it, or null for the ordinary file.
  *
- * 'one' stays for good on a phone that has once been given two: a Yealink keeps
- * a setting its file no longer mentions, so leaving the second server out would
- * leave the old one in the phone.
+ * 'one' is for a phone that has been put back. It stays for good, because a
+ * Yealink keeps a setting its file no longer mentions, so leaving the second
+ * server out would leave the encrypted one in the phone's reach.
  */
 function stageOf(row) {
   if (!row) return null;
-  if (ON_THE_WAY.includes(row.status)) return 'both';
+  if (HAS_BOTH.includes(row.status)) return 'both';
   return row.fetched_at ? 'one' : null;
 }
 
@@ -140,7 +146,7 @@ export function withStandby(body, { stage, from, server }) {
 ## ---- the second server --------------------------------------------------
 ##
 ${both
-    ? `## This phone is being moved to an encrypted connection. The second server is
+    ? `## This phone has been given an encrypted connection. The second server is
 ## the connection it had: it goes there by itself if the new one does not work,
 ## and the portal then puts it back.`
     : `## The same as the first. It was another connection while this phone was being

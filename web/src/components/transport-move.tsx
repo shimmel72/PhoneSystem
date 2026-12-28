@@ -38,7 +38,9 @@ const STEPS: Record<Exclude<Phone['status'], ''>, { word: string; tone: Tone; sa
 const isMoving = (p: Phone) => ['waiting', 'preparing', 'sent', 'checking'].includes(p.status);
 
 function Row({ phone: p, children }: { phone: Phone; children?: ReactNode }) {
-  const step = p.status ? STEPS[p.status] : null;
+  // Back on its old connection by itself, whenever that happened. Nobody has told it to restart.
+  const trying = p.status === 'sent' && p.note !== '';
+  const step = trying ? { word: 'Trying again', tone: 'warning' as Tone, says: '' } : p.status ? STEPS[p.status] : null;
   const said = [step?.says, p.status === 'put_back' && p.settling && 'It reads that within a quarter of an hour. Its calls go through until then.', p.note, p.status === 'put_back' ? p.reason : null].filter(Boolean).join(' ');
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-2 px-5 py-3">
@@ -202,9 +204,16 @@ export function TransportMoveCard({ params }: { params: Record<string, string | 
       )}
 
       {done.length > 0 && (
-        <p className="border-t border-slate-200 px-5 py-3 text-xs leading-relaxed text-slate-600 dark:border-neutral-800 dark:text-neutral-400">
-          Moved from here: {done.map((p) => p.label).join(', ')}.
-        </p>
+        <>
+          <Heading>Moved. Each keeps its old connection in reserve, and is on it by itself if the encrypted one stops working.</Heading>
+          <ul className="max-h-[24rem] divide-y divide-slate-200 overflow-y-auto dark:divide-neutral-800">
+            {done.map((p) => (
+              <Row key={p.device_id} phone={p}>
+                <Button size="sm" disabled={back.isPending} onClick={() => back.mutate(p.device_id)}>Put back</Button>
+              </Row>
+            ))}
+          </ul>
+        </>
       )}
 
       <Modal
@@ -228,7 +237,7 @@ export function TransportMoveCard({ params }: { params: Record<string, string | 
             <li>One phone of each model goes first. The rest wait until somebody has made a call from it, to its voicemail for example, and the switch has heard that the call was encrypted.</li>
             <li>After that, at most {data.limits.at_once} phones restart at a time.</li>
             <li>A phone on a call is left alone until it has hung up. After a 911 call from the account, every phone is left alone for an hour.</li>
-            <li>Each phone keeps its old connection beside the new one until its first encrypted call, and uses it by itself if the new one does not work. One that is not on the new connection within {data.limits.minutes} minutes is put back, and the phones still waiting are not started.</li>
+            <li>Each phone keeps its old connection in reserve, and uses it by itself if the new one does not work, now or later. One that is not on the new connection for {data.limits.minutes} minutes is put back, and the phones still waiting are not started.</li>
           </ul>
           <ErrorNote error={start.error} />
         </div>

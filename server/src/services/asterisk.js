@@ -176,6 +176,7 @@ const holds = (bridge) => bridge.BridgeTechnology === 'holding_bridge' || bridge
 /** How many legs the switch is asked about for one list, all at once, and how long it has to answer. */
 const LEGS_ASKED = 100;
 const ASK_MS = 2_000;
+const SOUND_AGAIN_MS = 300;
 
 /** Why a phone was not told to read its file again: most restart to do it, and drop the call they are on. */
 const ON_EMERGENCY_CALL =
@@ -2805,8 +2806,9 @@ export class AmiDriver {
       contacts: (res.rows || []).filter((r) => r.Event === 'ContactStatusDetail' && !/^Removed$/i.test(r.Status ?? '')).map((r) => ({
         encrypted: /;transport=tls\b/i.test(r.URI ?? r.Uri ?? ''),
         answers: !/^(Unavailable|Unreachable)$/i.test(r.Status ?? ''),
-        // It has been asked and has answered, or is one that is never asked.
-        known: /^(Reachable|Avail|NonQualified)$/i.test(r.Status ?? ''),
+        // It has been asked and has answered. One that has just signed in is
+        // NonQualified for as long as that takes, which says nothing.
+        known: /^(Reachable|Avail)$/i.test(r.Status ?? ''),
       })),
     };
   }
@@ -2822,8 +2824,15 @@ export class AmiDriver {
 
   /** Whether the sound on a channel is encrypted: true, false, or null when the switch does not say. */
   async soundEncrypted(channel) {
-    const res = await this.client.action({ Action: 'Getvar', Channel: channel, Variable: 'CHANNEL(rtp,secure,audio)' }, { timeout: ASK_MS }).catch(() => ({}));
-    return res.Value === '1' ? true : res.Value === '0' ? false : null;
+    // Asked the moment a call is answered, the switch may have no sound to speak
+    // of yet and answers with nothing. A call already over answers so as well.
+    for (let tries = 0; tries < 5; tries++) {
+      if (tries) await new Promise((r) => setTimeout(r, SOUND_AGAIN_MS));
+      const res = await this.client.action({ Action: 'Getvar', Channel: channel, Variable: 'CHANNEL(rtp,secure,audio)' }, { timeout: ASK_MS }).catch(() => ({}));
+      if (res.Value === '1') return true;
+      if (res.Value === '0') return false;
+    }
+    return null;
   }
 
   /** Whether a phone has a call, or one ringing, going by what the switch has said so far. */

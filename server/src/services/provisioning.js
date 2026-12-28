@@ -895,11 +895,11 @@ export function renderForDevice(deviceId, { agent = '', stage: wanted } = {}) {
   });
   if (stage) {
     const second = withStandby(body, { stage, from: device.was_transport, server: vars.server });
-    // Only where the template was changed under a phone being moved. Its file
+    // Only where the template was changed under a phone moved from here. Its file
     // would name the encrypted connection and nothing else, so it gets none and
     // keeps what it has, which works.
     if (!second && stage === 'both') {
-      return { device, model, problems: ['This phone is being moved to an encrypted connection, and its template no longer has the lines that takes. Put it back under Phone provisioning, Encryption.'] };
+      return { device, model, problems: ['This phone was moved to an encrypted connection from here, and its template no longer has the lines that takes. Put it back under Phone provisioning, Encryption.'] };
     }
     body = second ?? body;
   }
