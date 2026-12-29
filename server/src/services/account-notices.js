@@ -324,14 +324,14 @@ export function noticeOfPhonesOff({ tenantId, who, phones }) {
  * A connected service that has stopped taking notices, to the account's
  * administrators: whoever relied on the channel sees only that it is quiet.
  */
-export function noticeOfConnectionStopped({ tenantId, service, name, link }) {
+export function noticeOfConnectionStopped({ tenantId, service, name, link, crm = '' }) {
   const label = `${service} stopped on tenant ${tenantId}`;
   try {
     const row = db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(Number(tenantId));
     if (!row) return;
     const { brand } = brandForTenant(row.id);
     deliver(
-      recipientsOf(accountAdmins(row.id)).map((to) => connectionStoppedEmail({ to, account: row.name, service, name, link, support: supportFor(brand), brand })),
+      recipientsOf(accountAdmins(row.id)).map((to) => connectionStoppedEmail({ to, account: row.name, service, name, link, crm, support: supportFor(brand), brand })),
       label,
     );
   } catch (err) {

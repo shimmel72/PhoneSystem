@@ -224,7 +224,7 @@ backup. The portal warns about this at boot.
   account is switched to it. Webhooks send nothing new for such an account; messages already queued
   before the switch are dropped rather than sent. A
   key or a receiver is outside the account's agreement with you.
-- **Connected services** such as a Slack channel: the same. An account in PHI
+- **Connected services** such as a Slack channel or HubSpot: the same. An account in PHI
   mode cannot connect one, and one that was connected is told nothing more
   from the moment the account is switched ([integrations.md](integrations.md)).
 - **Single sign-on**: relying on the identity provider's own second step

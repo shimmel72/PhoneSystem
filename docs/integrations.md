@@ -1,4 +1,20 @@
-# Connected services: Slack
+# Connected services: Slack and HubSpot
+
+Two services a customer can connect to their account:
+
+- **[Slack](#slack)**: a channel is told when somebody rang and nobody was
+  there, left a voicemail, sent a text or sent a fax.
+- **[HubSpot](#hubspot)**: each call is written down there, beside the contact
+  it was with.
+
+**Nobody sees any of this until you set it up**, each on its own. Without it no
+customer page mentions the service, and nothing has to be set on the server.
+
+The keys of both are kept encrypted, never shown again and never logged.
+Neither is there for an account that holds health information, a self-service
+sign-up nobody has checked, or an account that is suspended or closed.
+
+# Slack
 
 A customer can have a Slack channel told when somebody rang and nobody was
 there, left a voicemail, sent a text or sent a fax:
@@ -11,9 +27,6 @@ Open in the portal
 ```
 
 It goes one way. Nothing can be done from Slack, and nothing of Slack is read.
-
-**Nobody sees any of this until you set it up.** Without it no customer page
-mentions Slack, and nothing has to be set on the server.
 
 ## 1. Setting it up, once (you)
 
@@ -142,3 +155,148 @@ and paste its address.
 `scripts/staging.mjs prepare` disconnects every channel and clears the client
 secret in a restored copy ([staging.md](staging.md)), so that a copy tells
 nobody anything.
+
+# HubSpot
+
+Each call with somebody outside is written into the customer's HubSpot once it
+is over, beside the contact who has that number:
+
+```
+Call from (310) 555-0100                                  1 min 5 s, Dana Reeves
+To (216) 555-0100, Main line.
+Answered by 1002 Sales.
+Ref PS-12-1798489.114
+```
+
+It goes one way. Contacts are looked for by telephone number when a call needs
+one, remembered for ten minutes in the portal's memory, and not copied into it.
+
+## 1. Setting it up, once (you)
+
+You need a HubSpot developer account, which is free, and HubSpot's own command
+line tool on your own computer (not on the server). HubSpot describes it at
+<https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-an-app>.
+
+1. Install the tool, sign it in (`hs account auth`), and make a project with
+   `hs project create`. Choose **App**, OAuth, and no features.
+2. Change the app's `app-hsmeta.json`. What matters is under `auth`:
+
+   ```json
+   "distribution": "private",
+   "auth": {
+     "type": "oauth",
+     "redirectUrls": ["https://YOUR-PORTAL/api/connectors/callback"],
+     "requiredScopes": [
+       "oauth",
+       "crm.objects.contacts.read",
+       "crm.objects.contacts.write",
+       "crm.objects.owners.read"
+     ],
+     "optionalScopes": [],
+     "conditionallyRequiredScopes": []
+   }
+   ```
+
+   The redirect address is the one the portal shows you in step 4. The scopes
+   have to be exactly these. HubSpot has no smaller right to write a call than
+   the one to write contacts.
+3. `hs project upload`. A `private` app can be connected by up to **ten**
+   customers, whose HubSpot accounts you name on its **Distribution** page. With
+   `"distribution": "marketplace"` it is **25** before HubSpot has checked and
+   listed it, and any number after.
+4. In the portal, **Settings → System → Services customers can connect**: paste
+   the client ID and client secret from the app's **Auth** page and press **Save
+   and switch on**.
+
+The portal has to know its own address (`PUBLIC_BASE_URL` in `server/.env`), and
+it has to be an `https` one with a name.
+
+Then connect a HubSpot account of your own (they have free test accounts), ring
+yourself, and look at the contact before you tell customers.
+
+**Switch off for everybody** works as for Slack. If you make a new client
+secret, paste it here at once: until then calls wait, for three days.
+
+## 2. Connecting it (your customer)
+
+**Settings → Integrations → Connected services → Connect HubSpot**, for the
+account's own administrators. HubSpot asks them to choose the account and to
+approve, for which they have to be a Super Admin there or have its App
+Marketplace permission. Calls are written from that moment, and nothing from
+before.
+
+- **What is written**: calls you answered, calls you made, missed calls and
+  voicemail at first; texts if they tick them. For every number and line or only
+  some: a call belongs to a line that rang, answered or made it.
+- **When nobody in HubSpot has the number**: write nothing (at first), write the
+  call beside nobody, or make a contact of the number. That one gets the name the
+  telephone network sent, or the number where there was none.
+- **Add a link to the recording** and **Include the words of texts**: both off at
+  first.
+- **Who is who**: a call belongs in HubSpot to the person who answered or made
+  it, or to the one person whose line rang. That is whoever has the same email
+  address there, unless they choose somebody else.
+- **Send a test** asks HubSpot for one of its people and writes nothing.
+
+One HubSpot account at a time. Your staff see that it is connected and whether
+it works, and can disconnect it, nothing more.
+
+## 3. What is copied out, and what never is
+
+| | What HubSpot gets |
+|---|---|
+| Every call that is ticked | Both numbers, in or out, when, how long they talked, the lines that rang, who answered or made it (extension and name), whether a voicemail was left, and a reference |
+| A number nobody there has | Also the caller's name as the telephone network sent it, if the customer chose to write such calls |
+| A text, if ticked | That it came or went, when, both numbers, whether it had a picture. The words only if that is ticked as well |
+
+- **Never** the recording, the voicemail, a transcript or a fax. The link to a
+  recording opens the page in the portal, which asks for a sign-in and plays it
+  only to somebody who may hear it.
+- **Never 911, 933, 988 or 711**, in either direction, nor a call from an
+  outside number in the hour after somebody called 911, which may be the
+  dispatcher. Such a number is not looked up in HubSpot either.
+- **Never** a call between colleagues.
+
+Everybody who can see the contact in HubSpot can read what is written there. It
+is the customer's own record under their own agreement with HubSpot
+([cpni.md](cpni.md)), and cannot be deleted from here.
+
+HubSpot also lets the portal read their contacts and the names and email
+addresses of their people. It asks only for contacts with the number of a call,
+and for the list of people for **Who is who**.
+
+## 4. When something is wrong
+
+| What it says | What happened | What to do |
+|---|---|---|
+| **Not answering** | As for Slack: everything waits, up to three days | Nothing. See <https://status.hubspot.com> |
+| **Connect again** | HubSpot no longer lets the portal in: somebody removed the app there, or withdrew the approval. The administrators got one email | Press **Connect again** within three days and what waited is written. After that it says **Stopped**, and the calls in between are not written |
+| **Stopped**, not given a permission | HubSpot turned down twenty in a row for want of a permission | Check the scopes of step 2, then connect again |
+| A call says *nobody in HubSpot has that number* | No contact has it as phone or mobile phone | Add it there, or change what happens to unknown numbers |
+
+- **Which numbers are found**: a US or Canadian number however it is written
+  there. Any other only where the contact has it in full, as `+49301234567`.
+- **A call is written once.** Where HubSpot did not answer, the portal looks for
+  its reference there before it writes it again.
+- **One minute's delay is normal.** A missed call takes up to two, because the
+  portal waits for a voicemail. HubSpot shows new things a moment later still.
+- **"HubSpot did not complete it"** back in the portal: usually the client
+  secret. The server's log says what HubSpot answered.
+- **HubSpot's daily limit** is shared by all of the customer's apps. When it is
+  reached, calls wait and are written the next day.
+- **Disconnecting** gives the approval back and forgets the keys. The app stays
+  in the customer's list of connected apps in HubSpot until they remove it there.
+
+## 5. How the keys are kept
+
+HubSpot gives a key for half an hour and a second one to fetch the next with.
+Both are one encrypted value on the connection. Only one part of the portal
+fetches at a time, by a lease on that row, and what is new is written before it
+is used. If the portal stops half way, the lease runs out and the old key still
+works. If HubSpot does not answer, or says that it is *our* app it does not know,
+nothing of the customer's is given up. A refusal is believed only when HubSpot
+repeats it at least three minutes later.
+
+A restored copy for testing has no connection and no client secret
+(`scripts/staging.mjs prepare`). Never start a copy that was not prepared: it
+would write the same calls into customers' HubSpot.

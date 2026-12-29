@@ -672,6 +672,8 @@ export const POLICY = {
   'POST /api/connectors/:id/test': 'F',
   'GET /api/connectors/:id/activity': 'F',
   'POST /api/connectors/:id/activity/:job/retry': 'F',
+  'GET /api/connectors/:id/people': 'F',
+  'PUT /api/connectors/:id/people': 'F',
 
   // organisation
   'GET /api/organisation/sites': 'SR',

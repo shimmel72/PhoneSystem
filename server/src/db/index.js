@@ -627,6 +627,12 @@ export const ADDED_COLUMNS = [
   ['webhook_endpoints', 'include_words', 'INTEGER NOT NULL DEFAULT 0'],
   ['webhook_deliveries', 'sealed', 'INTEGER NOT NULL DEFAULT 0'],
   ['webhook_deliveries', 'expires_at', 'TEXT'],
+  // A connected service that gives keys for half an hour: one renews at a time.
+  // And a call that went out to a CRM without an answer, which is looked for
+  // there before it is sent again (services/connectors/).
+  ['connections', 'lease_until', 'INTEGER NOT NULL DEFAULT 0'],
+  ['connections', 'lease_by', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_jobs', 'unsure', 'INTEGER NOT NULL DEFAULT 0'],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

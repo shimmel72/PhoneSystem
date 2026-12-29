@@ -12,9 +12,10 @@ import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
 import { ensureCursors } from '../services/webhooks.js';
 import {
-  KINDS, NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, offered, portalAddress, providerNamed, redirectAddress, saveApp,
+  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, offered, portalAddress, providerNamed, redirectAddress, saveApp,
   settingsOf, shownApp, shownConnection, whyNothingLeaves,
 } from '../services/connectors/index.js';
+import { UNKNOWN, chosenOwners, ownerFor } from '../services/connectors/crm.js';
 import { activityOf, retryJob, sendTest } from '../services/connectors/jobs.js';
 
 /**
@@ -61,7 +62,7 @@ router.get(
         available,
         checked: !unchecked(tenant),
         can_connect: own,
-        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()) })),
+        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm) })),
         connections,
         notices: NOTICES,
         // To choose from. Only for somebody who can.
@@ -94,7 +95,7 @@ router.post(
     const provider = providerNamed(req.params.provider);
     assertOffered(tenant, provider.id);
     if (!redirectAddress()) {
-      throw new HttpError(409, `${provider.name} cannot send you back here, because this portal has not been told its own address. Ask your provider, or paste an address instead.`);
+      throw new HttpError(409, `${provider.name} cannot send you back here, because this portal has not been told its own address. Ask your provider${provider.addressProblem ? ', or paste an address instead' : ''}.`);
     }
     const ticket = randomToken();
     db.prepare('INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, back_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -110,6 +111,7 @@ router.post(
     const tenant = ownAccount(req);
     const provider = providerNamed(req.params.provider);
     assertOffered(tenant, provider.id);
+    if (!provider.addressProblem) throw new HttpError(404, `${provider.name} is connected by approving it there`);
     // Named as the secret it is, so that no log of what was sent has it.
     const body = parse(
       z.object({
@@ -132,17 +134,17 @@ router.post(
 // ------------------------------------------------------------- one of them ---
 
 const ids = z.array(z.number().int().positive()).max(1000);
-const settingsSchema = z.object({
-  events: z.array(z.enum(KINDS)),
-  lines: z.object({ dids: ids, extensions: ids }).nullable(),
-});
+const lineSchema = z.object({ dids: ids, extensions: ids }).nullable();
+const crmSchema = z.object({ unknown: z.enum(UNKNOWN), recording_link: z.boolean(), words: z.boolean() });
+const settingsSchema = (c) =>
+  z.object({ events: z.array(z.enum(kindsOf(c.provider))), lines: lineSchema, ...(PROVIDERS[c.provider].crm && { crm: crmSchema }) });
 
 router.put(
   '/:id',
   wrap(async (req, res) => {
     const tenant = ownAccount(req);
     const c = connectionOf(tenant.id, req.params.id);
-    const body = parse(settingsSchema, req.body ?? {});
+    const body = parse(settingsSchema(c), req.body ?? {});
     let lines = null;
     if (body.lines) {
       const own = (table, list) => {
@@ -153,7 +155,7 @@ router.put(
       lines = { dids: own('dids', body.lines.dids), extensions: own('extensions', body.lines.extensions) };
       if (!lines.dids.length && !lines.extensions.length) throw new HttpError(422, 'Validation failed', { lines: 'Choose at least one number or line, or all of them' });
     }
-    const settings = { events: KINDS.filter((k) => body.events.includes(k)), lines };
+    const settings = { events: kindsOf(c.provider).filter((k) => body.events.includes(k)), lines, ...(body.crm && { crm: body.crm }) };
     db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify(settings), c.id);
     log(req, tenant, 'updated', c, { before: settingsOf(c), after: settings });
     res.json({ data: shownConnection(connectionOf(tenant.id, c.id)) });
@@ -166,7 +168,7 @@ router.delete(
     const tenant = account(req);
     const c = connectionOf(tenant.id, req.params.id);
     // What was waiting goes with it.
-    db.prepare('DELETE FROM connections WHERE id = ?').run(c.id);
+    disconnect(c);
     log(req, tenant, 'removed', c);
     res.json({ data: connectionsOf(tenant.id) });
   }),
@@ -201,11 +203,73 @@ router.post(
     const tenant = ownAccount(req);
     const c = connectionOf(tenant.id, req.params.id);
     assertOffered(tenant, c.provider);
+    if (c.status === 'reconnect') throw new HttpError(409, `${PROVIDERS[c.provider].name} has to be connected again first. Then what waits is sent.`);
     if (c.status !== 'ok') throw new HttpError(409, 'This connection has stopped. Send a test first: if it arrives, everything goes on.');
     const job = retryJob(c.id, req.params.job);
     if (!job) throw new HttpError(404, 'That one cannot be sent again');
     log(req, tenant, 'retried', c, { notice: job.id });
     res.json({ data: job });
+  }),
+);
+
+// ------------------------------------------------- who is whom, in a CRM ---
+
+const peopleOf = (tenantId) => db.prepare("SELECT id, name, email FROM users WHERE tenant_id = ? AND status = 'active' ORDER BY name, id").all(tenantId);
+
+/** The people of the account beside the people there, as both are at this moment. */
+async function whoIsWhom(tenant, c, fresh) {
+  let owners;
+  try {
+    owners = await PROVIDERS[c.provider].owners(c, { fresh });
+  } catch (err) {
+    if (!err.meaning) throw err;
+    throw new HttpError(502, `${PROVIDERS[c.provider].name} did not say who works there. Try again in a minute.`);
+  }
+  const chosen = chosenOwners(c.id);
+  return {
+    owners,
+    people: peopleOf(tenant.id).map((u) => ({ ...u, chosen: chosen.get(u.id) ?? '', by_email: ownerFor(owners, u, new Map()) })),
+  };
+}
+
+function crmOf(req) {
+  const tenant = ownAccount(req);
+  const c = connectionOf(tenant.id, req.params.id);
+  if (!PROVIDERS[c.provider].crm) throw new HttpError(404, 'This service has no people to choose from');
+  assertOffered(tenant, c.provider);
+  if (c.status !== 'ok') throw new HttpError(409, `${PROVIDERS[c.provider].name} has to be connected again first.`);
+  return { tenant, c };
+}
+
+router.get(
+  '/:id/people',
+  wrap(async (req, res) => {
+    const { tenant, c } = crmOf(req);
+    res.json({ data: await whoIsWhom(tenant, c, true) });
+  }),
+);
+
+const peopleSchema = z.object({ people: z.array(z.object({ user_id: z.number().int().positive(), owner_id: z.string().max(40) })).max(5000) });
+
+router.put(
+  '/:id/people',
+  wrap(async (req, res) => {
+    const { tenant, c } = crmOf(req);
+    const { people } = parse(peopleSchema, req.body ?? {});
+    const { owners } = await whoIsWhom(tenant, c, false);
+    const ours = new Set(peopleOf(tenant.id).map((u) => u.id));
+    if (people.some((p) => !ours.has(p.user_id))) throw new HttpError(422, 'Validation failed', { people: 'One of those is not on this account any more. Open the page again.' });
+    if (people.some((p) => p.owner_id && p.owner_id !== 'none' && !owners.some((o) => o.id === p.owner_id))) {
+      throw new HttpError(422, 'Validation failed', { people: `One of those is not in ${PROVIDERS[c.provider].name} any more. Open the page again.` });
+    }
+    db.transaction(() => {
+      for (const { user_id: user, owner_id: owner } of people) {
+        if (owner) db.prepare('INSERT INTO connection_people (connection_id, user_id, owner_id) VALUES (?, ?, ?) ON CONFLICT (connection_id, user_id) DO UPDATE SET owner_id = excluded.owner_id').run(c.id, user, owner);
+        else db.prepare('DELETE FROM connection_people WHERE connection_id = ? AND user_id = ?').run(c.id, user);
+      }
+    })();
+    log(req, tenant, 'people', c, { people });
+    res.json({ data: await whoIsWhom(tenant, c, false) });
   }),
 );
 

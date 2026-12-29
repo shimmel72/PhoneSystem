@@ -2016,6 +2016,14 @@ faxes: who and when, never what was said or written, and nothing of 911, 933,
 put its client ID and secret under **Settings → System**.
 [docs/integrations.md](docs/integrations.md).
 
+### HubSpot
+
+A customer can have each call written into their own HubSpot, beside the contact
+who has that number: who rang whom, when, how long, and who answered. Never a
+recording or a voicemail, and nothing of 911, 933, 988 or 711. Like Slack, it is
+not mentioned until you have registered an app there.
+[docs/integrations.md](docs/integrations.md#hubspot).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

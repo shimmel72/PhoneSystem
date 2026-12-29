@@ -5,25 +5,30 @@ import { api, qs, untilSignedOut } from '../lib/api';
 import { dateTime, number, phone } from '../lib/format';
 import { may } from '../lib/may';
 import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
-import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Toggle, cx } from './ui';
+import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggle, cx } from './ui';
 
 /**
  * Connected services (Settings → Integrations): a Slack channel that is told
- * when somebody could not reach the account. And, under System, where the
+ * when somebody could not reach the account, and HubSpot, where each call is
+ * written down beside the contact. And, under System, where the
  * platform's owner registers this portal at each service.
  */
 
 type Lines = { dids: number[]; extensions: number[] };
+type Notice = { key: string; label: string; hint: string };
+/** How a CRM is told. A channel has none of it. */
+type Crm = { unknown: 'skip' | 'log' | 'create'; recording_link: boolean; words: boolean };
 type Connection = {
   id: number; provider: string; service: string; name: string; company: string; events: string[]; lines: Lines | null;
-  status: 'ok' | 'off' | 'stopped'; status_reason: string; status_at: string | null; waiting: number; not_answering: boolean; dropped: number;
+  crm?: Crm; notices?: Notice[];
+  status: 'ok' | 'off' | 'stopped' | 'reconnect'; status_reason: string; status_at: string | null; waiting: number; not_answering: boolean; dropped: number;
   last_ok_at: string | null; connected_by: string; created_at: string;
 };
-type Service = { id: string; name: string; max: number; by_approval: boolean };
+type Service = { id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean };
 type Choice = { id: number; number: string; name: string };
 type Data = {
   available: boolean; checked: boolean; can_connect: boolean; services: Service[]; connections: Connection[];
-  notices: { key: string; label: string; hint: string }[];
+  notices: Notice[];
   lines: { dids: Choice[]; extensions: Choice[] };
 };
 type Sent = { id: number; kind: string; status: string; attempts: number; reason: string; created_at: string; can_retry: number };
@@ -31,28 +36,49 @@ type Sent = { id: number; kind: string; status: string; attempts: number; reason
 const quiet = 'text-xs text-slate-500 dark:text-neutral-400';
 const link = 'text-brand-600 hover:underline dark:text-brand-400';
 
+/** Which service the person was sent to, for the words on the way back. */
+const SENT_TO = 'connecting';
+const sentTo = () => {
+  try {
+    return sessionStorage.getItem(SENT_TO) || 'Slack';
+  } catch {
+    return 'Slack';
+  }
+};
+const goTo = (service: string, url: string) => {
+  try {
+    sessionStorage.setItem(SENT_TO, service);
+  } catch {
+    // Private windows: the words on the way back name the wrong service at worst.
+  }
+  window.location.href = url;
+};
+
 /** What went wrong on the way back from the service, by the word in the address. */
-const ERRORS: Record<string, string> = {
+const errorsOf = (service: string): Record<string, string> => ({
   expired: 'That took too long, or the page was opened twice. Press Connect again.',
   other_browser: 'It was finished in another browser than it was started in. Press Connect again here.',
-  refused: 'Nothing was connected: it was not approved in Slack.',
+  refused: `Nothing was connected: it was not approved in ${service}.`,
   not_allowed: 'Nothing was connected: your login may not do that any more.',
   off: 'This is not available at the moment.',
-  full: 'There is no room for another channel. Disconnect one you no longer use first.',
-  failed: 'Slack did not complete it. Try again, and if it stays that way tell your provider.',
-};
-const REASONS: Record<string, string> = {
+  full: service === 'Slack' ? 'There is no room for another channel. Disconnect one you no longer use first.' : `Another ${service} account is connected already. Disconnect it first.`,
+  failed: `${service} did not complete it. Try again, and if it stays that way tell your provider.`,
+});
+const reasonsOf = (service: string): Record<string, string> => ({
   gone: 'the channel is gone, or the app may not post there any more',
-  refused: 'Slack would not take it',
-  no_answer: 'Slack did not answer',
-  busy: 'Slack asked for a pause. Try again in a minute',
+  refused: `${service} would not take it`,
+  no_answer: `${service} did not answer`,
+  busy: `${service} asked for a pause. Try again in a minute`,
+  signed_out: `${service} does not let your phone system in any more`,
+  no_permission: 'our app was not given a permission it needs. Connect it again and approve everything it asks for',
+  no_contact: `nobody in ${service} has that number`,
   stopped: 'the connection had stopped',
   too_old: 'it was more than three days late',
   not_wanted: 'it was switched off before it was sent',
   health: 'the account holds health information',
   closed: 'the account is not in service',
   unchecked: 'the account has not been checked yet',
-};
+});
 
 export function ConnectedServicesCard({ params }: { params: Record<string, any> }) {
   const key = ['connectors', params];
@@ -67,7 +93,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
 
   return (
     <Card className="lg:col-span-2">
-      <CardHeader title="Connected services" subtitle="Have a Slack channel told when somebody rang and nobody was there, or left a message." />
+      <CardHeader title="Connected services" subtitle={subtitleOf(data)} />
       <div className="space-y-4 p-5">
         {(failed || made) && (
           <div
@@ -79,7 +105,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
                 : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200',
             )}
           >
-            {failed ? ERRORS[failed] ?? ERRORS.failed : 'Connected. Send a test to see it arrive, and choose below what it is told.'}
+            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : 'Connected. Calls are written there from now on. Choose below which.'}
             <Button size="sm" variant="ghost" onClick={read}>OK</Button>
           </div>
         )}
@@ -95,12 +121,36 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
   );
 }
 
+/** Only of what this account can connect or has connected. */
+function subtitleOf({ services, connections }: Data) {
+  const slack = services.some((s) => !s.crm) || connections.some((c) => !c.crm);
+  const crm = services.some((s) => s.crm) || connections.some((c) => c.crm);
+  const channel = 'Have a Slack channel told when somebody rang and nobody was there, or left a message.';
+  const calls = 'Have each call written down in HubSpot, beside the person it was with.';
+  return [slack && channel, crm && calls].filter(Boolean).join(' ') || channel;
+}
+
+/** What goes to a CRM, before anybody presses the button. */
+function CrmTerms({ name }: { name: string }) {
+  return (
+    <div className="space-y-2 text-sm text-slate-600 dark:text-neutral-300">
+      <p>
+        From then on each call with somebody who is a contact in {name} is written there: both numbers, which lines rang, who answered, when, how long you talked, and whether a voicemail was left. Not the recording, the voicemail or its words. You choose which calls once it is connected.
+      </p>
+      <p>
+        Everybody who can see that contact in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
+      </p>
+      <p>{name} asks whoever connects it to be an administrator there. It also shows us your contacts, which are only searched for the number of a call.</p>
+    </div>
+  );
+}
+
 function Connect({ service, count, params, queryKey }: { service: Service; count: number; params: Record<string, any>; queryKey: any[] }) {
   const [paste, setPaste] = useState(false);
   const [form, setForm] = useState({ name: '', webhook_secret: '' });
   const start = useAction({
     request: () => post(`/connectors/${service.id}/start${qs(params)}`),
-    onDone: (d: any) => { window.location.href = d.url; },
+    onDone: (d: any) => goTo(service.name, d.url),
   });
   const save = useAction({
     request: () => post(`/connectors/${service.id}/address${qs(params)}`, form),
@@ -109,19 +159,24 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
     onDone: () => { setForm({ name: '', webhook_secret: '' }); setPaste(false); },
   });
   const wrong = fieldErrors(save.error);
+  if (count >= service.max && service.crm) return null;
   if (count >= service.max) return <p className={quiet}>An account can have {service.max} {service.name} channels. Disconnect one to connect another.</p>;
-  const pasting = paste || !service.by_approval;
+  const canPaste = service.by_address !== false;
+  const pasting = canPaste && (paste || !service.by_approval);
   return (
     <div className="space-y-3 rounded-lg border border-dashed border-slate-300 p-3 dark:border-neutral-700">
-      <p className="text-sm text-slate-600 dark:text-neutral-300">
-        {service.name} is then told who rang, on which number and when. That is kept by {service.name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never told.
-      </p>
+      {service.crm ? <CrmTerms name={service.name} /> : (
+        <p className="text-sm text-slate-600 dark:text-neutral-300">
+          {service.name} is then told who rang, on which number and when. That is kept by {service.name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never told.
+        </p>
+      )}
+      {!service.by_approval && !canPaste && <p className={quiet}>It cannot be connected yet: your provider has to tell this portal its own address first.</p>}
       {service.by_approval && (
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" disabled={start.isPending || start.isSuccess} onClick={() => start.mutate(undefined)}>
             {count ? 'Connect another channel' : `Connect ${service.name}`}
           </Button>
-          {!paste && <button type="button" className={cx('text-sm', link)} onClick={() => setPaste(true)}>or paste an incoming webhook address</button>}
+          {canPaste && !paste && <button type="button" className={cx('text-sm', link)} onClick={() => setPaste(true)}>or paste an incoming webhook address</button>}
         </div>
       )}
       {pasting && (
@@ -141,36 +196,43 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
 }
 
 function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Data; params: Record<string, any>; queryKey: any[] }) {
-  const [open, setOpen] = useState<'settings' | 'activity' | null>(null);
+  const [open, setOpen] = useState<'settings' | 'activity' | 'people' | null>(null);
+  const reasons = reasonsOf(c.service);
   const base = `/connectors/${c.id}`;
   const activityKey = ['connector-activity', c.id, params];
   const test = useAction({
     request: () => post(`${base}/test${qs(params)}`),
     invalidate: [queryKey, activityKey],
-    success: (d: Sent) => (d.status === 'done' ? `Test sent to ${c.name}` : `The test did not arrive: ${REASONS[d.reason] ?? 'try again in a moment'}.`),
+    success: (d: Sent) => (d.status === 'done' ? (c.crm ? `${c.service} lets us in. Nothing was written there` : `Test sent to ${c.name}`) : `The test did not ${c.crm ? 'work' : 'arrive'}: ${reasons[d.reason] ?? 'try again in a moment'}.`),
     tone: (d: Sent) => (d.status === 'done' ? 'good' : 'critical'),
   });
+  const reconnect = useAction({ request: () => post(`/connectors/${c.provider}/start${qs(params)}`), onDone: (d: any) => goTo(c.service, d.url) });
   const remove = useAction({ request: () => del(`${base}${qs(params)}`), invalidate: [queryKey], success: 'Disconnected. Nothing more is sent.' });
-  const told = data.notices.filter((n) => c.events.includes(n.key)).map((n) => n.label.toLowerCase());
+  const told = (c.notices ?? data.notices).filter((n) => c.events.includes(n.key)).map((n) => n.label.toLowerCase());
   const chosen = c.lines ? c.lines.dids.length + c.lines.extensions.length : 0;
-  const toggle = (what: 'settings' | 'activity') => setOpen(open === what ? null : what);
+  const toggle = (what: 'settings' | 'activity' | 'people') => setOpen(open === what ? null : what);
 
   return (
     <div className="rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium break-words text-slate-800 dark:text-neutral-100">{c.service}: {c.name}</span>
         {c.company && <span className={quiet}>{c.company}</span>}
-        <Badge tone={c.status === 'stopped' ? 'critical' : c.status === 'off' ? 'neutral' : c.not_answering ? 'warning' : 'good'}>
-          {c.status === 'stopped' ? 'Stopped' : c.status === 'off' ? 'Off' : c.not_answering ? 'Not answering' : 'On'}
+        <Badge tone={c.status === 'stopped' || c.status === 'reconnect' ? 'critical' : c.status === 'off' ? 'neutral' : c.not_answering ? 'warning' : 'good'}>
+          {c.status === 'stopped' ? 'Stopped' : c.status === 'reconnect' ? 'Connect again' : c.status === 'off' ? 'Off' : c.not_answering ? 'Not answering' : 'On'}
         </Badge>
       </div>
       <p className={cx('mt-1', quiet)}>
-        {told.length ? `Told of ${told.join(', ')}${c.lines ? `, for ${number(chosen)} chosen number${chosen === 1 ? '' : 's'} or line${chosen === 1 ? '' : 's'}` : ''}. ` : 'Told of nothing: choose below what it is told. '}
+        {told.length ? `${c.crm ? 'Written there:' : 'Told of'} ${told.join(', ')}${c.lines ? `, for ${number(chosen)} chosen number${chosen === 1 ? '' : 's'} or line${chosen === 1 ? '' : 's'}` : ''}. ` : c.crm ? 'Nothing is written there: choose below what is. ' : 'Told of nothing: choose below what it is told. '}
         Connected by {c.connected_by} on {dateTime(c.created_at)}.{c.last_ok_at ? ` Last sent ${dateTime(c.last_ok_at)}.` : ''}
       </p>
       {c.status === 'stopped' && (
         <p className="mt-1 text-sm text-red-700 dark:text-red-300">
-          Stopped {dateTime(c.status_at)}: {REASONS[c.status_reason] ?? REASONS.gone}. Connect it again, or if you have mended it in {c.service}, send a test: when it arrives, notices go on from then.
+          Stopped {dateTime(c.status_at)}: {reasons[c.status_reason] ?? reasons.gone}. Connect it again, or if you have mended it in {c.service}, send a test: when it {c.crm ? 'works, calls are written again' : 'arrives, notices go on'} from then.
+        </p>
+      )}
+      {c.status === 'reconnect' && (
+        <p className="mt-1 text-sm text-red-700 dark:text-red-300">
+          {c.service} does not let your phone system in any more, since {dateTime(c.status_at)}. Connect it again within three days and nothing is lost: {c.waiting ? `${number(c.waiting)} waiting` : 'calls wait for that'}.
         </p>
       )}
       {c.status === 'off' && <p className={cx('mt-1', quiet)}>Your provider has switched {c.service} off. Nothing is sent until it is on again.</p>}
@@ -181,16 +243,22 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
       <div className="mt-2 flex flex-wrap gap-2">
         {data.can_connect && (
           <>
+            {c.crm && data.available && data.checked && (c.status === 'reconnect' || c.status === 'stopped') && (
+              <Button size="sm" variant="primary" disabled={reconnect.isPending || reconnect.isSuccess} onClick={() => reconnect.mutate(undefined)}>Connect again</Button>
+            )}
             {data.available && data.checked && c.status !== 'off' && <Button size="sm" disabled={test.isPending} onClick={() => test.mutate(undefined)}>Send a test</Button>}
-            <Button size="sm" onClick={() => toggle('settings')}>{open === 'settings' ? 'Cancel' : 'What it is told'}</Button>
+            <Button size="sm" onClick={() => toggle('settings')}>{open === 'settings' ? 'Cancel' : c.crm ? 'What is written' : 'What it is told'}</Button>
+            {c.crm && data.available && c.status === 'ok' && <Button size="sm" onClick={() => toggle('people')}>{open === 'people' ? 'Cancel' : 'Who is who'}</Button>}
             <Button size="sm" onClick={() => toggle('activity')}>{open === 'activity' ? 'Hide' : 'Recently sent'}</Button>
           </>
         )}
-        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(`Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
+        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there, and our app stays in its list of connected apps until you remove it there.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
           Disconnect
         </Button>
       </div>
       {open === 'settings' && <Told c={c} data={data} params={params} queryKey={queryKey} onDone={() => setOpen(null)} />}
+      {reconnect.error && <ErrorNote error={reconnect.error} />}
+      {open === 'people' && <People c={c} params={params} onDone={() => setOpen(null)} />}
       {open === 'activity' && <Activity c={c} params={params} queryKey={activityKey} />}
     </div>
   );
@@ -205,19 +273,20 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
     dids: c.lines?.dids.filter((id) => data.lines.dids.some((d) => d.id === id)) ?? [],
     extensions: c.lines?.extensions.filter((id) => data.lines.extensions.some((e) => e.id === id)) ?? [],
   });
+  const [crm, setCrm] = useState(c.crm);
   const save = useAction({
-    request: () => put(`/connectors/${c.id}${qs(params)}`, { events, lines: some ? lines : null }),
+    request: () => put(`/connectors/${c.id}${qs(params)}`, { events, lines: some ? lines : null, ...(crm && { crm }) }),
     invalidate: [queryKey], success: 'Saved', onDone,
   });
   const lists: { key: keyof Lines; title: string; all: Choice[]; shown: (x: Choice) => string }[] = [
-    { key: 'dids', title: 'Numbers people ring, text or fax', all: data.lines.dids, shown: (d) => phone(d.number) },
-    { key: 'extensions', title: 'Lines that ring, and their voicemail', all: data.lines.extensions, shown: (e) => e.number },
+    { key: 'dids', title: c.crm ? 'Numbers called, calling or texting' : 'Numbers people ring, text or fax', all: data.lines.dids, shown: (d) => phone(d.number) },
+    { key: 'extensions', title: c.crm ? 'Lines that rang or made the call' : 'Lines that ring, and their voicemail', all: data.lines.extensions, shown: (e) => e.number },
   ];
   const radio = 'flex items-center gap-2 text-sm text-slate-700 dark:text-neutral-300 [@media(pointer:coarse)]:min-h-11';
   return (
     <form className="mt-3 space-y-4 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
       <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-        {data.notices.map((n) => (
+        {(c.notices ?? data.notices).map((n) => (
           <div key={n.key}>
             <Toggle checked={events.includes(n.key)} label={n.label} onChange={(v) => setEvents(v ? [...events, n.key] : events.filter((k) => k !== n.key))} />
             <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>{n.hint}</p>
@@ -252,13 +321,71 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           </div>
         )}
       </fieldset>
+      {crm && (
+        <div className="space-y-3">
+          <Field label={`When nobody in ${c.service} has the number`}>
+            <Select value={crm.unknown} onChange={(e) => setCrm({ ...crm, unknown: e.target.value as Crm['unknown'] })}>
+              <option value="skip">Write nothing</option>
+              <option value="log">Write the call, beside nobody</option>
+              <option value="create">Make a contact of the number, and write the call there</option>
+            </Select>
+          </Field>
+          <div>
+            <Toggle checked={crm.recording_link} label="Add a link to the recording" onChange={(v) => setCrm({ ...crm, recording_link: v })} />
+            <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>To the page in this portal, which asks for a sign-in and shows it to whoever may hear it. Never the recording itself.</p>
+          </div>
+          {events.includes('text') && (
+            <div>
+              <Toggle checked={crm.words} label="Include the words of texts" onChange={(v) => setCrm({ ...crm, words: v })} />
+              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the contact in {c.service} can then read them.</p>
+            </div>
+          )}
+        </div>
+      )}
       <Button type="submit" variant="primary" size="sm" disabled={save.isPending || (some && !lines.dids.length && !lines.extensions.length)}>Save</Button>
       {save.error && <ErrorNote error={save.error} />}
     </form>
   );
 }
 
-const KIND: Record<string, string> = { missed: 'Missed call', voicemail: 'Voicemail', text: 'Text', fax: 'Fax', test: 'Test' };
+type People = { owners: { id: string; name: string; email: string }[]; people: { id: number; name: string; email: string; chosen: string; by_email: string }[] };
+
+/** Whose call it is in the CRM: whoever has the same email address there, or as is chosen here. */
+function People({ c, params, onDone }: { c: Connection; params: Record<string, any>; onDone: () => void }) {
+  const at = `/connectors/${c.id}/people${qs(params)}`;
+  const key = ['connector-people', c.id, params];
+  const { data, error } = useQuery({ queryKey: key, queryFn: () => api<People>(at), staleTime: 0 });
+  const [changed, setChanged] = useState<Record<number, string>>({});
+  const save = useAction({
+    request: () => put(at, { people: Object.entries(changed).map(([user_id, owner_id]) => ({ user_id: Number(user_id), owner_id })) }),
+    invalidate: [key], success: 'Saved', onDone,
+  });
+  if (error) return <ErrorNote error={error} />;
+  if (!data) return <p className={cx('mt-3', quiet)}>Asking {c.service} who works there…</p>;
+  const called = (id: string) => { const o = data.owners.find((x) => x.id === id); return o?.name || o?.email || ''; };
+  return (
+    <form className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
+      <p className={quiet}>A call belongs in {c.service} to whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</p>
+      <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
+        {data.people.map((p) => (
+          <li key={p.id} className="grid gap-1 py-2 sm:grid-cols-2 sm:items-center sm:gap-4">
+            <span className="min-w-0 text-sm break-words text-slate-700 dark:text-neutral-300">{p.name} <span className={quiet}>{p.email}</span></span>
+            <Select aria-label={`${p.name} in ${c.service}`} value={changed[p.id] ?? p.chosen} onChange={(e) => setChanged({ ...changed, [p.id]: e.target.value })}>
+              <option value="">{p.by_email ? `Same email: ${called(p.by_email)}` : 'Same email: nobody'}</option>
+              <option value="none">Nobody</option>
+              {data.owners.map((o) => <option key={o.id} value={o.id}>{o.name || o.email}</option>)}
+              {p.chosen && p.chosen !== 'none' && !called(p.chosen) && <option value={p.chosen} disabled>Somebody who has left {c.service}</option>}
+            </Select>
+          </li>
+        ))}
+      </ul>
+      <Button type="submit" variant="primary" size="sm" disabled={save.isPending || !Object.keys(changed).length}>Save</Button>
+      {save.error && <ErrorNote error={save.error} />}
+    </form>
+  );
+}
+
+const KIND: Record<string, string> = { missed: 'Missed call', answered: 'Call answered', outbound: 'Call made', voicemail: 'Voicemail', text: 'Text', fax: 'Fax', test: 'Test' };
 const STATUS: Record<string, { label: string; tone: 'good' | 'warning' | 'critical' | 'neutral' }> = {
   done: { label: 'Sent', tone: 'good' },
   pending: { label: 'Waiting', tone: 'warning' },
@@ -280,7 +407,7 @@ function Activity({ c, params, queryKey }: { c: Connection; params: Record<strin
           <span className={quiet}>{dateTime(s.created_at)}</span>
           <span className="text-slate-700 dark:text-neutral-300">{KIND[s.kind] ?? s.kind}</span>
           <Badge tone={STATUS[s.status]?.tone ?? 'neutral'}>{STATUS[s.status]?.label ?? s.status}</Badge>
-          {s.reason && <span className={quiet}>{REASONS[s.reason] ?? s.reason}</span>}
+          {s.reason && <span className={quiet}>{reasonsOf(c.service)[s.reason] ?? s.reason}</span>}
           {Boolean(s.can_retry) && c.status === 'ok' && <Button size="sm" variant="ghost" disabled={retry.isPending} onClick={() => retry.mutate(s.id)}>Try again</Button>}
         </li>
       ))}
@@ -310,6 +437,7 @@ export function ConnectorAppsCard() {
 }
 
 function AppForm({ app }: { app: App }) {
+  const hubspot = app.provider === 'hubspot';
   const [form, setForm] = useState({ client_id: app.client_id, client_secret: '' });
   const [copied, setCopied] = useState(false);
   const save = useAction({
@@ -328,20 +456,24 @@ function AppForm({ app }: { app: App }) {
         </span>
       </div>
       <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-neutral-300">
-        <li>Make an app at <a className={link} href={app.help} target="_blank" rel="noreferrer">{app.help.replace('https://', '')}</a> and switch on Incoming Webhooks.</li>
+        {hubspot ? (
+          <li>Make an app with HubSpot's own tool as <a className={link} href={app.help} target="_blank" rel="noreferrer">their guide</a> says, with OAuth and for more than one account. The file it needs is in docs/integrations.md.</li>
+        ) : (
+          <li>Make an app at <a className={link} href={app.help} target="_blank" rel="noreferrer">{app.help.replace('https://', '')}</a> and switch on Incoming Webhooks.</li>
+        )}
         <li>
-          Under OAuth and Permissions add this redirect address:{' '}
+          {hubspot ? 'In that file the redirect address is' : 'Under OAuth and Permissions add this redirect address'}:{' '}
           {app.redirect_address ? (
             <>
               <code className="rounded bg-slate-100 px-1 text-xs break-all dark:bg-neutral-800">{app.redirect_address}</code>{' '}
               <button type="button" className={cx('text-xs', link)} onClick={() => navigator.clipboard?.writeText(app.redirect_address).then(() => setCopied(true), () => undefined)}>{copied ? 'Copied' : 'Copy'}</button>
             </>
           ) : (
-            <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. Until then customers can only paste an address of their own.</span>
+            <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. {hubspot ? 'Until then nobody can connect it.' : 'Until then customers can only paste an address of their own.'}</span>
           )}
         </li>
-        <li>Under Manage Distribution switch on public distribution, or only your own company can approve it.</li>
-        <li>Copy the client ID and secret from Basic Information to here.</li>
+        <li>{hubspot ? 'HubSpot lets a private app into ten customers you name, and one marked for its marketplace into 25 before it is listed there.' : 'Under Manage Distribution switch on public distribution, or only your own company can approve it.'}</li>
+        <li>Copy the client ID and secret from {hubspot ? 'the Auth page of the app' : 'Basic Information'} to here.</li>
       </ol>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Client ID" error={wrong.client_id}>

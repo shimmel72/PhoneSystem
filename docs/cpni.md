@@ -82,10 +82,11 @@ staff see what they always did. The rule is in
 - **Calls told to another company, only by the customer.** An account's own
   administrator can have a Slack channel told of missed calls, voicemail, texts
   and faxes, or a webhook of their own. That is the customer sharing their own
-  records. Staff and resellers cannot connect one for them, the page says what
-  Slack is told before they do, and connecting, changing and disconnecting are
-  in the activity log. Have the attorney confirm that this is enough of a
-  request ([integrations.md](integrations.md)).
+  records. So is having each call written into their own HubSpot, with both
+  numbers, the time, the length and who answered. Staff and resellers cannot
+  connect one for them, the page says what is told before they do, and
+  connecting, changing and disconnecting are in the activity log. Have the
+  attorney confirm that this is enough of a request ([integrations.md](integrations.md)).
 - **Account-change notices (47 CFR 64.2010(f)).** The person concerned is
   emailed at once when their password is set or changed (by themselves, an
   administrator, support staff, or a reset or welcome link), when two-step
