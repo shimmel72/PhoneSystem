@@ -63,21 +63,30 @@ again. Each sign-in is in the activity log.
 Whoever can change this card (the account's administrators, its reseller, the
 platform) can point it at an identity provider they run and sign in through it as
 anybody on the account who has no authenticator, and read what they can: voicemail,
-recordings, [team chat](team-chat.md). So:
+recordings, [team chat](team-chat.md). Where the second step is left to Microsoft or
+Google (*Rely on the provider's own second step*), that is anybody on the account
+whose second factor the platform does not require, authenticator or not. So:
 
-- When single sign-on is set up, changed or switched off (or removed) by somebody
-  who is **not one of the account's own administrators**, every administrator of the
-  account is emailed at once: who it was, by name and address, in which role (for
-  example *an administrator at your provider* or *a full administrator of the
-  platform*), when, the host of the identity provider it now sends people to, and how
-  to switch it off. The platform sees it on its **Email templates** page.
+- When single sign-on is set up, changed or switched off (or removed), by anybody,
+  **every other administrator of the account** is emailed at once: who it was, by
+  name and address, in which role (for example *an administrator at your provider*,
+  *a full administrator of the platform* or *an administrator of this account*),
+  when, the host of the identity provider it now sends people to, whether the second
+  step is asked here as usual or left to the identity provider, and how to switch it
+  off. Whoever made the change is not emailed; one made with an API key is emailed
+  to every administrator. The platform sees it on its **Email templates** page.
   Saving it again unchanged sends nothing.
+- Not only changes from outside the account: a reseller or the platform can first
+  make itself an administrator's login on the account, and its change is then one an
+  administrator made. When a login becomes an administrator of the account (made as
+  one, made one from a plain login, or switched back on), whoever did it, the other
+  administrators are emailed who did it and whose login it is.
 - Every change, by anybody, is in the activity log (`sso.configured`,
-  `sso.removed`) with the provider's host (`issuer_host`), and, where the
-  administrators were emailed, how many (`administrators_emailed`).
-- A change one of the account's own administrators makes is in the activity log
-  and emails nobody, as before. The person who is signed in as is not told; nothing
-  is sent to the people on the account when they first sign in this way.
+  `sso.removed`) with the provider's host (`issuer_host`) and how many
+  administrators were emailed (`administrators_emailed`); a change by somebody who is
+  not one of the account's administrators also says `by_outside_the_account`.
+- The person who is signed in as is not told; nothing is sent to the people on the
+  account when they first sign in this way.
 
 Not done: provisioning people automatically from the identity provider
 (SCIM). Add people in the portal as before.

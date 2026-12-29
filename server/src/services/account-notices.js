@@ -301,13 +301,18 @@ function tenantNotice({ tenantId, change, actor, recipients }) {
 /**
  * Whether this person is one of the account's own administrators: signed in
  * as a person (not with a key), on this account, as its administrator.
+ *
+ * Not who to leave out of a notice: a reseller or the platform can make a
+ * login like that with a password of its own choosing, so the notices below
+ * go to every administrator but the one who acted, whoever they are.
  */
 export const isOwnAdministrator = (actor, tenantId) =>
   Boolean(actor && !actor.is_staff && !actor.link && actor.role === 'customer_admin' && Number(actor.tenant_id) === Number(tenantId));
 
-/** In which role somebody from outside the account acted, in the words the notice uses. */
-function roleOf(actor, apiKey) {
+/** In which role somebody acted, in the words the notice uses. */
+function roleOf(actor, apiKey, tenantId) {
   if (apiKey) return 'with an API key of this account';
+  if (isOwnAdministrator(actor, tenantId)) return 'an administrator of this account';
   if (!actor?.is_staff) return actor?.role === 'customer_admin' ? 'an administrator of another account' : 'a person on this account who is not one of its administrators';
   if (actor.role === 'super_admin') return 'a full administrator of the platform';
   if (PLATFORM_ROLES[actor.role]) return `${PLATFORM_ROLES[actor.role].label}, of the platform’s staff`;
@@ -317,21 +322,21 @@ function roleOf(actor, apiKey) {
 }
 
 /**
- * Single sign-on of an account was set up, changed or switched off by
- * somebody who is not one of its administrators: every administrator is told
- * at once, by name, who it was and in which role.
+ * One of the notices that name who did it (NAMED in email-templates.js), to
+ * every active administrator of the account but whoever did it, and but the
+ * addresses in `except`.
  *
- * Unlike the notices above, this one names the person. It goes only to the
+ * Unlike the notices above, these name the person. They go only to the
  * account's own administrators, never to an address that may have changed
- * hands, and it is about somebody from outside the account who can now sign
- * in as anybody on it: who that is, is the one thing the administrators need
- * to know to ask about it.
+ * hands, and each is about something that lets somebody read what is not
+ * theirs: who did it is the one thing the administrators need to know to ask
+ * about it.
  *
- * `change` is sso_on, sso_changed or sso_off; `signsInAt` the host of the
- * identity provider, never the whole address or anything secret. Answers how
+ * Whoever did it is left out only when they did it in person: one signed in
+ * with a key is told too, since the key may not be in their hands. Answers how
  * many administrators it is sent to.
  */
-export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, signsInAt = '', offered = null }) {
+function noticeToAdministrators({ tenantId, actor, apiKey = null, change, except = [], ...rest }) {
   const label = `${change} on tenant ${tenantId}`;
   try {
     const row = db.prepare('SELECT id, name, timezone FROM tenants WHERE id = ?').get(Number(tenantId));
@@ -339,8 +344,13 @@ export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, sign
     const { brand, tenant } = brandForTenant(row.id);
     const when = whenFor(row.timezone || platformZone());
     const who = [actor?.name, actor?.email && `(${actor.email})`].filter(Boolean).join(' ') || 'somebody';
-    const by = `${who}, ${roleOf(actor, apiKey)}`;
-    const to = recipientsOf(accountAdmins(row.id));
+    const by = `${who}, ${roleOf(actor, apiKey, row.id)}`;
+    const left = new Set(
+      [...except, !apiKey && actor && !actor.is_staff && !actor.link ? actor.email : '']
+        .map((a) => String(a ?? '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const to = recipientsOf(accountAdmins(row.id)).filter((address) => !left.has(address.toLowerCase()));
     deliver(
       to.map((address) =>
         accountChangeEmail({
@@ -352,8 +362,7 @@ export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, sign
           support: supportFor(brand),
           tenant: tenant ?? { id: row.id, name: row.name },
           brand,
-          signsInAt,
-          offered,
+          ...rest,
         }),
       ),
       label,
@@ -363,6 +372,63 @@ export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, sign
     console.error(`[notice] ${label} not emailed: ${err.message}`);
     return 0;
   }
+}
+
+/**
+ * Single sign-on of an account was set up, changed or switched off: every
+ * other administrator is told at once, by name, who it was and in which role.
+ * Whoever can change it can point it at an identity provider of their own and
+ * sign in through it as anybody on the account.
+ *
+ * `change` is sso_on, sso_changed or sso_off; `signsInAt` the host of the
+ * identity provider, never the whole address or anything secret; `secondStep`
+ * whether the portal's own second step is left to the identity provider.
+ * Answers how many administrators it is sent to.
+ */
+export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, signsInAt = '', offered = null, secondStep = null }) {
+  return noticeToAdministrators({ tenantId, actor, apiKey, change, signsInAt, offered, secondStep });
+}
+
+/** What made a login an administrator, in the words the notice uses. */
+const BECAME = {
+  created: 'A new login',
+  promoted: 'An existing login made an administrator',
+  restored: 'A login switched back on',
+};
+
+/**
+ * A login became an administrator of the account: made as one, made one, or
+ * switched back on as one. Told to the other administrators, not to the login
+ * itself, whose address is whatever whoever made it typed. Answers how many.
+ */
+export function noticeOfNewAdministrator({ tenantId, actor, apiKey = null, login, how }) {
+  return noticeToAdministrators({
+    tenantId,
+    actor,
+    apiKey,
+    change: 'admin_added',
+    except: [login.email],
+    whose: `${login.name} (${login.email})`,
+    more: [['How', BECAME[how] ?? BECAME.created]],
+  });
+}
+
+/** What a copy of chat covers, in the words the notice uses. Never whose or which. */
+const COPY_OF = {
+  account: 'Every conversation on the account',
+  people: 'What some people wrote or could read',
+  conversation: 'Some conversations',
+};
+
+/**
+ * A copy of the account's team chat was asked for: told to the other
+ * administrators, with who asked and what it covers. Not the reason, nor who
+ * or which conversations it is about, nor a word of chat: those are on the
+ * Copies list, and an email is read in more places than the portal is.
+ * Answers how many.
+ */
+export function noticeOfChatCopy({ tenantId, actor, scope }) {
+  return noticeToAdministrators({ tenantId, actor, change: 'chat_copy', more: [['Of', COPY_OF[scope] ?? COPY_OF.account]] });
 }
 
 /**

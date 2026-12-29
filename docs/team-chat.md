@@ -170,14 +170,20 @@ opened again.
   administrators, its reseller, the platform) can point it at an identity provider they
   run and sign in through it as anybody on the account who has no authenticator, or as
   anybody whose second step the account leaves to Microsoft or Google. No password
-  changes and their own password goes on working. So when somebody who is not one of
-  the account's administrators sets it up, changes it or switches it off, **every
-  administrator of the account is emailed at once**: who it was, in which role, when,
-  the host of the identity provider, and how to switch it off; the activity log says
-  that they were. Every change, by anybody, is in the activity log with that host
-  ([sso.md](sso.md#who-is-told)). The person signed in as is not told, and the
-  administrators are not told of a change one of them made.
+  changes and their own password goes on working. So when anybody sets it up, changes
+  it or switches it off, **every other administrator of the account is emailed at
+  once**: who it was, in which role, when, the host of the identity provider, whether
+  the second step is left to it, and how to switch it off; the activity log says that
+  they were. Every change is in the activity log with that host
+  ([sso.md](sso.md#who-is-told)). The person signed in as is not told.
   Nothing in chat stops either.
+- **Or by making an administrator's login.** A reseller and the platform can add a
+  login to the account as its administrator, with a password they choose, or make an
+  existing login one; from there they can set up single sign-on and ask for a
+  [copy](#copies) like any administrator. So whenever a login becomes an administrator
+  of the account (made as one, made one, or switched back on), whoever did it, every
+  other administrator is emailed at once who it was and whose login it is; and each
+  copy is emailed to the other administrators too.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
   cannot open it."* They see whether it is on, how it is set, and how many bytes
@@ -269,10 +275,15 @@ gets to read conversations they are not in** (signing in as somebody else is the
 - it needs their password and a reason;
 - every administrator of the account sees who asked, when, why and for what, and so does the activity log
   (`chat.exported`, `chat.export_downloaded`);
+- every other administrator is **emailed at once** who asked and what it covers (everything, some
+  people or some conversations), not why, whose or a word of it: that is on the Copies list;
 - only whoever asked can download it, for a week. Then it is deleted;
 - everybody in a conversation can read under **Details** that such copies can be made.
 
-Neither a reseller nor the platform can make one.
+A reseller and the platform cannot make one in their own name. They can make an administrator's
+login on the account and make one with that, as anybody who has an administrator's login can; the
+other administrators are emailed when that login is made and again when the copy is asked for
+([above](#who-can-read-what)).
 
 It has what some people wrote or could read, some conversations, or everything,
 between two days if wanted. It is made in the background, one at a time on an

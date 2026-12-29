@@ -103,7 +103,7 @@ export const SAMPLE_TEMPLATES = [
     slug: 'notice-sso',
     title: 'Single sign-on changed by somebody else',
     audience: 'Every administrator of the account',
-    when: 'Single sign-on of the account is set up, changed or switched off by its reseller or the platform, or anybody else who is not one of its administrators. Says who, in which role, and the identity provider’s host.',
+    when: 'Single sign-on of the account is set up, changed or switched off, by anybody: its reseller, the platform or one of its administrators. Sent to every administrator but the one who did it. Says who, in which role, the identity provider’s host, and whether the second step is left to it. A login made an administrator, and a copy of team chat asked for, are told the same way.',
   },
   {
     slug: 'voicemail',
@@ -462,6 +462,7 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
         brand: customerBrand,
         signsInAt: 'login.microsoftonline.com',
         offered: true,
+        secondStep: false,
       });
     case 'voicemail':
       return voicemailEmail(box, {

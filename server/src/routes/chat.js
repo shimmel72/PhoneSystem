@@ -17,6 +17,7 @@ import { LEAST_DAYS, wouldGo } from '../services/chat-retention.js';
 import { assertScope, conversationsOfRecord, eraseWords, holdsOf, peopleOfRecord, personOfRecord, placeHold, releaseHold, writtenBy } from '../services/chat-records.js';
 import { presenceChanged } from '../services/presence.js';
 import { beginExport, buildExport, dropExport, exportPart, exportsOf, exportShown } from '../services/chat-export.js';
+import { noticeOfChatCopy } from '../services/account-notices.js';
 
 export const router = Router();
 
@@ -545,8 +546,12 @@ router.post(
     if (body.from && body.to && body.from > body.to) throw new HttpError(422, 'The first day is after the last one.');
     body.ref_ids = assertScope(user.tenant_id, user, body.scope, body.ref_ids);
     const { export: made, size } = beginExport(user, body);
+    // The other administrators are told at once, whoever asked: it is the way
+    // to read conversations one is not in, and an administrator's login may be
+    // one a reseller or the platform made for itself.
+    const told = noticeOfChatCopy({ tenantId: user.tenant_id, actor: req.user, scope: body.scope });
     // Written down before anything is made, whether or not it is ever fetched.
-    audit(req, { action: 'chat.exported', entity: 'chat_export', entityId: made.id, tenantId: user.tenant_id, detail: { ...body, messages: size.messages, files: size.files } });
+    audit(req, { action: 'chat.exported', entity: 'chat_export', entityId: made.id, tenantId: user.tenant_id, detail: { ...body, messages: size.messages, files: size.files, administrators_emailed: told } });
     void buildExport(made.id);
     res.status(202).json({ data: exportShown(made, user) });
   }),

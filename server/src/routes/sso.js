@@ -191,7 +191,7 @@ router.post(
     // otherwise sign in as anybody on it, past their authenticator -- and
     // never where this platform requires a second factor (health
     // information, staff): that rule is not an account's to waive.
-    const skip = Boolean(config?.skip_mfa) && ['microsoft', 'google'].includes(config.provider) && !mfaRequirement(user).required;
+    const skip = leavesSecondStep(config) && !mfaRequirement(user).required;
     finishSignIn(req, res, user, { skipSecondFactor: skip, how: 'sso' });
   }),
 );
@@ -234,6 +234,9 @@ const shown = (c) =>
       }
     : { redirect_uri: redirectUri(), enabled: false };
 
+/** Whether a configuration leaves the second step to its provider: only ever for the two large ones (see the callback above). */
+const leavesSecondStep = (config) => Boolean(config?.skip_mfa) && ['microsoft', 'google'].includes(config.provider);
+
 /** The host of the identity provider a configuration sends people to, or '' where it has none that can be worked out. */
 function hostOf(config) {
   if (!config) return '';
@@ -251,23 +254,30 @@ const differs = (before, after) => !before || SAYS.some((k) => String(before[k] 
 /**
  * Whoever can change an account's single sign-on can point it at an identity
  * provider of their own and sign in through it as anybody on the account. So
- * when that is somebody who is not one of the account's own administrators
- * -- its reseller, the platform -- every administrator is told at once, by
- * email, who it was. An administrator's own change is told to nobody, as
- * before; every change is in the activity log with the provider's host.
- * Answers the words for the activity log.
+ * every administrator of the account but the one who made the change is told
+ * at once, by email, who it was -- whoever that was. Not only when it was
+ * somebody from outside the account: a reseller or the platform can first make
+ * itself an administrator's login there, and its change would then be one an
+ * administrator made. Every change is in the activity log with the provider's
+ * host. Answers the words for the activity log.
  */
 function tellAccount(req, tenantId, before, after) {
   const wasOn = Boolean(before?.enabled);
   const isOn = Boolean(after?.enabled);
   const host = hostOf(after) || hostOf(before);
   const logged = { issuer_host: host };
-  if (isOwnAdministrator(req.user, tenantId) && !req.apiKey) return logged;
   if (after ? !differs(before, after) : !before) return logged;
   // Removed altogether, or no longer offered: people sign in with passwords.
   const change = !after || (wasOn && !isOn) ? 'sso_off' : isOn && !wasOn ? 'sso_on' : 'sso_changed';
-  const told = noticeOfSsoChange({ tenantId, actor: req.user, apiKey: req.apiKey, change, signsInAt: host, offered: isOn });
-  return { ...logged, administrators_emailed: told, by_outside_the_account: true };
+  const told = noticeOfSsoChange({
+    tenantId, actor: req.user, apiKey: req.apiKey, change, signsInAt: host, offered: isOn,
+    secondStep: after ? leavesSecondStep(after) : null,
+  });
+  return {
+    ...logged,
+    administrators_emailed: told,
+    ...(isOwnAdministrator(req.user, tenantId) && !req.apiKey ? {} : { by_outside_the_account: true }),
+  };
 }
 
 export const configRouter = Router();

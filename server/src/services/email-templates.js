@@ -374,27 +374,52 @@ export const ACCOUNT_CHANGES = {
     subject: 'The postal address on the account was changed',
     what: 'The postal address on record for this account was changed.',
   },
-  // Single sign-on of a customer account, set up, changed or switched off by
-  // somebody who is not one of its administrators (routes/sso.js). Told to
-  // every administrator, with who it was: whoever runs the identity provider
-  // it trusts can sign in as anybody on the account and read what they can,
-  // and nothing else would tell them.
+  // Single sign-on of a customer account, set up, changed or switched off
+  // (routes/sso.js). Told to every administrator but the one who did it, with
+  // who it was: whoever runs the identity provider it trusts can sign in as
+  // anybody on the account and read what they can, and nothing else would
+  // tell them.
   sso_on: {
     subject: 'Single sign-on was set up for your account',
-    what: 'Single sign-on was set up for this account by somebody who is not one of its administrators. Whoever runs the identity provider it trusts can now sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
+    what: 'Single sign-on was set up for this account. Whoever runs the identity provider it trusts can now sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
   },
   sso_changed: {
     subject: 'Single sign-on for your account was changed',
-    what: 'Single sign-on for this account was changed by somebody who is not one of its administrators. Whoever runs the identity provider it trusts can sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
+    what: 'Single sign-on for this account was changed. Whoever runs the identity provider it trusts can sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
   },
   sso_off: {
     subject: 'Single sign-on for your account was switched off',
-    what: 'Single sign-on for this account was switched off by somebody who is not one of its administrators. People sign in with their passwords, as before it was set up.',
+    what: 'Single sign-on for this account was switched off. People sign in with their passwords, as before it was set up.',
+  },
+  // A login became an administrator of a customer account: made as one,
+  // promoted, or switched back on (routes/users.js). Told to the account's
+  // other administrators whoever did it: an administrator can set up single
+  // sign-on and ask for a copy of every conversation in team chat, and a
+  // reseller or the platform that makes one with a password of its own
+  // choosing would otherwise be the only one who knows.
+  admin_added: {
+    subject: 'Somebody was given administrator access to your account',
+    what: 'A login on this account was given administrator access. An administrator can add and change logins, set up single sign-on, and ask for a copy of every conversation in team chat.',
+  },
+  // A copy of team chat was asked for (routes/chat.js). The one way an
+  // administrator reads conversations they are not in, so the others hear of it
+  // at once rather than when they next open the Copies list.
+  chat_copy: {
+    subject: 'A copy of team chat was asked for',
+    what: 'A copy of team chat on this account was asked for. It holds what was written in the conversations it covers, including ones the person who asked is not in, and only they can download it, for a week.',
   },
 };
 
 /** Who changed single sign-on, by name and address, and in which role: it is told to the account's administrators only. */
 const SSO_CHANGES = new Set(['sso_on', 'sso_changed', 'sso_off']);
+/** The notices that name who did it, sent to an account's administrators only; what the footer says each is sent for. */
+const NAMED = {
+  sso_on: 'when somebody changes how its people sign in',
+  sso_changed: 'when somebody changes how its people sign in',
+  sso_off: 'when somebody changes how its people sign in',
+  admin_added: 'when somebody is given administrator access to it',
+  chat_copy: 'when somebody asks for a copy of its team chat',
+};
 
 /**
  * One of the notices above, to one recipient.
@@ -402,13 +427,24 @@ const SSO_CHANGES = new Set(['sso_on', 'sso_changed', 'sso_off']);
  * `by` is already worded in general terms ("you", "an administrator of your
  * account", "your provider's support staff") -- never a name, which a notice
  * sent to an old address would be giving away -- and `when` is already in the
- * reader's time zone. `support` is who to tell if it was not them.
+ * reader's time zone. `support` is who to tell if it was not them. The
+ * notices in NAMED are the exception: they go to the account's administrators
+ * only, and `by` names the person.
+ *
+ * For single sign-on, `signsInAt` is the identity provider's host, `offered`
+ * whether the sign-in page offers it, and `secondStep` whether the portal's
+ * own second step is left to the identity provider (skip_mfa), which is what
+ * decides whether people with an authenticator can be signed in as too.
+ * `more` is further [label, value] rows, for the other named notices.
  */
-export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND, signsInAt = '', offered = null }) {
+export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND, signsInAt = '', offered = null, secondStep = null, more = [] }) {
   const words = ACCOUNT_CHANGES[change] ?? { subject: 'Your sign-in details were changed', what: 'Your sign-in details were changed.' };
   const base = baseUrl();
-  const tell = support || 'your administrator or your provider’s support team';
   const sso = SSO_CHANGES.has(change);
+  const named = Object.hasOwn(NAMED, change);
+  // A named notice goes to the administrators, so "your administrator" is the
+  // reader: the provider is who is left to tell, and who to ask who did it.
+  const tell = support || (named ? 'your provider’s support team' : 'your administrator or your provider’s support team');
   const where = base ? ` (${base}/settings?tab=account)` : '';
   // An address change sends reset links to the new address from now on, so
   // somebody reading this at the old one cannot fix it themselves: they are
@@ -416,7 +452,11 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
   const notMe = sso
     ? change === 'sso_off'
       ? `If you did not ask for this and want it back, set it up again under Settings, Account, Single sign-on${where}, and tell ${tell} straight away.`
-      : `If you did not ask for this, switch it off now: open Settings, then Account, then Single sign-on${where}, turn off “Offer single sign-on” and save, or press Remove. Then tell ${tell} straight away.`
+      : `If you did not ask for this, switch it off now: open Settings, then Account, then Single sign-on${where}, turn off “Offer single sign-on” and save, or press Remove. Then tell ${tell} straight away, and ask who made this change.`
+    : change === 'admin_added'
+      ? `If you do not know why this was done, switch that login off now on the Users page${base ? ` (${base}/users)` : ''}, and tell ${tell} straight away.`
+    : change === 'chat_copy'
+      ? `Who asked, why and for what is under Settings, then Calls, then Team chat, then Copies${base ? ` (${base}/settings?tab=calls)` : ''}, where any administrator can delete it. If you do not know why it was asked for, ask the person who did, and tell ${tell}.`
     : change === 'billing_email' || change === 'address'
       ? `If you did not expect this, contact ${tell} straight away.`
       : change === 'mfa_reset_other'
@@ -427,25 +467,34 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
           ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
           : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
 
-  const fine = sso
+  const fine = named
     ? 'If you asked for this, there is nothing more to do.'
     : whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
-  const ssoFacts = sso
-    ? [
-        ...(signsInAt ? [[change === 'sso_off' ? 'It went to' : 'Signs in through', signsInAt]] : []),
-        ...(offered === null ? [] : [['On the sign-in page', offered ? 'Offered' : 'Not offered']]),
-      ]
-    : [];
+  // Left to the identity provider, it can sign in as the people who have an
+  // authenticator here as well: that is the setting that reaches everybody.
+  const also = sso && change !== 'sso_off' && secondStep !== null
+    ? secondStep
+      ? ' The second step is left to the identity provider, so that includes the people who have an authenticator here.'
+      : ' People who have an authenticator here are still asked for its code.'
+    : '';
+  const what = `${words.what}${also}`;
+  const rows = [
+    ...(sso && signsInAt ? [[change === 'sso_off' ? 'It went to' : 'Signs in through', signsInAt]] : []),
+    ...(sso && offered !== null ? [['On the sign-in page', offered ? 'Offered' : 'Not offered']] : []),
+    ...(sso && change !== 'sso_off' && secondStep !== null ? [['Second step', secondStep ? 'Left to the identity provider' : 'Asked here as usual']] : []),
+    ...more,
+  ];
 
   const lines = [
     name ? `Hello ${name},` : 'Hello,',
     '',
-    words.what,
+    what,
     '',
     ...(whose ? [`Whose:       ${whose}`] : []),
     `When:        ${when}`,
     `Changed by:  ${by}`,
-    ...ssoFacts.map(([k, v]) => `${`${k}:`.padEnd(13)}${v}`),
+    // In line with the rows above where the label fits, and never run into its value.
+    ...rows.map(([k, v]) => `${`${k}:`.padEnd(Math.max(13, k.length + 2))}${v}`),
     '',
     fine,
     notMe,
@@ -453,12 +502,12 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
 
   const body = [
     greeting(name),
-    p(escapeHtml(words.what)),
+    p(escapeHtml(what)),
     facts([
       ...(whose ? [['Whose', whose]] : []),
       ['When', when],
       ['Changed by', by],
-      ...ssoFacts,
+      ...rows,
     ]),
     p(fine, { size: 14 }),
     callout('warning', escapeHtml(notMe)),
@@ -476,8 +525,8 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
       title: words.subject,
       context: tenant?.name ?? '',
       body,
-      footer: sso
-        ? `Sent to every administrator of ${escapeHtml(tenant?.name || 'the account')} when somebody else changes how its people sign in.`
+      footer: named
+        ? `Sent to every administrator of ${escapeHtml(tenant?.name || 'the account')} ${NAMED[change]}.`
         : 'Sent whenever sign-in or contact details change, so that a change you did not make does not go unnoticed.',
     }),
   };

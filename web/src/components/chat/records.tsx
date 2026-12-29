@@ -71,7 +71,7 @@ export function ChatRecords({ tenantId }: { tenantId: number }) {
       {isCustomer && (
         <Part
           title="Copies"
-          said="For a court, an audit, or somebody who asks for what is kept about them. It has conversations you are not in, so it needs your password and a reason, and every administrator sees it here."
+          said="For a court, an audit, or somebody who asks for what is kept about them. It has conversations you are not in, so it needs your password and a reason, every administrator sees it here, and the others are emailed at once that you asked for one."
           action={<Button size="sm" onClick={() => setOpen('copy')}>Make a copy</Button>}
         >
           {data.exports.map((e) => (

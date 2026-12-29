@@ -12,7 +12,7 @@ import { can } from '../middleware/auth.js';
 import { ensureEndpointUser } from '../lib/endpoint-users.js';
 import { assertTenantServed } from '../lib/service.js';
 import { deleteLinesHeldBy, heldBy } from '../lib/line-teardown.js';
-import { noticeOfChange } from '../services/account-notices.js';
+import { noticeOfChange, noticeOfNewAdministrator } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
 import { switchOffBrowserPhones } from '../lib/softphone.js';
 import { aboutReset, resetAuthenticator, resetThrottle } from '../services/authenticator-reset.js';
@@ -355,12 +355,19 @@ router.post(
       password: body.password,
     });
 
+    // A new administrator is told to the account's other administrators,
+    // whoever made it: a reseller or the platform can make one here with a
+    // password of its own choosing, and its welcome email goes to whatever
+    // address was typed.
+    const told = body.role === 'customer_admin' && (body.status ?? 'active') === 'active'
+      ? { administrators_emailed: noticeOfNewAdministrator({ tenantId: tenant_id, actor: req.user, apiKey: req.apiKey, login: body, how: 'created' }) }
+      : {};
     audit(req, {
       action: 'user.created',
       entity: 'user',
       entityId: info.lastInsertRowid,
       tenantId: tenant_id,
-      detail: { email: body.email, role: body.role, welcome: welcome.status },
+      detail: { email: body.email, role: body.role, welcome: welcome.status, ...told },
     });
     res.status(201).json({
       data: {
@@ -576,6 +583,18 @@ router.patch(
     if (body.email !== undefined && String(body.email).toLowerCase() !== String(target.email).toLowerCase()) {
       spendResetToken('user', target.id);
       noticeOfChange({ kind: 'user', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
+    }
+    // Made an administrator, or one switched back on: told to the others, as a
+    // new one is (see the create above).
+    const wasAdmin = target.role === 'customer_admin' && target.status === 'active';
+    if (target.tenant_id && !wasAdmin && (body.role ?? target.role) === 'customer_admin' && (body.status ?? target.status) === 'active') {
+      noticeOfNewAdministrator({
+        tenantId: target.tenant_id,
+        actor: req.user,
+        apiKey: req.apiKey,
+        login: { name: body.name ?? target.name, email: body.email ?? target.email },
+        how: target.role === 'customer_admin' ? 'restored' : 'promoted',
+      });
     }
     res.json({
       data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price,can_monitor FROM users WHERE id=?').get(target.id),

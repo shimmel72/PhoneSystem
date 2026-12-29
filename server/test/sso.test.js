@@ -282,7 +282,7 @@ describe('telling the account', () => {
     assert.ok(admins.length >= 1 && reseller, 'the demo account has administrators and a reseller');
   });
 
-  test('its own administrator sets it up: nobody is emailed, and the log has the provider', async () => {
+  test('its only administrator sets it up: there is nobody else to email, and the log has the provider', async () => {
     const before = ssoMail().length;
     assert.equal((await as(ADMIN, '/sso/config', { method: 'DELETE' })).status, 200);
     assert.equal((await as(ADMIN, '/sso/config', { method: 'PUT', body: config })).status, 200);
@@ -290,7 +290,8 @@ describe('telling the account', () => {
     const log = logOf('sso.configured');
     assert.equal(log.actor_email, ADMIN);
     assert.equal(JSON.parse(log.detail).issuer_host, host());
-    assert.ok(!('administrators_emailed' in JSON.parse(log.detail)));
+    assert.equal(JSON.parse(log.detail).administrators_emailed, 0);
+    assert.ok(!('by_outside_the_account' in JSON.parse(log.detail)));
   });
 
   test('its reseller changes it: every administrator is emailed who, in which role, the provider, and how to switch it off', async () => {
@@ -356,6 +357,90 @@ describe('telling the account', () => {
     // And sign-in with it works as before, once its administrator has it back.
     assert.equal((await as(ADMIN, '/sso/config', { method: 'PUT', body: config })).status, 200);
     assert.equal((await signIn(ADMIN)).exchange.status, 200);
+  });
+
+  // A reseller or the platform can make an administrator's login on the
+  // account, with a password of its own choosing, and change it from there:
+  // that is told to the others as any change is.
+  const GHOST = 'ghost@elsewhere-owned.example';
+  const GHOST_PASSWORD = `Gh0st-${crypto.randomBytes(9).toString('hex')}`;
+  const adminMail = () => mail().filter((m) => /administrator access/.test(m.subject));
+  const signInAs = async (email, password) => {
+    const res = await portal.call('/auth/login', { method: 'POST', body: { email, password } });
+    assert.equal(res.status, 200, res.text);
+    return res.body.token;
+  };
+
+  test('an administrator the reseller made for itself is no way round it: the others are told of both', async () => {
+    let before = adminMail().length;
+    const made = await as(reseller.email, '/users', { method: 'POST', body: { email: GHOST, name: 'Ghost Admin', password: GHOST_PASSWORD, role: 'customer_admin', tenant_id: 1 } });
+    assert.equal(made.status, 201, made.text);
+    for (let i = 0; i < 50 && adminMail().length < before + admins.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+    const told = adminMail().slice(before);
+    assert.deepEqual(told.map((m) => m.to).sort(), [...admins].sort(), 'not to the address the reseller typed');
+    assert.ok(told[0].text.includes(reseller.email) && told[0].text.includes(GHOST));
+
+    before = ssoMail().length;
+    const token = await signInAs(GHOST, GHOST_PASSWORD);
+    const res = await portal.call('/sso/config', { method: 'PUT', token, body: { ...config, client_id: 'the-ghosts-own' } });
+    assert.equal(res.status, 200, res.text);
+    const sent = (await settle(before + admins.length)).slice(before);
+    assert.deepEqual(sent.map((m) => m.to).sort(), [...admins].sort());
+    assert.ok(sent[0].text.includes(GHOST), 'who it was');
+    assert.match(sent[0].text, /Ghost Admin \(ghost@elsewhere-owned\.example\), an administrator of this account/);
+    const detail = JSON.parse(logOf('sso.configured').detail);
+    assert.equal(detail.administrators_emailed, admins.length);
+    assert.ok(!('by_outside_the_account' in detail));
+  });
+
+  test('nor is a plain login it makes an administrator: the others are told of both, and the one who did it is not', async () => {
+    const PLAIN = 'plain.sso@acme.demo.com';
+    const id = portal.inDb(`return db.prepare("SELECT id FROM users WHERE email = '${PLAIN}'").get().id`);
+    let before = adminMail().length;
+    const res = await as(reseller.email, `/users/${id}`, { method: 'PATCH', body: { role: 'customer_admin' } });
+    assert.equal(res.status, 200, res.text);
+    const everyone = [...admins, GHOST];
+    for (let i = 0; i < 50 && adminMail().length < before + everyone.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(adminMail().slice(before).map((m) => m.to).sort(), everyone.sort());
+    assert.match(adminMail().at(-1).text, /An existing login made an administrator/);
+
+    before = ssoMail().length;
+    const token = await signInAs(PLAIN, 'demo1234');
+    assert.equal((await portal.call('/sso/config', { method: 'PUT', token, body: { ...config, client_id: 'the-plain-ones' } })).status, 200);
+    const sent = (await settle(before + everyone.length)).slice(before);
+    assert.deepEqual(sent.map((m) => m.to).sort(), everyone.sort());
+  });
+
+  test('the email says whether the second step is left to the provider, and its labels stand apart from their values', async () => {
+    const now = portal.inDb(`return db.prepare("SELECT count(*) AS n FROM users WHERE tenant_id = 1 AND role = 'customer_admin' AND status = 'active'").get().n`);
+    /** One change by the reseller, once every administrator has been told of it: what the account's first administrator was sent. */
+    const change = async (method, body) => {
+      const before = ssoMail().length;
+      const res = await as(reseller.email, '/sso/config?tenantId=1', { method, body });
+      assert.equal(res.status, 200, res.text);
+      const sent = (await settle(before + now)).slice(before);
+      assert.equal(sent.length, now);
+      return sent.find((m) => m.to === ADMIN);
+    };
+    // A general provider never has it left to it, whatever is ticked.
+    let sent = await change('PUT', { ...config, client_id: 'ticked', skip_mfa: true });
+    assert.match(sent.text, /Second step: +Asked here as usual/);
+    assert.match(sent.text, /still asked for its code/);
+    assert.match(sent.text, /Signs in through: +\S/);
+    assert.match(sent.text, /On the sign-in page: +Offered/);
+
+    // Microsoft, with its own second step relied on: saved switched off, so
+    // that nothing is fetched from Microsoft.
+    const microsoft = { provider: 'microsoft', directory: '0f0e0d0c-0b0a-4909-8807-060504030201', client_id: 'ms-client', client_secret: 'x', domains: 'acme.demo.com', enabled: false, skip_mfa: true };
+    await change('DELETE');
+    sent = await change('PUT', microsoft);
+    assert.match(sent.text, /Second step: +Left to the identity provider/);
+    assert.match(sent.text, /includes the people who have an authenticator here/);
+    assert.match(sent.text, /login\.microsoftonline\.com/);
+    // A change of that alone says what it means.
+    sent = await change('PUT', { ...microsoft, skip_mfa: false });
+    assert.match(sent.subject, /was changed/);
+    assert.match(sent.text, /Second step: +Asked here as usual/);
   });
 
   test('the notice is one of the samples the operator can see', async () => {
