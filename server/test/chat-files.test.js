@@ -243,6 +243,35 @@ describe('how much there is room for', () => {
     assert.equal((await begin('dee', 2 * MB)).status, 201);
   });
 
+  test('one stopped part of the way counts for what had arrived, so stopping each one near its end does not get round the day', async () => {
+    const part = 900 * 1024;
+    const sumOf = () => chat.inDb(`return db.prepare("SELECT coalesce(sum(bytes), 0) AS b FROM chat_files WHERE user_id = ${ids.bo} AND created_at > datetime('now', '-1 day')").get().b`);
+    const already = sumOf();
+    // Stopped before a byte came: nothing.
+    const none = (await begin('bo', 2 * MB)).body.data;
+    await chat.ok('bo', 'DELETE', `/files/${none.id}`);
+    assert.equal(row(none.id).bytes, 0);
+    // Two of its three parts came, and then it was stopped.
+    const most = (await begin('bo', 2 * MB)).body.data;
+    assert.equal(most.parts, 3);
+    for (const n of [0, 1]) assert.equal((await chat.part('bo', most.id, n, crypto.randomBytes(part))).status, 200);
+    await chat.ok('bo', 'DELETE', `/files/${most.id}`);
+    assert.deepEqual([row(most.id).status, row(most.id).bytes], ['removed', 2 * part]);
+    // Refused once it was whole, as a program: all of it had arrived.
+    const program = (await begin('bo', 10, 'notes.txt')).body.data;
+    await chat.part('bo', program.id, 0, Buffer.from('MZ\x90\x00\x03\x00\x00\x00\x04\x00', 'latin1'));
+    assert.equal((await chat.as('bo', 'POST', `/files/${program.id}/done`)).status, 422);
+    assert.deepEqual([row(program.id).status, row(program.id).bytes], ['removed', 10]);
+    // Exactly the day's most, with what came before, and 1 MB more: refused
+    // only because the stopped ones are counted.
+    const filler = chat.inDb(`return Number(db.prepare("INSERT INTO chat_files (tenant_id, conversation_id, user_id, bytes, path, status, content_type) VALUES (${ids.tenant}, ${room.id}, ${ids.bo}, ${500 * MB - already - MB}, '', 'removed', 'application/octet-stream')").run().lastInsertRowid)`);
+    const res = await begin('bo', MB);
+    assert.equal(res.status, 409, res.text);
+    assert.match(res.body.error, /in a day/);
+    chat.inDb(`db.prepare("UPDATE chat_files SET created_at = datetime('now', '-25 hours') WHERE id IN (${filler}, ${most.id}, ${program.id})").run()`);
+    assert.equal(sumOf(), already);
+  });
+
   test('what the platform gives the account, which only the platform says', async () => {
     const used = (await chat.ok('ann', 'GET', '/settings')).file_bytes;
     const at = `/platform?tenantId=${ids.tenant}`;

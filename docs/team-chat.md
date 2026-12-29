@@ -113,7 +113,7 @@ deleted a day later.
 | | |
 |---|---|
 | A file | 25 MB |
-| A message | 10 files |
+| A person | 500 MB in a day of what arrived, a file stopped part of the way included, and 20 files waiting to be sent |
 | A person | 500 MB in a day, and 20 files waiting to be sent |
 | An account | 5 GB. The platform changes it where it makes chat available: **Room for files** |
 | The server | none are taken once the disk has less free than the line where the watchdog begins to warn (15 percent of it, at least 1 GB, at most 100 GB), or than `CHAT_MIN_FREE_MB` in `server/.env` |
@@ -163,9 +163,16 @@ opened again.
   activity log neither.
 - **Except by signing in as somebody.** Whoever may set a new password for a login (an
   administrator of the account, its reseller, the platform) or take its authenticator
-  off could sign in as that person and read what they can. Nothing in chat stops that.
-  The person is told by email that their password was changed, they cannot sign in
-  with their own any more, and the change is in the activity log.
+  off could sign in as that person and read what they can. The person is told by email
+  that their password was changed, they cannot sign in with their own any more, and the
+  change is in the activity log.
+  **Single sign-on is a way in without any of that.** Whoever can set it up for the
+  account (its administrators, its reseller, the platform) can point it at an identity
+  provider they run and sign in through it as anybody on the account who has no
+  authenticator, or as anybody whose second step the account leaves to Microsoft or
+  Google. No password changes, nobody is emailed, and their own password goes on
+  working; only that single sign-on was set up is in the activity log.
+  Nothing in chat stops either.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
   cannot open it."* They see whether it is on, how it is set, and how many bytes

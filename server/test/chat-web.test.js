@@ -37,3 +37,22 @@ test('a count stops where the server stops counting', () => {
   assert.equal(shownCount(7), '7');
   assert.equal(shownCount(100), '99+');
 });
+
+test('wherever a page or a document says who could sign in as somebody to read their chat, single sign-on is named, and that nobody is told of it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const root = new URL('../../', import.meta.url);
+  const said = (file) => readFileSync(new URL(file, root), 'utf8').replace(/\s+/g, ' ');
+  const chatPart = (text) => text.slice(text.indexOf('The people on an account write to each other'), text.indexOf('can have a copy made with a reason'));
+  for (const [file, text] of [
+    ['docs/team-chat.md', said('docs/team-chat.md')],
+    ['README.md', chatPart(said('README.md'))],
+    ['web/src/components/chat/dialogs.tsx', said('web/src/components/chat/dialogs.tsx')],
+    ['web/src/components/chat/settings.tsx', said('web/src/components/chat/settings.tsx')],
+  ]) {
+    assert.match(text, /new password/, `${file} speaks of a new password`);
+    assert.match(text, /single sign-on/i, `${file} names single sign-on too`);
+    assert.match(text, /nobody is (told|emailed)|not told of/, `${file} says that nobody is told of it`);
+  }
+  // Both places in the settings, the platform's card and the account's.
+  assert.equal(said('web/src/components/chat/settings.tsx').match(/single sign-on/g)?.length, 2);
+});

@@ -37,7 +37,7 @@ export const FILE_LIMITS = {
   perMessage: 10,
   /** Uploaded and not sent yet, by one person. */
   unsent: 20,
-  /** Uploaded by one person in a day, whatever became of it, and what is on its way. One stopped before the end is not counted. */
+  /** Uploaded by one person in a day, whatever became of it, and what is on its way. Of one stopped before the end, what had arrived. */
   perDay: 500 * MB,
   /** What one part carries. Under 1 MB, which is all an nginx takes that was never told otherwise. */
   part: 900 * 1024,
@@ -154,10 +154,11 @@ export function beginFile(user, conversation, tenant, { name: typed, bytes }) {
   if (sum(`${mine} AND message_id IS NULL AND ${THERE}`, tenant.id, user.id).n >= FILE_LIMITS.unsent) {
     throw new HttpError(409, 'There are too many files waiting to be sent. Send or remove some first.');
   }
-  // What arrived whole, and what is arriving. One that was stopped or failed
-  // before its end left nothing on the disk, and pressing Try again over a bad
-  // connection must not use the day up.
-  if (sum(`${mine} AND created_at > datetime('now', '-1 day') AND (status = 'uploading' OR content_type <> '')`, tenant.id, user.id).bytes + bytes > FILE_LIMITS.perDay) {
+  // What arrived, whatever became of it, and what is arriving. One stopped
+  // part of the way counts for what had come by then (markRemoved), so that
+  // pressing Try again over a bad connection does not use the day up, and
+  // sending most of a file and stopping it does not get round the limit.
+  if (sum(`${mine} AND created_at > datetime('now', '-1 day')`, tenant.id, user.id).bytes + bytes > FILE_LIMITS.perDay) {
     throw new HttpError(409, `You have uploaded ${size(FILE_LIMITS.perDay)} in a day, which is the most there is. Send it tomorrow.`);
   }
   if (fileBytes(tenant.id) + bytes > tenant.chat_storage_mb * MB) {
@@ -271,8 +272,30 @@ export function bytesOf(file) {
  * and sweepChatFiles() goes on trying.
  */
 export function markRemoved(ids) {
-  const mark = db.prepare("UPDATE chat_files SET status = 'removed', name = '', sha256 = '' WHERE id = ?");
-  for (const id of ids) mark.run(id);
+  const one = db.prepare('SELECT * FROM chat_files WHERE id = ?');
+  const mark = db.prepare("UPDATE chat_files SET status = 'removed', name = '', sha256 = '', bytes = ? WHERE id = ?");
+  for (const id of ids) {
+    const file = one.get(id);
+    if (file) mark.run(file.status === 'uploading' ? arrived(file) : file.bytes, file.id);
+  }
+}
+
+/**
+ * How much of a file that is still arriving is on the disk. A removed row
+ * keeps that as its size for the rest of the day, so that what was sent and
+ * then stopped is counted in the most one person may upload in a day, and what
+ * was stopped before a byte came is not.
+ */
+function arrived(file) {
+  const full = resolveChatFile(file.path);
+  if (!full) return 0;
+  if (mediaExists(full)) return file.bytes;
+  const dir = partsOf(full);
+  let bytes = 0;
+  for (let n = 0; n < partCount(file.bytes); n += 1) {
+    if (mediaExists(path.join(dir, String(n)))) bytes += Math.min(FILE_LIMITS.part, file.bytes - n * FILE_LIMITS.part);
+  }
+  return bytes;
 }
 
 /** Deleted with its message, and kept for a legal hold: gone for everybody in the conversation, and still on the disk. */

@@ -73,7 +73,11 @@ account, what was changed, and the address it came from.
   (`API_RATE_LIMIT`, 1,200 a minute), not applied from the server itself or a
   private network. Team chat and who is available are counted per signed-in
   person instead, with the same number, so that a busy office behind one
-  address cannot use up what signing in and the browser phone need there. Phone provisioning and quote links have their own.
+  address cannot use up what signing in and the browser phone need there. The
+  other side of that: one address holding many sign-ins can make that many
+  requests a minute to chat for each of them, bounded by how many sign-ins the
+  per-address sign-in limit lets it collect and by each chat route's own limit
+  per person. Phone provisioning and quote links have their own.
 - **Addresses that cannot be forged.** Only proxies in front of the portal
   are believed about the visitor's address (`TRUST_PROXY`; unset means nginx
   or cloudflared on the same machine, or a private network). A request
