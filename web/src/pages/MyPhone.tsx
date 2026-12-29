@@ -11,6 +11,7 @@ import {
 import { SignInBrand } from '../components/Brand';
 import { CallWith } from '../components/PhoneNumber';
 import { RingNoticeCard } from '../components/RingNotice';
+import { CallingBrowsersCard } from '../components/calling-browsers';
 import { useSoftphoneStatus } from '../components/softphone';
 import { Forwarding } from './Profile';
 import { PasswordCard, SecondFactorCard, TimeZoneCard } from './Settings';
@@ -227,6 +228,7 @@ export function MySettings() {
         <SecondFactorCard />
         <TimeZoneCard />
         <RingNoticeCard />
+        <CallingBrowsersCard />
       </div>
     </>
   );

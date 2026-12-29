@@ -91,6 +91,8 @@ import { router as portingRoutes } from './routes/porting.js';
 import { router as deviceRoutes } from './routes/devices.js';
 import { router as mobileRoutes } from './routes/mobile.js';
 import { router as wakeReceiptRoutes } from './routes/wake-receipt.js';
+import { clickRouter, router as callingBrowserRoutes } from './routes/click.js';
+import { pruneBrowsers } from './lib/calling-browsers.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as testPhoneRoutes } from './routes/test-phones.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
@@ -463,6 +465,9 @@ app.use('/api/sso/config', ssoConfigRoutes);
 app.use('/api/sso', ssoRoutes);
 // The way to a service somebody is connecting, and the way back.
 app.use('/api/connectors', connectorPublicRoutes);
+// All that a browser with the calling extension can reach. It has a key of its
+// own and no session, so it is answered here and is a stranger to the rest.
+app.use('/api/click', clickRouter);
 // The public status page: a 404 until the operator turns it on.
 app.use('/api/status', statusPublicRoutes);
 
@@ -578,6 +583,8 @@ secured.use('/reseller-programme', resellerProgrammeRoutes);
 secured.use('/support', supportRoutes);
 secured.use('/integrations', integrationRoutes);
 secured.use('/connectors', connectorRoutes);
+// Which browsers may place somebody's calls from any web page.
+secured.use('/calling-browsers', callingBrowserRoutes);
 secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
 // The browser phone: a person's own WebRTC device, for calling from the portal.
@@ -733,6 +740,11 @@ function runRetentionSweep() {
     sweepConnectors();
   } catch (err) {
     console.error(`[connectors] prune failed: ${err.message}`);
+  }
+  try {
+    pruneBrowsers();
+  } catch (err) {
+    console.error(`[calling-browsers] prune failed: ${err.message}`);
   }
   try {
     // The SMS outbox and the second-factor codes, on the same timer for the

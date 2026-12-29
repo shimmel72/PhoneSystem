@@ -164,7 +164,8 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
 
   test('the notice on an open page: there while it rings, gone when it is answered, and the switch is told nothing', async () => {
     const pages = [];
-    const notices = new RingNotices({ open: () => 1, tell: ({ userIds: [id], event, data }) => (pages.push([id, event, data.ringing?.map((r) => [r.line, r.number, r.name, r.via?.name ?? ''])]), 1) });
+    const browsers = [];
+    const notices = new RingNotices({ open: () => 1, tell: ({ userIds: [id], event, data, to }) => ((to === 'browsers' ? browsers : pages).push([id, event, data.ringing?.map((r) => [r.line, r.number, r.name, r.via?.name ?? ''])]), 1) });
     const open = notices.start();
     const sent = [];
     const send = portal.client.action;
@@ -188,6 +189,7 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
       const RINGS = (n) => [[String(n), '+13305550199', 'Pat Caller', 'Sales']];
       for (const n of [1001, 1002]) assert.deepEqual(shown(n), [RINGS(n)]);
       assert.deepEqual(shown(1003), [], '1003 rings too and did not ask for it');
+      assert.deepEqual(browsers.filter(([id]) => id === person(1003)).at(-1)?.[2], [[...RINGS(1003)[0]]], 'a browser with the extension asked by being connected');
       pbx.cli('channel request hangup all');
       await dialled.catch(() => {});
       await quiet();

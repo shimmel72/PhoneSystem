@@ -305,4 +305,27 @@ describe('a page that has stopped reading', () => {
     assert.equal(quick.written.at(-1), 'event: x\ndata: {"line":"a\\n\\nevent: y"}\n\n', 'words with line ends in them stay one message');
     assert.equal(openStreams(), 1);
   });
+
+  test('browsers that place calls leave room for the pages of the portal', async () => {
+    const { MAX_FOR_BROWSERS, MAX_STREAMS, openBrowserStream, openStreams } = await import('../src/lib/live-stream.js');
+    assert.ok(MAX_FOR_BROWSERS > 0 && MAX_FOR_BROWSERS < MAX_STREAMS);
+    const opened = [];
+    const one = (id) => {
+      const res = { on(what, f) { if (what === 'close') res.over = f; }, writeHead() {}, write() { return true; }, end() { res.ended = true; }, destroy() {}, status(n) { res.code = n; return res; }, set: () => res, json: () => res };
+      openBrowserStream(res, { user: { id, tenant_id: 1 }, check: () => {} });
+      opened.push(res);
+      return res;
+    };
+    // Nine of one person: the ninth takes the place of the first, and of no page.
+    const pages = openStreams('pages');
+    for (let n = 0; n < 9; n += 1) one(5000);
+    assert.equal(openStreams('browsers'), 8);
+    assert.equal(opened[0].ended, true);
+    for (let n = 8; n < MAX_FOR_BROWSERS; n += 1) one(6000 + n);
+    assert.equal(openStreams('browsers'), MAX_FOR_BROWSERS);
+    assert.equal(one(9999).code, 503);
+    assert.equal(openStreams('pages'), pages);
+    for (const res of opened) res.over?.();
+    assert.equal(openStreams('browsers'), 0);
+  });
 });

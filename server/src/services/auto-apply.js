@@ -142,6 +142,8 @@ export const SKIP_PATHS = [
   '/platform/log-shipping',
   // Who else is told of a call, once it is over.
   '/connectors',
+  // Whose web browser may ask for a call. The call itself is an ordinary one.
+  '/calling-browsers',
   '/platform/connectors',
 ];
 

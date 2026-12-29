@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Calling</title><link rel="stylesheet" href="window.css"></head>
+<body class="popup">
+  <section>
+    <h1 id="name"></h1>
+    <p id="who" class="quiet"></p>
+    <p id="status" role="status"></p>
+    <button id="connect" class="main" hidden>Connect this browser</button>
+  </section>
+  <div id="connected" hidden>
+    <section>
+      <form id="call">
+        <label for="number">Call a number</label>
+        <div class="row">
+          <input id="number" class="grow" type="tel" autocomplete="off" placeholder="(216) 555-0143">
+          <button class="main">Call</button>
+        </div>
+      </form>
+      <label id="with" hidden>From <select id="phone"></select></label>
+      <p class="quiet">Your own phone rings first. Pick it up, and the number is called.</p>
+    </section>
+    <section id="page">
+      <h2>Numbers on this page</h2>
+      <p id="site" class="quiet"></p>
+      <button id="once">Show them now</button>
+      <label class="check" id="always-label"><input id="always" type="checkbox"><span>Always on this site</span></label>
+    </section>
+    <section>
+      <label class="check"><input id="notices" type="checkbox"><span>Show who is calling while my phone rings</span></label>
+      <p class="quiet">As a notice of this computer’s, also when another window is in front.</p>
+    </section>
+    <section id="recent" hidden>
+      <div class="row"><h2>Called from here</h2><button id="clear" class="plain">Clear</button></div>
+      <ul id="calls"></ul>
+    </section>
+    <section><button id="disconnect" class="plain">Disconnect this browser</button></section>
+  </div>
+  <script src="numbers.js"></script>
+  <script src="portal.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

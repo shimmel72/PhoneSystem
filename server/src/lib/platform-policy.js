@@ -675,6 +675,15 @@ export const POLICY = {
   'GET /api/connectors/:id/people': 'F',
   'PUT /api/connectors/:id/people': 'F',
 
+  // browsers that place calls
+  'GET /api/calling-browsers': 'F',
+  'POST /api/calling-browsers/code': 'F',
+  'DELETE /api/calling-browsers/:id': 'F',
+  'GET /api/calling-browsers/account': 'SR',
+  'PUT /api/calling-browsers/account': 'S',
+  'POST /api/calling-browsers/account/code': 'F',
+  'DELETE /api/calling-browsers/account/:id': 'S',
+
   // organisation
   'GET /api/organisation/sites': 'SR',
   'POST /api/organisation/sites': 'S',
@@ -951,6 +960,13 @@ export const OUTSIDE_THE_GATE = new Set([
   'POST /api/sso/exchange',
   'GET /api/connectors/go',
   'GET /api/connectors/callback',
+  'POST /api/click/connect',
+  'GET /api/click/extension.zip',
+  'GET /api/click/me',
+  'DELETE /api/click/me',
+  'POST /api/click/call',
+  'GET /api/click/call/:call',
+  'GET /api/click/stream',
   'GET /api/status',
   'GET /prov/_check',
   'GET /prov/:token/:file',

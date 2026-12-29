@@ -187,7 +187,8 @@ export const phonesAnswer = (phones) =>
  * A login has been switched off: everything that person could still use goes
  * with it.
  *
- * Their sessions, remembered browsers, any reset link and any code to set a
+ * Their sessions, remembered browsers, browsers that place their calls
+ * (endAllSessions sees to those), any reset link and any code to set a
  * softphone up are ended, so
  * switching the login on again next year does not bring back a session left
  * open on somebody else's computer. The PIN of their own mailbox is replaced by one nobody knows, and

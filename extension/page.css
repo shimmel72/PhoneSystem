@@ -1,0 +1,4 @@
+/* A number that can be called. Its own colour and size are the page's. */
+::highlight(calling-extension-numbers) {
+  text-decoration: underline dotted 1px;
+}

@@ -24,6 +24,12 @@ import { authenticate, requireMfaComplete } from '../middleware/auth.js';
  *   checks every request gets are made again before each thing that is sent,
  *   after anything in the portal was changed, and every few seconds besides.
  *
+ *   A browser that places calls for somebody (lib/calling-browsers.js) has a
+ *   connection too, and is not a page of theirs. It is told only what is
+ *   published to 'browsers'. What is published says nothing of them unless
+ *   whoever publishes it wrote that word, so whatever is told to pages next
+ *   year does not go there.
+ *
  *   It is not somebody using the portal. Neither opening it nor holding it puts
  *   off the automatic sign-out.
  *
@@ -45,6 +51,8 @@ export const MAX_STREAMS = (() => {
   const n = Number(process.env.LIVE_STREAMS_MAX ?? 300);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 300;
 })();
+/** Of those, so many are for the browsers. Theirs are open all day, and the pages of the portal must find a place. */
+export const MAX_FOR_BROWSERS = Math.floor((MAX_STREAMS * 2) / 3);
 /** The least time between two looks at all of them, however many changes are made. */
 const LOOK_AGAIN_MS = 1000;
 /** So many are looked at in one go, and then whatever else is waiting gets its turn. */
@@ -55,6 +63,7 @@ const LAST_WORDS_MS = 500;
 /** Person -> their connections, oldest first. Only people on an account, so the number is of the users table. */
 const people = new Map();
 let count = 0;
+let forBrowsers = 0;
 let pulse = null;
 let closing = false;
 
@@ -76,6 +85,10 @@ function whyNot({ user, audience, apiKey }) {
  */
 function refusal(stream) {
   try {
+    if (stream.check) {
+      stream.check();
+      return null;
+    }
     const req = { method: 'GET', originalUrl: '/api/live/stream', query: {}, headers: { authorization: stream.authorization, 'x-background': '1' } };
     let refused = null;
     const next = (err) => { refused = err ?? null; };
@@ -96,6 +109,7 @@ function forget(stream) {
   if (!theirs?.delete(stream)) return;
   if (!theirs.size) people.delete(stream.userId);
   count -= 1;
+  if (stream.to === 'browsers') forBrowsers -= 1;
   if (!count) {
     clearInterval(pulse);
     pulse = null;
@@ -143,14 +157,26 @@ function beat() {
 export function openStream(req, res) {
   const why = whyNot({ user: req.user, audience: req.tokenAudience, apiKey: req.apiKey });
   if (why) throw new HttpError(403, why);
-  if (closing || count >= MAX_STREAMS) {
+  open(res, { to: 'pages', user: req.user, authorization: req.headers.authorization });
+}
+
+/**
+ * The same for a browser that places calls, whose right to it is looked at by
+ * `check`, which throws when it is over. `first` is told at once.
+ */
+export function openBrowserStream(res, { user, check, first }) {
+  open(res, { to: 'browsers', user, check, first });
+}
+
+function open(res, { to, user, first = [], ...how }) {
+  if (closing || count >= MAX_STREAMS || (to === 'browsers' && forBrowsers >= MAX_FOR_BROWSERS)) {
     // Quietly: the page goes on asking, as it did before there was this.
     res.status(503).set('Retry-After', closing ? '5' : '120').json({ error: 'No live connection is free right now. The page goes on without one.' });
     return;
   }
-  const theirs = people.get(req.user.id) ?? new Set();
+  const theirs = [...(people.get(user.id) ?? [])].filter((s) => s.to === to);
   // The one that has been open longest is the one most likely forgotten.
-  if (theirs.size >= PER_PERSON) end([...theirs][0], 'too_many');
+  if (theirs.length >= PER_PERSON) end(theirs[0], 'too_many');
 
   res.writeHead(200, {
     // Cloudflare passes this type on as it comes, and `no-transform` keeps it
@@ -162,32 +188,34 @@ export function openStream(req, res) {
     // So that the line is free the moment this ends, and the portal can stop.
     Connection: 'close',
   });
-  const stream = {
-    res, userId: req.user.id, tenantId: req.user.tenant_id, authorization: req.headers.authorization, saidAt: Date.now(),
-  };
+  const stream = { res, to, userId: user.id, tenantId: user.tenant_id, ...how, saidAt: Date.now() };
   // end() above may have emptied the set and taken it out.
   people.set(stream.userId, (people.get(stream.userId) ?? new Set()).add(stream));
   count += 1;
+  if (to === 'browsers') forBrowsers += 1;
   pulse ??= setInterval(beat, 1000).unref();
   res.on('close', () => forget(stream));
   res.on('error', () => forget(stream));
   // The first word, at once: a page that does not get it knows that something
   // on the way holds the rest back as well, and stops trying.
   res.write('event: hello\ndata: {}\n\n');
+  for (const { event, data } of first) res.write(asText(event, data));
 }
+
+const asText = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
 /**
  * Tells these people on this account that something happened. Never throws, and
  * is nothing to wait for: it answers how many connections it went to.
  */
-export function publish({ tenantId, userIds, event, data = {} }) {
+export function publish({ tenantId, userIds, event, data = {}, to = 'pages' }) {
   if (!count) return 0;
   let told = 0;
   try {
-    const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const text = asText(event, data);
     for (const id of new Set(userIds)) {
       for (const stream of [...(people.get(id) ?? [])]) {
-        if (stream.tenantId === tenantId && stillGood(stream) && send(stream, text)) told += 1;
+        if (stream.to === to && stream.tenantId === tenantId && stillGood(stream) && send(stream, text)) told += 1;
       }
     }
   } catch (err) {
@@ -228,8 +256,8 @@ export function watchForChanges() {
   };
 }
 
-/** How many are open. */
-export const openStreams = () => count;
+/** How many are open: all of them, or those of one kind. */
+export const openStreams = (to) => (!to ? count : to === 'browsers' ? forBrowsers : count - forBrowsers);
 
 /**
  * Hangs up on everybody, for the portal to stop. The pages come back by

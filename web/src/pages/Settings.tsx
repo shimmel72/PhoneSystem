@@ -24,6 +24,7 @@ import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
 import { PersonalPortalCard } from '../components/personal-portal';
 import { RingNoticeCard } from '../components/RingNotice';
+import { CallingBrowsersCard, CallingBrowsersSettings } from '../components/calling-browsers';
 
 /**
  * Settings, in tabs.
@@ -123,6 +124,7 @@ export function Settings() {
             <ProfileCard />
             <TimeZoneCard />
             <RingNoticeCard />
+            <CallingBrowsersCard />
             <PasswordCard />
             <SecondFactorCard />
           </>
@@ -199,6 +201,13 @@ export function Settings() {
               />
               <SoftphoneSettingsCard tenant={tenant} canEdit={canEdit} />
             </Card>
+            {may('GET /api/calling-browsers/account') && <Card className="lg:col-span-2">
+              <CardHeader
+                title="Calling from web pages"
+                subtitle="A press on a number on any page, in the browser of whoever connects theirs"
+              />
+              <CallingBrowsersSettings key={tenant.id} tenant={tenant} canEdit={canEdit} />
+            </Card>}
             <Card className="lg:col-span-2">
               <CardHeader
                 title="Phone codes"

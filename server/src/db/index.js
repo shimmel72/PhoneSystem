@@ -1083,6 +1083,9 @@ export const ADDED_COLUMNS = [
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],
+  // Whether the account's people may connect a browser that places their calls
+  // from any web page (lib/calling-browsers.js).
+  ['tenants', 'browser_calling', 'INTEGER NOT NULL DEFAULT 0'],
   ['sessions', 'password_due', 'INTEGER NOT NULL DEFAULT 0'],
   // When the holder of a browser phone accepted the notice about 911 from a
   // browser, and which wording they accepted. Empty until they have; the

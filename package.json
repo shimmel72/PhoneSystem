@@ -21,6 +21,7 @@
     "voicemail-pin": "node scripts/voicemail-pin.mjs",
     "telnyx-email": "node scripts/telnyx-email.mjs",
     "email-preview": "node scripts/email-preview.mjs",
+    "build:extension": "node scripts/build-extension.mjs",
     "ohio-tax-rates": "node scripts/ohio-tax-rates.mjs",
     "opus-check": "node scripts/opus-check.mjs",
     "turn-check": "node scripts/turn-check.mjs",

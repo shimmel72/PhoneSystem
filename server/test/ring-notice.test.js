@@ -136,6 +136,54 @@ describe('who is told', () => {
     assert.deepEqual([rings(1002).at(-1), rings(1001).at(-1), rings(1003)], [[], [], []]);
   });
 
+  test('a browser that places calls hears the same of its own person, whether or not their page does, and nothing else', async () => {
+    const heard = [];
+    const user = { ...db.prepare('SELECT * FROM users WHERE id = ?').get(person(1002)), is_staff: false };
+    let good = true;
+    const res = { destroyed: false, writableLength: 0, on() {}, writeHead() {}, end(text = '') { heard.push(text); res.destroyed = true; }, destroy() { res.destroyed = true; }, write(text) { heard.push(text); return true; } };
+    live.openBrowserStream(res, { user, check: () => { if (!good) throw new Error('ended'); }, first: [{ event: 'ring', data: { ringing: [] } }] });
+    pages.push(res);
+    heard.length = 0;
+    const said = () => heard.map((t) => [/^event: (.*)$/m.exec(t)[1], JSON.parse(/^data: (.*)$/m.exec(t)[1]).ringing?.length]);
+    run('UPDATE users SET ring_notice = 0 WHERE id = ?', person(1002));
+    const c = call().ring('same-1-p1002');
+    await breath();
+    assert.deepEqual(rings(1002), [], 'their page is told nothing');
+    assert.deepEqual(said(), [['ring', 1]]);
+    // Another line's calls, and whatever else is told to their pages.
+    call().ring('same-1-p1001');
+    assert.equal(live.publish({ tenantId: OURS, userIds: [person(1002)], event: 'click.result', data: {} }), 1);
+    await breath();
+    assert.deepEqual(said(), [['ring', 1]]);
+    c.over();
+    c.stop('same-1-p1002');
+    await breath();
+    assert.deepEqual(said(), [['ring', 1], ['ring', 0]]);
+    // One that opens while it rings is told so, and then that it stopped.
+    const d = call().ring('same-1-p1002');
+    assert.equal(notices.onOpening(person(1002), OURS).length, 1);
+    assert.deepEqual(notices.onOpening(person(1002), NEXT), []);
+    await breath();
+    d.over();
+    d.stop('same-1-p1002');
+    await breath();
+    assert.deepEqual(said().at(-1), ['ring', 0]);
+    // Its key ended: not one word more.
+    good = false;
+    heard.length = 0;
+    call().ring('same-1-p1002');
+    await breath();
+    assert.ok(res.destroyed);
+    assert.ok(!heard.join('').includes('event: ring'), heard.join(''));
+  });
+
+  test('a call with 911 is not told to a browser either', async () => {
+    run('UPDATE users SET ring_notice = 0');
+    for (const from of ['911', '+1911', '933', '988']) call({ from }).ring('same-1-p1002');
+    await breath();
+    assert.deepEqual(notices.now(person(1002), OURS, 'browsers'), []);
+  });
+
   test('two callers at once, and one gives up', async () => {
     const [a, b] = [call().ring('same-1-p1002'), call({ from: '+13105550122' }).ring('same-1-p1002')];
     await breath();

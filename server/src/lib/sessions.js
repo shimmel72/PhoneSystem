@@ -190,8 +190,16 @@ export function endSession(id, reason = 'signed_out') {
  * One that had run out already is from now on one that was ended, too. A page
  * whose session ran out keeps its browser phone connected for half an hour after
  * a 911 call, and one that somebody ended does not (web/src/lib/api.ts).
+ *
+ * A browser that places calls for them is not a session and goes all the same,
+ * with any code to connect another (lib/calling-browsers.js), also where the
+ * session asking is kept: "everywhere else" is meant to be everywhere.
  */
 export function endAllSessions({ actor, actorId, reason = 'revoked', except = null }) {
+  if (actor === 'user') {
+    db.prepare('DELETE FROM calling_browsers WHERE user_id = ?').run(actorId);
+    db.prepare('DELETE FROM calling_browser_codes WHERE user_id = ?').run(actorId);
+  }
   db.prepare(
     `UPDATE sessions SET ended_at = datetime('now'), ended_reason = ?
       WHERE actor = ? AND actor_id = ? AND ended_at IS NULL AND id IS NOT ?`,

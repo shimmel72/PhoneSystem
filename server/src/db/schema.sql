@@ -3846,6 +3846,34 @@ CREATE TABLE IF NOT EXISTS api_keys (
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys (tenant_id);
+-- Browsers that may place calls for one person with the extension
+-- (lib/calling-browsers.js). Only a fingerprint of what each holds is kept. It
+-- belongs to the password the person had then, and an ended one is deleted.
+CREATE TABLE IF NOT EXISTS calling_browsers (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT    NOT NULL,               -- "Chrome on Windows", as the browser says it
+  token_hash    TEXT    NOT NULL UNIQUE,
+  password_mark TEXT    NOT NULL,
+  made_by       TEXT    NOT NULL DEFAULT '',    -- who made the code it was connected with
+  last_seen_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  last_seen_ip  TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS calling_browsers_by_user ON calling_browsers (user_id);
+CREATE INDEX IF NOT EXISTS calling_browsers_by_tenant ON calling_browsers (tenant_id);
+-- The codes they are connected with: once, for ten minutes, one per person.
+CREATE TABLE IF NOT EXISTS calling_browser_codes (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash     TEXT    NOT NULL UNIQUE,
+  password_mark TEXT    NOT NULL,
+  made_by       TEXT    NOT NULL DEFAULT '',
+  expires_at    TEXT    NOT NULL,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
 
 -- Where an account wants to be told when something happens (G34).
 CREATE TABLE IF NOT EXISTS webhook_endpoints (

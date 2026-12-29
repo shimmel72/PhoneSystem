@@ -227,6 +227,9 @@ backup. The portal warns about this at boot.
 - **Connected services** such as a Slack channel, HubSpot, Zoho CRM or Zendesk: the same. An account in PHI
   mode cannot connect one, and one that was connected is told nothing more
   from the moment the account is switched ([integrations.md](integrations.md)).
+- **Calling from web pages** ([browser-extension.md](browser-extension.md)): the
+  same. An account in PHI mode cannot connect a browser, and one that was connected
+  can neither call nor see who is calling while the account is in it.
 - **Single sign-on**: relying on the identity provider's own second step
   is never allowed where this platform requires an authenticator, which
   includes every PHI account. The authenticator is still asked for.

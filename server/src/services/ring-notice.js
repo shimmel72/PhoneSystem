@@ -21,12 +21,18 @@ import { justCalled911, mayBeDispatcher } from './protected-calls.js';
  * What is told is always the whole of what rings at that moment, so that a
  * page that missed a word is right again with the next one, and an empty list
  * is how it hears that nothing rings any more.
+ *
+ * A browser that places calls for somebody (lib/calling-browsers.js) is told the
+ * same of the same calls. It asked for that itself by having its connection open,
+ * so what its person chose for the pages of the portal is not asked for it.
  */
 
 const lastTen = (n) => String(n ?? '').replace(/\D/g, '').slice(-10);
 
-const wants = (personId, tenantId) =>
-  Boolean(db.prepare("SELECT 1 FROM users WHERE id = ? AND tenant_id = ? AND ring_notice = 1 AND status = 'active'").get(personId, tenantId));
+const wants = (personId, tenantId, to) => {
+  const row = db.prepare("SELECT ring_notice FROM users WHERE id = ? AND tenant_id = ? AND status = 'active'").get(personId, tenantId);
+  return Boolean(row && (to === 'browsers' || row.ring_notice));
+};
 
 /** Whether this is a call to say nothing of. Of one whose beginning was not heard nobody knows which number it rang. */
 function notToBeTold(ring, tenantId, onCall) {
@@ -54,7 +60,7 @@ export class RingNotices {
   #publish;
   #crm;
   #open;
-  #said = new Map(); // person -> what their page was told last
+  #said = new Map(); // where and which person -> what was told there last
 
   constructor({ watch = callWatch, tell = publish, open = openStreams, crm = new CrmLookup() } = {}) {
     this.#open = open;
@@ -69,9 +75,9 @@ export class RingNotices {
     return this.#watch.onChange((personId) => setImmediate(() => this.look(personId)));
   }
 
-  /** What rings for this person that they may be told of, as their page is told it. */
-  now(personId, tenantId) {
-    if (!wants(personId, tenantId)) return [];
+  /** What rings for this person that they may be told of, as their page is told it, or a browser that places their calls. */
+  now(personId, tenantId, to = 'pages') {
+    if (!wants(personId, tenantId, to)) return [];
     const { tenantId: theirs, ringing, onCall } = this.#watch.stateOf(personId);
     if (theirs !== tenantId) return [];
     return ringing
@@ -88,34 +94,52 @@ export class RingNotices {
       }));
   }
 
+  /**
+   * For a browser that has just opened its connection: what rings now. It is
+   * remembered as told, or it would never hear that it stopped.
+   */
+  onOpening(personId, tenantId) {
+    const ringing = this.now(personId, tenantId, 'browsers');
+    if (ringing.length) this.#said.set(`browsers ${personId}`, { tenantId, text: '' });
+    for (const r of ringing) this.lookUp(personId, tenantId, r, 'browsers');
+    return ringing;
+  }
+
   look(personId) {
+    for (const to of ['pages', 'browsers']) this.#look(personId, to);
+  }
+
+  #look(personId, to) {
     try {
       const { tenantId } = this.#watch.stateOf(personId);
-      const last = this.#said.get(personId);
-      // Nobody has a page open, or nothing has been said and there is nothing to say.
-      if (!this.#open() && !last) return;
+      const key = `${to} ${personId}`;
+      const last = this.#said.get(key);
+      // Nobody has one open, or nothing has been said and there is nothing to say.
+      if (!this.#open(to) && !last) return;
       const tenant = tenantId ?? last?.tenantId;
       if (!tenant) return;
-      const ringing = tenantId ? this.now(personId, tenantId) : [];
+      const ringing = tenantId ? this.now(personId, tenantId, to) : [];
       const text = JSON.stringify(ringing.map((r) => [r.call, r.line, r.at]));
       if (text === (last?.text ?? '[]')) return;
-      const heard = this.#publish({ tenantId: tenant, userIds: [personId], event: 'ring', data: { ringing } });
-      if (!ringing.length) this.#said.delete(personId);
-      else this.#said.set(personId, { tenantId: tenant, text });
+      const heard = this.#publish({ tenantId: tenant, userIds: [personId], event: 'ring', data: { ringing }, to });
+      if (!ringing.length) this.#said.delete(key);
+      else this.#said.set(key, { tenantId: tenant, text });
       // The number is there. A name from the CRM comes when it comes, and only
-      // if somebody has the page open to see it.
-      if (heard) for (const r of ringing) if (r.direction === 'inbound' && !this.#crm.settled(tenant, r.number)) this.#ask(personId, tenant, r);
+      // if somebody has it open to see it.
+      if (heard) for (const r of ringing) this.lookUp(personId, tenant, r, to);
     } catch (err) {
-      console.error(`[ring] a page could not be told who is calling: ${err.message}`);
+      console.error(`[ring] ${to === 'pages' ? 'a page' : 'a browser'} could not be told who is calling: ${err.message}`);
     }
   }
 
-  async #ask(personId, tenantId, ring) {
+  /** Asks the CRM who this is, where it is worth asking, and tells them when it says. */
+  async lookUp(personId, tenantId, ring, to) {
     try {
+      if (ring.direction !== 'inbound' || this.#crm.settled(tenantId, ring.number)) return;
       const contacts = await this.#crm.find(tenantId, ring.number);
       // Answered or gone meanwhile, or it may not be told any more.
-      if (!contacts.length || !this.now(personId, tenantId).some((r) => r.call === ring.call && r.line === ring.line)) return;
-      this.#publish({ tenantId, userIds: [personId], event: 'ring.contact', data: { call: ring.call, line: ring.line, contacts } });
+      if (!contacts.length || !this.now(personId, tenantId, to).some((r) => r.call === ring.call && r.line === ring.line)) return;
+      this.#publish({ tenantId, userIds: [personId], event: 'ring.contact', data: { call: ring.call, line: ring.line, contacts }, to });
     } catch (err) {
       console.error(`[ring] who is calling could not be looked up: ${err.message}`);
     }

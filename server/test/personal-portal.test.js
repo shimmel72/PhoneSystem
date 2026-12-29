@@ -315,6 +315,7 @@ describe('what the page may reach', () => {
       [/\/texting\/numbers\/:id/, 'did'],
       [/\/texting\/media\/:id/, 'did'],
       [/\/system\/originate\/:call/, 'call'],
+      [/\/calling-browsers\/:id/, 'browser'],
     ];
     const BODY = {
       'PATCH /api/extensions/:id': { dnd: true },
@@ -329,6 +330,9 @@ describe('what the page may reach', () => {
     assert.equal(placed.status, 200, placed.text);
     ids.colleague.call = placed.body.data.call_id;
     ids.elsewhere.call = randomUUID();
+    [ids.colleague.browser, ids.elsewhere.browser] = portal.inDb(`return [
+      db.prepare('SELECT id, tenant_id FROM users WHERE id = ?').get(${ids.cole}), db.prepare('SELECT u.id, u.tenant_id FROM users u JOIN extensions e ON e.user_id = u.id WHERE e.id = ?').get(${ids.elsewhere.ext}),
+    ].map((u, n) => db.prepare("INSERT INTO calling_browsers (tenant_id, user_id, name, token_hash, password_mark) VALUES (?, ?, '${SECRET}', ?, 'x')").run(u.tenant_id, u.id, 'fingerprint' + n).lastInsertRowid)`);
     let asked = 0;
     for (const line of PERSONAL_ROUTES) {
       const [method, pattern] = line.split(' ');
@@ -350,13 +354,14 @@ describe('what the page may reach', () => {
     const left = portal.inDb(`return {
       dnd: db.prepare('SELECT max(dnd) AS n FROM extensions WHERE id IN (${ids.colleague.ext},${ids.elsewhere.ext})').get().n,
       kept: db.prepare("SELECT count(*) AS n FROM voicemail_messages WHERE id IN (${ids.colleague.message},${ids.elsewhere.message}) AND status = 'stored' AND folder = 'INBOX'").get().n,
-      boxes: db.prepare("SELECT count(*) AS n FROM voicemail_boxes WHERE name = 'taken'").get().n }`);
-    assert.deepEqual(left, { dnd: 0, kept: 2, boxes: 0 });
+      boxes: db.prepare("SELECT count(*) AS n FROM voicemail_boxes WHERE name = 'taken'").get().n,
+      browsers: db.prepare('SELECT count(*) AS n FROM calling_browsers').get().n }`);
+    assert.deepEqual(left, { dnd: 0, kept: 2, boxes: 0, browsers: 2 });
   });
 
   test('the lists hold their own things, whatever filter is asked for', async () => {
     const lists = [
-      '/my', '/my/phones', '/voicemail', '/voicemail/summary', '/voicemail/boxes', '/cdrs', '/cdrs/summary', '/cdrs/timeseries', '/cdrs/export',
+      '/my', '/my/phones', '/calling-browsers', '/voicemail', '/voicemail/summary', '/voicemail/boxes', '/cdrs', '/cdrs/summary', '/cdrs/timeseries', '/cdrs/export',
       '/recordings', '/recordings/summary', '/e911', '/softphone', '/texting', '/organisation/directory', '/organisation/directory.csv',
       '/auth/me', '/auth/sessions', '/auth/devices', '/legal/pending', '/legal/notice',
     ];

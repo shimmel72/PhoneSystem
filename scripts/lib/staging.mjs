@@ -115,6 +115,8 @@ const REACHES_OUT = [
   ['tenant_sso', 'company sign-in(s) with a key', "enabled = 1 OR client_secret != ''", "UPDATE tenant_sso SET enabled = 0, client_secret = ''"],
   ['api_keys', 'API key(s) that open this copy too', '1 = 1', 'DELETE FROM api_keys'],
   ['setup_codes', 'code(s) for setting up a softphone that work on this copy too', '1 = 1', 'DELETE FROM setup_codes'],
+  ['calling_browsers', 'browser(s) that could place calls through this copy', '1 = 1', 'DELETE FROM calling_browsers'],
+  ['calling_browser_codes', 'code(s) for connecting a browser that work on this copy too', '1 = 1', 'DELETE FROM calling_browser_codes'],
 ];
 
 export function databaseProblems(db) {

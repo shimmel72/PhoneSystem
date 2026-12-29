@@ -1,10 +1,13 @@
 # The live connection
 
 An open page of the portal can be told something at once, instead of asking for
-it every second or two. Two things use it. After you press a phone
+it every second or two. Three things use it. After you press a phone
 number, the card that says "Pick up your phone" changes the moment the phone is
 picked up, is busy or is left to ring. And whoever switched on [Who is
-calling](integrations.md#who-is-calling) sees who it is while their phone rings.
+calling](integrations.md#who-is-calling) sees who it is while their phone rings. The
+third is the same notice in the [browser extension](browser-extension.md), which has
+a connection of its own, at `/api/click/stream`, and is told of ringing calls and of
+nothing else.
 
 There is nothing to switch on. After an update the portal does it by itself.
 
@@ -40,10 +43,13 @@ there was one, and says nothing about it.
 | | |
 | --- | --- |
 | One person | 8 browsers. A ninth takes the place of the one open longest. |
+| One person's connected browser extensions | 8, counted apart. |
 | One server | 300, set by `LIVE_STREAMS_MAX` in `server/.env`. `0` switches the live connection off. |
 
-With *Who is calling* on, count one for every browser with the portal open: where
-more than 300 people use it at once, raise the number as described below.
+With *Who is calling* on, count one for every browser with the portal open, and
+one for every browser extension that has it on. The extensions together never take
+more than two thirds of the number. Where more than 300 are open at once, raise it
+as described below.
 
 One more than that is answered "not now", and that page goes on asking. For a
 pressed number nobody sees a difference beyond the second or two; *Who is calling*

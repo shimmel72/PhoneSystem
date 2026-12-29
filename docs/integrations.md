@@ -11,7 +11,8 @@ Four services a customer can connect to their account:
   customer it was from.
 - **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
   rings, with the contact in HubSpot, Zoho CRM or Zendesk if there is one. This one
-  needs no setting up.
+  needs no setting up. With the [browser extension](browser-extension.md) it is there
+  while the portal is closed, too.
 
 **Nobody sees any of the four until you set it up**, each on its own. Without it no
 customer page mentions the service, and nothing has to be set on the server.
