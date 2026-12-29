@@ -348,6 +348,20 @@ router.post(
     // carry the password the mobile and desktop apps are signed in to with.
     db.prepare('UPDATE users SET temp_password = ? WHERE id = ?').run(encrypt(body.password), info.lastInsertRowid);
 
+    // A new administrator is told to the account's other administrators,
+    // whoever made it: a reseller or the platform can make one here with a
+    // password of its own choosing, and its welcome email goes to whatever
+    // address was typed.
+    //
+    // Told before the welcome email is awaited, not after. From the insert on,
+    // the new login counts as one of the account's active administrators, so
+    // while the mail server is being talked to, the real ones can be switched
+    // off without the last-administrator check stopping it -- and a notice
+    // that read the list afterwards found nobody left to tell.
+    const told = body.role === 'customer_admin' && (body.status ?? 'active') === 'active'
+      ? { administrators_emailed: noticeOfNewAdministrator({ tenantId: tenant_id, actor: req.user, apiKey: req.apiKey, login: body, how: 'created' }) }
+      : {};
+
     const welcome = await sendWelcome(info.lastInsertRowid, {
       tenant: tenant_id ? db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(tenant_id) : null,
       invitedBy: req.user.name || req.user.email,
@@ -355,13 +369,6 @@ router.post(
       password: body.password,
     });
 
-    // A new administrator is told to the account's other administrators,
-    // whoever made it: a reseller or the platform can make one here with a
-    // password of its own choosing, and its welcome email goes to whatever
-    // address was typed.
-    const told = body.role === 'customer_admin' && (body.status ?? 'active') === 'active'
-      ? { administrators_emailed: noticeOfNewAdministrator({ tenantId: tenant_id, actor: req.user, apiKey: req.apiKey, login: body, how: 'created' }) }
-      : {};
     audit(req, {
       action: 'user.created',
       entity: 'user',
@@ -564,6 +571,19 @@ router.patch(
     }
 
     audit(req, { action: 'user.updated', entity: 'user', entityId: target.id, detail: body });
+    // Made an administrator, or one switched back on: told to the others, as a
+    // new one is (see the create above). Before anything below is awaited, for
+    // the reason given there: the others could be switched off in the wait.
+    const wasAdmin = target.role === 'customer_admin' && target.status === 'active';
+    if (target.tenant_id && !wasAdmin && (body.role ?? target.role) === 'customer_admin' && (body.status ?? target.status) === 'active') {
+      noticeOfNewAdministrator({
+        tenantId: target.tenant_id,
+        actor: req.user,
+        apiKey: req.apiKey,
+        login: { name: body.name ?? target.name, email: body.email ?? target.email },
+        how: target.role === 'customer_admin' ? 'restored' : 'promoted',
+      });
+    }
     // Switched off, or on again: what they could still use goes with it, and
     // the phone on their desk is kept for emergency calls (lib/leaver.js).
     // Only when this edit is what did it. The form sends the whole record back.
@@ -583,18 +603,6 @@ router.patch(
     if (body.email !== undefined && String(body.email).toLowerCase() !== String(target.email).toLowerCase()) {
       spendResetToken('user', target.id);
       noticeOfChange({ kind: 'user', id: target.id, change: 'email', actor: req.user, recipients: [target.email, body.email] });
-    }
-    // Made an administrator, or one switched back on: told to the others, as a
-    // new one is (see the create above).
-    const wasAdmin = target.role === 'customer_admin' && target.status === 'active';
-    if (target.tenant_id && !wasAdmin && (body.role ?? target.role) === 'customer_admin' && (body.status ?? target.status) === 'active') {
-      noticeOfNewAdministrator({
-        tenantId: target.tenant_id,
-        actor: req.user,
-        apiKey: req.apiKey,
-        login: { name: body.name ?? target.name, email: body.email ?? target.email },
-        how: target.role === 'customer_admin' ? 'restored' : 'promoted',
-      });
     }
     res.json({
       data: db.prepare('SELECT id,email,name,role,status,plan_id,can_price,can_monitor FROM users WHERE id=?').get(target.id),
