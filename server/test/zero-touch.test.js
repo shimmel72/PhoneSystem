@@ -122,6 +122,31 @@ describe('Poly ZTP', () => {
     assert.equal(cloud.phones.size, 0);
   });
 
+  test('nor when Poly itself quotes the name back, on a first phone or one already there', async (t) => {
+    const asked = cloud.noProfile;
+    t.after(() => { cloud.noProfile = asked; });
+    await poly.register(phone);
+    const escaped = (name) => name.replaceAll('&', '&amp;').replaceAll("'", '&#39;');
+    for (const [profile, telling] of [['ZQ Acme & "Sons\'" phones', /ZQ|Acme|Sons/], ['ZQ9', /ZQ9/], ['Q', /\bQ\b/]]) {
+      for (const says of [
+        (name) => `Template ${escaped(name)} does not exist`,
+        (name) => `Template "${escaped(name.toUpperCase())}" does not exist`,
+        (name) => `Template ${encodeURIComponent(name).replaceAll("'", '%27')} does not exist`,
+      ]) {
+        cloud.noProfile = says;
+        for (const mac of [phone.mac, '0004f2aabbce']) {
+          await assert.rejects(poly.register({ ...phone, mac, profile }), (err) => {
+            const text = JSON.stringify([err.message, err.details]);
+            assert.doesNotMatch(text, telling);
+            // The rest of what it said is still there to quote to Poly.
+            assert.match(err.message, /-sip-device: Template .*<redacted>.* does not exist/);
+            return true;
+          });
+        }
+      }
+    }
+  });
+
   test('an answer that is not one of its own is never "registered" and never "gone"', async () => {
     cloud.broken = { status: 200, body: '<html>We are down for maintenance</html>' };
     await assert.rejects(poly.register(phone), /not one its guide describes/);
@@ -704,6 +729,52 @@ describe('in the portal', () => {
     assert.equal(one.status, 200, one.text);
     assert.equal(poly.phones.has('0004f2000001'), true);
     assert.equal((await row(oldPoly)).provisioning_user, '', 'and it can still fetch as it always did');
+  });
+
+  test('a refusal in which Poly quotes the profile tells nobody but the operator what it is called', async () => {
+    const people = [adminToken, await portal.login('admin@northwind.demo.com')];
+    for (const role of ['platform_support', 'platform_readonly']) {
+      const login = { email: `${role}@platform.demo.com`, password: 'violet harbour kettle 9' };
+      assert.equal((await send('POST', '/staff', { ...login, name: role, role })).status, 201);
+      people.push((await portal.call('/auth/login', { method: 'POST', body: login })).body.token);
+    }
+    const [, , support, readOnly] = people;
+    const at = (p) => `${p}?tenantId=${acme}`;
+    const asked = poly.noProfile;
+    poly.profiles.delete('Acme phones');
+    poly.noProfile = (name) => `Template ${name} does not exist`;
+    const seen = [];
+    try {
+      const pressed = await send('POST', at(`/provisioning/devices/${oldPoly}/redirect`), {}, support);
+      assert.equal(pressed.status, 502, pressed.text);
+      assert.match(pressed.body.error, /Template <redacted> does not exist/);
+      seen.push(pressed.text, (await row(oldPoly)).redirect_error);
+      const all = await send('POST', at('/provisioning/redirect/bulk'), {}, support);
+      const inBulk = all.body.data.failed.find((p) => /Template <redacted> does not exist/.test(p.error));
+      assert.ok(inBulk, all.text);
+      seen.push(all.text, (await row(inBulk.device_id)).redirect_error);
+      await sweep();
+      seen.push((await row(oldPoly)).redirect_error, (await row(inBulk.device_id)).redirect_error);
+      for (const token of people) {
+        const status = await get(at('/provisioning/status'), token);
+        assert.match(status.text, /Template <redacted> does not exist/);
+        seen.push(status.text);
+        // The log is not a page of Read-only's.
+        if (token === readOnly) continue;
+        const log = await get('/system/audit?limit=500&action=provisioning.redirect_failed', token);
+        assert.match(log.text, /Template <redacted> does not exist/);
+        seen.push(log.text);
+        assert.equal((await get('/system/audit?limit=500&action=provisioning.redirect_failed&q=Acme%20phones', token)).body.data.length, 0);
+      }
+      for (const text of seen) assert.doesNotMatch(text, /Acme phones/);
+    } finally {
+      poly.noProfile = asked;
+      poly.profiles.add('Acme phones');
+    }
+    // And with the profile there again the same phone is registered.
+    const again = await send('POST', at(`/provisioning/devices/${oldPoly}/redirect`), {}, support);
+    assert.equal(again.status, 200, again.text);
+    await sweep();
   });
 
   test('a Yealink set up by hand is not called "queued" when nothing will register it', async () => {

@@ -296,6 +296,18 @@ function withoutSecrets(text, secrets) {
   return redactForTrace(out);
 }
 
+/**
+ * A maker's own words without the name of the profile it was sent. A person
+ * chose that name, so it may be shorter than any secret: one of a letter or
+ * two is taken out where it stands as a word, and not from inside another.
+ */
+function withoutProfile(text, name) {
+  const plain = String(name ?? '');
+  if (plain.length >= 4) return withoutSecrets(text, [plain]);
+  if (!plain) return text;
+  return String(text ?? '').replace(new RegExp(`(?<![a-z0-9])${anySpelling(plain).source}(?![a-z0-9])`, 'gi'), '<redacted>');
+}
+
 export function traceRequest(vendor, method, url, body) {
   if (!tracing()) return;
   console.log(`[redirect:trace] ${vendor} -> ${method} ${redactForTrace(url)}${body ? ` ${redactForTrace(body)}` : ''}`);
@@ -1884,9 +1896,10 @@ export class PolyZtp {
   }
 
   // The user name and the company ID with it: they are the platform's own, and
-  // the reader may be a customer.
+  // the reader may be a customer. What the profile is called there as well,
+  // which a refusal of it is likely to quote.
   #clean(text) {
-    return withoutSecrets(text, [this.secret, this.keyId, this.companyId]);
+    return withoutSecrets(withoutProfile(text, this.profile), [this.secret, this.keyId, this.companyId]);
   }
 
   /** One command. Resolves with the answer's text, or throws Poly's own words. */
@@ -1984,6 +1997,7 @@ export class PolyZtp {
   async register({ mac, reference, profile }) {
     if (!mac) throw new HttpError(422, 'A MAC address is required to register a phone');
     if (!reference || !profile) throw new HttpError(422, 'Poly needs the name of the ZTP profile that points here');
+    this.profile = profile;
 
     const profileParts = `<sip-device-common-params><templateCriteria>${xmlText(profile)}</templateCriteria>`
       + '</sip-device-common-params>';

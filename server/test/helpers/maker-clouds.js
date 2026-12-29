@@ -38,6 +38,8 @@ export async function polyCloud({ user = 'inbound-user', password = 'inb<ound&"p
     broken: null,
     /** The older spelling for the commands whose examples use it. */
     oldSpelling: false,
+    /** What it says about a profile it does not have. The guide does not print it, so it may quote the name. */
+    noProfile: () => 'Template criteria is not valid.',
   };
   const unescape = (v) => v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
   const { base, close } = await serve((req, res, raw) => {
@@ -98,7 +100,7 @@ export async function polyCloud({ user = 'inbound-user', password = 'inb<ound&"p
         const held = state.phones.get(mac);
         if (command === 'add-sip-device' && held) return answer('4002', 'Device already exists.');
         if (command === 'modify-sip-device' && held?.id !== id) return answer('2001', 'Device not found.');
-        if (!state.profiles.has(text('templateCriteria'))) return answer('4003', 'Template criteria is not valid.');
+        if (!state.profiles.has(text('templateCriteria'))) return answer('4003', state.noProfile(text('templateCriteria')));
         state.phones.set(mac, { id, profile: text('templateCriteria') });
         return ok(id);
       }
