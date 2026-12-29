@@ -2024,11 +2024,20 @@ recording or a voicemail, and nothing of 911, 933, 988 or 711. Like Slack, it is
 not mentioned until you have registered an app there.
 [docs/integrations.md](docs/integrations.md#hubspot).
 
+### Zendesk
+
+A customer can have missed calls and voicemail made into tickets in their own
+Zendesk, for the customer who has that number, with an internal note that is not
+sent to anybody. Other calls too, if they tick them. The same rules as for HubSpot,
+and likewise not mentioned until you have registered the portal there. For your
+customers Zendesk has to approve that registration, so ask early.
+[docs/integrations.md](docs/integrations.md#zendesk).
+
 ### Who is calling
 
 While a phone on somebody's line rings, the portal they have open can show who it
 is: the number, the name from the account's Directory, and the contact in the
-company's HubSpot if one is connected. Each person switches it on for themselves
+company's HubSpot or Zendesk if one is connected. Each person switches it on for themselves
 (**Settings → You**, or **Password and sign-in** on the page of somebody who only
 has a phone). It is a notice and answers nothing; nothing is shown of calls with
 911. [docs/integrations.md](docs/integrations.md#who-is-calling).

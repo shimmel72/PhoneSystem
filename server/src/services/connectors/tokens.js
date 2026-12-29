@@ -78,7 +78,7 @@ async function renew(id, old) {
     const { c, keys } = keysOf(id);
     let next;
     try {
-      next = await PROVIDERS[c.provider].renew({ ...appFor(c.provider), refresh: keys.refresh });
+      next = await PROVIDERS[c.provider].renew({ ...appFor(c.provider), place: c.place, refresh: keys.refresh });
     } catch (err) {
       if (err.meaning !== 'signed_out') throw err.meaning ? err : new Trouble('later', { said: err.message });
       // Connected again while we were asking: what was refused is not on the row any more.
@@ -93,6 +93,18 @@ async function renew(id, old) {
   } finally {
     db.prepare("UPDATE connections SET lease_until = 0, lease_by = '' WHERE id = ? AND lease_by = ?").run(id, me);
   }
+}
+
+/**
+ * Fetches the next key of a connection that has not needed one for `quietMs`.
+ * There are services that forget an approval nobody uses. Answers whether it
+ * was time.
+ */
+export async function keepAlive(id, quietMs) {
+  const { keys } = keysOf(id);
+  if (keys.until + quietMs > Date.now()) return false;
+  await keyFor(id);
+  return true;
 }
 
 /** Not over what was put there meanwhile: by somebody who connected it again, or after our lease ran out. */

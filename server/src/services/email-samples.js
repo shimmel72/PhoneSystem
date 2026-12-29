@@ -193,7 +193,7 @@ export const SAMPLE_TEMPLATES = [
     slug: 'connection-again',
     title: 'Connect the CRM again',
     audience: 'The account’s administrators',
-    when: 'HubSpot no longer lets the portal in for an account that connected it. Once, until it is connected again.',
+    when: 'HubSpot, or another service that is told of calls, no longer lets the portal in for an account that connected it. Once, until it is connected again.',
   },
   {
     slug: 'call-report',

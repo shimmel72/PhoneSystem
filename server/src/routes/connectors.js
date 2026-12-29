@@ -7,12 +7,13 @@ import { HttpError, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
 import { randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
+import { encrypt } from '../lib/secrets.js';
 import { requireRole } from '../middleware/auth.js';
 import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
 import { ensureCursors } from '../services/webhooks.js';
 import {
-  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, offered, portalAddress, providerNamed, redirectAddress, saveApp,
+  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, giveBack, kindsOf, offered, portalAddress, providerNamed, redirectAddress, saveApp,
   settingsOf, shownApp, shownConnection, whyNothingLeaves,
 } from '../services/connectors/index.js';
 import { UNKNOWN, chosenOwners, ownerFor } from '../services/connectors/crm.js';
@@ -62,7 +63,7 @@ router.get(
         available,
         checked: !unchecked(tenant),
         can_connect: own,
-        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm) })),
+        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }) })),
         connections,
         notices: NOTICES,
         // To choose from. Only for somebody who can.
@@ -88,6 +89,8 @@ function whereFrom(req) {
   return resellerAt(host) ? `https://${host.replace(/:\d+$/, '')}` : portalAddress();
 }
 
+const placeSchema = z.object({ place: z.string().trim().max(200).optional().default('') });
+
 router.post(
   '/:provider/start',
   wrap(async (req, res) => {
@@ -97,9 +100,13 @@ router.post(
     if (!redirectAddress()) {
       throw new HttpError(409, `${provider.name} cannot send you back here, because this portal has not been told its own address. Ask your provider${provider.addressProblem ? ', or paste an address instead' : ''}.`);
     }
+    // A service where every customer has an address of their own is told theirs
+    // first. Only the name in it is kept: the provider makes the address.
+    const place = provider.placeOf ? provider.placeOf(parse(placeSchema, req.body ?? {}).place) : '';
+    if (provider.placeOf && !place) throw new HttpError(422, 'Validation failed', { place: provider.placeProblem });
     const ticket = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, back_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(sha(ticket), provider.id, tenant.id, req.user.id, whereFrom(req), Date.now() + TICKET_MS);
+    db.prepare('INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(ticket), provider.id, tenant.id, req.user.id, whereFrom(req), place, Date.now() + TICKET_MS);
     audit(req, { action: 'connection.started', entity: 'connection', tenantId: tenant.id, detail: { service: provider.id } });
     res.json({ data: { url: `${portalAddress()}/api/connectors/go?ticket=${ticket}` } });
   }),
@@ -304,11 +311,11 @@ publicRouter.get(
     if (!offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
     const state = randomToken();
     const bind = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, provider, tenant_id, user_id, back_to, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(state), sha(bind), login.provider, login.tenant_id, login.user_id, login.back_to, Date.now() + LOGIN_MS);
+    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(state), sha(bind), login.provider, login.tenant_id, login.user_id, login.back_to, login.place, Date.now() + LOGIN_MS);
     res.cookie(COOKIE, bind, { httpOnly: true, sameSite: 'lax', secure: portalAddress().startsWith('https://'), path: COOKIE_PATH, maxAge: LOGIN_MS });
     const { clientId } = appFor(login.provider);
-    res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state }));
+    res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place }));
   }),
 );
 
@@ -329,7 +336,7 @@ publicRouter.get(
     if (!offered(login.provider)) return fail('off');
     let place;
     try {
-      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(req.query.code ?? '') });
+      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(req.query.code ?? ''), place: login.place, query: req.query });
     } catch (err) {
       console.error(`[connectors] ${login.provider} could not be connected for account ${login.tenant_id}: ${String(err.message).slice(0, 120)}`);
       return fail('failed');
@@ -338,7 +345,11 @@ publicRouter.get(
     try {
       made = connect({ tenantId: login.tenant_id, provider: login.provider, ...place, by: user.email });
     } catch (err) {
-      if (err.status === 409) return fail('full');
+      if (err.status === 409) {
+        // Approved for nothing: not left lying there, where that takes nothing from anybody else.
+        if (PROVIDERS[login.provider].ownApproval) giveBack({ provider: login.provider, tenant_id: login.tenant_id, credential: encrypt(place.credential), place: place.place });
+        return fail('full');
+      }
       throw err;
     }
     ensureCursors();

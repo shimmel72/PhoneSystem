@@ -141,7 +141,7 @@ const HEAD = {
 };
 const PAGE = { missed: '/calls', voicemail: '/voicemail', text: '/texting', fax: '/resources', test: '/settings?tab=integrations' };
 
-function shownTime(at, zone) {
+export function shownTime(at, zone) {
   const opts = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
   try {
     return new Date(at).toLocaleString('en-US', { ...opts, timeZone: zone || 'UTC' });

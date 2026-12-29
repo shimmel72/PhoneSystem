@@ -3878,14 +3878,14 @@ CREATE TABLE IF NOT EXISTS connector_calls (
   UNIQUE (tenant_id, call_key)
 );
 
--- Connected services (G34): Slack, HubSpot, and whatever comes to stand beside it.
+-- Connected services (G34): Slack, HubSpot, Zendesk, and whatever comes to stand beside it.
 -- services/connectors/ and docs/integrations.md.
 --
 -- What the platform's owner was given on registering this portal at a service.
 -- With no tenant_id it is for every account, which is the only kind so far.
 CREATE TABLE IF NOT EXISTS connector_apps (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider      TEXT    NOT NULL,                -- slack | hubspot
+  provider      TEXT    NOT NULL,                -- slack | hubspot | zendesk
   tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
   client_id     TEXT    NOT NULL DEFAULT '',
   client_secret TEXT    NOT NULL DEFAULT '',     -- enc:v1:
@@ -3895,7 +3895,7 @@ CREATE TABLE IF NOT EXISTS connector_apps (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_apps ON connector_apps (provider, COALESCE(tenant_id, 0));
 
--- An account's own place at a service: of Slack, one channel; of HubSpot, the
+-- An account's own place at a service: of Slack, one channel; of the others, the
 -- whole of theirs.
 CREATE TABLE IF NOT EXISTS connections (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3917,7 +3917,8 @@ CREATE TABLE IF NOT EXISTS connections (
   connected_by  TEXT    NOT NULL DEFAULT '',
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   lease_until   INTEGER NOT NULL DEFAULT 0,      -- milliseconds: somebody is fetching a new key for it
-  lease_by      TEXT    NOT NULL DEFAULT ''      -- and who (services/connectors/tokens.js)
+  lease_by      TEXT    NOT NULL DEFAULT '',     -- and who (services/connectors/tokens.js)
+  place         TEXT    NOT NULL DEFAULT ''      -- which of the service's addresses: a name of theirs, never an address
 );
 CREATE INDEX IF NOT EXISTS idx_connections_tenant ON connections (tenant_id, provider);
 
@@ -3961,7 +3962,8 @@ CREATE TABLE IF NOT EXISTS connector_logins (
   tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   back_to     TEXT    NOT NULL DEFAULT '',       -- the address the person was on
-  expires_at  INTEGER NOT NULL                   -- milliseconds
+  expires_at  INTEGER NOT NULL,                  -- milliseconds
+  place       TEXT    NOT NULL DEFAULT ''        -- as connections.place
 );
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (

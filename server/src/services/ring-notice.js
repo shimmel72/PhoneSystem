@@ -104,7 +104,7 @@ export class RingNotices {
       else this.#said.set(personId, { tenantId: tenant, text });
       // The number is there. A name from the CRM comes when it comes, and only
       // if somebody has the page open to see it.
-      if (heard) for (const r of ringing) if (r.direction === 'inbound' && !r.contacts.length) this.#ask(personId, tenant, r);
+      if (heard) for (const r of ringing) if (r.direction === 'inbound' && !this.#crm.settled(tenant, r.number)) this.#ask(personId, tenant, r);
     } catch (err) {
       console.error(`[ring] a page could not be told who is calling: ${err.message}`);
     }

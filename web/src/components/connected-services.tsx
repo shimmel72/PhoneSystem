@@ -9,9 +9,10 @@ import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggl
 
 /**
  * Connected services (Settings → Integrations): a Slack channel that is told
- * when somebody could not reach the account, and HubSpot, where each call is
- * written down beside the contact. And, under System, where the
- * platform's owner registers this portal at each service.
+ * when somebody could not reach the account, HubSpot, where each call is
+ * written down beside the contact, and Zendesk, where a missed one is a ticket.
+ * And, under System, where the platform's owner registers this portal at each
+ * service.
  */
 
 type Lines = { dids: number[]; extensions: number[] };
@@ -20,11 +21,11 @@ type Notice = { key: string; label: string; hint: string };
 type Crm = { unknown: 'skip' | 'log' | 'create'; recording_link: boolean; words: boolean };
 type Connection = {
   id: number; provider: string; service: string; name: string; company: string; events: string[]; lines: Lines | null;
-  crm?: Crm; notices?: Notice[];
+  crm?: Crm; notices?: Notice[]; place?: string;
   status: 'ok' | 'off' | 'stopped' | 'reconnect'; status_reason: string; status_at: string | null; waiting: number; not_answering: boolean; dropped: number;
   last_ok_at: string | null; connected_by: string; created_at: string;
 };
-type Service = { id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean };
+type Service = { id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean; by_place?: boolean };
 type Choice = { id: number; number: string; name: string };
 type Data = {
   available: boolean; checked: boolean; can_connect: boolean; services: Service[]; connections: Connection[];
@@ -35,6 +36,9 @@ type Sent = { id: number; kind: string; status: string; attempts: number; reason
 
 const quiet = 'text-xs text-slate-500 dark:text-neutral-400';
 const link = 'text-brand-600 hover:underline dark:text-brand-400';
+
+/** What a service is told becomes there. An entry beside a contact, unless it is said here. */
+const makesTickets = (provider: string) => provider === 'zendesk';
 
 /** Which service the person was sent to, for the words on the way back. */
 const SENT_TO = 'connecting';
@@ -105,7 +109,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
                 : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200',
             )}
           >
-            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : 'Connected. Calls are written there from now on. Choose below which.'}
+            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : made && makesTickets(made) ? 'Connected. Missed calls and voicemail are tickets there from now on. Choose below what else is.' : 'Connected. Calls are written there from now on. Choose below which.'}
             <Button size="sm" variant="ghost" onClick={read}>OK</Button>
           </div>
         )}
@@ -124,14 +128,30 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
 /** Only of what this account can connect or has connected. */
 function subtitleOf({ services, connections }: Data) {
   const slack = services.some((s) => !s.crm) || connections.some((c) => !c.crm);
-  const crm = services.some((s) => s.crm) || connections.some((c) => c.crm);
+  const crms = [...new Map([...services.filter((s) => s.crm).map((s) => [s.id, s.name] as const), ...connections.filter((c) => c.crm).map((c) => [c.provider, c.service] as const)])];
+  const beside = crms.filter(([id]) => !makesTickets(id)).map(([, name]) => name);
+  const tickets = crms.filter(([id]) => makesTickets(id)).map(([, name]) => name);
   const channel = 'Have a Slack channel told when somebody rang and nobody was there, or left a message.';
-  const calls = 'Have each call written down in HubSpot, beside the person it was with.';
-  return [slack && channel, crm && calls].filter(Boolean).join(' ') || channel;
+  const calls = `Have each call written down in ${beside.join(' or ')}, beside the person it was with.`;
+  const ticket = `Have missed calls and voicemail made into tickets in ${tickets.join(' or ')}.`;
+  return [slack && channel, beside.length && calls, tickets.length && ticket].filter(Boolean).join(' ') || channel;
 }
 
 /** What goes to a CRM, before anybody presses the button. */
-function CrmTerms({ name }: { name: string }) {
+function CrmTerms({ id, name }: { id: string; name: string }) {
+  if (makesTickets(id)) {
+    return (
+      <div className="space-y-2 text-sm text-slate-600 dark:text-neutral-300">
+        <p>
+          From then on a missed call or a voicemail from somebody who is a customer in {name} makes a ticket there, with an internal note: both numbers, which lines rang and when. Not the voicemail or its words. Once it is connected you can choose calls that were answered or made as well, and texts.
+        </p>
+        <p>
+          The customer is not written to. Everybody who can see their tickets in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
+        </p>
+        <p>Whoever connects it has to be an agent or administrator there. {name} also lets us see your customers and tickets. We ask only for the number of a call.</p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-2 text-sm text-slate-600 dark:text-neutral-300">
       <p>
@@ -147,9 +167,10 @@ function CrmTerms({ name }: { name: string }) {
 
 function Connect({ service, count, params, queryKey }: { service: Service; count: number; params: Record<string, any>; queryKey: any[] }) {
   const [paste, setPaste] = useState(false);
+  const [place, setPlace] = useState('');
   const [form, setForm] = useState({ name: '', webhook_secret: '' });
   const start = useAction({
-    request: () => post(`/connectors/${service.id}/start${qs(params)}`),
+    request: () => post(`/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place } : undefined),
     onDone: (d: any) => goTo(service.name, d.url),
   });
   const save = useAction({
@@ -165,13 +186,24 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
   const pasting = canPaste && (paste || !service.by_approval);
   return (
     <div className="space-y-3 rounded-lg border border-dashed border-slate-300 p-3 dark:border-neutral-700">
-      {service.crm ? <CrmTerms name={service.name} /> : (
+      {service.crm ? <CrmTerms id={service.id} name={service.name} /> : (
         <p className="text-sm text-slate-600 dark:text-neutral-300">
           {service.name} is then told who rang, on which number and when. That is kept by {service.name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never told.
         </p>
       )}
       {!service.by_approval && !canPaste && <p className={quiet}>It cannot be connected yet: your provider has to tell this portal its own address first.</p>}
-      {service.by_approval && (
+      {service.by_approval && service.by_place && (
+        <form className="flex flex-wrap items-start gap-3" onSubmit={(e) => { e.preventDefault(); start.mutate(undefined); }}>
+          <Field label={`Your ${service.name} address`} error={fieldErrors(start.error).place} hint="As in the address bar when you are signed in there">
+            <span className="flex items-center gap-1.5">
+              <Input value={place} placeholder="yourcompany" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setPlace(e.target.value)} />
+              <span className="text-sm text-slate-600 dark:text-neutral-300">.zendesk.com</span>
+            </span>
+          </Field>
+          <Button type="submit" className="sm:mt-6" variant="primary" disabled={!place.trim() || start.isPending || start.isSuccess}>Connect {service.name}</Button>
+        </form>
+      )}
+      {service.by_approval && !service.by_place && (
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" disabled={start.isPending || start.isSuccess} onClick={() => start.mutate(undefined)}>
             {count ? 'Connect another channel' : `Connect ${service.name}`}
@@ -190,7 +222,7 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
           <Button type="submit" className="sm:mt-6" disabled={!form.name.trim() || !form.webhook_secret.trim() || save.isPending}>Add</Button>
         </form>
       )}
-      {(start.error || save.error) && <ErrorNote error={start.error ?? save.error} />}
+      {((start.error && !fieldErrors(start.error).place) || save.error) && <ErrorNote error={start.error ?? save.error} />}
     </div>
   );
 }
@@ -206,7 +238,7 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
     success: (d: Sent) => (d.status === 'done' ? (c.crm ? `${c.service} lets us in. Nothing was written there` : `Test sent to ${c.name}`) : `The test did not ${c.crm ? 'work' : 'arrive'}: ${reasons[d.reason] ?? 'try again in a moment'}.`),
     tone: (d: Sent) => (d.status === 'done' ? 'good' : 'critical'),
   });
-  const reconnect = useAction({ request: () => post(`/connectors/${c.provider}/start${qs(params)}`), onDone: (d: any) => goTo(c.service, d.url) });
+  const reconnect = useAction({ request: () => post(`/connectors/${c.provider}/start${qs(params)}`, c.place ? { place: c.place } : undefined), onDone: (d: any) => goTo(c.service, d.url) });
   const remove = useAction({ request: () => del(`${base}${qs(params)}`), invalidate: [queryKey], success: 'Disconnected. Nothing more is sent.' });
   const told = (c.notices ?? data.notices).filter((n) => c.events.includes(n.key)).map((n) => n.label.toLowerCase());
   const chosen = c.lines ? c.lines.dids.length + c.lines.extensions.length : 0;
@@ -252,7 +284,7 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
             <Button size="sm" onClick={() => toggle('activity')}>{open === 'activity' ? 'Hide' : 'Recently sent'}</Button>
           </>
         )}
-        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there, and our app stays in its list of connected apps until you remove it there.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
+        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(makesTickets(c.provider) ? `Disconnect ${c.service}? What is waiting is not written. Tickets already in ${c.service} stay there.` : c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there, and our app stays in its list of connected apps until you remove it there.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
           Disconnect
         </Button>
       </div>
@@ -285,6 +317,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
   const radio = 'flex items-center gap-2 text-sm text-slate-700 dark:text-neutral-300 [@media(pointer:coarse)]:min-h-11';
   return (
     <form className="mt-3 space-y-4 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
+      {makesTickets(c.provider) && <p className={quiet}>Each of these makes a ticket of its own in {c.service}.</p>}
       <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
         {(c.notices ?? data.notices).map((n) => (
           <div key={n.key}>
@@ -326,8 +359,8 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           <Field label={`When nobody in ${c.service} has the number`}>
             <Select value={crm.unknown} onChange={(e) => setCrm({ ...crm, unknown: e.target.value as Crm['unknown'] })}>
               <option value="skip">Write nothing</option>
-              <option value="log">Write the call, beside nobody</option>
-              <option value="create">Make a contact of the number, and write the call there</option>
+              <option value="log">{makesTickets(c.provider) ? 'Make the ticket anyway, in the name of whoever connected it' : 'Write the call, beside nobody'}</option>
+              <option value="create">{makesTickets(c.provider) ? 'Make a customer of the number, and the ticket for them' : 'Make a contact of the number, and write the call there'}</option>
             </Select>
           </Field>
           <div>
@@ -337,7 +370,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           {events.includes('text') && (
             <div>
               <Toggle checked={crm.words} label="Include the words of texts" onChange={(v) => setCrm({ ...crm, words: v })} />
-              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the contact in {c.service} can then read them.</p>
+              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : 'contact'} in {c.service} can then read them.</p>
             </div>
           )}
         </div>
@@ -365,7 +398,7 @@ function People({ c, params, onDone }: { c: Connection; params: Record<string, a
   const called = (id: string) => { const o = data.owners.find((x) => x.id === id); return o?.name || o?.email || ''; };
   return (
     <form className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
-      <p className={quiet}>A call belongs in {c.service} to whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</p>
+      <p className={quiet}>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</p>
       <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
         {data.people.map((p) => (
           <li key={p.id} className="grid gap-1 py-2 sm:grid-cols-2 sm:items-center sm:gap-4">
@@ -436,8 +469,39 @@ export function ConnectorAppsCard() {
   );
 }
 
+/** What has to be done at each service before its client ID and secret are there to paste. */
+function stepsOf(app: App) {
+  const there = (words: string) => <a className={link} href={app.help} target="_blank" rel="noreferrer">{words}</a>;
+  const nobody = 'Until then nobody can connect it.';
+  if (app.provider === 'hubspot') {
+    return {
+      make: <>Make an app with HubSpot's own tool as {there('their guide')} says, with OAuth and for more than one account. The file it needs is in docs/integrations.md.</>,
+      where: 'In that file the redirect address is',
+      known: nobody,
+      more: 'HubSpot lets a private app into ten customers you name, and one marked for its marketplace into 25 before it is listed there.',
+      copy: 'Copy the client ID and secret from the Auth page of the app to here.',
+    };
+  }
+  if (app.provider === 'zendesk') {
+    return {
+      make: <>In your own Zendesk open Admin Center, Apps and integrations, APIs, OAuth clients, and add a confidential one. What to fill in is in docs/integrations.md.</>,
+      where: 'As its redirect URL enter',
+      known: nobody,
+      more: <>That one works for your own Zendesk only. For your customers' Zendesk has to make it a global one, which you ask for as {there('their guide')} says.</>,
+      copy: 'Copy its identifier, which is the client ID here, and its secret, which Zendesk shows once.',
+    };
+  }
+  return {
+    make: <>Make an app at {there(app.help.replace('https://', ''))} and switch on Incoming Webhooks.</>,
+    where: 'Under OAuth and Permissions add this redirect address',
+    known: 'Until then customers can only paste an address of their own.',
+    more: 'Under Manage Distribution switch on public distribution, or only your own company can approve it.',
+    copy: 'Copy the client ID and secret from Basic Information to here.',
+  };
+}
+
 function AppForm({ app }: { app: App }) {
-  const hubspot = app.provider === 'hubspot';
+  const { make, where, known, more, copy } = stepsOf(app);
   const [form, setForm] = useState({ client_id: app.client_id, client_secret: '' });
   const [copied, setCopied] = useState(false);
   const save = useAction({
@@ -456,24 +520,20 @@ function AppForm({ app }: { app: App }) {
         </span>
       </div>
       <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-neutral-300">
-        {hubspot ? (
-          <li>Make an app with HubSpot's own tool as <a className={link} href={app.help} target="_blank" rel="noreferrer">their guide</a> says, with OAuth and for more than one account. The file it needs is in docs/integrations.md.</li>
-        ) : (
-          <li>Make an app at <a className={link} href={app.help} target="_blank" rel="noreferrer">{app.help.replace('https://', '')}</a> and switch on Incoming Webhooks.</li>
-        )}
+        <li>{make}</li>
         <li>
-          {hubspot ? 'In that file the redirect address is' : 'Under OAuth and Permissions add this redirect address'}:{' '}
+          {where}:{' '}
           {app.redirect_address ? (
             <>
               <code className="rounded bg-slate-100 px-1 text-xs break-all dark:bg-neutral-800">{app.redirect_address}</code>{' '}
               <button type="button" className={cx('text-xs', link)} onClick={() => navigator.clipboard?.writeText(app.redirect_address).then(() => setCopied(true), () => undefined)}>{copied ? 'Copied' : 'Copy'}</button>
             </>
           ) : (
-            <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. {hubspot ? 'Until then nobody can connect it.' : 'Until then customers can only paste an address of their own.'}</span>
+            <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. {known}</span>
           )}
         </li>
-        <li>{hubspot ? 'HubSpot lets a private app into ten customers you name, and one marked for its marketplace into 25 before it is listed there.' : 'Under Manage Distribution switch on public distribution, or only your own company can approve it.'}</li>
-        <li>Copy the client ID and secret from {hubspot ? 'the Auth page of the app' : 'Basic Information'} to here.</li>
+        <li>{more}</li>
+        <li>{copy}</li>
       </ol>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Client ID" error={wrong.client_id}>

@@ -1,7 +1,7 @@
 import { db } from '../../db/index.js';
 import { addPerson, lookable, peopleWith } from './contacts.js';
 import { PROVIDERS, portalAddress, settingsOf } from './index.js';
-import { clean, shownNumber } from './notices.js';
+import { clean, shownNumber, shownTime } from './notices.js';
 
 /**
  * What a CRM is told: each whole call with somebody outside, once, beside the
@@ -59,8 +59,6 @@ export const CRM_FOUND = {
   'text.sent': text,
 };
 
-const escaped = (words) => String(words).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-const paragraph = (words) => `<p>${escaped(words).replaceAll('\n', '<br>')}</p>`;
 const lastTen = (n) => String(n ?? '').replace(/\D/g, '').slice(-10);
 
 /** Which owner there a line, or a person of the account, is. '' where nobody is known to be. */
@@ -81,6 +79,13 @@ export function ownerFor(owners, user, chosen) {
 }
 export const chosenOwners = (id) => new Map(db.prepare('SELECT user_id, owner_id FROM connection_people WHERE connection_id = ?').all(id).map((p) => [p.user_id, p.owner_id]));
 
+const talkedFor = (seconds) => [seconds >= 60 && `${Math.floor(seconds / 60)} min`, (seconds % 60 || seconds < 60) && `${seconds % 60} s`].filter(Boolean).join(' ');
+
+/**
+ * What is said of it: a title, and lines in plain words that each provider
+ * writes in its service's own way. `when` and `talked` are for a service that
+ * has no field for them.
+ */
 function written(c, notice, { crm }) {
   const other = notice.inbound ? notice.from : notice.to;
   const number = /\d{3}/.test(other) ? shownNumber(other) : 'a hidden number';
@@ -104,7 +109,8 @@ function written(c, notice, { crm }) {
     if (notice.kind === 'voicemail') parts.push('They left a voicemail.');
     if (crm.recording_link && notice.recording && portalAddress()) parts.push(`Recording, for whoever may hear it in the portal: ${portalAddress()}/recordings?id=${notice.recording}`);
   }
-  return { title, ref, number, body: [...parts, `Ref ${ref}`].map(paragraph).join('') };
+  const { timezone } = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(c.tenant_id) ?? {};
+  return { title, ref, number, lines: [...parts, `Ref ${ref}`], when: shownTime(notice.at, timezone), talked: notice.answered && notice.kind !== 'text' ? talkedFor(notice.seconds) : '' };
 }
 
 /** A number as others know it. An extension is of no use to anybody there. */
@@ -127,16 +133,19 @@ export async function tellCrm(c, job, notice) {
   const what = notice.kind === 'text' ? 'notes' : 'calls';
   const entry = written(c, notice, settings);
   const at = Date.parse(notice.at);
-  // One went out before and nobody knows whether it arrived.
-  if (job.unsure && (await provider.has(c, what, { at, ref: entry.ref }, o))) return {};
-
   const other = lookable(c.tenant_id, notice.inbound ? notice.from : notice.to);
+  // One went out before and nobody knows whether it arrived.
+  const who = () => (other ? peopleWith(c, other, o) : []);
+  if (job.unsure && (await provider.has(c, what, { at, ref: entry.ref, who }, o))) return {};
+
   // Many carriers send the number again where the name would be.
   const sent = clean(notice.name ?? '');
   const name = other && lastTen(sent) === lastTen(other) ? '' : sent;
   let made = null;
-  for (const fresh of [false, true]) {
-    let people = made ? [made] : other ? await peopleWith(c, other, { ...o, fresh }) : [];
+  // As we remember them; then asked anew; and at last on nobody's name there.
+  for (const go of ['known', 'fresh', 'unowned']) {
+    const fresh = go !== 'known';
+    let people = made ? [made] : other ? await peopleWith(c, other, { ...o, fresh: go === 'fresh' }) : [];
     if (!people.length) {
       if (settings.crm.unknown === 'skip') return { skipped: 'no_contact' };
       if (settings.crm.unknown === 'create' && other) {
@@ -145,21 +154,25 @@ export async function tellCrm(c, job, notice) {
       }
       if (name && !entry.named) {
         entry.named = true;
-        entry.body = paragraph(`Caller’s name as it was sent: ${name}.`) + entry.body;
+        entry.lines.unshift(`Caller’s name as it was sent: ${name}.`);
       }
+      // There are services where a note belongs to somebody or cannot be.
+      if (provider.besideSomebody?.includes(what) && !people.length) return { skipped: 'no_contact' };
     }
-    const owner = await ownerOf(c, notice, { ...o, fresh });
+    const owner = go === 'unowned' ? '' : await ownerOf(c, notice, { ...o, fresh });
+    // Beside the first of them, where only one can be.
+    const others = provider.onePerson && people.length > 1 ? [`Also with this number in ${provider.name}: ${people.slice(1).map((p) => clean(p.name) || 'somebody without a name').join(', ')}.`] : [];
     // Written down first: the portal may stop before the answer is here.
     db.prepare('UPDATE connector_jobs SET unsure = 1 WHERE id = ?').run(job.id);
     try {
-      await provider.add(c, what, { ...notice, ...entry, from: outside(notice.from), to: outside(notice.to), people: people.map((p) => p.id), owner }, o);
+      await provider.add(c, what, { ...notice, ...entry, lines: [...others, ...entry.lines], from: outside(notice.from), to: outside(notice.to), people: people.map((p) => p.id), owner }, o);
       return {};
     } catch (err) {
       if (err.meaning !== 'refused' && err.meaning !== 'wait') throw err;
       // It said no: so it is not there.
       db.prepare('UPDATE connector_jobs SET unsure = 0 WHERE id = ?').run(job.id);
       // A contact or an owner we remember may have been taken out there since.
-      if (err.meaning === 'wait' || fresh || err.reason === 'no_permission') throw err;
+      if (err.meaning === 'wait' || err.reason === 'no_permission' || (fresh && !owner)) throw err;
     }
   }
   return {};

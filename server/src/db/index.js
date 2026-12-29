@@ -633,6 +633,10 @@ export const ADDED_COLUMNS = [
   ['connections', 'lease_until', 'INTEGER NOT NULL DEFAULT 0'],
   ['connections', 'lease_by', "TEXT NOT NULL DEFAULT ''"],
   ['connector_jobs', 'unsure', 'INTEGER NOT NULL DEFAULT 0'],
+  // Which of a service's own addresses is the customer's: the name in front of
+  // .zendesk.com. A name and never an address (services/connectors/providers/).
+  ['connections', 'place', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_logins', 'place', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

@@ -3,6 +3,7 @@ import { db } from '../../db/index.js';
 import { leaderOnly } from '../../lib/cluster.js';
 import { decrypt, encrypt } from '../../lib/secrets.js';
 import { tellCrm } from './crm.js';
+import { keepAlive } from './tokens.js';
 import { PROVIDERS, askAgain, dropWaiting, giveUpWaiting, goOn, offered, settingsOf, stopConnection, whyNothingLeaves, workingAgain } from './index.js';
 import { wordsOf } from './notices.js';
 
@@ -64,7 +65,7 @@ async function toCrm(c, job) {
     return { meaning: 'ok', ...(await tellCrm(c, job, JSON.parse(decrypt(job.data)))) };
   } catch (err) {
     if (!err.meaning) console.error(`[connectors] notice ${job.id} could not be sent: ${err.name}`);
-    else if (/^HubSpot answered/.test(err.message)) console.error(`[connectors] notice ${job.id}: ${err.message}`);
+    else if (err.message.startsWith(`${PROVIDERS[c.provider].name} answered`)) console.error(`[connectors] notice ${job.id}: ${err.message}`);
     return { meaning: err.meaning ?? 'later', seconds: err.seconds, reason: err.reason };
   }
 }
@@ -230,6 +231,24 @@ export function sweepConnectors() {
   db.prepare('DELETE FROM connector_logins WHERE expires_at < ?').run(Date.now());
 }
 
+/**
+ * The connections whose service forgets an approval that is not used, before it
+ * does: an account that nobody rings for three months would find it gone.
+ */
+export async function keepConnected() {
+  for (const { id, provider, tenant_id: tenant } of db.prepare("SELECT id, provider, tenant_id FROM connections WHERE status = 'ok' ORDER BY id").all()) {
+    const quietMs = PROVIDERS[provider]?.keepAliveMs;
+    if (!quietMs || !offered(provider) || whyNothingLeaves(tenant)) continue;
+    try {
+      await keepAlive(id, quietMs);
+    } catch (err) {
+      // Tried again in an hour, which is also how a refusal is made sure of.
+      if (err.meaning === 'signed_out') askAgain(id);
+      else console.error(`[connectors] connection ${id} could not be kept alive: ${err.meaning ? err.message : err.name}`);
+    }
+  }
+}
+
 export function startConnectorWorker() {
   // On the leader only: two nodes would each tell of the same call.
   const run = leaderOnly('connectors', sendDue);
@@ -237,5 +256,9 @@ export function startConnectorWorker() {
     run().catch((err) => console.error(`[connectors] ${err.message}`));
   }, 15_000);
   timer.unref?.();
+  const keep = leaderOnly('connector keys', keepConnected);
+  setInterval(() => {
+    keep().catch((err) => console.error(`[connectors] ${err.message}`));
+  }, 3_600_000).unref?.();
   return timer;
 }

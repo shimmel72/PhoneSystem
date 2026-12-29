@@ -1,18 +1,20 @@
-# Connected services: Slack and HubSpot
+# Connected services: Slack, HubSpot and Zendesk
 
-Two services a customer can connect to their account:
+Three services a customer can connect to their account:
 
 - **[Slack](#slack)**: a channel is told when somebody rang and nobody was
   there, left a voicemail, sent a text or sent a fax.
 - **[HubSpot](#hubspot)**: each call is written down there, beside the contact
   it was with.
+- **[Zendesk](#zendesk)**: a missed call or a voicemail is a ticket there, for the
+  customer it was from.
 - **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
-  rings, with the HubSpot contact if there is one. This one needs no setting up.
+  rings, with the HubSpot or Zendesk contact if there is one. This one needs no setting up.
 
-**Nobody sees Slack or HubSpot until you set it up**, each on its own. Without it no
+**Nobody sees any of the three until you set it up**, each on its own. Without it no
 customer page mentions the service, and nothing has to be set on the server.
 
-The keys of both are kept encrypted, never shown again and never logged.
+The keys of all are kept encrypted, never shown again and never logged.
 Neither is there for an account that holds health information, a self-service
 sign-up nobody has checked, or an account that is suspended or closed.
 
@@ -303,12 +305,137 @@ A restored copy for testing has no connection and no client secret
 (`scripts/staging.mjs prepare`). Never start a copy that was not prepared: it
 would write the same calls into customers' HubSpot.
 
+# Zendesk
+
+A missed call or a voicemail from a customer makes a ticket in your customer's own
+Zendesk, so that somebody has it to do:
+
+```
+Missed call from (310) 555-0100              Requester: Dana Reeves
+  (internal note)
+  Tue, Oct 20, 2:32 PM EDT.
+  To (216) 555-0100, Main line.
+  Rang 1001 Reception, 1002 Sales.
+  Ref PS-12-1798489.114
+```
+
+It goes one way, and the person who rang is **not** written to: the note is
+internal, and Zendesk sends no email about one.
+
+A call becomes a ticket and not one of Zendesk's own "calls". Those need an app
+that every customer uploads to their Zendesk and Zendesk's Talk Partner Edition,
+which costs extra, and without a ticket nobody sees them.
+
+## 1. Setting it up, once (you)
+
+You register the portal at Zendesk as an *OAuth client*. There are two kinds:
+
+- **A client of your own Zendesk** takes five minutes and works for that one
+  Zendesk only. Begin with it, to try everything out.
+- **A global client** works for every customer's. Zendesk makes yours global when
+  you ask. That is what your customers need.
+
+1. For customers, ask Zendesk for a sponsored developer account first
+   (its address begins with `d3v-`), because a global client can only come from
+   one. How is at
+   <https://developer.zendesk.com/documentation/marketplace/building-a-marketplace-app/set-up-a-global-oauth-client/>.
+2. There: **Admin Center → Apps and integrations → APIs → OAuth clients → Add
+   OAuth client**. Fill in every field:
+
+   | Field | What |
+   |---|---|
+   | Name, company, description, logo | What customers see when they approve it |
+   | Identifier | Begins with `zdg-`, for example `zdg-yourcompany-phone`. It cannot be changed later |
+   | Client kind | Confidential |
+   | Redirect URLs | `https://YOUR-PORTAL/api/connectors/callback`, as the portal shows it in step 3 |
+
+   Save it, and copy the secret at once: Zendesk shows it once.
+3. In the portal, **Settings → System → Services customers can connect**: paste the
+   identifier as the client ID, and the secret, and press **Save and switch on**.
+4. Connect your own Zendesk, ring yourself, and look at the ticket.
+5. In Zendesk's Marketplace portal choose **Global OAuth**, **Request new OAuth**.
+   Ask for exactly these scopes: `users:read users:write tickets:read
+   tickets:write`. Zendesk answers by email. Until it is granted your customers
+   see an error at Zendesk when they connect, so tell them after that.
+
+The portal has to know its own address (`PUBLIC_BASE_URL` in `server/.env`), and
+it has to be an `https` one.
+
+Zendesk's older way, API tokens, is not used: Zendesk gives no new ones and turns
+the rest off on 30 April 2027.
+
+**Switch off for everybody** works as for Slack.
+
+## 2. Connecting it (your customer)
+
+**Settings → Integrations → Connected services**, for the account's own
+administrators. They type the name in front of `.zendesk.com` (or paste the
+address of any page there), press **Connect Zendesk**, sign in there and approve.
+Whoever does that has to be an agent or administrator in Zendesk, and the tickets
+are made in their name.
+
+- **What is written**: missed calls and voicemail at first. Calls that were
+  answered or made and texts can be ticked too, but **each makes a ticket of its
+  own**, which is a lot for most.
+- **When nobody in Zendesk has the number**: write nothing (at first), make the
+  ticket anyway in the name of whoever connected it, or make a customer of the
+  number and the ticket for them.
+- **Who is who**: a ticket is assigned to whoever answered or made the call, or to
+  the one person whose line rang. That is the agent with the same email address,
+  unless they choose somebody else. A missed call of a group is assigned to
+  nobody. Light agents are not in the list, because Zendesk gives them no tickets.
+- **Tags**: every ticket has `phone`, and one of `missed_call`, `voicemail`,
+  `answered_call`, `outgoing_call` or `text_message`, for their own views and
+  rules.
+- The link to the recording, the words of texts and **Send a test** are as for
+  HubSpot.
+
+One Zendesk at a time. HubSpot can be connected beside it, each with its own
+choice.
+
+## 3. What is copied out, and what never is
+
+As for HubSpot: both numbers, when, how long they talked, which lines rang, who
+answered or made it, whether a voicemail was left and a reference; and for a
+number nobody has, the caller's name as the telephone network sent it. **Never**
+the recording, the voicemail, a transcript or a fax, **never 911, 933, 988 or
+711** or a call that may be the dispatcher ringing back, and never a call between
+colleagues.
+
+Everybody who can see their tickets can read it. It is the customer's own record
+under their own agreement with Zendesk ([cpni.md](cpni.md)), and cannot be deleted
+from here. Zendesk also lets the portal read their customers and tickets. It asks
+only for customers with the number of a call, for its own reference, and for the
+list of agents.
+
+## 4. When something is wrong
+
+| What it says | What happened | What to do |
+|---|---|---|
+| Zendesk shows an error in place of the page to approve | The client is not global yet, or the redirect address or a scope is not on it | Steps 2 and 5 above. A global client can only be changed by Zendesk's support |
+| **"Zendesk did not complete it"** back in the portal | The client secret is wrong, or whoever approved it is no agent there | The server's log says which |
+| **Connect again** | Somebody took the approval away in Zendesk, or whoever gave it has left | Press **Connect again** within three days and what waited is written |
+| **Not answering** | Zendesk does not answer, or their Zendesk has another name now | See <https://status.zendesk.com>. For a new name: disconnect, and connect the new one |
+| A call says *nobody in Zendesk has that number* | No customer has it, as first or further number | Add it there, or change what happens to unknown numbers |
+
+- **Which numbers are found**: a US or Canadian number however it is written
+  there, any other only in full. Zendesk takes some minutes before a customer who
+  was just added can be found.
+- **Several customers with one number**: the ticket is for the first, and the note
+  names the others.
+- **The keys** are kept as HubSpot's are. Zendesk's works two days, and the one that
+  fetches the next works once and is forgotten after ninety days without use. So the
+  portal uses it at least once a week, also for an account that nobody rings.
+- **Where the portal connects to** is made from the name alone and is always
+  `<name>.zendesk.com`. Nothing somebody types can send it anywhere else.
+- **Disconnecting** gives the approval back, and Zendesk forgets it.
+
 # Who is calling
 
 A small notice in the corner of the open portal while a phone on your line rings:
 the number, the name, and through which ring group or queue it came. It works
-without HubSpot. With HubSpot connected it also shows the contact who has that
-number, with a link that opens them there.
+without HubSpot or Zendesk. With one of them connected it also shows the contact who
+has that number, with a link that opens them there; with both, from both.
 
 **Each person switches it on for themselves**, and it is off until they do:
 **Settings → You → Who is calling**. Somebody who only has a phone and a web page
@@ -321,7 +448,7 @@ nothing to switch on.
   them. An administrator is not shown a colleague's. It shows in every browser you
   are signed in to, so mind a screen that others can see.
 - **The name** is the one in the account's Directory, or else what the telephone
-  network sent. The HubSpot contact comes a moment after the number, usually within
+  network sent. The contact comes a moment after the number, usually within
   a second. After two and a half seconds the portal stops waiting. More than one
   contact with the same number are all listed, up to five.
 - **Nothing of 911, 933, 988 or 711.** For an hour after somebody on the account
@@ -329,18 +456,18 @@ nothing to switch on.
   ringing back, and nothing at all to somebody who is on the phone. While the
   browser phone is on a 911 call, or 911 may ring it back, there is no notice, and
   none on the page with the dial pad.
-- **Hidden numbers, colleagues and your own numbers** are never looked up in
-  HubSpot, nor is anything for an account that holds health information. A number is
+- **Hidden numbers, colleagues and your own numbers** are never looked up
+  there, nor is anything for an account that holds health information. A number is
   asked for only when somebody with the notice on has the portal open. What was
   found is remembered for ten minutes, in the server's memory only.
-- **Everybody with the notice on sees the HubSpot contact's name and company** for
-  calls that ring them, whether or not they have a login at HubSpot. The link asks
+- **Everybody with the notice on sees the contact's name and company** for
+  calls that ring them, whether or not they have a login at HubSpot or Zendesk. The link asks
   them to sign in there.
 
 | What you see | Why |
 |---|---|
 | No notice at all | It is switched off for that person, the phone that rings is on somebody else's line, or the live connection cannot be had ([live-connection.md](live-connection.md)) |
-| The number and no contact | Nobody in HubSpot has it as phone or mobile phone, HubSpot was too slow, or its daily limit is used up |
+| The number and no contact | Nobody in HubSpot or Zendesk has it, the service was too slow, or its limit is used up |
 | A notice that is still there after you answered | It is asked about again every five seconds and goes then |
 
 On the server there is nothing to set up. It hears of a ringing call from the same

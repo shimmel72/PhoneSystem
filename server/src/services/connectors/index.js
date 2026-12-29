@@ -7,6 +7,7 @@ import { noticeOfConnectionStopped } from '../account-notices.js';
 import { CRM_NOTICES, UNKNOWN } from './crm.js';
 import hubspot from './providers/hubspot.js';
 import slack from './providers/slack.js';
+import zendesk from './providers/zendesk.js';
 
 /**
  * Connected services: an account's calls, told to a service it uses itself.
@@ -18,7 +19,7 @@ import slack from './providers/slack.js';
  * account is sent to it from a queue (jobs.js, notices.js).
  */
 
-export const PROVIDERS = { slack, hubspot };
+export const PROVIDERS = { slack, hubspot, zendesk };
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [
@@ -120,6 +121,8 @@ export function shownConnection(c) {
     service: PROVIDERS[c.provider]?.name ?? c.provider,
     name: c.name,
     company: c.external_name,
+    // To connect it again without typing it.
+    ...(PROVIDERS[c.provider]?.placeOf && { place: c.place }),
     ...settingsOf(c),
     // Where they are not the ones every service is offered.
     ...(PROVIDERS[c.provider]?.crm && { notices: CRM_NOTICES }),
@@ -152,28 +155,35 @@ export function assertRoom(tenantId, provider) {
   if (n >= max) throw new HttpError(409, `An account can have ${max} ${name} channels. Disconnect one you no longer use first.`);
 }
 
-/** Everything but texts, until somebody chooses otherwise. */
-const atFirst = (provider) => JSON.stringify({ events: kindsOf(provider).filter((k) => k !== 'text'), lines: null });
+/** Everything but texts, or what the service itself says, until somebody chooses otherwise. */
+const atFirst = (provider) => JSON.stringify({ events: PROVIDERS[provider].atFirst ?? kindsOf(provider).filter((k) => k !== 'text'), lines: null });
 
 /**
  * A place that was just connected. The same one again takes the place of what
  * was there and keeps its settings: that is how one that stopped is mended.
  */
-export function connect({ tenantId, provider, externalId = '', externalName = '', name, credential, by }) {
+export function connect(o) {
+  const { old, ...made } = connected(o);
+  // The approval it had before, where the new one is not the same again.
+  if (old && PROVIDERS[o.provider].ownApproval) giveBack(old);
+  return made;
+}
+
+function connected({ tenantId, provider, externalId = '', externalName = '', name, credential, place = '', by }) {
   return db.transaction(() => {
     const was = externalId && db.prepare('SELECT * FROM connections WHERE tenant_id = ? AND provider = ? AND external_id = ?').get(tenantId, provider, externalId);
     if (was) {
       // Whoever is renewing the old key at this moment does not write over it (tokens.js).
-      db.prepare("UPDATE connections SET credential = ?, name = ?, external_name = ?, connected_by = ?, lease_until = 0, lease_by = '' WHERE id = ?")
-        .run(encrypt(credential), name, externalName, by, was.id);
+      db.prepare("UPDATE connections SET credential = ?, name = ?, external_name = ?, place = ?, connected_by = ?, lease_until = 0, lease_by = '' WHERE id = ?")
+        .run(encrypt(credential), name, externalName, place, by, was.id);
       if (was.status === 'stopped') workingAgain(was.id);
       else goOn(was.id);
-      return { connection: connectionOf(tenantId, was.id), again: true };
+      return { connection: connectionOf(tenantId, was.id), again: true, old: was };
     }
     assertRoom(tenantId, provider);
     const id = db
-      .prepare('INSERT INTO connections (tenant_id, provider, external_id, external_name, name, credential, settings, connected_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(tenantId, provider, externalId, externalName, name, encrypt(credential), atFirst(provider), by).lastInsertRowid;
+      .prepare('INSERT INTO connections (tenant_id, provider, external_id, external_name, name, credential, place, settings, connected_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(tenantId, provider, externalId, externalName, name, encrypt(credential), place, atFirst(provider), by).lastInsertRowid;
     return { connection: connectionOf(tenantId, id), again: false };
   })();
 }
@@ -241,12 +251,19 @@ export function giveUpWaiting() {
 /** Takes it away here with everything that waits, and gives an approval back to the service that gave it. */
 export function disconnect(c) {
   db.prepare('DELETE FROM connections WHERE id = ?').run(c.id);
-  const { revoke } = PROVIDERS[c.provider] ?? {};
-  // Another account here may be connected to the same place, by the same approval.
-  if (!revoke || db.prepare('SELECT 1 FROM connections WHERE provider = ? AND external_id = ?').get(c.provider, c.external_id)) return;
-  const failed = (err) => console.error(`[connectors] ${c.provider} was not told that account ${c.tenant_id} disconnected: ${err.name}`);
+  const { ownApproval } = PROVIDERS[c.provider] ?? {};
+  // Another account here may be connected to the same place, by the same approval
+  // where the service gives one for all.
+  if (ownApproval || !db.prepare('SELECT 1 FROM connections WHERE provider = ? AND external_id = ?').get(c.provider, c.external_id)) giveBack(c);
+}
+
+/** Tells the service that an approval is not used any more, and does not wait for it. */
+export function giveBack({ provider, tenant_id: tenantId, credential, place }) {
+  const { revoke } = PROVIDERS[provider] ?? {};
+  if (!revoke) return;
+  const failed = (err) => console.error(`[connectors] ${provider} was not told that account ${tenantId} disconnected: ${err.name}`);
   try {
-    revoke(decrypt(c.credential)).catch(failed);
+    revoke(decrypt(credential), { place, app: () => appFor(provider) }).catch(failed);
   } catch (err) {
     failed(err);
   }
