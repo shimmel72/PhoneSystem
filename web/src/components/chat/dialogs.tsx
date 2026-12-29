@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { ChatMe, ChatPerson, Conversation, Member, Notify } from '../../lib/chat';
 import { del, patch, post, useAction } from '../../lib/hooks';
+import { PresenceOf } from '../presence';
 import { Badge, Button, cx, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, Select } from '../ui';
 import { FilesIn } from './files';
 
@@ -37,6 +38,7 @@ function Choose({ people, chosen, setChosen, without = [] }: { people: ChatPerso
                 {p.name}
                 {p.job_title && <span className="ml-2 text-xs text-slate-500 dark:text-neutral-400">{p.job_title}</span>}
               </span>
+              {p.can_chat && <PresenceOf id={p.id} as="brief" className="shrink-0" />}
               <span className="shrink-0 text-xs text-slate-500 dark:text-neutral-400">{p.can_chat ? p.extension && `ext. ${p.extension}` : 'Uses the phone app only'}</span>
             </label>
           </li>
@@ -210,6 +212,7 @@ export function ConversationDetails({
             {members?.map((m) => (
               <li key={m.id} className="flex items-center gap-2 border-b border-slate-100 px-3 py-1.5 text-sm text-slate-800 last:border-0 dark:border-neutral-800 dark:text-neutral-200">
                 <span className="min-w-0 flex-1 truncate">{m.name}{m.id === me.user_id && ' (you)'}</span>
+                <PresenceOf id={m.id} as="brief" className="shrink-0" />
                 {m.role === 'manager' && <Badge>Runs it</Badge>}
                 {!m.can_chat && <Badge tone="warning" title="They have no web page to sign in to at the moment">Cannot sign in here</Badge>}
                 {c.runs && c.kind !== 'dm' && m.id !== me.user_id && (

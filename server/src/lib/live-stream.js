@@ -58,6 +58,29 @@ let count = 0;
 let pulse = null;
 let closing = false;
 
+const listeners = new Set();
+
+/**
+ * fn(userId, tenantId, here) when somebody's first connection opens, and when
+ * their last one is gone. For showing who is about (services/presence.js).
+ */
+export const onPeople = (fn) => void listeners.add(fn);
+
+function say(stream, here) {
+  for (const fn of listeners) {
+    try {
+      fn(stream.userId, stream.tenantId, here);
+    } catch (err) {
+      console.error(`[live] somebody listening for open pages failed: ${err.message}`);
+    }
+  }
+}
+
+/** Whether this person has a page open that is told things. */
+export const hasStream = (userId) => people.has(userId);
+/** Everybody on this account who has one. */
+export const peopleOn = (tenantId) => [...people].filter(([, theirs]) => [...theirs].some((s) => s.tenantId === tenantId)).map(([id]) => id);
+
 const all = () => [...people.values()].flatMap((set) => [...set]);
 
 /** Whether this login may have one, as the refusal where it may not. */
@@ -94,7 +117,10 @@ function refusal(stream) {
 function forget(stream) {
   const theirs = people.get(stream.userId);
   if (!theirs?.delete(stream)) return;
-  if (!theirs.size) people.delete(stream.userId);
+  if (!theirs.size) {
+    people.delete(stream.userId);
+    if (!closing) say(stream, false);
+  }
   count -= 1;
   if (!count) {
     clearInterval(pulse);
@@ -166,7 +192,9 @@ export function openStream(req, res) {
     res, userId: req.user.id, tenantId: req.user.tenant_id, authorization: req.headers.authorization, saidAt: Date.now(),
   };
   // end() above may have emptied the set and taken it out.
+  const first = !people.has(stream.userId);
   people.set(stream.userId, (people.get(stream.userId) ?? new Set()).add(stream));
+  if (first) say(stream, true);
   count += 1;
   pulse ??= setInterval(beat, 1000).unref();
   res.on('close', () => forget(stream));
@@ -214,8 +242,8 @@ function lookAtAll() {
 }
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
-/** What people write to each other. It changes nobody's right to anything, and there can be a great deal of it. */
-const TALK = /^\/api\/chat\/(conversations|messages|files|search)(\/|$)/i;
+/** What people write to each other, and that they are there. It changes nobody's right to anything, and there can be a great deal of it. */
+const TALK = /^\/api\/(chat\/(conversations|messages|files|search)|presence\/(active|me))(\/|$|\?)/i;
 
 /**
  * After anything in the portal was changed, everybody's right to their

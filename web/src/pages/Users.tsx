@@ -16,6 +16,7 @@ import {
   PasswordField,
 } from '../components/ui';
 import { PhoneNumber } from '../components/PhoneNumber';
+import { PresenceOf } from '../components/presence';
 
 type UserExtension = {
   id: number;
@@ -164,6 +165,7 @@ export function Users() {
             {u.id === user?.id && <span className="ml-2 text-xs text-slate-400">you</span>}
           </p>
           <p className="text-xs text-slate-500 dark:text-neutral-400">{u.email}</p>
+          {u.tenant_id ? <PresenceOf id={u.id} className="max-w-60" /> : null}
         </div>
       ),
     },

@@ -12,7 +12,9 @@ import { MaintenanceBanner } from './maintenance';
 import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
 import { ClickToCallProvider } from './PhoneNumber';
 import { ChatWatcher } from './chat/watcher';
+import { MyPresence, PresenceWatcher } from './presence';
 import { useChatMe } from '../lib/chat';
+import { usePresence } from '../lib/presence';
 import { shownCount } from '../lib/chat-text';
 import { useQuery } from '@tanstack/react-query';
 import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
@@ -296,6 +298,7 @@ export function Layout() {
     staleTime: 60_000,
   });
   const { me: chat } = useChatMe();
+  const presence = usePresence();
   const sections = (isPersonal ? PERSONAL_NAV : NAV).filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
     .map((s) => ({
       ...s,
@@ -322,6 +325,7 @@ export function Layout() {
     // The numbers on every page are buttons that call them.
     <ClickToCallProvider>
     {chat?.enabled && <ChatWatcher userId={chat.user_id} unread={chat.unread_total} from={chat.last_event} />}
+    {(chat?.enabled || presence) && <PresenceWatcher />}
     <div className="flex min-h-screen">
       <a
         href="#main"
@@ -510,14 +514,19 @@ export function Layout() {
           {!tenant.switchable && user.tenant && (
             <div className="flex items-center gap-2 text-sm">
               <span className="font-medium text-slate-800 dark:text-neutral-100">{user.tenant.name}</span>
-              <Badge tone={user.tenant.status === 'active' ? 'good' : 'warning'}>
-                <StatusDot tone={user.tenant.status === 'active' ? 'good' : 'warning'} />
-                {user.tenant.status}
-              </Badge>
+              {/* On a phone the person's own sign needs the room more than an
+                  account that is as it should be. */}
+              <span className={cx('inline-flex', presence?.me && user.tenant.status === 'active' && 'max-sm:hidden')}>
+                <Badge tone={user.tenant.status === 'active' ? 'good' : 'warning'}>
+                  <StatusDot tone={user.tenant.status === 'active' ? 'good' : 'warning'} />
+                  {user.tenant.status}
+                </Badge>
+              </span>
             </div>
           )}
 
           <div className="ml-auto flex items-center gap-2">
+            <MyPresence />
             <Button variant="ghost" size="sm" onClick={() => setDark(!dark)}
               aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}>
               {dark ? '☀' : '☾'}

@@ -4374,6 +4374,17 @@ CREATE TABLE IF NOT EXISTS chat_events (
 CREATE INDEX IF NOT EXISTS idx_chat_events_tenant ON chat_events(tenant_id, id);
 CREATE INDEX IF NOT EXISTS idx_chat_events_age ON chat_events(created_at);
 
+-- What somebody chose to show their colleagues about themselves
+-- (services/presence.js): '', 'away' or 'dnd', a few words, and until when.
+-- The row goes when that time comes or they clear it; there is no history.
+CREATE TABLE IF NOT EXISTS presence_status (
+  user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  manual    TEXT    NOT NULL DEFAULT '',
+  text      TEXT    NOT NULL DEFAULT '',
+  until     TEXT
+);
+
 -- Hot-desk sign-in calls that never got the PIN right, per extension, and the
 -- lock that follows too many in a row (services/hotdesk.js). `blocked` marks
 -- a call that arrived while locked, so a right PIN on it signs nobody in.

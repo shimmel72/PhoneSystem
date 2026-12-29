@@ -197,6 +197,8 @@ export function eraseWords(tenantId, personId, byId) {
       touched.add(r.conversation_id);
     }
     const kept = theirs.filter((m) => m.held && m.kind === 'text').length;
+    // And the few words they show colleagues beside their name now (services/presence.js).
+    db.prepare('DELETE FROM presence_status WHERE tenant_id = ? AND user_id = ?').run(tenantId, person.id);
     // Of somebody who is gone, that they were ever in one: unless a hold may ask.
     if (person.gone && !kept) {
       db.prepare(

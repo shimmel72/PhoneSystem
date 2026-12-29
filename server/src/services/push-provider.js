@@ -597,9 +597,11 @@ export function markWakeMissed({ extensionId }) {
  * @param notification  `{ type, ... }`. `type` is what the app routes on; the
  *                      rest is whatever that type needs. Values are
  *                      stringified on the way out, so keep them flat.
+ * @param personId      Instead of a line: the apps this one person is signed in
+ *                      on, whichever line each is on.
  */
-export async function notifyInstalls({ extensionId, tenantId, deviceId, notification } = {}) {
-  const rows = installRows({ extensionId, deviceId });
+export async function notifyInstalls({ extensionId, tenantId, deviceId, personId, notification } = {}) {
+  const rows = personId ? installsOf({ personId, tenantId }) : installRows({ extensionId, deviceId });
   if (!rows.length) return { woken: 0, failed: 0, tokens: 0 };
 
   return deliver(rows, {
@@ -645,6 +647,26 @@ function installRows({ extensionId, deviceId }) {
             WHERE d.extension_id = ? AND d.status = 'active' AND p.status = 'active'`,
         )
         .all(extensionId);
+}
+
+/**
+ * For what concerns a person and not their line: a line can have a colleague's
+ * app on it as well. Never an install that was put on Do Not Disturb.
+ *
+ * Nor an iPhone whose token is for calls: Apple refuses anything else on it,
+ * and the refusal would stand against the token that makes the phone ring.
+ */
+function installsOf({ personId, tenantId }) {
+  return db
+    .prepare(
+      `SELECT p.*, d.sip_username, d.label
+         FROM push_tokens p
+         JOIN devices d ON d.id = p.device_id
+        WHERE d.user_id = ? AND d.tenant_id = ? AND d.kind = 'mobile' AND d.status = 'active' AND p.status = 'active'
+          AND NOT (p.platform = 'ios' AND p.voip = 1)
+          ${hasDnd() ? 'AND d.dnd = 0' : ''}`,
+    )
+    .all(personId, tenantId);
 }
 
 /** Sends one payload to a set of installs, and records what each one did. */

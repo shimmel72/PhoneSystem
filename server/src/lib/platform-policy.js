@@ -799,6 +799,13 @@ export const POLICY = {
   'GET /api/chat/exports/:id/parts/:n': 'F',
   'DELETE /api/chat/exports/:id': 'F',
 
+  // presence. Nobody of the platform's is shown who is available either.
+  'GET /api/presence': 'F',
+  'PUT /api/presence/me': 'F',
+  'POST /api/presence/active': 'F',
+  'GET /api/presence/settings': 'SR',
+  'PUT /api/presence/settings': 'F',
+
   // hotdesk
   'GET /api/hotdesk': 'SR',
   'PUT /api/hotdesk/settings': 'S',

@@ -241,7 +241,12 @@ backup. The portal warns about this at boot.
   are kept is the account's to choose, and is for ever until it does; legal holds,
   and copies for an audit or a patient's request, are under Settings → Calls. The
   Data protection page says how many there are, how long they are kept, and
-  whether any is past its date.
+  whether any is past its date. The phone app is told that there is a message, through
+  Apple or Google: the name of who wrote and the name of the channel, never a word of the message. An account that
+  wants none of that turns it off under Settings → Calls → Team chat.
+- **[Who is available](presence.md)**: says that a colleague is on a call and never with
+  whom. The few words people write beside their name are read by everybody on the account and are not
+  encrypted, so nothing about a patient belongs there.
 - **Directory, sites, departments, conference rooms**: carry no health
   information themselves. A conference room's PIN is stored encrypted.
 - **Support requests**: what a customer types into a support request is

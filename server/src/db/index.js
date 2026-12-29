@@ -1141,6 +1141,11 @@ export const ADDED_COLUMNS = [
   // platform gives the account for them.
   ['tenants', 'chat_send_files', 'INTEGER NOT NULL DEFAULT 1'],
   ['tenants', 'chat_storage_mb', 'INTEGER NOT NULL DEFAULT 5120'],
+  // Whether a message is said on the phone app too, by whom and never what.
+  ['tenants', 'chat_phone_notices', 'INTEGER NOT NULL DEFAULT 1'],
+  // Showing who is available (services/presence.js). Empty until an
+  // administrator has said, and until then it goes with chat.
+  ['tenants', 'presence_enabled', 'INTEGER'],
   // How many days messages are kept, 0 for as long as nobody deletes them,
   // and when that was last made shorter: nothing goes until a day after.
   ['tenants', 'chat_retention_days', 'INTEGER NOT NULL DEFAULT 0'],

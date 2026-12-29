@@ -24,6 +24,7 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Faxes** | Kept until the account sets a fax retention | Account's fax settings |
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
 | **[Team chat](team-chat.md) messages and files**, where an account has it | Until somebody deletes them or the account is purged, or for the days an administrator of the account chose; what a legal hold covers stays. Encrypted, and you cannot open them | Settings → Calls → Team chat, by the account |
+| **[Who is available](presence.md)**: what somebody chose to show about themselves | Until the time they gave, until they change it, or until their login is deleted. Who was available when is not kept | — |
 | **Notices to a connected Slack channel** | The names and numbers until it is sent, three days at most; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
 | **911 calls, 933 tests, acceptances of the 911 notice and terms** | Never deleted, even by a purge: evidence the rules ask the provider to keep | — |

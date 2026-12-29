@@ -9,7 +9,7 @@ import { may } from '../../lib/may';
 import { Button, Card, CardHeader, ErrorNote, Field, Modal, Select, Toggle, useToast } from '../ui';
 import { ChatRecords } from './records';
 
-type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number; files: boolean; file_bytes: number; storage_mb: number; retention_days: number };
+type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number; phone_notices: boolean; files: boolean; file_bytes: number; storage_mb: number; retention_days: number };
 
 const KEEP: [number, string][] = [[0, 'Until somebody deletes them'], [30, 'For 30 days'], [90, 'For 90 days'], [180, 'For 180 days'], [365, 'For a year'], [1095, 'For 3 years'], [2190, 'For 6 years'], [2555, 'For 7 years']];
 const EDIT: [number, string][] = [[0, 'Never'], [5, 'For 5 minutes'], [60, 'For an hour'], [1440, 'For a day'], [10_080, 'For a week'], [525_600, 'For a year']];
@@ -67,7 +67,7 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
   const [asking, setAsking] = useState(false);
   const save = useAction({
     request: (body: Partial<ChatSettings>) => put('/chat/settings', body),
-    invalidate: [key, ['chat', 'me'], ['chat', 'list']],
+    invalidate: [key, ['chat', 'me'], ['chat', 'list'], ['presence'], ['presence-settings', tenantId]],
     success: (d: ChatSettings, body) => (body.enabled === undefined ? 'Saved' : d.enabled ? 'Chat is on. It is in the menu' : 'Chat is off. What was written is kept'),
     onDone: () => setAsking(false),
   });
@@ -120,6 +120,13 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
               <p className="text-xs text-slate-500 dark:text-neutral-400">
                 Up to 25 MB each. {fileSize(data.file_bytes)} of {fileSize(data.storage_mb * 1024 * 1024)} used. Programs are refused, and nothing else is checked: there is no
                 virus scan. Turned off, the files that are here can still be opened.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <Toggle label="The phone app says when there is a message" checked={data.phone_notices} disabled={!mine || save.isPending} onChange={(v) => save.mutate({ phone_notices: v })} />
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Who wrote, or in which channel somebody was called by name, and never what was written. That much passes through Apple or Google. Only to
+                somebody who is not at the portal, and not while they are on do not disturb. The app has to be recent enough to know of chat.
               </p>
             </div>
             <p className="text-xs text-slate-500 dark:text-neutral-400">

@@ -9,6 +9,8 @@ import {
   FILE_LIMITS, beginFile, bytesOf, fileBytes, fileShown, filesInWords, filesOn, idsOn, putOn, takeOffDisk, toBeSent,
 } from './chat-files.js';
 import { keepVersion, letGo } from './chat-retention.js';
+import { pushSoon } from './chat-push.js';
+import { onDnd, presenceOn } from './presence.js';
 
 /**
  * Team chat: messages between the people on one account.
@@ -81,6 +83,7 @@ export function chatSettings(tenantId) {
     user_delete: Boolean(t.chat_user_delete),
     who_creates: t.chat_who_creates,
     bytes: db.prepare('SELECT coalesce(sum(length(body)), 0) AS n FROM chat_messages WHERE tenant_id = ?').get(t.id).n,
+    phone_notices: Boolean(t.chat_phone_notices),
     files: Boolean(t.chat_send_files),
     file_bytes: fileBytes(t.id),
     storage_mb: t.chat_storage_mb,
@@ -518,26 +521,44 @@ function tell(event) {
   const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(event.conversation_id);
   if (!conversation) return;
   const members = db
-    .prepare('SELECT user_id, notify, from_message_id FROM chat_members WHERE conversation_id = ? AND left_at IS NULL')
+    .prepare('SELECT user_id, from_message_id FROM chat_members WHERE conversation_id = ? AND left_at IS NULL')
     .all(conversation.id)
     .filter((m) => !ABOUT_A_MESSAGE.has(event.kind) || m.from_message_id < event.ref_id);
   if (event.kind !== 'message') {
     publish({ tenantId: event.tenant_id, userIds: members.map((m) => m.user_id), event: 'chat', data });
     return;
   }
-  // Who is to be told aloud, as well as shown it: everybody in a conversation
-  // between people, whoever is called by name in a channel, and nobody who
-  // asked not to be.
-  const message = db.prepare('SELECT user_id, kind FROM chat_messages WHERE id = ?').get(event.ref_id);
-  const called = new Set(db.prepare('SELECT user_id FROM chat_mentions WHERE message_id = ?').all(event.ref_id).map((r) => r.user_id));
-  const aloud = (m) =>
-    message?.kind === 'text' && m.user_id !== message.user_id && m.notify !== 'none' &&
-    (called.has(m.user_id) || called.has(0) || (m.notify === 'all' && conversation.kind !== 'channel'));
+  // Who is to be told aloud, as well as shown it.
+  const message = db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(event.ref_id);
+  const quiet = quietOn(event.tenant_id);
+  const aloud = new Set((message ? whoHears(conversation, message) : []).map((m) => m.user_id).filter((id) => !quiet.has(id)));
   for (const alert of [true, false]) {
-    const userIds = members.filter((m) => aloud(m) === alert).map((m) => m.user_id);
+    const userIds = members.filter((m) => aloud.has(m.user_id) === alert).map((m) => m.user_id);
     if (userIds.length) publish({ tenantId: event.tenant_id, userIds, event: 'chat', data: { ...data, alert } });
   }
 }
+
+/**
+ * Whom a message is said to aloud: everybody in a conversation between people,
+ * whoever is called by name in a channel, and nobody who asked not to be.
+ */
+export function whoHears(conversation, message) {
+  if (message.kind !== 'text') return [];
+  return db
+    .prepare(
+      `SELECT m.user_id, m.notify, m.last_read_id, (${CAN_CHAT}) AS can_chat,
+              EXISTS (SELECT 1 FROM chat_mentions n WHERE n.message_id = @id AND n.user_id = m.user_id) AS by_name,
+              EXISTS (SELECT 1 FROM chat_mentions n WHERE n.message_id = @id AND n.user_id = 0) AS everyone
+         FROM chat_members m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id
+        WHERE m.conversation_id = @conversation AND m.left_at IS NULL AND m.from_message_id < @id
+          AND m.user_id IS NOT @author AND m.notify != 'none'`,
+    )
+    .all({ id: message.id, conversation: conversation.id, author: message.user_id })
+    .filter((m) => m.by_name || m.everyone || (m.notify === 'all' && conversation.kind !== 'channel'));
+}
+
+/** Who on the account is on do not disturb, where that is shown to people and so is something they know of. */
+const quietOn = (tenantId) => (presenceOn(tenantRow(tenantId)) ? onDnd(tenantId) : new Set());
 
 let heardUpTo = null;
 /**
@@ -587,7 +608,9 @@ export function syncFor(user, after) {
         ORDER BY e.id LIMIT ?`,
     )
     .all(user.id, user.tenant_id, after, user.id, LIMITS.sync + 1);
-  return rows.length > LIMITS.sync ? { ...base, reset: true } : { ...base, events: rows.map((e) => ({ ...e, alert: Boolean(e.alert) })) };
+  if (rows.length > LIMITS.sync) return { ...base, reset: true };
+  const quiet = quietOn(user.tenant_id).has(user.id);
+  return { ...base, events: rows.map((e) => ({ ...e, alert: Boolean(e.alert) && !quiet })) };
 }
 
 /** Takes away what no page will ask for any more. */
@@ -695,6 +718,7 @@ export function send(user, conversationId, { text, client_key: clientKey = '', r
     tellOf(user.tenant_id, conversation.id, 'read', { ref: made, userId: user.id });
     return made;
   });
+  pushSoon(id);
   return { created: true, message: messageShown(user, id) };
 }
 
@@ -965,6 +989,8 @@ export function chatFor(user) {
       file_bytes: FILE_LIMITS.bytes, files: FILE_LIMITS.perMessage,
     },
     can_send_files: on && Boolean(tenant.chat_send_files),
+    /** Whether a message is said on the phone app as well, to whoever is not at a page. */
+    phone_notices: on && Boolean(tenant.chat_phone_notices),
     /** How many days what is written is kept, or 0: said to everybody it is about. */
     retention_days: tenant.chat_retention_days,
     reactions: REACTIONS,

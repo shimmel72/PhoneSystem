@@ -7,6 +7,7 @@ import { useAuth } from '../lib/auth';
 import { cleanDial, isEmergency, isTestCall } from '../lib/dial';
 import { timeOfDay } from '../lib/format';
 import { post, put, useAction } from '../lib/hooks';
+import { PresenceOfExtension } from './presence';
 import { Badge, Button, ErrorNote, Modal, Toggle, cx } from './ui';
 
 /**
@@ -1389,7 +1390,10 @@ export function CallPanel({ compact = false }: { compact?: boolean }) {
             setTransferTo(null);
           }}
         >
-          <label className="block text-sm text-slate-600 dark:text-neutral-400" htmlFor="transfer-to">Transfer to</label>
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <label className="shrink-0 text-sm text-slate-600 dark:text-neutral-400" htmlFor="transfer-to">Transfer to</label>
+            <PresenceOfExtension number={transferTo} />
+          </div>
           <input
             id="transfer-to"
             autoFocus

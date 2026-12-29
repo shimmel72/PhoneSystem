@@ -27,7 +27,7 @@ written is kept, and is there again when it is turned back on.
 The administrator also sets how long a message can be changed after it is sent
 (a day to begin with, 0 for never), whether people may delete their own, whether
 anybody may start a channel or only administrators, whether people may send
-files, and [how long messages are kept](#how-long-it-is-kept).
+files, whether the phone app says that there is a message, and [how long messages are kept](#how-long-it-is-kept).
 
 It adds nothing to a bill.
 
@@ -66,9 +66,25 @@ new message between two people or in a group, and in a channel one that names yo
 is announced in the corner of whatever page is open, except on the browser phone's
 page and during a call there. **Notify me on this computer** adds a notice from the
 computer while the portal is behind another window. It says who wrote, and what they
-wrote only if *Show message text* is ticked as well. **All of it works only while the
-portal is open in a tab.** Nothing is sent to a phone or by email, so chat is not the
+wrote only if *Show message text* is ticked as well. **On a computer all of it works
+only while the portal is open in a tab.**
+
+**On the phone app.** Somebody who is not at the portal is told on their phone, if the
+account has push set up and the app is recent enough to know of chat: "Ann Ames, New
+message", or "#dispatch, Ann Ames mentioned you". **Never a word of the message**, since it goes through Apple
+or Google and lies on a table. It comes a few seconds later and only if the
+message was not read by then; once a minute at most for a conversation until it is read;
+of a channel only when they were called by name; not from a conversation they
+muted, and not while they are on do not disturb, [here](presence.md) or on every line of theirs. The app
+itself has no chat: the message is read in the portal. An administrator turns
+these off for the account with **The phone app says when there is a message**. An iPhone app that registered only for
+calls is not told, because Apple allows nothing else on that registration.
+
+Nothing is sent by email, and a notice can be late or not arrive, so chat is not the
 place for something somebody must see at once.
+
+**Who is about.** With chat comes a sign beside each name that says whether somebody
+is available, away or on a call: [presence.md](presence.md).
 
 ## Files
 
@@ -271,7 +287,7 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
   kept a week. For what is kept: `chat_holds`, `chat_versions`, `chat_exports`, and `chat_periods`,
   who was in what and until when, which triggers in the database write. New columns: `tenants.chat_allowed` (0), `chat_enabled` (0),
   `chat_edit_minutes` (1440), `chat_user_delete` (1), `chat_who_creates`
-  (`everyone`), `chat_send_files` (1), `chat_storage_mb` (5120), `chat_retention_days`
+  (`everyone`), `chat_send_files` (1), `chat_storage_mb` (5120), `chat_phone_notices` (1), `chat_retention_days`
   (0: for ever), `chat_retention_set_at`.
 - An open page is told of something over the live connection
   ([live-connection.md](live-connection.md)), by number only, and asks for the
@@ -286,7 +302,9 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
 - With more than one server, each looks in `chat_events` once a second while it
   has a page open, and tells its own pages. On a single server nothing looks. The
   folder of files has to be shared like the recordings.
-- Code: `server/src/services/chat.js` (the rules), `chat-files.js`, `chat-search.js`,
+- A notice to a phone waits five seconds in the memory of the server the message came to.
+  One that is stopped in that time sends none; the message is not affected.
+- Code: `server/src/services/chat.js` (the rules), `chat-push.js` (the phone app), `chat-files.js`, `chat-search.js`,
   `chat-retention.js` (what may be deleted, and what a hold keeps), `chat-records.js`, `chat-export.js`, `server/src/routes/chat.js`,
   `web/src/pages/Chat.tsx`, `web/src/components/chat/`, `web/src/lib/chat.ts`.
   Every route that answers with somebody's words goes through
@@ -324,7 +342,7 @@ GET    /api/chat/files/:id                           the file
 DELETE /api/chat/files/:id                           one's own, not sent yet
 POST   /api/chat/search                              { q, conversation_id?, before? }: results, next, searched_back_to
 GET    /api/chat/settings
-PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates?, files?, retention_days?, delete_older? }
+PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates?, files?, phone_notices?, retention_days?, delete_older? }
                                                      (account administrator; 409 with how much would go, without delete_older)
 PUT    /api/chat/platform                            { allowed?, storage_mb? }           (platform)
 GET    /api/chat/records                             holds, people, conversations, copies (account administrator, platform)

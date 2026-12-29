@@ -11,6 +11,7 @@ import { toastMessage } from '../../lib/errors';
 import { date, moment } from '../../lib/format';
 import { useLive } from '../../lib/live';
 import { PhoneNumber } from '../PhoneNumber';
+import { PresenceOf } from '../presence';
 import { Button, ErrorNote, LoadingBlock, useToast } from '../ui';
 import { Composer } from './composer';
 import { ConversationDetails } from './dialogs';
@@ -303,6 +304,7 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
             {c.kind === 'dm' ? other?.job_title || 'Between the two of you'
               : `${c.kind === 'channel' ? (c.is_private ? 'Private channel' : 'Open channel') : 'Group'}, ${c.member_count} ${c.member_count === 1 ? 'person' : 'people'}${c.topic ? ` · ${c.topic}` : ''}`}
           </p>
+          {c.kind === 'dm' && <PresenceOf id={c.others[0]?.id} />}
         </div>
         {other?.extension && <span className="shrink-0 text-xs text-slate-600 dark:text-neutral-300">Ext. <PhoneNumber value={other.extension} is="extension" name={other.name} /></span>}
         <Button size="sm" onClick={() => setDetails(true)}>Details</Button>

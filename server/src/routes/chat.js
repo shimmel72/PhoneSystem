@@ -15,6 +15,7 @@ import { FILE_LIMITS, addPart, cancelFile, finishFile } from '../services/chat-f
 import { searchFor } from '../services/chat-search.js';
 import { LEAST_DAYS, wouldGo } from '../services/chat-retention.js';
 import { assertScope, conversationsOfRecord, eraseWords, holdsOf, peopleOfRecord, personOfRecord, placeHold, releaseHold, writtenBy } from '../services/chat-records.js';
+import { presenceChanged } from '../services/presence.js';
 import { beginExport, buildExport, dropExport, exportPart, exportsOf, exportShown } from '../services/chat-export.js';
 
 export const router = Router();
@@ -382,6 +383,7 @@ router.put(
         user_delete: z.boolean().optional(),
         who_creates: z.enum(['everyone', 'admins']).optional(),
         files: z.boolean().optional(),
+        phone_notices: z.boolean().optional(),
         // How many days messages are kept. 0: until somebody deletes them.
         retention_days: z.coerce.number().int().min(0).max(36_500).refine((n) => !n || n >= LEAST_DAYS, `At least ${LEAST_DAYS} days, or 0 to keep them`).optional(),
         /** What would go was shown, and is to go. */
@@ -406,17 +408,19 @@ router.put(
     db.prepare(
       `UPDATE tenants SET chat_enabled = coalesce(?, chat_enabled), chat_edit_minutes = coalesce(?, chat_edit_minutes),
               chat_user_delete = coalesce(?, chat_user_delete), chat_who_creates = coalesce(?, chat_who_creates),
-              chat_send_files = coalesce(?, chat_send_files), chat_retention_days = ?,
+              chat_send_files = coalesce(?, chat_send_files), chat_phone_notices = coalesce(?, chat_phone_notices), chat_retention_days = ?,
               chat_retention_set_at = CASE WHEN ? THEN datetime('now') ELSE coalesce(chat_retention_set_at, datetime('now')) END WHERE id = ?`,
     ).run(
       body.enabled === undefined ? null : Number(body.enabled), body.edit_minutes ?? null,
       body.user_delete === undefined ? null : Number(body.user_delete), body.who_creates ?? null,
-      body.files === undefined ? null : Number(body.files), days, Number(shorter), tenant.id,
+      body.files === undefined ? null : Number(body.files), body.phone_notices === undefined ? null : Number(body.phone_notices), days, Number(shorter), tenant.id,
     );
     audit(req, {
       action: body.enabled === undefined || body.enabled === Boolean(tenant.chat_enabled) ? 'chat.settings_changed' : body.enabled ? 'chat.enabled' : 'chat.disabled',
       entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: set,
     });
+    // Until an administrator says otherwise, who is available is shown where there is chat.
+    if (body.enabled !== undefined) presenceChanged(tenant.id);
     res.json({ data: chatSettings(tenant.id) });
   }),
 );
@@ -435,6 +439,7 @@ router.put(
       action: body.allowed === undefined ? 'chat.storage_changed' : body.allowed ? 'chat.allowed' : 'chat.not_allowed',
       entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body,
     });
+    if (body.allowed !== undefined) presenceChanged(tenant.id);
     res.json({ data: chatSettings(tenant.id) });
   }),
 );

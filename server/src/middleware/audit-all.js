@@ -34,6 +34,9 @@ const NOT_A_CHANGE = [
   // administrator does there is recorded by the route (routes/chat.js). Found
   // however Express finds the route: in any case, with a slash at the end or not.
   /^\/api\/chat\/(conversations|messages|files|search)(\/|$)/i,
+  // That somebody is at the page, and what they choose to show: a line for each
+  // would be the record of people's days that presence does not keep.
+  /^\/api\/presence\/(active|me)(\/|$)/i,
   /\/softphone\/browser$/, // where a browser phone is connected; the route records it when that changes
 ];
 

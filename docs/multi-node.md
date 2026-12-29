@@ -423,6 +423,10 @@ while its portal still answers, stop that portal by hand
   second for what is new and tells its own pages. That somebody is typing is told
   only to pages on the same node. Files sent in it are in `CHAT_MEDIA_DIR` (a `chat` folder
   beside the database), which has to be on the shared storage with the recordings.
+- **[Who is available](presence.md)**: which pages are open is known only to the node
+  they are open on, so somebody using a page on one node is "Phone on" or "Offline" to people on
+  another, and may get a chat notice on their phone while they read the message. What
+  somebody chose to show is in the database and the same everywhere.
 - **API keys, single sign-on, the directory and conference rooms** keep all
   their state in the database and work on any node. Conference rooms live on
   the switch: everybody in one room has to reach the same Asterisk.

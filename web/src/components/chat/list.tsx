@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { shownCount } from '../../lib/chat-text';
 import { aloud, canNotify, setAloud, type ChatMe, type Conversation } from '../../lib/chat';
 import { relative } from '../../lib/format';
+import { PresenceOf } from '../presence';
 import { Button, cx, Input } from '../ui';
 import { SearchResults } from './search';
 
@@ -58,7 +59,7 @@ export function ConversationList({ me, all, onMessage, onChannel, onBrowse }: { 
         )}
         <Button size="sm" variant="ghost" className="w-full justify-start" onClick={onBrowse}>Open channels to join</Button>
       </nav>}
-      <Aloud userId={me.user_id} />
+      <Aloud userId={me.user_id} phone={me.phone_notices} />
     </div>
   );
 }
@@ -79,6 +80,7 @@ function Row({ c }: { c: Conversation }) {
         }
       >
         <span className="flex items-center gap-2">
+          {c.kind === 'dm' && <PresenceOf id={c.others[0]?.id} as="sign" />}
           <span className={cx('min-w-0 flex-1 truncate text-sm', unread ? 'font-semibold text-slate-900 dark:text-neutral-50' : 'text-slate-700 dark:text-neutral-300')}>
             {c.kind === 'channel' && <span aria-hidden>#</span>}{c.title}
           </span>
@@ -106,10 +108,11 @@ const Lock = () => (
 );
 
 /** A notice from this computer while the portal is behind another window. Only once somebody has pressed for it. */
-function Aloud({ userId }: { userId: number }) {
+function Aloud({ userId, phone }: { userId: number; phone: boolean }) {
   const [how, setHow] = useState(() => aloud(userId));
   const [refused, setRefused] = useState(false);
-  if (!canNotify()) return null;
+  const elsewhere = phone && 'A phone app that knows of chat also says that there is a message when you are not at the portal.';
+  if (!canNotify()) return elsewhere ? <p className="border-t border-slate-200 p-3 text-xs text-slate-500 dark:border-neutral-800 dark:text-neutral-400">{elsewhere}</p> : null;
   const save = (next: typeof how) => {
     setAloud(userId, next);
     setHow(aloud(userId));
@@ -135,7 +138,7 @@ function Aloud({ userId }: { userId: number }) {
         <Button size="sm" className="w-full" onClick={() => void turnOn()}>Notify me on this computer</Button>
       )}
       {refused && !how.on && <p role="alert">Your browser does not allow notices from this page. Allow them in its settings for this site, then press again.</p>}
-      <p className="text-slate-500 dark:text-neutral-400">Notices come only while the portal is open in a tab.</p>
+      <p className="text-slate-500 dark:text-neutral-400">Notices on this computer come only while the portal is open in a tab. {elsewhere}</p>
     </div>
   );
 }

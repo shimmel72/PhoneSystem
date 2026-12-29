@@ -10,6 +10,7 @@ import {
 } from '../components/softphone';
 import { MyMessages } from '../components/voicemail-parts';
 import { CallWith } from '../components/PhoneNumber';
+import { PresenceOfExtension } from '../components/presence';
 
 /**
  * The browser phone's own page: set it up, read the 911 notice, connect, and
@@ -171,7 +172,11 @@ export function Phone() {
                     if (cleanDial(number)) phone.dial(number);
                   }}
                 >
-                  <label htmlFor="dial" className="block text-sm font-medium text-slate-700 dark:text-neutral-300">Number to call</label>
+                  {/* In a line that is there anyway: nothing may move the keys under a finger. */}
+                  <div className="flex min-w-0 items-center justify-between gap-3">
+                    <label htmlFor="dial" className="shrink-0 text-sm font-medium text-slate-700 dark:text-neutral-300">Number to call</label>
+                    <PresenceOfExtension number={number} />
+                  </div>
                   <input
                     id="dial"
                     inputMode="tel"

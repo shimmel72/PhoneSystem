@@ -176,6 +176,11 @@ export const PERSONAL_ROUTES = [
   'GET /api/chat/files/:id',
   'DELETE /api/chat/files/:id',
   'POST /api/chat/search',
+  // Who is available, where the account shows it (services/presence.js), and
+  // what this person chooses to show.
+  'GET /api/presence',
+  'PUT /api/presence/me',
+  'POST /api/presence/active',
 ];
 
 /** What each word in a pattern may be. Anything else in that place is a different address. */

@@ -11,7 +11,7 @@ where you can add to it.
 
 It is a telephone service: calls, voicemail, call menus and queues, fax and,
 where they are switched on, texting with customers and chat between the people on
-your account. **Video meetings are not part of it.** Conference rooms are for sound
+your account, with a sign that says who is available. **Video meetings are not part of it.** Conference rooms are for sound
 only. Chat does not reach 911: in an emergency, call 911 from a phone.
 
 ## If the portal is hard for you to use

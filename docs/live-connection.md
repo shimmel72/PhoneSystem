@@ -1,10 +1,11 @@
 # The live connection
 
 An open page of the portal can be told something at once, instead of asking for
-it every second or two. Two things use it. After you press a phone number, the
+it every second or two. Three things use it. After you press a phone number, the
 card that says "Pick up your phone" changes the moment the phone is picked up, is
 busy or is left to ring. And where an account has [team chat](team-chat.md), a
-message is there when it is sent.
+message is there when it is sent, and where it shows [who is available](presence.md), a
+colleague who picks up the phone is on a call at once.
 
 There is nothing to switch on. After an update the portal does it by itself.
 
@@ -20,7 +21,7 @@ there was one, and says nothing about it.
 
 - **Only while it is needed.** A page opens it when you press a number and lets
   it go half a minute after there is nothing left to wait for. All the tabs of
-  one browser share a single connection. On an account with team chat turned on it
+  one browser share a single connection. On an account with team chat turned on, or that shows who is available, it
   is needed all the time: one connection for each browser that has the portal
   open.
 - **Not somebody using the portal.** Neither opening it nor holding it puts off
@@ -34,7 +35,8 @@ there was one, and says nothing about it.
   that there is a message and in which conversation, never what is in it. The
   page asks for that, and is answered only if it may read it.
 - **Only what is yours.** What is sent names the people it is for and their
-  account. An administrator is not told of a colleague's call, and nothing goes
+  account. An administrator is not told of a colleague's call, beyond that they are on one
+  where the account shows who is available, and nothing goes
   to another account.
 - **Only for people on an account, in the portal.** Staff logins, resellers'
   own logins, the phone apps and API keys are refused.
@@ -49,8 +51,9 @@ there was one, and says nothing about it.
 One more than that is answered "not now", and that page goes on asking. Nobody
 sees a difference beyond the second or two.
 
-Count the people on accounts with team chat who have the portal open at the same
-time. Above the number the rest still have chat, up to 15 seconds later.
+Count the people on accounts with team chat, or that show who is available, who have the
+portal open at the same time. Above the number the rest still have chat, up to 15 seconds later, and who is
+available, up to a minute later.
 
 The number is what a freshly installed nginx has room for. It is set to 1,024
 connections for each worker (`worker_connections` in `/etc/nginx/nginx.conf`),

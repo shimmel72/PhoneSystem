@@ -250,7 +250,7 @@ describe('the switches', () => {
 
   test('whoever looks after the account sees the switches and how much is kept, and no more', async () => {
     const seen = await chat.ok('staff', 'GET', `/settings?tenantId=${ids.tenant}`);
-    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'file_bytes', 'files', 'on', 'retention_days', 'retention_set_at', 'storage_mb', 'user_delete', 'who_creates']);
+    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'file_bytes', 'files', 'on', 'phone_notices', 'retention_days', 'retention_set_at', 'storage_mb', 'user_delete', 'who_creates']);
     assert.ok(seen.bytes > 0);
     assert.equal((await chat.as('pat', 'GET', '/settings')).status, 403);
   });

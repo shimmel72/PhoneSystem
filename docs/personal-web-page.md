@@ -39,7 +39,7 @@ their own line's settings (`/api/my`, and `PATCH /api/extensions/:id` for a line
 they hold), voicemail, call history, recordings, the directory, the browser
 phone with its 911 address, calling a number from a phone of their own
 (`/api/my/phones` and `/api/system/originate`), texting from a number they were given,
-[team chat](team-chat.md) where the account has it, and their own password, second factor
+[team chat](team-chat.md) and [who is available](presence.md) where the account has them, and their own password, second factor
 and sessions. Every other route answers 403, including
 one added tomorrow. The routes' own rules, whose mailbox and which account, apply
 after that.

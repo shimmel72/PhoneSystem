@@ -116,6 +116,8 @@ import { router as textingRoutes, mediaRouter as textingMediaRouter } from './ro
 import { pruneTexting } from './services/texting.js';
 import { router as chatRoutes } from './routes/chat.js';
 import { pruneChatEvents, watchOthers } from './services/chat.js';
+import { router as presenceRoutes } from './routes/presence.js';
+import { followPresence } from './services/presence.js';
 import { sweepChatFiles } from './services/chat-files.js';
 import { pruneChat } from './services/chat-retention.js';
 import { sweepExports } from './services/chat-export.js';
@@ -601,6 +603,8 @@ secured.use('/texting', textingRoutes);
 // Messages between the people on an account. Off until the platform makes it
 // available and the account's administrator turns it on.
 secured.use('/chat', chatRoutes);
+// Who is available, for the people on an account.
+secured.use('/presence', presenceRoutes);
 secured.use('/hotdesk', hotdeskRoutes);
 secured.use('/schedules', scheduleRoutes);
 secured.use('/system', systemRoutes);
@@ -1353,6 +1357,9 @@ if (clusterEnabled()) {
     }
   }, 1000).unref?.();
 }
+
+// Who is on a call, at a page, or away. Read only, for the pages open here.
+followPresence();
 
 // Call traces are kept a week (services/call-trace.js). At start, whatever a
 // restart cut short is marked so, or the next one could not begin.
