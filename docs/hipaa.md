@@ -233,6 +233,12 @@ backup. The portal warns about this at boot.
 - **Pausing a recording**: an account can let people pause a recording for
   a card number or similar. It is off by default; leave it off for an
   account whose recordings must be complete.
+- **[Team chat](team-chat.md)**: off until the platform makes it available and
+  the account turns it on. Messages are encrypted in the database on every
+  account, read only by the people in the conversation, and never in the
+  activity log. The names and topics of channels are not encrypted, so no
+  patient's name belongs in one. There is no legal hold, no automatic deletion
+  and no export yet: do not make it available to an account whose rules need one.
 - **Directory, sites, departments, conference rooms**: carry no health
   information themselves. A conference room's PIN is stored encrypted.
 - **Support requests**: what a customer types into a support request is

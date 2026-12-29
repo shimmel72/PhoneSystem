@@ -1127,6 +1127,16 @@ export const ADDED_COLUMNS = [
   // Set the first time texting is turned on and never cleared: an account
   // that has had it keeps the stricter notice-sender rule (senderFor).
   ['tenants', 'texting_used', 'INTEGER NOT NULL DEFAULT 0'],
+  // Team chat (services/chat.js). Two switches, and both start off: the
+  // platform makes it available to an account, and then the account's own
+  // administrator turns it on. The rest is the administrator's: how long
+  // something written can be changed (0 is never), whether people may take back
+  // their own, and who may start a channel (everyone | admins).
+  ['tenants', 'chat_allowed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'chat_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'chat_edit_minutes', 'INTEGER NOT NULL DEFAULT 1440'],
+  ['tenants', 'chat_user_delete', 'INTEGER NOT NULL DEFAULT 1'],
+  ['tenants', 'chat_who_creates', "TEXT NOT NULL DEFAULT 'everyone'"],
   // Hot desking (services/hotdesk.js). Off until an administrator turns it
   // on; the sign-out time is "HH:MM" in the account's zone, '' for none.
   ['tenants', 'hotdesk_enabled', 'INTEGER NOT NULL DEFAULT 0'],

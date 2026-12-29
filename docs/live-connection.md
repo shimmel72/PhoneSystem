@@ -24,10 +24,13 @@ there was one, and says nothing about it.
 - **Not somebody using the portal.** Neither opening it nor holding it puts off
   the automatic sign-out.
 - **Gone with the login.** Everything a request is checked for is checked again
-  before each thing that is sent, after any change made in the portal, and every
-  20 seconds. Signing out, being signed out by an administrator, a switched-off
+  before each thing that is sent, after any change made in the portal (a chat
+  message is not one: it changes nobody's rights), and every 20 seconds. Signing out, being signed out by an administrator, a switched-off
   login, a new password, a suspended or closed account: the connection ends
   within about a second, and the page asks why and goes to the sign-in page.
+- **By number, for what people write.** For [team chat](team-chat.md) it says
+  that there is a message and in which conversation, never what is in it. The
+  page asks for that, and is answered only if it may read it.
 - **Only what is yours.** What is sent names the people it is for and their
   account. An administrator is not told of a colleague's call, and nothing goes
   to another account.

@@ -4161,6 +4161,113 @@ CREATE TABLE IF NOT EXISTS webhook_seen (
   PRIMARY KEY (source, event_id)
 );
 
+-- ------------------------------------------------------------- team chat
+--
+-- Messages between the people on an account (services/chat.js). What was
+-- written is encrypted in `body`; who, when and in which conversation is not,
+-- and neither is a conversation's name or topic.
+--
+-- kind is dm (two people, `dm_key` their ids, lowest first), group (the people
+-- it was started with, and whoever is added) or channel. is_private is only
+-- ever 0 on a channel: anybody on the account may join that one.
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  kind            TEXT    NOT NULL,
+  dm_key          TEXT    NOT NULL DEFAULT '',
+  name            TEXT    NOT NULL DEFAULT '',
+  topic           TEXT    NOT NULL DEFAULT '',
+  is_private      INTEGER NOT NULL DEFAULT 1,
+  archived_at     TEXT,
+  last_message_id INTEGER,
+  last_message_at TEXT,
+  created_by      INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_tenant ON chat_conversations(tenant_id, kind);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_dm ON chat_conversations(tenant_id, dm_key) WHERE dm_key <> '';
+
+-- Who is in a conversation, and so who may read it: nobody without a row here
+-- with an empty left_at. from_message_id is the last message somebody added
+-- later does not see.
+CREATE TABLE IF NOT EXISTS chat_members (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role            TEXT    NOT NULL DEFAULT 'member',  -- member | manager
+  from_message_id INTEGER NOT NULL DEFAULT 0,
+  last_read_id    INTEGER NOT NULL DEFAULT 0,
+  notify          TEXT    NOT NULL DEFAULT 'all',     -- all | mentions | none
+  hidden          INTEGER NOT NULL DEFAULT 0,
+  left_at         TEXT,
+  joined_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (conversation_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members(user_id);
+
+-- body is encrypt(JSON.stringify({ t: text })) and never the bare text: a
+-- person may type something that looks encrypted already. Empty once deleted.
+-- author_name is for when the person is gone. client_key is the page's own
+-- name for a message, so that one sent again after a lost answer is one message.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  author_name     TEXT    NOT NULL DEFAULT '',
+  kind            TEXT    NOT NULL DEFAULT 'text',    -- text | system
+  body            TEXT    NOT NULL DEFAULT '',
+  reply_to        INTEGER,
+  client_key      TEXT    NOT NULL DEFAULT '',
+  edited_at       TEXT,
+  deleted_at      TEXT,
+  deleted_by      INTEGER,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_age ON chat_messages(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client
+  ON chat_messages(conversation_id, user_id, client_key) WHERE client_key <> '';
+
+-- Who a message calls by name. user_id 0 is everybody in the conversation.
+CREATE TABLE IF NOT EXISTS chat_mentions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL,
+  message_id      INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL,
+  UNIQUE (message_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_mentions_person ON chat_mentions(conversation_id, user_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_mentions_tenant ON chat_mentions(tenant_id);
+
+CREATE TABLE IF NOT EXISTS chat_reactions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction   TEXT    NOT NULL,                        -- one of REACTIONS in services/chat.js
+  UNIQUE (message_id, user_id, reaction)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_reactions_user ON chat_reactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_chat_reactions_tenant ON chat_reactions(tenant_id);
+
+-- What happened, by number and never in words, for a page that was away to ask
+-- what it missed. user_id: only that person is told. Kept a week.
+CREATE TABLE IF NOT EXISTS chat_events (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL,
+  user_id         INTEGER,
+  kind            TEXT    NOT NULL,  -- message | edited | deleted | reaction | conversation | read | removed
+  ref_id          INTEGER NOT NULL DEFAULT 0,
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_events_tenant ON chat_events(tenant_id, id);
+CREATE INDEX IF NOT EXISTS idx_chat_events_age ON chat_events(created_at);
+
 -- Hot-desk sign-in calls that never got the PIN right, per extension, and the
 -- lock that follows too many in a row (services/hotdesk.js). `blocked` marks
 -- a call that arrived while locked, so a right PIN on it signs nobody in.

@@ -214,6 +214,8 @@ function lookAtAll() {
 }
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** What people write to each other. It changes nobody's right to anything, and there can be a great deal of it. */
+const TALK = /^\/api\/chat\/(conversations|messages)(\/|$)/i;
 
 /**
  * After anything in the portal was changed, everybody's right to their
@@ -223,7 +225,7 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
  */
 export function watchForChanges() {
   return (req, res, next) => {
-    if (count && !READS.has(req.method)) res.on('finish', () => { if (count && !looking) lookAtAll(); });
+    if (count && !READS.has(req.method) && !TALK.test(req.originalUrl)) res.on('finish', () => { if (count && !looking) lookAtAll(); });
     next();
   };
 }

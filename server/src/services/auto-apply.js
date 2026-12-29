@@ -141,6 +141,8 @@ export const SKIP_PATHS = [
   // Who else is told of a call, once it is over.
   '/connectors',
   '/platform/connectors',
+  // What people on an account write to each other. The switch has no part in it.
+  '/chat',
 ];
 
 /** For tests and the doctor: what has happened so far. */

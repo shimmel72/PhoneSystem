@@ -114,6 +114,8 @@ import { router as liveRoutes, nobodyIsThere } from './routes/live.js';
 import { closeStreams, watchForChanges } from './lib/live-stream.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
+import { router as chatRoutes } from './routes/chat.js';
+import { pruneChatEvents, watchOthers } from './services/chat.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
@@ -128,7 +130,7 @@ import { router as brandRoutes, publicRouter as brandPublicRoutes } from './rout
 import { manifestFor, shellFor } from './lib/brand-page.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
-import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
+import { startLeadership, clusterEnabled, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 import { pruneRateLimits } from './middleware/throttle.js';
 import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
@@ -589,6 +591,9 @@ secured.use('/live', liveRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);
+// Messages between the people on an account. Off until the platform makes it
+// available and the account's administrator turns it on.
+secured.use('/chat', chatRoutes);
 secured.use('/hotdesk', hotdeskRoutes);
 secured.use('/schedules', scheduleRoutes);
 secured.use('/system', systemRoutes);
@@ -749,6 +754,12 @@ function runRetentionSweep() {
     if (texts) console.log(`[texting] retention: deleted ${texts} message(s)`);
   } catch (err) {
     console.error(`[texting] prune failed: ${err.message}`);
+  }
+  try {
+    // What happened in chat, by number, for a page that was away. Not the messages.
+    pruneChatEvents();
+  } catch (err) {
+    console.error(`[chat] prune failed: ${err.message}`);
   }
   // 10DLC registrations still waiting, in case Telnyx's notice was missed.
   // Only does anything with a Telnyx key and a pending registration.
@@ -1313,6 +1324,19 @@ async function runOperatorReports() {
 }
 setInterval(leaderOnly('runOperatorReports', runOperatorReports), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runOperatorReports', runOperatorReports), 150_000).unref?.();
+
+// Chat, where there is more than one server: each tells its own open pages
+// what was written on another. Not started otherwise, and not the leader's
+// alone, because the pages are on all of them.
+if (clusterEnabled()) {
+  setInterval(() => {
+    try {
+      watchOthers();
+    } catch (err) {
+      console.error(`[chat] could not look for what another server was told: ${err.message}`);
+    }
+  }, 1000).unref?.();
+}
 
 // Call traces are kept a week (services/call-trace.js). At start, whatever a
 // restart cut short is marked so, or the next one could not begin.

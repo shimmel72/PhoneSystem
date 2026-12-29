@@ -753,6 +753,36 @@ export const POLICY = {
   'POST /api/texting/platform/numbers/:id/:action': 'F',
   'GET /api/texting/platform/numbers/:id/tollfree-requests': 'F',
 
+  // team chat. Nobody of the platform's reads it, a full administrator
+  // included: routes/chat.js refuses every login that is not the account's own.
+  'GET /api/chat/me': 'F',
+  'GET /api/chat/people': 'F',
+  'GET /api/chat/sync': 'F',
+  'GET /api/chat/channels': 'F',
+  'GET /api/chat/conversations': 'F',
+  'POST /api/chat/conversations': 'F',
+  'GET /api/chat/conversations/:id': 'F',
+  'PATCH /api/chat/conversations/:id': 'F',
+  'PATCH /api/chat/conversations/:id/me': 'F',
+  'POST /api/chat/conversations/:id/join': 'F',
+  'POST /api/chat/conversations/:id/leave': 'F',
+  'GET /api/chat/conversations/:id/members': 'F',
+  'POST /api/chat/conversations/:id/members': 'F',
+  'DELETE /api/chat/conversations/:id/members/:userId': 'F',
+  'GET /api/chat/conversations/:id/messages': 'F',
+  'POST /api/chat/conversations/:id/messages': 'F',
+  'POST /api/chat/conversations/:id/read': 'F',
+  'POST /api/chat/conversations/:id/typing': 'F',
+  'GET /api/chat/messages/:id': 'F',
+  'PATCH /api/chat/messages/:id': 'F',
+  'DELETE /api/chat/messages/:id': 'F',
+  'PUT /api/chat/messages/:id/reactions/:reaction': 'F',
+  'DELETE /api/chat/messages/:id/reactions/:reaction': 'F',
+  // The switches, how long something can be changed, and how much is kept.
+  'GET /api/chat/settings': 'SR',
+  'PUT /api/chat/settings': 'F',
+  'PUT /api/chat/platform': 'F',
+
   // hotdesk
   'GET /api/hotdesk': 'SR',
   'PUT /api/hotdesk/settings': 'S',

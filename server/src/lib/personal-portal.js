@@ -144,6 +144,31 @@ export const PERSONAL_ROUTES = [
   'GET /api/texting/numbers/:id/conversations/:peer',
   'POST /api/texting/numbers/:id/messages',
   'GET /api/texting/media/:id',
+  // Team chat, where the account has it (services/chat.js): the conversations
+  // they are in. Not its settings.
+  'GET /api/chat/me',
+  'GET /api/chat/people',
+  'GET /api/chat/sync',
+  'GET /api/chat/channels',
+  'GET /api/chat/conversations',
+  'POST /api/chat/conversations',
+  'GET /api/chat/conversations/:id',
+  'PATCH /api/chat/conversations/:id',
+  'PATCH /api/chat/conversations/:id/me',
+  'POST /api/chat/conversations/:id/join',
+  'POST /api/chat/conversations/:id/leave',
+  'GET /api/chat/conversations/:id/members',
+  'POST /api/chat/conversations/:id/members',
+  'DELETE /api/chat/conversations/:id/members/:id',
+  'GET /api/chat/conversations/:id/messages',
+  'POST /api/chat/conversations/:id/messages',
+  'POST /api/chat/conversations/:id/read',
+  'POST /api/chat/conversations/:id/typing',
+  'GET /api/chat/messages/:id',
+  'PATCH /api/chat/messages/:id',
+  'DELETE /api/chat/messages/:id',
+  'PUT /api/chat/messages/:id/reactions/:kind',
+  'DELETE /api/chat/messages/:id/reactions/:kind',
 ];
 
 /** What each word in a pattern may be. Anything else in that place is a different address. */
