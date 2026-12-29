@@ -164,6 +164,42 @@ test('the sign-in page opened with a session that is over says why, and a sign-i
   assert.equal(web.whyEnded(), '');
 });
 
+test('a page opened with a session that is over goes on as one nobody is signed in on', async () => {
+  for (const why of ['idle', 'expired', undefined, ...BY_SOMEBODY]) {
+    for (const pathname of ['/set-password', '/recordings', '/login']) {
+      web = await page();
+      globalThis.location = { pathname, href: pathname };
+      answer = ['disabled', 'closed'].includes(why) ? () => [403, { error: `over: ${why}`, session: why }] : over(why);
+      await assert.rejects(web.api('/auth/me', { opening: true }), /over/);
+      assert.equal(location.href, pathname, `${why}: the link that was opened stays open`);
+      assert.deepEqual([web.getToken(), web.hasSession(), web.sessionOver()], [null, false, false]);
+      assert.equal(web.whyEnded(), `over: ${why}`, 'for the sign-in form, where it comes to one');
+      // Setting the password is asked with nothing, and signs in like any other.
+      answer = () => [200, { data: { token: token(8) } }];
+      await web.api('/auth/set-password', { method: 'POST', body: {} });
+      assert.equal(asked.at(-1).token, undefined);
+      web.setToken(token(8));
+      answer = over('idle');
+      await assert.rejects(web.api('/devices'));
+      assert.equal(left(), true, 'and that session ends like any other');
+    }
+  }
+  // No answer is not a refusal, and neither is a session another tab has stored.
+  for (const reply of [() => [502, {}], null]) {
+    web = await page();
+    answer = reply;
+    await assert.rejects(web.api('/auth/me', { opening: true }));
+    assert.deepEqual([web.getToken(), left()], [DANA, false]);
+  }
+  web = await page();
+  answer = () => {
+    store.set('phonesystem.token', HALF);
+    return over('idle')();
+  };
+  await assert.rejects(web.api('/auth/me', { opening: true }));
+  assert.equal(web.getToken(), HALF);
+});
+
 test('ended by somebody, only a 911 call keeps the page', async () => {
   for (const why of BY_SOMEBODY) {
     for (const [phone, stays] of [[['911', 'call'], true], [['call'], false], [['callback'], false], [['call', 'callback'], false]]) {
@@ -451,6 +487,11 @@ test('the pages use it', async () => {
   assert.equal(read('pages/Login.tsx').match(/await login\([^\n]*\n\s+setEnded\(''\)|\.then\(\(res\) => \{\s+setEnded\(''\)/g)?.length, 2);
   assert.match(read('lib/auth.tsx'), /forgetSession\(\);\s+return leavePage\(\(\) => \{\s+arrive\(null\);\s+startAfresh\(\);/);
   assert.match(read('lib/auth.tsx'), /addEventListener\('storage', changed\)/);
+  // Only the first question of all is asked as one: later there may be a phone.
+  assert.equal(read('lib/auth.tsx').match(/opening: true/g).length, 2);
+  assert.match(read('lib/auth.tsx'), /const restore = [^\n]*\n\s+stillGood\(\)/);
+  assert.match(read('lib/auth.tsx'), /if \(location\.pathname === '\/set-password'\) \{\s+await api\('\/softphone', \{ opening: true \}\)/);
+  assert.match(read('pages/SetPassword.tsx'), /useEffect\(saidWhyEnded, \[\]\)/);
   // For somebody signed in, Back must not come to a page that takes the phone
   // down: the phone is around every route, and signing in leaves no /login behind.
   const app = read('App.tsx');

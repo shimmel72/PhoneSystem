@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, forgetSession, isTransient, keepSession, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
+  ApiError, api, forgetSession, isTransient, keepSession, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
   setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
@@ -114,6 +114,25 @@ type AuthValue = {
 
 const AuthContext = createContext<AuthValue>(null!);
 
+/**
+ * Whose session this browser holds, if it is still one.
+ *
+ * With the password alone behind it, it opens nothing but the second step on
+ * the sign-in form, and /auth/me does not say so. Every other page sends such a
+ * person back to that form. The page behind a welcome or reset-password link
+ * is for somebody who may not be able to sign in at all, so it asks, and opens
+ * without that session.
+ */
+async function stillGood() {
+  const r = await api<{ user: User }>('/auth/me', { opening: true });
+  if (location.pathname === '/set-password') {
+    await api('/softphone', { opening: true }).catch((err) => {
+      if (err instanceof ApiError && err.status === 401) throw err;
+    });
+  }
+  return r;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -170,7 +189,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
      * The token is kept because nothing has said it is wrong.
      */
     const restore = (attempt: number) => {
-      api<{ user: User }>('/auth/me')
+      stillGood()
         .then((r) => {
           if (cancelled) return;
           arrive(r.user);
