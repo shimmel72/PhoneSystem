@@ -30,6 +30,7 @@ const render = await import('../src/services/asterisk.js');
 const { renderQueuesConf } = await import('../src/services/queue-config.js');
 const { callWatch } = await import('../src/services/call-watch.js');
 const { pushDrivers } = await import('../src/services/push-provider.js');
+const { RingNotices } = await import('../src/services/ring-notice.js');
 
 const [OURS, NEXT] = [1, 11];
 const SECRET = 'scratch-Secret-1';
@@ -159,6 +160,64 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
     await wait(500);
     assert.deepEqual(told, []);
     assert.equal(story(1001), 'R C -');
+  });
+
+  test('the notice on an open page: there while it rings, gone when it is answered, and the switch is told nothing', async () => {
+    const pages = [];
+    const notices = new RingNotices({ open: () => 1, tell: ({ userIds: [id], event, data }) => (pages.push([id, event, data.ringing?.map((r) => [r.line, r.number, r.name, r.via?.name ?? ''])]), 1) });
+    const open = notices.start();
+    const sent = [];
+    const send = portal.client.action;
+    portal.client.action = function (...a) { sent.push(a); return send.apply(this, a); };
+    try {
+      // Nobody has it on: a call to the group, and not a word.
+      const first = carrier.dial(NUMBERS.group);
+      await ringing(1002);
+      pbx.cli('channel request hangup all');
+      await first.catch(() => {});
+      await quiet();
+      await wait(300);
+      assert.deepEqual(pages, []);
+      sent.length = 0;
+
+      db.prepare('UPDATE users SET ring_notice = 1 WHERE id IN (?, ?)').run(person(1001), person(1002));
+      const dialled = carrier.dial(NUMBERS.group);
+      await ringing(1002);
+      await wait(300);
+      const shown = (n) => pages.filter(([id]) => id === person(n)).map(([, , rings]) => rings);
+      const RINGS = (n) => [[String(n), '+13305550199', 'Pat Caller', 'Sales']];
+      for (const n of [1001, 1002]) assert.deepEqual(shown(n), [RINGS(n)]);
+      assert.deepEqual(shown(1003), [], '1003 rings too and did not ask for it');
+      pbx.cli('channel request hangup all');
+      await dialled.catch(() => {});
+      await quiet();
+      await wait(300);
+      assert.deepEqual(shown(1002), [RINGS(1002), []]);
+
+      does.p1002 = yes();
+      const { call } = await carrier.dial(NUMBERS.group);
+      await until('1002 to be on a call', () => callWatch.stateOf(person(1002)).onCall, 3_000);
+      await wait(300);
+      for (const n of [1001, 1002]) assert.deepEqual(shown(n), [RINGS(n), [], RINGS(n), []]);
+
+      // Somebody on the account has just called 911, and it is their number that rings back.
+      db.prepare("INSERT INTO emergency_calls (tenant_id, uniqueid, extension, device_id, callback_number) VALUES (?, 'e-ring', '1003', NULL, ?)").run(OURS, NUMBERS.third);
+      db.prepare('UPDATE users SET ring_notice = 1 WHERE id = ?').run(person(1003));
+      const back = carrier.dial(NUMBERS.third);
+      await ringing(1003);
+      await wait(300);
+      assert.deepEqual([shown(1003), notices.now(person(1003), OURS)], [[], []]);
+      await call.bye();
+      pbx.cli('channel request hangup all');
+      await back.catch(() => {});
+      await quiet();
+      assert.deepEqual(sent, [], 'nothing was asked of the switch');
+    } finally {
+      portal.client.action = send;
+      open();
+      db.prepare('UPDATE users SET ring_notice = 0').run();
+      db.prepare("DELETE FROM emergency_calls WHERE uniqueid = 'e-ring'").run();
+    }
   });
 
   test('answered on the app: no missed call, though the desk phone never was', async () => {

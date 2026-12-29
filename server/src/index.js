@@ -122,6 +122,7 @@ import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
+import { ringNotices } from './services/ring-notice.js';
 import { startConnectorWorker, sweepConnectors } from './services/connectors/jobs.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
@@ -943,6 +944,9 @@ const server = app.listen(PORT, () => {
   // Webhooks: finds new calls and voicemails and sends them to the accounts
   // that asked. Does nothing for an account with no webhook.
   startWebhookWorker();
+  // Who is calling, on the page of whoever is being rung. On every node: each
+  // hears the switch itself and has pages of its own.
+  ringNotices.start();
   startConnectorWorker();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.

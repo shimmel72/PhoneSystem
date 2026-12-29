@@ -1,12 +1,15 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap } from '../lib/http.js';
+import { audit } from '../lib/audit.js';
+import { HttpError, parse, wrap } from '../lib/http.js';
 import { ownPhones } from '../lib/click-call.js';
 import { FORWARD_FIELDS } from '../lib/forwarding.js';
 import { isPersonal } from '../lib/personal-portal.js';
 import { boxForExtension } from '../services/voicemail.js';
 import { presentableNumbers, presentedBy } from '../services/caller-id.js';
 import { deviceEmergency } from '../services/e911.js';
+import { ringNotices } from '../services/ring-notice.js';
 
 export const router = Router();
 
@@ -44,6 +47,31 @@ router.get(
   '/phones',
   wrap((req, res) => {
     res.json({ data: ownPhones(req.user) });
+  }),
+);
+
+/**
+ * Who is calling, on the open page: whether the caller has it on, whether they
+ * hold a line at all, and what rings on it now. For everybody on an account, as
+ * the phones above, and about nobody but the one who asks.
+ */
+const ringNotice = ({ id, tenant_id: tenantId, is_staff: staff }) => {
+  const row = !staff && tenantId ? db.prepare('SELECT ring_notice FROM users WHERE id = ? AND tenant_id = ?').get(id, tenantId) : null;
+  const line = Boolean(row && db.prepare("SELECT 1 FROM extensions WHERE user_id = ? AND tenant_id = ? AND status = 'active'").get(id, tenantId));
+  return { on: Boolean(row?.ring_notice), line, ringing: row?.ring_notice ? ringNotices.now(id, tenantId) : [] };
+};
+
+router.get('/ring-notice', wrap((req, res) => res.json({ data: ringNotice(req.user) })));
+
+router.put(
+  '/ring-notice',
+  wrap((req, res) => {
+    const { on } = parse(z.object({ on: z.boolean() }), req.body ?? {});
+    // A login of the platform's or a reseller's has no line, and its number may be a customer's.
+    if (req.user.is_staff || !req.user.tenant_id) throw new HttpError(403, 'Only for somebody with a line on this account');
+    db.prepare('UPDATE users SET ring_notice = ? WHERE id = ? AND tenant_id = ?').run(on ? 1 : 0, req.user.id, req.user.tenant_id);
+    audit(req, { action: on ? 'ring_notice.on' : 'ring_notice.off', entity: 'user', entityId: req.user.id, tenantId: req.user.tenant_id });
+    res.json({ data: ringNotice(req.user) });
   }),
 );
 

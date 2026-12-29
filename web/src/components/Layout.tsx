@@ -11,6 +11,7 @@ import { SimulatedBanner } from './SimulatedBanner';
 import { MaintenanceBanner } from './maintenance';
 import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
 import { ClickToCallProvider } from './PhoneNumber';
+import { RingNotice } from './RingNotice';
 import { useQuery } from '@tanstack/react-query';
 import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
 import { mayOpen } from '../lib/may';
@@ -551,6 +552,8 @@ export function Layout() {
         {location.pathname === '/phone' && <MaintenanceBanner from="/maintenance/current" />}
       </div>
     </div>
+    {/* Who is calling, for whoever switched it on. Never beside the dial pad. */}
+    <RingNotice hidden={location.pathname === '/phone' || onlyPhone} />
     {/* A browser phone call in the corner of every page but its own. */}
     <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
     </ClickToCallProvider>

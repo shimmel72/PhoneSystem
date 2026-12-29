@@ -1,10 +1,10 @@
 # The live connection
 
 An open page of the portal can be told something at once, instead of asking for
-it every second or two. For now one thing uses it: after you press a phone
+it every second or two. Two things use it. After you press a phone
 number, the card that says "Pick up your phone" changes the moment the phone is
-picked up, is busy or is left to ring. It is there for whatever comes next that
-should not wait for the page to ask.
+picked up, is busy or is left to ring. And whoever switched on [Who is
+calling](integrations.md#who-is-calling) sees who it is while their phone rings.
 
 There is nothing to switch on. After an update the portal does it by itself.
 
@@ -19,8 +19,9 @@ often. Where the connection cannot be had, the page behaves as it did before
 there was one, and says nothing about it.
 
 - **Only while it is needed.** A page opens it when you press a number and lets
-  it go half a minute after there is nothing left to wait for. All the tabs of
-  one browser share a single connection.
+  it go half a minute after there is nothing left to wait for. For somebody with
+  *Who is calling* switched on it stays open as long as the portal does. All the
+  tabs of one browser share a single connection.
 - **Not somebody using the portal.** Neither opening it nor holding it puts off
   the automatic sign-out.
 - **Gone with the login.** Everything a request is checked for is checked again
@@ -41,8 +42,12 @@ there was one, and says nothing about it.
 | One person | 8 browsers. A ninth takes the place of the one open longest. |
 | One server | 300, set by `LIVE_STREAMS_MAX` in `server/.env`. `0` switches the live connection off. |
 
-One more than that is answered "not now", and that page goes on asking. Nobody
-sees a difference beyond the second or two.
+With *Who is calling* on, count one for every browser with the portal open: where
+more than 300 people use it at once, raise the number as described below.
+
+One more than that is answered "not now", and that page goes on asking. For a
+pressed number nobody sees a difference beyond the second or two; *Who is calling*
+is not shown on that page.
 
 The number is what a freshly installed nginx has room for. It is set to 1,024
 connections for each worker (`worker_connections` in `/etc/nginx/nginx.conf`),

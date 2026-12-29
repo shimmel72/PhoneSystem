@@ -23,6 +23,7 @@ import { MediaLibrary } from '../components/media-picker';
 import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
 import { PersonalPortalCard } from '../components/personal-portal';
+import { RingNoticeCard } from '../components/RingNotice';
 
 /**
  * Settings, in tabs.
@@ -121,6 +122,7 @@ export function Settings() {
           <>
             <ProfileCard />
             <TimeZoneCard />
+            <RingNoticeCard />
             <PasswordCard />
             <SecondFactorCard />
           </>

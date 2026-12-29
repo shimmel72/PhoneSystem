@@ -137,6 +137,8 @@ export const SKIP_PATHS = [
   // A trace turns on logging, and a notice is words on a page.
   '/platform/call-traces',
   '/maintenance',
+  // What a person's own page shows while their phone rings.
+  '/my/ring-notice',
   '/platform/log-shipping',
   // Who else is told of a call, once it is over.
   '/connectors',

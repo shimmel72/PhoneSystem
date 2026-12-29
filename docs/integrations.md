@@ -6,8 +6,10 @@ Two services a customer can connect to their account:
   there, left a voicemail, sent a text or sent a fax.
 - **[HubSpot](#hubspot)**: each call is written down there, beside the contact
   it was with.
+- **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
+  rings, with the HubSpot contact if there is one. This one needs no setting up.
 
-**Nobody sees any of this until you set it up**, each on its own. Without it no
+**Nobody sees Slack or HubSpot until you set it up**, each on its own. Without it no
 customer page mentions the service, and nothing has to be set on the server.
 
 The keys of both are kept encrypted, never shown again and never logged.
@@ -300,3 +302,47 @@ repeats it at least three minutes later.
 A restored copy for testing has no connection and no client secret
 (`scripts/staging.mjs prepare`). Never start a copy that was not prepared: it
 would write the same calls into customers' HubSpot.
+
+# Who is calling
+
+A small notice in the corner of the open portal while a phone on your line rings:
+the number, the name, and through which ring group or queue it came. It works
+without HubSpot. With HubSpot connected it also shows the contact who has that
+number, with a link that opens them there.
+
+**Each person switches it on for themselves**, and it is off until they do:
+**Settings → You → Who is calling**. Somebody who only has a phone and a web page
+of their own finds it under **Password and sign-in**. Without a line there is
+nothing to switch on.
+
+- **A notice, nothing more.** You answer on your phone. Closing the notice leaves
+  the call ringing, and the call rings the same whether anybody has this on or not.
+- **Only calls that ring your own line**, a call to your ring group or queue among
+  them. An administrator is not shown a colleague's. It shows in every browser you
+  are signed in to, so mind a screen that others can see.
+- **The name** is the one in the account's Directory, or else what the telephone
+  network sent. The HubSpot contact comes a moment after the number, usually within
+  a second. After two and a half seconds the portal stops waiting. More than one
+  contact with the same number are all listed, up to five.
+- **Nothing of 911, 933, 988 or 711.** For an hour after somebody on the account
+  called 911, nothing is shown or looked up for a call that may be the dispatcher
+  ringing back, and nothing at all to somebody who is on the phone. While the
+  browser phone is on a 911 call, or 911 may ring it back, there is no notice, and
+  none on the page with the dial pad.
+- **Hidden numbers, colleagues and your own numbers** are never looked up in
+  HubSpot, nor is anything for an account that holds health information. A number is
+  asked for only when somebody with the notice on has the portal open. What was
+  found is remembered for ten minutes, in the server's memory only.
+- **Everybody with the notice on sees the HubSpot contact's name and company** for
+  calls that ring them, whether or not they have a login at HubSpot. The link asks
+  them to sign in there.
+
+| What you see | Why |
+|---|---|
+| No notice at all | It is switched off for that person, the phone that rings is on somebody else's line, or the live connection cannot be had ([live-connection.md](live-connection.md)) |
+| The number and no contact | Nobody in HubSpot has it as phone or mobile phone, HubSpot was too slow, or its daily limit is used up |
+| A notice that is still there after you answered | It is asked about again every five seconds and goes then |
+
+On the server there is nothing to set up. It hears of a ringing call from the same
+place as the app's missed-call notices, after the switch has gone on with the call,
+and sends the switch nothing.

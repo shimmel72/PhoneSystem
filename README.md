@@ -2024,6 +2024,15 @@ recording or a voicemail, and nothing of 911, 933, 988 or 711. Like Slack, it is
 not mentioned until you have registered an app there.
 [docs/integrations.md](docs/integrations.md#hubspot).
 
+### Who is calling
+
+While a phone on somebody's line rings, the portal they have open can show who it
+is: the number, the name from the account's Directory, and the contact in the
+company's HubSpot if one is connected. Each person switches it on for themselves
+(**Settings → You**, or **Password and sign-in** on the page of somebody who only
+has a phone). It is a notice and answers nothing; nothing is shown of calls with
+911. [docs/integrations.md](docs/integrations.md#who-is-calling).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

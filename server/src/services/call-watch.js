@@ -130,8 +130,8 @@ export class CallWatch {
     return {
       tenantId: p?.tenantId ?? null,
       onCall: Boolean(p?.up.size),
-      ringing: [...(p?.rings ?? [])].map(({ call, lineId, line, fromNumber, fromName, direction, via, at }) => (
-        { call: call.id, lineId, line, fromNumber, fromName, direction, via, at })),
+      ringing: [...(p?.rings ?? [])].map(({ call, lineId, line, fromNumber, fromName, to, direction, via, at }) => (
+        { call: call.id, lineId, line, fromNumber, fromName, to, direction, via, at })),
     };
   }
 

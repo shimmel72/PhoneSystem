@@ -1,6 +1,6 @@
 import { db } from '../../db/index.js';
 import { isPublic } from '../call-watch.js';
-import { PROVIDERS } from './index.js';
+import { PROVIDERS, offered, whyNothingLeaves } from './index.js';
 
 /**
  * Who a telephone number belongs to, in the CRM an account connected.
@@ -54,4 +54,48 @@ export async function addPerson(c, number, name, o) {
   const person = await PROVIDERS[c.provider].addContact(c, { name, number: number.length === 10 ? `+1${number}` : `+${number}` }, o);
   remember(`${c.id}|${number}`, [person]);
   return person;
+}
+
+/** Longer than this and the name is of no use: the phone has been answered. */
+const RINGING_MS = 2500;
+
+/**
+ * Who is calling, for a page that is open while the phone rings. Never waits
+ * long, never says why it knows nothing, and asks once for a whole group.
+ */
+export class CrmLookup {
+  #asking = new Map(); // connection|number -> the question that is under way
+
+  #connection(tenantId) {
+    return db
+      .prepare("SELECT * FROM connections WHERE tenant_id = ? AND status = 'ok' ORDER BY id")
+      .all(tenantId)
+      .find((c) => PROVIDERS[c.provider]?.crm && offered(c.provider));
+  }
+
+  #shown = (c, people) => people.map((p) => ({ name: p.name, company: p.company, link: /^https:\/\//.test(p.link) ? p.link : '', service: PROVIDERS[c.provider].name }));
+
+  /** What is remembered, without asking anybody. */
+  known(tenantId, number) {
+    const c = this.#connection(tenantId);
+    const had = c && !whyNothingLeaves(tenantId) && known.get(`${c.id}|${lookable(tenantId, number)}`);
+    return had && Date.now() - had.at < KEEP_MS ? this.#shown(c, had.people) : [];
+  }
+
+  async find(tenantId, number) {
+    const c = this.#connection(tenantId);
+    const n = c && !whyNothingLeaves(tenantId) ? lookable(tenantId, number) : '';
+    if (!n) return [];
+    const key = `${c.id}|${n}`;
+    if (!this.#asking.has(key)) {
+      // A limit, a fault or an approval that is over: no name, and the queue finds out by itself.
+      const question = peopleWith(c, n, { quick: true, by: Date.now() + RINGING_MS }).catch(() => []).finally(() => this.#asking.delete(key));
+      this.#asking.set(key, question);
+    }
+    let timer;
+    const late = new Promise((done) => { timer = setTimeout(done, RINGING_MS, []); });
+    const people = await Promise.race([this.#asking.get(key), late]);
+    clearTimeout(timer);
+    return this.#shown(c, people);
+  }
 }

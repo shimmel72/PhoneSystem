@@ -115,6 +115,26 @@ test('nothing is opened until something listens, and it says nobody is there', a
   assert.equal(streams().length, 2);
 });
 
+test('whoever wants to know hears that it is there, and that it is there again', async () => {
+  const s = stream();
+  answers.push(s, new Response('', { status: 502 }), stream());
+  let there = 0;
+  live.listen('live', () => (there += 1));
+  await breath();
+  assert.equal(there, 0, 'not before the first word');
+  s.say(HELLO);
+  await breath();
+  assert.equal(there, 1);
+  const last = answers.at(-1);
+  s.end();
+  await breath();
+  for (let i = 0; i < 20 && streams().length < 3; i++) await pass(2000);
+  assert.equal(there, 1);
+  last.say(HELLO);
+  await breath();
+  assert.equal(there, 2);
+});
+
 test('an answer that is held back on the way is given up, for ten minutes', async () => {
   // The status and the headers come, and never a word.
   answers.push(stream(), stream());
