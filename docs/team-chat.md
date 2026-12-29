@@ -25,9 +25,9 @@ Turning either off closes it at once for everybody on the account. What was
 written is kept, and is there again when it is turned back on.
 
 The administrator also sets how long a message can be changed after it is sent
-(a day to begin with, 0 for never), whether people may delete their own, and
-whether anybody may start a channel or only administrators, and whether people
-may send files.
+(a day to begin with, 0 for never), whether people may delete their own, whether
+anybody may start a channel or only administrators, whether people may send
+files, and [how long messages are kept](#how-long-it-is-kept).
 
 It adds nothing to a bill.
 
@@ -139,9 +139,10 @@ opened again.
 
 ## Who can read what
 
-**The people in a conversation, and nobody else.**
+**The people in a conversation**, and an administrator of the account who asks for a
+[copy](#copies), which leaves a record.
 
-- An administrator of the account does not read a conversation they are not in,
+- Otherwise an administrator of the account does not read a conversation they are not in,
   and is not told that it exists. A private channel is not hinted at either.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
@@ -153,7 +154,8 @@ opened again.
   turned on or off or set differently, that a channel was made, changed or
   archived, who was put in one or taken out, and that a message was deleted: by
   number, without a name or a word. Starting a conversation between two people
-  or a group is not in it at all, since that would say who talks to whom.
+  or a group is not in it at all, since that would say who talks to whom. The reasons
+  given for holds and copies are in it, as they were typed.
 
 What was written is encrypted in the database with the portal's own key
 ([encryption.md](encryption.md)). **It is not end-to-end encryption.** The server
@@ -163,19 +165,94 @@ which kind of picture, and the **name and topic of a channel**. The page says th
 
 ## How long it is kept
 
-Until somebody deletes it, or the account is closed and its records are removed.
-There is no automatic deletion, no legal hold and no export yet. If you have
-been told to keep an account's messages for a legal matter, turn off *People may
-delete their own messages*, set the time for changing one to 0, and tell whoever
-runs the channels not to delete. Do not make chat available to an account that
-must delete messages after a set time.
+**Until somebody deletes it**, unless an administrator of the account chooses a time:
+**Settings → Calls → Team chat → Messages and files are kept**, from 30 days to
+7 years (the API takes any number of days from 7). Older messages are then deleted for
+good, for everybody, with their files, every hour. The conversations stay, and who is in them.
+**Details** in every conversation says how long.
 
-A deleted message is emptied where it is kept, its files with it, and leaves "This
-message was deleted" in its place. Backups made before that still hold it, encrypted, until
-they age out.
+Nothing is deleted by accident of a click or a clock:
+
+- Choosing fewer days first says how many messages and files would go, and asks.
+- It begins a day after it was chosen. Until then a longer time can be chosen and
+  nothing is lost.
+- It waits until the server's clock has run for a day without a jump, and after the
+  portal was off for three days or more. A message goes only if those written before
+  it are as old, whatever date one of them has.
+- It stops at a legal hold.
+
+What went is in the activity log as numbers: `chat.expired`.
+
+A message somebody deletes is emptied where it is kept, its files with it, and leaves
+"This message was deleted" in its place. **Backups** made before still hold it,
+encrypted, until they age out, and so they do what went by age.
 
 When a login is deleted, that person's messages stay for those they wrote to,
-with their name.
+with their name. When the account itself is deleted, all of it goes, files and copies too.
+
+## Legal holds
+
+**Settings → Calls → Team chat → Legal holds → Place a hold**, by an administrator of
+the account, with a reason. It covers everything on the account, one conversation, or
+one person: what they wrote, and what was written where they could read it at the time.
+A person can be held after their login is deleted. An administrator is offered the
+open channels and the conversations they are in; for one they are not in, hold
+somebody in it.
+
+While it is there, what it covers
+
+- is not deleted by age, nor by *Erase what one person wrote*;
+- can still be changed and deleted by the people in it, who are not told. **What it
+  said before is kept**, and so are its files. Nobody in the conversation is given
+  them; they are in a copy (below).
+
+It keeps from the moment it is placed. What was deleted before cannot be brought back.
+Released, it goes on for a day, and then what was only there for it is deleted.
+
+An account with a hold, or with a call recording on hold, **cannot be deleted or
+purged**: the refusal says so.
+
+The platform can place one too, with the account open: for an order it was served
+itself, or for an account that is cancelled. The administrators of the account see that
+their phone company placed it, not why, and cannot release it, as the platform cannot release
+theirs. **If you were told not to tell the customer, do not place it here before you
+have asked your lawyer** ([legal-requests.md](legal-requests.md)).
+
+## Copies
+
+**Settings → Calls → Team chat → Copies → Make a copy**: for a court, an audit, or
+somebody who asks for what is kept about them. **This is the one way an administrator
+gets to read conversations they are not in**, so
+
+- it needs their password and a reason;
+- every administrator of the account sees who asked, when, why and for what, and so does the activity log
+  (`chat.exported`, `chat.export_downloaded`);
+- only whoever asked can download it, for a week. Then it is deleted;
+- everybody in a conversation can read under **Details** that such copies can be made.
+
+Neither a reseller nor the platform can make one.
+
+It has what some people wrote or could read, some conversations, or everything,
+between two days if wanted. It is made in the background, one at a time on an
+account, as zip files of about 25 MB each: a spreadsheet of messages for each
+conversation, the files sent in it, who was in it and when, what messages said before where
+a hold kept that, a README with who asked and why, and the SHA-256 of every file. It
+needs twice its size free on the disk while it is made.
+
+**Download account data** on the Data protection page has none of this. It says how
+many messages and files there are.
+
+## Erasing what one person wrote
+
+**Settings → Calls → Team chat → Erase what one person wrote**, by an administrator of
+the account or by the platform, with their password and the person's name typed. It works
+for somebody whose login is gone. Their messages are emptied, their files deleted, and
+their name, their reactions, and lines such as "Ann added Pat" are taken away.
+
+It leaves what others wrote, also where it says the name; whatever a legal hold covers,
+and says how many those are; copies made before, until their week is over (press
+**Delete** beside one); and backups, until they age out. After restoring an old backup,
+do it again.
 
 ## Limits
 
@@ -191,9 +268,11 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
   not make the portal set the switch up again.
 - `chat_conversations`, `chat_members`, `chat_messages`, `chat_mentions`,
   `chat_reactions`, `chat_files`, and `chat_events`, which says by number what happened and is
-  kept a week. New columns: `tenants.chat_allowed` (0), `chat_enabled` (0),
+  kept a week. For what is kept: `chat_holds`, `chat_versions`, `chat_exports`, and `chat_periods`,
+  who was in what and until when, which triggers in the database write. New columns: `tenants.chat_allowed` (0), `chat_enabled` (0),
   `chat_edit_minutes` (1440), `chat_user_delete` (1), `chat_who_creates`
-  (`everyone`), `chat_send_files` (1), `chat_storage_mb` (5120).
+  (`everyone`), `chat_send_files` (1), `chat_storage_mb` (5120), `chat_retention_days`
+  (0: for ever), `chat_retention_set_at`.
 - An open page is told of something over the live connection
   ([live-connection.md](live-connection.md)), by number only, and asks for the
   message itself. A page that was away asks `/api/chat/sync` what it missed.
@@ -207,7 +286,8 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
 - With more than one server, each looks in `chat_events` once a second while it
   has a page open, and tells its own pages. On a single server nothing looks. The
   folder of files has to be shared like the recordings.
-- Code: `server/src/services/chat.js` (the rules), `chat-files.js`, `chat-search.js`, `server/src/routes/chat.js`,
+- Code: `server/src/services/chat.js` (the rules), `chat-files.js`, `chat-search.js`,
+  `chat-retention.js` (what may be deleted, and what a hold keeps), `chat-records.js`, `chat-export.js`, `server/src/routes/chat.js`,
   `web/src/pages/Chat.tsx`, `web/src/components/chat/`, `web/src/lib/chat.ts`.
   Every route that answers with somebody's words goes through
   `conversationFor()` or `messageFor()`, which begin with being in the
@@ -244,8 +324,17 @@ GET    /api/chat/files/:id                           the file
 DELETE /api/chat/files/:id                           one's own, not sent yet
 POST   /api/chat/search                              { q, conversation_id?, before? }: results, next, searched_back_to
 GET    /api/chat/settings
-PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates?, files? }  (account administrator)
+PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates?, files?, retention_days?, delete_older? }
+                                                     (account administrator; 409 with how much would go, without delete_older)
 PUT    /api/chat/platform                            { allowed?, storage_mb? }           (platform)
+GET    /api/chat/records                             holds, people, conversations, copies (account administrator, platform)
+POST   /api/chat/holds                               { scope: account|person|conversation, ref_id?, reason }
+POST   /api/chat/holds/:id/release
+GET    /api/chat/records/people/:id                  how much they wrote, and how much is held
+POST   /api/chat/records/people/:id/erase            { password, confirm: their name }
+POST   /api/chat/exports                             { password, reason, scope: account|people|conversation, ref_ids?, from?, to? }  (account administrator)
+GET    /api/chat/exports/:id/parts/:n                one zip file, for whoever asked
+DELETE /api/chat/exports/:id
 ```
 
 `client_key` is the page's own name for a message: the same one sent again
@@ -255,4 +344,6 @@ answers with the message there is, so a lost answer never makes two.
 not in the conversation, a reseller, a member of staff with the same number as a
 customer, and another account. `chat-privacy.test.js` looks for a random phrase
 in every file the portal keeps and everything it prints. `chat-files.test.js` does
-the same with files, and tries each limit.
+the same with files, and tries each limit. `chat-retention.test.js` deletes by age with
+the clock moved, under each kind of hold, on a database from before, and checks that no
+other table changed; and reads what is in a copy.

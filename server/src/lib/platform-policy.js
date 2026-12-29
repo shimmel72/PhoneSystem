@@ -789,6 +789,15 @@ export const POLICY = {
   'GET /api/chat/settings': 'SR',
   'PUT /api/chat/settings': 'F',
   'PUT /api/chat/platform': 'F',
+  // Who was ever in it, holds, and erasing somebody. Copies are the account's alone.
+  'GET /api/chat/records': 'F',
+  'GET /api/chat/records/people/:id': 'F',
+  'POST /api/chat/records/people/:id/erase': 'F',
+  'POST /api/chat/holds': 'F',
+  'POST /api/chat/holds/:id/release': 'F',
+  'POST /api/chat/exports': 'F',
+  'GET /api/chat/exports/:id/parts/:n': 'F',
+  'DELETE /api/chat/exports/:id': 'F',
 
   // hotdesk
   'GET /api/hotdesk': 'SR',

@@ -18,6 +18,8 @@ export type ChatMe = {
   user_id: number;
   can_create_channels: boolean;
   can_send_files: boolean;
+  /** Days what is written is kept, or 0 for until somebody deletes it. */
+  retention_days: number;
   limits: { text: number; people: number; mentions: number; name: number; topic: number; file_bytes: number; files: number };
   unread_total: number;
   last_event: number;

@@ -237,8 +237,11 @@ backup. The portal warns about this at boot.
   the account turns it on. Messages and files are encrypted where they are
   kept on every account, read only by the people in the conversation, and never in the
   activity log. The names and topics of channels are not encrypted, so no
-  patient's name belongs in one. Files are not checked for viruses. There is no legal hold, no automatic deletion
-  and no export yet: do not make it available to an account whose rules need one.
+  patient's name belongs in one. Files are not checked for viruses. How long messages
+  are kept is the account's to choose, and is for ever until it does; legal holds,
+  and copies for an audit or a patient's request, are under Settings → Calls. The
+  Data protection page says how many there are, how long they are kept, and
+  whether any is past its date.
 - **Directory, sites, departments, conference rooms**: carry no health
   information themselves. A conference room's PIN is stored encrypted.
 - **Support requests**: what a customer types into a support request is

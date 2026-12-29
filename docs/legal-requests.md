@@ -64,13 +64,21 @@ more. **Counsel decides; this is for knowing what to ask counsel.**
 ### Keeping
 
 - **Recordings**: put them on legal hold on the **Call recordings** page. A held
-  recording is not deleted by its retention.
+  recording is not deleted by its retention, and keeps the account from being deleted.
+- **Team chat**, where the account has it: open the account, **Settings → Calls → Team
+  chat → Legal holds**. Nothing it covers is deleted by age or by erasing a person, and
+  what a message said before it was changed or deleted is kept from then on. **The
+  account's administrators see that you placed it**, though not why. Where the order
+  forbids telling them, do not place it: ask the lawyer, and meanwhile keep a backup of
+  the database and of the files, made now, out of the turn in which old ones are deleted. You cannot read chat or make a
+  copy of it yourself; an administrator of the account can.
 - **Voicemail, texts and faxes** have no hold. They are deleted on the
   account's schedule (texts at 180 days). Export them now, or lengthen the
   account's retention.
 - **Call records, invoices and the activity log** are not deleted for years
   ([privacy-erasure.md](privacy-erasure.md)).
-- Tell the other administrators not to close or purge the account.
+- An account with a recording or team chat on hold cannot be deleted. For anything
+  else, tell the other administrators not to close or purge the account.
 
 ## What never to do
 

@@ -1,7 +1,8 @@
 import { Router } from 'express';
+import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { HttpError, wrap, parse } from '../lib/http.js';
+import { HttpError, wrap, parse, signInPassword } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import { throttle } from '../middleware/throttle.js';
 import { requireCustomerAdmin } from './extensions.js';
@@ -12,6 +13,9 @@ import {
 } from '../services/chat.js';
 import { FILE_LIMITS, addPart, cancelFile, finishFile } from '../services/chat-files.js';
 import { searchFor } from '../services/chat-search.js';
+import { LEAST_DAYS, wouldGo } from '../services/chat-retention.js';
+import { assertScope, conversationsOfRecord, eraseWords, holdsOf, peopleOfRecord, personOfRecord, placeHold, releaseHold, writtenBy } from '../services/chat-records.js';
+import { beginExport, buildExport, dropExport, exportPart, exportsOf, exportShown } from '../services/chat-export.js';
 
 export const router = Router();
 
@@ -22,14 +26,16 @@ export const router = Router();
  *
  *   the people on the account   -- everything anybody wrote, in the
  *                                  conversations they are in and in no others;
- *   whoever looks after it      -- the switches, and how much is kept. The
- *                                  account's administrator, and the platform.
+ *   whoever looks after it      -- the switches, how long it is kept, and
+ *                                  keeping, copying and erasing it. The
+ *                                  account's administrator, and for some of
+ *                                  it the platform.
  *
  * The first refuses anybody of the platform's or a reseller's before anything
  * else is looked at. They are numbered in a table of their own, so member of
  * staff 12 would otherwise be taken for the customer's person 12.
  *
- * No route here takes an account from the address or the body, except the two
+ * No route here takes an account from the address or the body, except those
  * at the end for whoever looks after it.
  */
 
@@ -376,22 +382,40 @@ router.put(
         user_delete: z.boolean().optional(),
         who_creates: z.enum(['everyone', 'admins']).optional(),
         files: z.boolean().optional(),
+        // How many days messages are kept. 0: until somebody deletes them.
+        retention_days: z.coerce.number().int().min(0).max(36_500).refine((n) => !n || n >= LEAST_DAYS, `At least ${LEAST_DAYS} days, or 0 to keep them`).optional(),
+        /** What would go was shown, and is to go. */
+        delete_older: z.boolean().optional(),
       }),
       req.body,
     );
+    const { delete_older: agreed, ...set } = body;
+    const days = body.retention_days ?? tenant.chat_retention_days;
+    const shorter = days > 0 && (!tenant.chat_retention_days || days < tenant.chat_retention_days);
+    if (shorter && !agreed) {
+      const { messages, files } = wouldGo(tenant.id, days);
+      if (messages) {
+        throw new HttpError(
+          409,
+          `${messages.toLocaleString('en-US')} ${messages === 1 ? 'message is' : 'messages are'} older than ${days} days and would be deleted for good${files ? `, with ${files.toLocaleString('en-US')} ${files === 1 ? 'file' : 'files'}` : ''}.`,
+          { messages: String(messages), files: String(files) },
+        );
+      }
+    }
     if (body.enabled && !tenant.chat_allowed) throw new HttpError(409, 'Chat is not available on this account yet. Ask your phone company to make it available.');
     db.prepare(
       `UPDATE tenants SET chat_enabled = coalesce(?, chat_enabled), chat_edit_minutes = coalesce(?, chat_edit_minutes),
               chat_user_delete = coalesce(?, chat_user_delete), chat_who_creates = coalesce(?, chat_who_creates),
-              chat_send_files = coalesce(?, chat_send_files) WHERE id = ?`,
+              chat_send_files = coalesce(?, chat_send_files), chat_retention_days = ?,
+              chat_retention_set_at = CASE WHEN ? THEN datetime('now') ELSE coalesce(chat_retention_set_at, datetime('now')) END WHERE id = ?`,
     ).run(
       body.enabled === undefined ? null : Number(body.enabled), body.edit_minutes ?? null,
       body.user_delete === undefined ? null : Number(body.user_delete), body.who_creates ?? null,
-      body.files === undefined ? null : Number(body.files), tenant.id,
+      body.files === undefined ? null : Number(body.files), days, Number(shorter), tenant.id,
     );
     audit(req, {
       action: body.enabled === undefined || body.enabled === Boolean(tenant.chat_enabled) ? 'chat.settings_changed' : body.enabled ? 'chat.enabled' : 'chat.disabled',
-      entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body,
+      entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: set,
     });
     res.json({ data: chatSettings(tenant.id) });
   }),
@@ -412,5 +436,148 @@ router.put(
       entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body,
     });
     res.json({ data: chatSettings(tenant.id) });
+  }),
+);
+
+// ------------------------------------------------- keeping, copying, erasing ---
+
+/** The account's administrator. Its reseller has no part in it. */
+function administrator(req) {
+  if (ownPerson(req).role !== 'customer_admin') throw new HttpError(403, 'Only an administrator of the account can do this.');
+  return req.user;
+}
+
+/** Them, or the platform, which may have been told by a court to keep something, and has accounts that nobody can sign in to any more. */
+function administratorOrPlatform(req) {
+  if (!req.scope.isSuper) administrator(req);
+  return req.scope.resolveTenant(req);
+}
+
+/**
+ * The password once more, for what lets an administrator read what is not
+ * theirs or cannot be undone: a page left open is not enough, nor a stolen
+ * session. 422 and not 401, which the page takes for a session that is over.
+ */
+const askedAgain = throttle({ name: 'password-again', limit: 20, windowMs: 60 * 60_000, keyBy: byPerson });
+function assertPassword(req, password, action) {
+  if (bcrypt.compareSync(password, req.user.password_hash || '')) return;
+  audit(req, { action, entity: 'tenant', entityId: req.scope.resolveTenant(req).id, tenantId: req.scope.resolveTenant(req).id, detail: { refused: 'wrong password' } });
+  throw new HttpError(422, 'That password is not right.', { password: 'That password is not right' });
+}
+
+const why = z.string().trim().min(1, 'Say why').max(500);
+
+router.get(
+  '/records',
+  wrap(async (req, res) => {
+    const tenant = administratorOrPlatform(req);
+    res.json({
+      data: {
+        holds: holdsOf(tenant.id, req.user),
+        people: peopleOfRecord(tenant.id),
+        conversations: conversationsOfRecord(tenant.id, req.user),
+        exports: req.scope.isSuper ? [] : exportsOf(tenant.id, req.user),
+      },
+    });
+  }),
+);
+
+router.post(
+  '/holds',
+  changing,
+  wrap(async (req, res) => {
+    const tenant = administratorOrPlatform(req);
+    const body = parse(z.object({ scope: z.enum(['account', 'person', 'conversation']), ref_id: id.nullable().optional(), reason: why }), req.body);
+    const hold = placeHold(tenant.id, req.user, body);
+    audit(req, { action: 'chat.hold_placed', entity: 'chat_hold', entityId: hold, tenantId: tenant.id, detail: { scope: body.scope, ref_id: body.ref_id ?? null, ...(req.user.is_staff ? {} : { reason: body.reason }) } });
+    res.status(201).json({ data: holdsOf(tenant.id, req.user).find((h) => h.id === hold) });
+  }),
+);
+
+router.post(
+  '/holds/:id/release',
+  changing,
+  wrap(async (req, res) => {
+    const tenant = administratorOrPlatform(req);
+    const hold = releaseHold(tenant.id, req.user, req.params.id);
+    audit(req, { action: 'chat.hold_released', entity: 'chat_hold', entityId: hold.id, tenantId: tenant.id, detail: { scope: hold.scope, ref_id: hold.ref_id || null } });
+    res.json({ data: holdsOf(tenant.id, req.user).find((h) => h.id === hold.id) });
+  }),
+);
+
+const aDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date').refine((d) => !Number.isNaN(Date.parse(d)), 'There is no such day').or(z.literal('')).optional().default('');
+
+router.post(
+  '/exports',
+  askedAgain,
+  wrap(async (req, res) => {
+    const user = administrator(req);
+    const { password, ...body } = parse(
+      z.object({
+        password: z.string().min(1, 'Your password'), reason: why, scope: z.enum(['account', 'people', 'conversation']),
+        ref_ids: z.array(id).max(100).optional().default([]), from: aDay, to: aDay,
+      }),
+      req.body,
+      signInPassword,
+    );
+    assertPassword(req, password, 'chat.exported');
+    if (body.from && body.to && body.from > body.to) throw new HttpError(422, 'The first day is after the last one.');
+    body.ref_ids = assertScope(user.tenant_id, user, body.scope, body.ref_ids);
+    const { export: made, size } = beginExport(user, body);
+    // Written down before anything is made, whether or not it is ever fetched.
+    audit(req, { action: 'chat.exported', entity: 'chat_export', entityId: made.id, tenantId: user.tenant_id, detail: { ...body, messages: size.messages, files: size.files } });
+    void buildExport(made.id);
+    res.status(202).json({ data: exportShown(made, user) });
+  }),
+);
+
+router.get(
+  '/exports/:id/parts/:n',
+  wrap(async (req, res) => {
+    const user = administrator(req);
+    const n = /^\d{1,4}$/.test(req.params.n) ? Number(req.params.n) : 0;
+    const { e, count, data } = exportPart(user, req.params.id, n);
+    audit(req, { action: 'chat.export_downloaded', entity: 'chat_export', entityId: e.id, tenantId: user.tenant_id, detail: { part: n, of: count } });
+    res.set({
+      'content-type': 'application/zip',
+      'content-disposition': `attachment; filename="chat-${e.created_at.slice(0, 10)}-${e.id}${count > 1 ? `-part-${n}-of-${count}` : ''}.zip"`,
+      'cache-control': 'private, no-store',
+    });
+    res.end(data);
+  }),
+);
+
+router.delete(
+  '/exports/:id',
+  wrap(async (req, res) => {
+    const user = administrator(req);
+    const e = dropExport(user.tenant_id, req.params.id);
+    audit(req, { action: 'chat.export_deleted', entity: 'chat_export', entityId: e.id, tenantId: user.tenant_id });
+    res.json({ data: { ok: true } });
+  }),
+);
+
+/** How much somebody wrote, for asking before it is erased. */
+router.get(
+  '/records/people/:id',
+  wrap(async (req, res) => {
+    const tenant = administratorOrPlatform(req);
+    res.json({ data: { ...personOfRecord(tenant.id, req.params.id), ...writtenBy(tenant.id, req.params.id) } });
+  }),
+);
+
+router.post(
+  '/records/people/:id/erase',
+  askedAgain,
+  wrap(async (req, res) => {
+    const tenant = administratorOrPlatform(req);
+    const { password, confirm } = parse(z.object({ password: z.string().min(1, 'Your password'), confirm: z.string().min(1, 'Type their name') }), req.body, signInPassword);
+    const { name } = personOfRecord(tenant.id, req.params.id);
+    if (confirm.trim() !== name.trim()) throw new HttpError(422, `Type “${name}” to confirm.`, { confirm: `Type “${name}”` });
+    assertPassword(req, password, 'chat.person_erased');
+    const { person, ...done } = eraseWords(tenant.id, req.params.id, req.user.is_staff ? null : req.user.id);
+    // Whose, by number alone: the name is what was to go.
+    audit(req, { action: 'chat.person_erased', entity: 'user', entityId: person.id, tenantId: tenant.id, detail: done });
+    res.json({ data: done });
   }),
 );

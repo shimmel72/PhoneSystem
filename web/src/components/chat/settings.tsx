@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, qs } from '../../lib/api';
+import { api, ApiError, qs } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { NOT_911 } from '../../lib/chat';
 import { fileSize } from '../../lib/chat-text';
 import { put, useAction } from '../../lib/hooks';
-import { Button, Card, CardHeader, ErrorNote, Field, Select, Toggle } from '../ui';
+import { may } from '../../lib/may';
+import { Button, Card, CardHeader, ErrorNote, Field, Modal, Select, Toggle, useToast } from '../ui';
+import { ChatRecords } from './records';
 
-type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number; files: boolean; file_bytes: number; storage_mb: number };
+type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number; files: boolean; file_bytes: number; storage_mb: number; retention_days: number };
 
+const KEEP: [number, string][] = [[0, 'Until somebody deletes them'], [30, 'For 30 days'], [90, 'For 90 days'], [180, 'For 180 days'], [365, 'For a year'], [1095, 'For 3 years'], [2190, 'For 6 years'], [2555, 'For 7 years']];
 const EDIT: [number, string][] = [[0, 'Never'], [5, 'For 5 minutes'], [60, 'For an hour'], [1440, 'For a day'], [10_080, 'For a week'], [525_600, 'For a year']];
 /** How much the platform gives for files. */
 const ROOM: [number, string][] = [[1024, '1 GB'], [5120, '5 GB'], [10_240, '10 GB'], [25_600, '25 GB'], [51_200, '50 GB'], [102_400, '100 GB']];
@@ -49,8 +52,8 @@ export function ChatAllowed({ tenantId }: { tenantId: number }) {
       )}
       <p className="text-xs text-slate-500 dark:text-neutral-400">
         {data?.allowed ? (data.enabled ? 'The account has it turned on.' : 'The account has not turned it on.') : 'Nothing on the account mentions it until it is available.'}{' '}
-        Neither you nor a reseller can read what is written. It is kept until somebody deletes it: there is no legal hold, no
-        automatic deletion and no export yet, so do not offer it to an account whose rules need one.
+        Neither you nor a reseller can read what is written. How long it is kept, legal holds and copies of it are the account’s own to
+        set, under Settings, Calls. You can place a hold there too.
       </p>
     </div>
   );
@@ -58,7 +61,7 @@ export function ChatAllowed({ tenantId }: { tenantId: number }) {
 
 /** The account's own settings for chat. Drawn for a customer only once it is available to them. */
 export function ChatSettingsCard({ tenantId, className }: { tenantId: number; className?: string }) {
-  const { user, isPlatform } = useAuth();
+  const { user, isPlatform, isSuper } = useAuth();
   const mine = user?.role === 'customer_admin';
   const { data, error, key } = useChatSettings(tenantId);
   const [asking, setAsking] = useState(false);
@@ -68,7 +71,7 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
     success: (d: ChatSettings, body) => (body.enabled === undefined ? 'Saved' : d.enabled ? 'Chat is on. It is in the menu' : 'Chat is off. What was written is kept'),
     onDone: () => setAsking(false),
   });
-  if (!isPlatform && !data?.allowed) return null;
+  if (!isPlatform && !data?.allowed && !(mine && data?.bytes)) return null;
   return (
     <Card className={className}>
       <CardHeader title="Team chat" subtitle="People on the account write to each other, one to one, in groups and in channels" />
@@ -110,6 +113,7 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
                 </Select>
               </Field>
             </div>
+            <KeepFor data={data} mine={mine} saved={key} />
             <Toggle label="People may delete their own messages" checked={data.user_delete} disabled={!mine || save.isPending} onChange={(v) => save.mutate({ user_delete: v })} />
             <div className="space-y-1">
               <Toggle label="People may send files" checked={data.files} disabled={!mine || save.isPending} onChange={(v) => save.mutate({ files: v })} />
@@ -119,13 +123,64 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
               </p>
             </div>
             <p className="text-xs text-slate-500 dark:text-neutral-400">
-              A conversation is read by the people in it and by nobody else. {mine ? 'You do not see one you are not in, and your phone company has no page that opens one.' : 'It cannot be opened from here.'}{' '}
-              Messages and files are encrypted where they are kept, and are kept until somebody deletes them. The messages take {fileSize(data.bytes)} at the moment. The names
+              A conversation is read by the people in it. {mine ? 'You do not see one you are not in, except in a copy you ask for below, and your phone company has no page that opens one.' : 'It cannot be opened from here.'}{' '}
+              Messages and files are encrypted where they are kept. The messages take {fileSize(data.bytes)} at the moment. The names
               and topics of channels are not encrypted.
             </p>
           </>
         )}
+        {/* Also where chat was taken away again: what was written is still there. */}
+        {data && (data.allowed || data.bytes > 0) && (mine || (isSuper && may('GET /api/chat/records'))) && <ChatRecords tenantId={tenantId} />}
       </div>
     </Card>
+  );
+}
+
+/** How long messages are kept. Fewer days delete, so what would go is said first. */
+function KeepFor({ data, mine, saved }: { data: ChatSettings; mine: boolean; saved: unknown[] }) {
+  const toast = useToast();
+  const [asked, setAsked] = useState<{ days: number; why: string } | null>(null);
+  const save = useAction({
+    request: async ({ days, agreed }: { days: number; agreed?: boolean }) => {
+      try {
+        return await put('/chat/settings', { retention_days: days, ...(agreed ? { delete_older: true } : {}) });
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.status !== 409 || agreed) throw err;
+        setAsked({ days, why: err.message });
+        return null;
+      }
+    },
+    invalidate: [saved, ['chat', 'me']],
+    onDone: (d: ChatSettings | null) => {
+      if (!d) return;
+      toast(d.retention_days ? `Kept for ${d.retention_days} days` : 'Kept until somebody deletes them', 'good');
+      setAsked(null);
+    },
+  });
+  return (
+    <div className="space-y-1">
+      <Field label="Messages and files are kept" className="sm:max-w-[calc(50%-0.5rem)]">
+        <Select value={data.retention_days} disabled={!mine || save.isPending} onChange={(e) => save.mutate({ days: Number(e.target.value) })}>
+          {!KEEP.some(([n]) => n === data.retention_days) && <option value={data.retention_days}>For {data.retention_days} days</option>}
+          {KEEP.map(([n, said]) => <option key={n} value={n}>{said}</option>)}
+        </Select>
+      </Field>
+      <p className="text-xs text-slate-500 dark:text-neutral-400">
+        {data.retention_days ? 'Older ones are deleted for good, for everybody, with their files. A legal hold keeps what it covers.' : 'Nothing is deleted by age.'}
+      </p>
+      {asked && (
+        <Modal open onClose={() => setAsked(null)} title="Delete what is older?">
+          <div className="space-y-4 text-sm text-slate-700 dark:text-neutral-300">
+            <ErrorNote error={save.error} />
+            <p>{asked.why}</p>
+            <p>It begins a day from now, and goes on each day after that. Until then you can choose a longer time and nothing is lost. Afterwards nobody can bring them back.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => setAsked(null)}>Keep them</Button>
+              <Button variant="danger" disabled={save.isPending} onClick={() => save.mutate({ days: asked.days, agreed: true })}>Delete after {asked.days} days</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
   );
 }

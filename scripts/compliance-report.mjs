@@ -123,14 +123,16 @@ for (const r of reports) {
   say(`${pad('call recordings')}${ret.recordings_days ? `${ret.recordings_days} days` : 'kept for ever'}`);
   say(`${pad('voicemail')}${ret.voicemail_days ? `${ret.voicemail_days} days` : 'until the mailbox is full'}`);
   say(`${pad('faxes')}${ret.fax_days ? `${ret.fax_days} days` : 'kept for ever'}`);
+  const chat = ret.chat;
+  say(`${pad('team chat')}${chat.on ? 'on' : 'off'}, ${chat.messages} messages and ${chat.files} files, ${chat.days ? `${chat.days} days` : 'kept until deleted'}`);
   if (ret.archive_enabled) {
     say(`${pad('archived recordings')}${ret.archive_days ? `${ret.archive_days} days` : 'kept for ever'}`);
   }
-  say(`${pad('under legal hold')}${ret.on_hold}`);
-  const over = ret.overdue.recordings + ret.overdue.voicemail + ret.overdue.fax;
+  say(`${pad('under legal hold')}${ret.on_hold}${chat.holds ? `, and ${chat.holds} on team chat` : ''}`);
+  const over = ret.overdue.recordings + ret.overdue.voicemail + ret.overdue.fax + chat.overdue;
   say(`${pad('past its date, still here')}${over}${over ? '   <- the sweep is behind' : ''}`);
   say(`${pad('destroyed, last 90 days')}${
-    ret.disposed_90d.recordings + ret.disposed_90d.voicemail + ret.disposed_90d.fax}`);
+    ret.disposed_90d.recordings + ret.disposed_90d.voicemail + ret.disposed_90d.fax + chat.disposed_90d}`);
 
   say('');
   say(`  Who opened something, last ${r.access.days} days`);

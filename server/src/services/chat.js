@@ -6,8 +6,9 @@ import { personalPortalSql } from '../lib/personal-portal.js';
 import { publish, openStreams } from '../lib/live-stream.js';
 import { clusterEnabled } from '../lib/cluster.js';
 import {
-  FILE_LIMITS, beginFile, bytesOf, fileBytes, fileShown, filesInWords, filesOn, idsOn, markRemoved, putOn, takeOffDisk, toBeSent,
+  FILE_LIMITS, beginFile, bytesOf, fileBytes, fileShown, filesInWords, filesOn, idsOn, putOn, takeOffDisk, toBeSent,
 } from './chat-files.js';
+import { keepVersion, letGo } from './chat-retention.js';
 
 /**
  * Team chat: messages between the people on one account.
@@ -83,6 +84,8 @@ export function chatSettings(tenantId) {
     files: Boolean(t.chat_send_files),
     file_bytes: fileBytes(t.id),
     storage_mb: t.chat_storage_mb,
+    retention_days: t.chat_retention_days,
+    retention_set_at: t.chat_retention_set_at,
   };
 }
 
@@ -494,7 +497,7 @@ function note(tenantId, conversationId, kind, { ref = 0, userId = null } = {}) {
 }
 
 /** Does the work in one go, and then tells of whatever it noted. */
-function inOneGo(work) {
+export function inOneGo(work) {
   const noted = [];
   const answer = db.transaction(() => work((...args) => noted.push(note(...args))))();
   // Several servers: each reads the table and tells its own pages (watchOthers).
@@ -610,12 +613,12 @@ export function typing(user, conversationId) {
 
 // ------------------------------------------------------------- writing ---
 
-const INSERT_MESSAGE = `INSERT INTO chat_messages (tenant_id, conversation_id, user_id, author_name, kind, body, reply_to, client_key)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const INSERT_MESSAGE = `INSERT INTO chat_messages (tenant_id, conversation_id, user_id, author_id, author_name, kind, body, reply_to, client_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 function addMessage(tellOf, user, conversationId, { text, kind = 'text', replyTo = null, clientKey = '' }) {
   const id = Number(
-    db.prepare(INSERT_MESSAGE).run(user.tenant_id, conversationId, user.id, user.name, kind, seal(text), replyTo, clientKey).lastInsertRowid,
+    db.prepare(INSERT_MESSAGE).run(user.tenant_id, conversationId, user.id, user.id, user.name, kind, seal(text), replyTo, clientKey).lastInsertRowid,
   );
   db.prepare("UPDATE chat_conversations SET last_message_id = ?, last_message_at = datetime('now') WHERE id = ?").run(id, conversationId);
   tellOf(user.tenant_id, conversationId, 'message', { ref: id });
@@ -708,6 +711,7 @@ export function edit(user, messageId, { text, mentions = [], everyone = false })
   if (text === open(message.body)) return messageShown(user, message.id);
   const called = calledIn(user, conversation, { text, mentions, everyone });
   inOneGo((tellOf) => {
+    keepVersion(message, 'edited', user.id);
     db.prepare("UPDATE chat_messages SET body = ?, edited_at = datetime('now') WHERE id = ?").run(seal(text), message.id);
     setCalled(user, conversation.id, message.id, called);
     tellOf(user.tenant_id, conversation.id, 'edited', { ref: message.id });
@@ -725,9 +729,9 @@ export function remove(user, messageId) {
       message.user_id === user.id && message.kind === 'text' ? 'This account does not let people delete their messages.' : 'You can only delete a message of your own.',
     );
   }
-  const files = idsOn([message.id]);
+  let files = [];
   inOneGo((tellOf) => {
-    markRemoved(files);
+    files = letGo(message.id, keepVersion(message, 'deleted', user.id));
     db.prepare("UPDATE chat_messages SET body = '', deleted_at = datetime('now'), deleted_by = ? WHERE id = ?").run(user.id, message.id);
     db.prepare('DELETE FROM chat_mentions WHERE message_id = ?').run(message.id);
     db.prepare('DELETE FROM chat_reactions WHERE message_id = ?').run(message.id);
@@ -961,6 +965,8 @@ export function chatFor(user) {
       file_bytes: FILE_LIMITS.bytes, files: FILE_LIMITS.perMessage,
     },
     can_send_files: on && Boolean(tenant.chat_send_files),
+    /** How many days what is written is kept, or 0: said to everybody it is about. */
+    retention_days: tenant.chat_retention_days,
     reactions: REACTIONS,
     unread_total: on ? unreadTotal(user) : 0,
     last_event: on ? newestEvent(tenant.id) : 0,

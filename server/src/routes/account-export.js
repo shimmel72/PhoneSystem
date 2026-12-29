@@ -12,6 +12,7 @@ import { connectionsOf } from '../services/connectors/index.js';
 import { callCostFor } from '../lib/call-cost.js';
 import { LOG_ROWS_FOR_CUSTOMER, logRowForCustomer } from '../lib/own-lines.js';
 import { TOLLFREE_ANSWERS, tollFreeAnswers } from '../services/tollfree-verification.js';
+import { chatKept } from '../services/chat-retention.js';
 
 export const router = Router();
 
@@ -152,6 +153,10 @@ async function sendExport(req, res, tenant) {
   const now = new Date();
 
   const account = Object.fromEntries(ACCOUNT_FIELDS.filter((k) => k in tenant).map((k) => [k, tenant[k]]));
+  // How much there is of it, and not a word: what was written is an
+  // administrator's to ask for, with a reason (services/chat-export.js).
+  const { messages, files: sentFiles } = chatKept(t);
+  account.team_chat = { messages, files: sentFiles };
   const users = capped(
     `SELECT u.*, s.name AS site FROM users u LEFT JOIN sites s ON s.id = u.site_id AND s.tenant_id = u.tenant_id
       WHERE u.tenant_id = ? ORDER BY u.id`,
@@ -230,6 +235,7 @@ async function sendExport(req, res, tenant) {
     'Not included: passwords, sign-in secrets, phone and provisioning credentials, voicemail PINs,',
     'card details, and the content of calls (recordings, voicemail and faxes are downloaded from',
     'their own pages in the portal).',
+    ...(messages ? [`Nor what people wrote to each other in Team chat (${messages} messages, ${sentFiles} files): an administrator of`, 'the account makes a copy of that under Settings, Calls, Team chat.'] : []),
     '',
   ].join('\r\n');
 

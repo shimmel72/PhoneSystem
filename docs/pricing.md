@@ -39,8 +39,8 @@ somebody comparing your price per seat with one of those is not comparing the
 same thing. What there is: calls, voicemail, menus and queues, conference rooms
 for sound, recording, fax, texting with customers once it is registered, a
 browser phone and a mobile app. There is also a plain [team chat](team-chat.md) you
-can make available to an account. It adds nothing to the bill, and it is text only:
-no files, no search, and nothing on the mobile app.
+can make available to an account. It adds nothing to the bill. It has files,
+search, retention and legal holds, and it is not on the mobile app.
 
 Every quote a prospect reads says so in a sentence under the prices, on the page,
 in the email and in the printed version. The wording is `SCOPE_NOTE` in

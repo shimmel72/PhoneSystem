@@ -62,8 +62,10 @@ const isProgram = (b) =>
   ['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface'].includes(b.toString('hex', 0, 4));
 const noPrograms = () => new HttpError(422, 'Programs cannot be sent in chat, because opening one runs it.');
 
-/** In the clear or not, everything a file may be while it still takes up room. */
+/** Everything a file may be while it is somebody's. */
 const THERE = "status IN ('uploading', 'stored')";
+/** And while it still takes up room: one kept for a legal hold does. */
+const ON_DISK = "status IN ('uploading', 'stored', 'held')";
 
 /**
  * Beside the database, the one place the portal can always write: the
@@ -95,7 +97,7 @@ export function cleanName(typed) {
 }
 
 const sum = (sql, ...params) => db.prepare(`SELECT coalesce(sum(bytes), 0) AS bytes, count(*) AS n FROM chat_files WHERE ${sql}`).get(...params);
-export const fileBytes = (tenantId) => sum(`tenant_id = ? AND ${THERE}`, tenantId).bytes;
+export const fileBytes = (tenantId) => sum(`tenant_id = ? AND ${ON_DISK}`, tenantId).bytes;
 
 const size = (bytes) => (bytes >= 1024 * MB ? `${+(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`);
 
@@ -268,6 +270,12 @@ export function markRemoved(ids) {
   for (const id of ids) mark.run(id);
 }
 
+/** Deleted with its message, and kept for a legal hold: gone for everybody in the conversation, and still on the disk. */
+export function setAside(ids) {
+  const mark = db.prepare("UPDATE chat_files SET status = 'held' WHERE id = ? AND status = 'stored'");
+  for (const id of ids) mark.run(id);
+}
+
 export function takeOffDisk(ids) {
   let gone = 0;
   for (const id of ids) {
@@ -287,7 +295,7 @@ export function takeOffDisk(ids) {
   return gone;
 }
 
-function discard(ids) {
+export function discard(ids) {
   markRemoved(ids);
   takeOffDisk(ids);
 }

@@ -325,7 +325,7 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
           )}
           {messages && !more.before && !messages.some((m) => m.kind === 'text') && !unsent.length && (
             <p className="px-4 py-8 text-center text-sm text-slate-500 dark:text-neutral-400">
-              {c.kind === 'dm' ? `Nothing here yet. What you write is read by you and ${c.title}, and by nobody else.` : 'Nothing written here yet.'}
+              {c.kind === 'dm' ? `Nothing here yet. What you write is for you and ${c.title}. Details says who else can come to read it.` : 'Nothing written here yet.'}
             </p>
           )}
           {messages?.map((m, i) => {

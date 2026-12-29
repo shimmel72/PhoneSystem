@@ -56,7 +56,7 @@ const KINDS = [
     kind: 'chat',
     table: 'chat_files',
     resolve: resolveChatFile,
-    live: "status = 'stored'",
+    live: "status IN ('stored', 'held')",
     always: true,
   },
 ];

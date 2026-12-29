@@ -4261,9 +4261,11 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_tenant ON chat_messages(tenant_id, 
 -- is. A file belongs to whoever is uploading it until it is sent with a
 -- message, and from then on to whoever may read that message.
 --
--- status: uploading, stored, or removed. A removed one keeps its size for a
--- day, for the most one person may upload in one, and its path until the file
--- is really gone.
+-- status: uploading, stored, held or removed. A held one was deleted with its
+-- message while a legal hold covered it: nobody in the conversation is given it,
+-- and it is there for the hold. A removed one keeps its size for a day, for
+-- the most one person may upload in one, and its path until the file is really
+-- gone.
 CREATE TABLE IF NOT EXISTS chat_files (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -4283,6 +4285,80 @@ CREATE TABLE IF NOT EXISTS chat_files (
 CREATE INDEX IF NOT EXISTS idx_chat_files_message ON chat_files(message_id);
 CREATE INDEX IF NOT EXISTS idx_chat_files_conversation ON chat_files(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_chat_files_tenant ON chat_files(tenant_id, user_id);
+
+-- Who could read what, and when: a row for each time somebody was in a
+-- conversation, kept by the triggers in db/index.js and not by any route.
+-- chat_members forgets it when somebody leaves and comes back, and altogether
+-- when their login is deleted; a legal hold on a person has to know it still.
+-- person_id is a login's number, which is never given out twice, and not a
+-- reference, so that the row stays when the login goes.
+CREATE TABLE IF NOT EXISTS chat_periods (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  person_id       INTEGER NOT NULL,
+  name            TEXT    NOT NULL DEFAULT '',
+  from_message_id INTEGER NOT NULL DEFAULT 0,
+  until_id        INTEGER,                            -- the last one they could read; empty while they are in it
+  joined_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+  left_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_periods_person ON chat_periods(conversation_id, person_id);
+CREATE INDEX IF NOT EXISTS idx_chat_periods_tenant ON chat_periods(tenant_id, person_id);
+
+-- Legal holds (services/chat-retention.js). scope is account, person (what they
+-- wrote and what they could read) or conversation; ref_id is which.
+CREATE TABLE IF NOT EXISTS chat_holds (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scope       TEXT    NOT NULL,
+  ref_id      INTEGER NOT NULL DEFAULT 0,
+  reason      TEXT    NOT NULL,
+  by_platform INTEGER NOT NULL DEFAULT 0,
+  placed_by   TEXT    NOT NULL DEFAULT '',
+  placed_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+  released_by TEXT    NOT NULL DEFAULT '',
+  released_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_holds_tenant ON chat_holds(tenant_id, released_at);
+
+-- What a message said before it was changed or deleted. Written only while a
+-- hold covers it, and gone when none does. body as in chat_messages.
+CREATE TABLE IF NOT EXISTS chat_versions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL,
+  what       TEXT    NOT NULL,                        -- edited | deleted: what was done to it then
+  body       TEXT    NOT NULL DEFAULT '',
+  done_by    INTEGER,
+  created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_versions_message ON chat_versions(message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_versions_tenant ON chat_versions(tenant_id);
+
+-- Copies of messages an administrator asked for (services/chat-export.js).
+-- parts is a list of { file, bytes, sha256 }, encrypted on disk, and gone after
+-- a week. status: building, ready, failed, or gone.
+CREATE TABLE IF NOT EXISTS chat_exports (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL,
+  asked_by    TEXT    NOT NULL DEFAULT '',
+  reason      TEXT    NOT NULL,
+  scope       TEXT    NOT NULL,                       -- account | people | conversation
+  ref_ids     TEXT    NOT NULL DEFAULT '[]',
+  from_date   TEXT    NOT NULL DEFAULT '',
+  to_date     TEXT    NOT NULL DEFAULT '',
+  status      TEXT    NOT NULL DEFAULT 'building',
+  why         TEXT    NOT NULL DEFAULT '',
+  messages    INTEGER NOT NULL DEFAULT 0,
+  files       INTEGER NOT NULL DEFAULT 0,
+  parts       TEXT    NOT NULL DEFAULT '[]',
+  created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  beat_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+  ready_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_exports_tenant ON chat_exports(tenant_id, id);
 
 -- What happened, by number and never in words, for a page that was away to ask
 -- what it missed. user_id: only that person is told. Kept a week.

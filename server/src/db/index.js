@@ -1141,6 +1141,12 @@ export const ADDED_COLUMNS = [
   // platform gives the account for them.
   ['tenants', 'chat_send_files', 'INTEGER NOT NULL DEFAULT 1'],
   ['tenants', 'chat_storage_mb', 'INTEGER NOT NULL DEFAULT 5120'],
+  // How many days messages are kept, 0 for as long as nobody deletes them,
+  // and when that was last made shorter: nothing goes until a day after.
+  ['tenants', 'chat_retention_days', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenants', 'chat_retention_set_at', 'TEXT'],
+  // Whoever wrote it, by a number that stays when the login is deleted.
+  ['chat_messages', 'author_id', 'INTEGER'],
   // Hot desking (services/hotdesk.js). Off until an administrator turns it
   // on; the sign-out time is "HH:MM" in the account's zone, '' for none.
   ['tenants', 'hotdesk_enabled', 'INTEGER NOT NULL DEFAULT 0'],
@@ -2156,6 +2162,45 @@ function createSeatTriggers() {
   `);
 }
 
+/**
+ * Keeps chat_periods: who was in which conversation, from where to where.
+ *
+ * Triggers and not the code that adds and removes people, because the one that
+ * matters most is nobody's code: a deleted login takes its chat_members rows
+ * with it, and what that person could read has to be known afterwards. Each one
+ * only writes to a table nothing else writes, so the change that fires it is
+ * never refused by it.
+ */
+function createChatPeriods() {
+  const begin = `
+    INSERT INTO chat_periods (tenant_id, conversation_id, person_id, name, from_message_id)
+    VALUES (NEW.tenant_id, NEW.conversation_id, NEW.user_id, coalesce((SELECT name FROM users WHERE id = NEW.user_id), ''), NEW.from_message_id);`;
+  const end = `
+    UPDATE chat_periods SET left_at = datetime('now'),
+           until_id = coalesce((SELECT last_message_id FROM chat_conversations WHERE id = OLD.conversation_id), 0)
+     WHERE conversation_id = OLD.conversation_id AND person_id = OLD.user_id AND until_id IS NULL;`;
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS chat_period_on_insert AFTER INSERT ON chat_members
+    WHEN NEW.left_at IS NULL BEGIN ${begin} END;
+    CREATE TRIGGER IF NOT EXISTS chat_period_on_return AFTER UPDATE OF left_at ON chat_members
+    WHEN OLD.left_at IS NOT NULL AND NEW.left_at IS NULL BEGIN ${begin} END;
+    CREATE TRIGGER IF NOT EXISTS chat_period_on_leave AFTER UPDATE OF left_at ON chat_members
+    WHEN OLD.left_at IS NULL AND NEW.left_at IS NOT NULL BEGIN ${end} END;
+    CREATE TRIGGER IF NOT EXISTS chat_period_on_delete AFTER DELETE ON chat_members
+    WHEN OLD.left_at IS NULL BEGIN ${end} END;
+
+    -- Whoever was in one before this was kept, as far as it is known.
+    INSERT INTO chat_periods (tenant_id, conversation_id, person_id, name, from_message_id, joined_at, left_at, until_id)
+    SELECT m.tenant_id, m.conversation_id, m.user_id, u.name, m.from_message_id, m.joined_at, m.left_at,
+           CASE WHEN m.left_at IS NOT NULL THEN coalesce((SELECT max(x.id) FROM chat_messages x
+             WHERE x.conversation_id = m.conversation_id AND x.created_at <= m.left_at), 0) END
+      FROM chat_members m JOIN users u ON u.id = m.user_id
+     WHERE NOT EXISTS (SELECT 1 FROM chat_periods p WHERE p.conversation_id = m.conversation_id AND p.person_id = m.user_id);
+
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_author ON chat_messages(tenant_id, author_id);
+  `);
+}
+
 /** Apply schema.sql, then any post-hoc column changes. Idempotent. */
 export function migrate() {
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
@@ -2190,6 +2235,10 @@ export function migrate() {
              ON payments(processor_id) WHERE processor_id IS NOT NULL`);
 
   createSeatTriggers();
+
+  // At every start, for those written while an older version was put back.
+  db.exec('UPDATE chat_messages SET author_id = user_id WHERE user_id IS NOT NULL AND author_id IS NULL');
+  createChatPeriods();
 
   // Cards, payments and customer records from before each remembered its
   // processor are all from the one processor the portal ever had. The portal

@@ -26,6 +26,7 @@ import { contractFields } from '../services/contracts.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
 import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
 import { removeAccountFiles } from '../services/chat-files.js';
+import { openHolds } from '../services/chat-retention.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -1024,6 +1025,12 @@ router.get(
  * and the platform is the one answerable for them.
  */
 function deletionRefusal(req, tenant) {
+  // Before anything else, and whoever asks: somebody was told to keep it.
+  const held = db.prepare("SELECT count(*) AS n FROM recordings WHERE tenant_id = ? AND legal_hold = 1 AND status IN ('stored', 'archived')").get(tenant.id).n;
+  if (held || openHolds(tenant.id)) {
+    const what = [held && `${held} call ${held === 1 ? 'recording' : 'recordings'}`, openHolds(tenant.id) && 'team chat'].filter(Boolean).join(' and ');
+    return new HttpError(409, `${tenant.name} has ${what} under legal hold. Release the hold first, if it is over.`);
+  }
   const kept = keptRecords(tenant.id);
   if (!kept.length) return null;
   const what = kept.map((k) => `${k.count} ${k.label.toLowerCase()}`).join(', ');

@@ -250,9 +250,32 @@ describe('the switches', () => {
 
   test('whoever looks after the account sees the switches and how much is kept, and no more', async () => {
     const seen = await chat.ok('staff', 'GET', `/settings?tenantId=${ids.tenant}`);
-    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'file_bytes', 'files', 'on', 'storage_mb', 'user_delete', 'who_creates']);
+    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'file_bytes', 'files', 'on', 'retention_days', 'retention_set_at', 'storage_mb', 'user_delete', 'who_creates']);
     assert.ok(seen.bytes > 0);
     assert.equal((await chat.as('pat', 'GET', '/settings')).status, 403);
+  });
+
+  test('holds, copies and erasing are the administrator’s, and some of it the platform’s', async () => {
+    const forAdministrators = [
+      ['GET', '/records'], ['GET', `/records/people/${ids.dee}`], ['POST', `/records/people/${ids.dee}/erase`, { password: 'demo1234', confirm: 'Dee Dunn' }],
+      ['POST', '/holds', { scope: 'account', reason: 'x' }], ['POST', '/holds/1/release'],
+    ];
+    const forTheirOwn = [
+      ['POST', '/exports', { password: 'demo1234', reason: 'x', scope: 'account' }], ['GET', '/exports/1/parts/1'], ['DELETE', '/exports/1'],
+    ];
+    const key = await chat.call('/integrations/keys', { method: 'POST', token: chat.tokens.ann, body: { name: 'k2', access: 'write' } });
+    for (const [method, path, body] of [...forAdministrators, ...forTheirOwn]) {
+      for (const who of ['pat', 'dee', 'eli', 'seller', key.body.data.key]) assert.equal((await chat.as(who, method, path, body)).status, 403, `${who} ${method} ${path}`);
+      assert.equal((await chat.call(`/chat${path}`, { method, body })).status, 401, `nobody: ${method} ${path}`);
+    }
+    for (const [method, path, body] of forTheirOwn) {
+      for (const who of ['staff', 'twin']) assert.equal((await chat.as(who, method, `${path}?tenantId=${ids.tenant}`, body)).status, 403, `${who} ${method} ${path}`);
+    }
+    // Another account's administrator, by number and by saying which account.
+    for (const q of ['', `?tenantId=${ids.tenant}`]) {
+      assert.ok(!(await chat.as('shop', 'GET', `/records/people/${ids.dee}${q}`)).text.includes('Dee Dunn'));
+      assert.doesNotMatch((await chat.as('shop', 'GET', `/records${q}`)).text, /Dee Dunn|Pat Page/);
+    }
   });
 
   test('who may start a channel is the administrator’s to say', async () => {

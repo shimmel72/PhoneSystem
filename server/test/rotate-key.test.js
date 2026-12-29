@@ -168,6 +168,10 @@ describe('rotating the encryption key', () => {
           const user = db.prepare('SELECT * FROM users WHERE tenant_id = 1').get(); const tenant = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
           const { id } = files.beginFile(user, { id: c }, tenant, { name: 'CHAT-NAME.txt', bytes: 9 });
           files.addPart(user, id, 0, Buffer.from('CHAT-FILE')); files.finishFile(user, id);
+          // What a legal hold kept, and a copy waiting to be downloaded.
+          db.prepare("INSERT INTO chat_versions (tenant_id, message_id, what, body) VALUES (1, 1, 'edited', ?)").run(words.sealWords('CHAT-BEFORE'));
+          const e = await import('./src/services/chat-export.js');
+          const made = e.beginExport(user, { reason: 'x', scope: 'account', ref_ids: [] }).export; await e.buildExport(made.id);
         })(),
         // And what signs in to a phone maker's cloud.
         (await import('./src/lib/secrets.js')).encrypt('MAKER-LOGIN')].map((v, i) => i === 3
@@ -203,8 +207,10 @@ describe('rotating the encryption key', () => {
       );
       assert.deepEqual(
         inServer(`await (async () => { const w = await import('./src/lib/chat-words.js'); const f = await import('./src/services/chat-files.js');
-          const file = db.prepare("SELECT * FROM chat_files").get(); return [w.openWords(db.prepare("SELECT body FROM chat_messages WHERE author_name = 'A'").get().body), w.openWords(file.name), f.bytesOf(file).toString()]; })()`),
-        ['CHAT-WORDS', 'CHAT-NAME.txt', 'CHAT-FILE'],
+          const file = db.prepare("SELECT * FROM chat_files").get(); return [w.openWords(db.prepare("SELECT body FROM chat_messages WHERE author_name = 'A'").get().body), w.openWords(file.name), f.bytesOf(file).toString(),
+            w.openWords(db.prepare("SELECT body FROM chat_versions").get().body),
+            (await import('./src/services/chat-export.js')).exportPart({ id: db.prepare('SELECT user_id FROM chat_exports').get().user_id, tenant_id: 1 }, 1, 1).data.subarray(0, 2).toString()]; })()`),
+        ['CHAT-WORDS', 'CHAT-NAME.txt', 'CHAT-FILE', 'CHAT-BEFORE', 'PK'],
       );
     } finally {
       d.done();

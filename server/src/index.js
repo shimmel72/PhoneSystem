@@ -117,6 +117,8 @@ import { pruneTexting } from './services/texting.js';
 import { router as chatRoutes } from './routes/chat.js';
 import { pruneChatEvents, watchOthers } from './services/chat.js';
 import { sweepChatFiles } from './services/chat-files.js';
+import { pruneChat } from './services/chat-retention.js';
+import { sweepExports } from './services/chat-export.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
@@ -766,9 +768,15 @@ function runRetentionSweep() {
     // Files uploaded and never sent, and any that could not be deleted at the time.
     const files = sweepChatFiles();
     if (files.gone || files.stuck) console.log(`[chat] files: deleted ${files.gone}, could not delete ${files.stuck}`);
+    sweepExports();
   } catch (err) {
     console.error(`[chat] prune failed: ${err.message}`);
   }
+  // Messages past the days their account keeps them, where it chose any, and
+  // never one a legal hold covers.
+  pruneChat()
+    .then(({ messages, files }) => messages && console.log(`[chat] retention: deleted ${messages} message(s) and ${files} file(s)`))
+    .catch((err) => console.error(`[chat] retention failed: ${err.message}`));
   // 10DLC registrations still waiting, in case Telnyx's notice was missed.
   // Only does anything with a Telnyx key and a pending registration.
   sweepRegistrations().catch((err) => console.error(`[10dlc] sweep failed: ${err.message}`));
