@@ -23,6 +23,8 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/server ./server
 COPY --from=build /app/web/dist ./web/dist
+# Not compiled: the portal hands it out as it is (server/src/lib/browser-extension.js).
+COPY --from=build /app/extension ./extension
 COPY --from=build /app/package.json ./
 RUN mkdir -p /app/server/data && chown -R node:node /app/server/data
 USER node

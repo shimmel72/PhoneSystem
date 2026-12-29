@@ -1,4 +1,4 @@
-import { post } from '../http.js';
+import { post, reach } from '../http.js';
 
 /**
  * Slack, one way only: a notice in a channel.
@@ -13,18 +13,6 @@ import { post } from '../http.js';
  */
 
 const HOOK = /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]{3,40}\/[A-Za-z0-9]{3,40}\/[A-Za-z0-9]{8,100}$/;
-
-/**
- * The tests' stand-in for Slack, on this machine: never on a production
- * server. The addresses stay Slack's own and are checked as such; only where
- * the request goes changes.
- */
-const reach = (url) => {
-  const standIn = process.env.NODE_ENV === 'production' ? '' : process.env.CONNECTOR_BASE_FOR_TESTS;
-  if (!standIn) return url;
-  const { hostname, pathname, search } = new URL(url);
-  return `${standIn}/${hostname}${pathname}${search}`;
-};
 
 /** What Slack reads as an instruction is written as the letter it is. */
 const letters = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');

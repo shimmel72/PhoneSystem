@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { db } from '../../db/index.js';
 import { leaderOnly } from '../../lib/cluster.js';
 import { decrypt, encrypt } from '../../lib/secrets.js';
-import { PROVIDERS, dropWaiting, offered, settingsOf, stopConnection, whyNothingLeaves, workingAgain } from './index.js';
+import { tellCrm } from './crm.js';
+import { keepAlive } from './tokens.js';
+import { PROVIDERS, askAgain, dropWaiting, giveUpWaiting, goOn, offered, settingsOf, stopConnection, whyNothingLeaves, workingAgain } from './index.js';
 import { wordsOf } from './notices.js';
 
 /**
@@ -57,10 +59,20 @@ function claim(where, ...args) {
     .get(Date.now(), ...args);
 }
 
-/** Sends one, and writes down what came of it. Answers whether the next may follow. */
-async function sendOne(c, job) {
+/** Hands one to a CRM, and answers what came of it in the words below. */
+async function toCrm(c, job) {
+  try {
+    return { meaning: 'ok', ...(await tellCrm(c, job, JSON.parse(decrypt(job.data)))) };
+  } catch (err) {
+    if (!err.meaning) console.error(`[connectors] notice ${job.id} could not be sent: ${err.name}`);
+    else if (err.message.startsWith(`${PROVIDERS[c.provider].name} answered`)) console.error(`[connectors] notice ${job.id}: ${err.message}`);
+    return { meaning: err.meaning ?? 'later', seconds: err.seconds, reason: err.reason };
+  }
+}
+
+/** Hands one to a channel. */
+async function toChannel(c, job) {
   const provider = PROVIDERS[c.provider];
-  const test = job.kind === 'test';
   let status = 0;
   let headers = {};
   try {
@@ -69,14 +81,24 @@ async function sendOne(c, job) {
     // The address is a secret, so only the kind of failure is logged.
     if (!/^(No answer|The answer|The address|E[A-Z_]+$)/.test(err.message)) console.error(`[connectors] notice ${job.id} could not be sent: ${err.name}`);
   }
+  if (status === 429) return { meaning: 'wait', seconds: Number(headers['retry-after']) };
+  return { meaning: status ? provider.meaning(status) : 'later' };
+}
+
+const REFUSALS = ['refused', 'no_permission'];
+
+/** Sends one, and writes down what came of it. Answers whether the next may follow. */
+async function sendOne(c, job) {
+  const test = job.kind === 'test';
+  const { meaning, seconds: asked, reason, skipped } = await (PROVIDERS[c.provider].crm ? toCrm : toChannel)(c, job);
   // Disconnected meanwhile: its rows went with it.
   if (!db.prepare('SELECT 1 FROM connector_jobs WHERE id = ?').get(job.id)) return false;
-  const meaning = status ? provider.meaning(status) : 'later';
   if (meaning === 'ok') {
-    finish(job.id, 'done');
+    finish(job.id, skipped ? 'skipped' : 'done', skipped);
     db.prepare("UPDATE connections SET failures = 0, blocked_until = 0, last_ok_at = datetime('now') WHERE id = ?").run(c.id);
     // A test that arrives is how somebody says that they have mended it.
-    if (test && c.status !== 'ok') workingAgain(c.id);
+    if (test && c.status === 'reconnect') goOn(c.id);
+    else if (test && c.status !== 'ok') workingAgain(c.id);
     return true;
   }
   if (meaning === 'gone') {
@@ -84,23 +106,29 @@ async function sendOne(c, job) {
     stopConnection(c.id, 'gone');
     return false;
   }
+  if (meaning === 'signed_out') askAgain(c.id);
   // Whoever sent a test is watching for the answer: it is tried once.
   if (test) {
-    finish(job.id, 'failed', meaning === 'refused' ? 'refused' : status === 429 ? 'busy' : 'no_answer');
+    finish(job.id, 'failed', reason || (meaning === 'refused' ? 'refused' : meaning === 'wait' ? 'busy' : 'no_answer'));
+    return false;
+  }
+  if (meaning === 'signed_out') {
+    // It waits for whoever approves us again.
+    db.prepare("UPDATE connector_jobs SET status = 'pending', attempts = 0 WHERE id = ?").run(job.id);
     return false;
   }
   if (meaning === 'refused') {
-    finish(job.id, 'failed', 'refused');
+    finish(job.id, 'failed', reason || 'refused');
     const last = db.prepare("SELECT reason FROM connector_jobs WHERE connection_id = ? AND finished_at IS NOT NULL AND kind != 'test' ORDER BY finished_at DESC, id DESC LIMIT ?").all(c.id, REFUSED_IN_A_ROW);
-    if (last.length === REFUSED_IN_A_ROW && last.every((j) => j.reason === 'refused')) {
-      stopConnection(c.id, 'refused');
+    if (last.length === REFUSED_IN_A_ROW && last.every((j) => REFUSALS.includes(j.reason))) {
+      stopConnection(c.id, reason || 'refused');
       return false;
     }
     return true;
   }
-  if (status === 429) {
+  if (meaning === 'wait') {
     // It is there and says when. That is not a failure, and not an attempt.
-    const seconds = Math.min(3600, Math.max(1, Number(headers['retry-after']) || 60));
+    const seconds = Math.min(3600, Math.max(1, asked || 60));
     db.prepare("UPDATE connector_jobs SET status = 'pending', attempts = attempts - 1 WHERE id = ?").run(job.id);
     db.prepare('UPDATE connections SET blocked_until = ? WHERE id = ?').run(Date.now() + seconds * 1000, c.id);
     return false;
@@ -198,8 +226,27 @@ export function retryJob(connectionId, id) {
 
 /** Old results, and attempts to connect that came to nothing. */
 export function sweepConnectors() {
+  giveUpWaiting();
   db.prepare("DELETE FROM connector_jobs WHERE status IN ('done', 'failed', 'skipped') AND finished_at < datetime('now', '-14 days')").run();
   db.prepare('DELETE FROM connector_logins WHERE expires_at < ?').run(Date.now());
+}
+
+/**
+ * The connections whose service forgets an approval that is not used, before it
+ * does: an account that nobody rings for three months would find it gone.
+ */
+export async function keepConnected() {
+  for (const { id, provider, tenant_id: tenant } of db.prepare("SELECT id, provider, tenant_id FROM connections WHERE status = 'ok' ORDER BY id").all()) {
+    const quietMs = PROVIDERS[provider]?.keepAliveMs;
+    if (!quietMs || !offered(provider) || whyNothingLeaves(tenant)) continue;
+    try {
+      await keepAlive(id, quietMs);
+    } catch (err) {
+      // Tried again in an hour, which is also how a refusal is made sure of.
+      if (err.meaning === 'signed_out') askAgain(id);
+      else console.error(`[connectors] connection ${id} could not be kept alive: ${err.meaning ? err.message : err.name}`);
+    }
+  }
 }
 
 export function startConnectorWorker() {
@@ -209,5 +256,9 @@ export function startConnectorWorker() {
     run().catch((err) => console.error(`[connectors] ${err.message}`));
   }, 15_000);
   timer.unref?.();
+  const keep = leaderOnly('connector keys', keepConnected);
+  setInterval(() => {
+    keep().catch((err) => console.error(`[connectors] ${err.message}`));
+  }, 3_600_000).unref?.();
   return timer;
 }

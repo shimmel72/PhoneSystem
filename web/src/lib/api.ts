@@ -386,6 +386,16 @@ type Options = {
    * with `untilSignedOut` as the interval.
    */
   background?: boolean;
+  /**
+   * The first thing a page asks, before it has shown anybody anything: is the
+   * session it found in this browser still one.
+   *
+   * There is no phone on such a page and nothing to leave, so where the answer
+   * is no it is simply a page nobody is signed in on, and goes on as one. A
+   * welcome or reset-password link opens as it would in a new browser, and
+   * any other address comes to the sign-in form by itself.
+   */
+  opening?: boolean;
 };
 
 /** For `refetchInterval`: every so often, until the answer is that the session is over. */
@@ -436,7 +446,7 @@ export function refused(status: number): string {
  * returns only `data`, do not.
  */
 export async function api<T = any>(path: string, options: Options = {}): Promise<T> {
-  const { method = 'GET', body, raw, envelope, background } = options;
+  const { method = 'GET', body, raw, envelope, background, opening } = options;
   // The page is only still here for its call. Another person may have signed in
   // in another tab since, and nothing may be asked in their name.
   if (over && !background) throw isOver();
@@ -470,12 +480,14 @@ export async function api<T = any>(path: string, options: Options = {}): Promise
       if (token && token !== mine) throw said;
       // Not one that another tab has stored.
       if (getToken() === token) setToken(null);
-      // The sign-in form starts again, with nothing.
-      if (signInPage()) mine = null;
+      // The sign-in form starts again, with nothing. So does a page that has
+      // only just been opened.
+      if (signInPage() || opening) mine = null;
       // The first one refused says why. The ones after it were sent with nothing.
       // On the sign-in page too, where the page was opened with a session that is
       // over. What becomes of a sign-in begun there, its form says.
       if (token && (!signInPage() || (token === openedWith && !over))) keepWhyEnded(refusal.error);
+      if (opening) throw said;
       endSession(refusal.session);
       throw isOver();
     }

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Connect this browser</title><link rel="stylesheet" href="window.css"></head>
+<body>
+  <main class="sheet">
+    <h1>Connect this browser</h1>
+    <form id="form">
+      <p>In your portal, open Settings, find <b>Calling from web pages</b>, and press <b>Connect a browser</b>. It shows a code. If you have no page of your own there, ask an administrator of your account for one.</p>
+      <label for="address">The address of your portal</label>
+      <input id="address" type="url" required placeholder="https://" autocomplete="off" spellcheck="false">
+      <label for="code">The code</label>
+      <input id="code" type="text" required maxlength="20" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH">
+      <button class="main">Connect</button>
+      <p class="quiet">Your browser asks whether this extension may talk to that address. It asks about other sites only when you switch one on.</p>
+      <p class="quiet">Whoever uses this browser can then place calls from your phone, which rings first, and see who calls you if you switch that on. Do not connect one that you share.</p>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="done" hidden>
+      <p>To call from here, mark a number on any page, press the right mouse button and choose <b>Call</b>. Or press the extension’s button beside the address bar and switch the numbers on for a site you use often.</p>
+      <label class="check"><input id="notices" type="checkbox"><span>Show who is calling while my phone rings</span></label>
+      <p class="quiet">Dial 911 on the phone itself. Nothing here ever dials it.</p>
+    </section>
+  </main>
+  <script src="portal.js"></script>
+  <script src="connect.js"></script>
+</body>
+</html>

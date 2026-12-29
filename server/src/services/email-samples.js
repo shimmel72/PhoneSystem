@@ -190,6 +190,12 @@ export const SAMPLE_TEMPLATES = [
     when: 'Slack answers that a channel somebody connected is gone, or that the app may not post there any more. Once, until it works again.',
   },
   {
+    slug: 'connection-again',
+    title: 'Connect the CRM again',
+    audience: 'The account’s administrators',
+    when: 'HubSpot, or another service that is told of calls, no longer lets the portal in for an account that connected it. Once, until it is connected again.',
+  },
+  {
     slug: 'call-report',
     title: 'Scheduled call summary',
     audience: 'The account administrators chosen on the report',
@@ -559,6 +565,8 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
     case 'connection-stopped':
       return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'Slack', name: '#front-desk', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
+    case 'connection-again':
+      return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'HubSpot', name: 'acme.example', crm: 'again', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
     case 'call-report':
       return {
         to: 'owner@acme.example',

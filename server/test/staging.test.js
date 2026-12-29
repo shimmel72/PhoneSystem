@@ -38,6 +38,11 @@ before(() => {
   db.prepare("INSERT INTO connector_apps (provider, enabled, client_id, client_secret) VALUES ('slack', 1, 'c', 'enc:v1:x')").run();
   const slack = db.prepare("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'slack', '#front-desk', 'enc:v1:x')").run(tenant).lastInsertRowid;
   db.prepare("INSERT INTO connector_jobs (connection_id, tenant_id, kind, dedupe) VALUES (?, ?, 'missed', 'x')").run(slack, tenant);
+  // A CRM being connected, with what it answered, and a browser that places somebody's calls.
+  const admin = db.prepare("SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1").get(tenant).id;
+  db.prepare("INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, expires_at, answer) VALUES ('x', 'hubspot', ?, ?, ?, 'enc:v1:x')").run(tenant, admin, Date.now() + 600_000);
+  db.prepare("INSERT INTO calling_browsers (tenant_id, user_id, name, token_hash, password_mark) VALUES (?, ?, 'Chrome', 'x', 'x')").run(tenant, admin);
+  db.prepare("INSERT INTO calling_browser_codes (tenant_id, user_id, code_hash, password_mark, expires_at) VALUES (?, ?, 'x', 'x', datetime('now', '+10 minutes'))").run(tenant, admin);
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id) VALUES ('yealink', 'K')").run();
   // The two makers whose account is the platform's own, and a phone still to be taken off one.
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id, access_key, login_name, login_secret) VALUES ('polycom', 'K', 'enc:v1:x', 'Company', ''), ('grandstream', 'K', 'enc:v1:x', 'user', 'enc:v1:x')").run();
@@ -124,6 +129,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.equal(db.prepare("SELECT (SELECT count(*) FROM connections) + (SELECT count(*) FROM connector_jobs) + (SELECT count(*) FROM connector_apps WHERE enabled = 1 OR client_secret != '') AS n").get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);
+  for (const table of ['connector_logins', 'calling_browsers', 'calling_browser_codes']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
   assert.ok(db.prepare('SELECT count(*) AS n FROM tenants').get().n, 'the customers are still there');
   db.close();
   for (const d of ['phonesystem.service.d', 'phonesystem-.service.d']) {

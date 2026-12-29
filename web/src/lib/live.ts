@@ -31,6 +31,9 @@ const NOT_NOW_MS = 10 * 60_000;
 const LINGER_MS = 30_000;
 const AGAIN_MS = [1000, 2000, 5000, 10_000, 30_000];
 
+/** For whoever listens for `live`: it is there, or there again, and what was said meanwhile has to be asked for. */
+const CONNECTED: Told = { event: 'live', data: {} };
+
 const listeners = new Map<string, Set<(data: any) => void>>();
 let up = false;
 let running = false;
@@ -121,7 +124,10 @@ async function inTurn(token: string, mine: AbortController) {
     if ('who' in said) {
       if (holding && up) tabs.postMessage({ up });
     } else if ('up' in said) {
-      if (!holding) up = said.up;
+      if (holding) return;
+      const was = up;
+      up = said.up;
+      if (up && !was) hear(CONNECTED);
     } else hear(said);
   };
   tabs.postMessage({ who: true });
@@ -188,6 +194,7 @@ async function connect(token: string, mine: AbortController, tell: (said: Say) =
           quiet = setTimeout(cut, SILENT_MS);
           up = true;
           tell({ up });
+          hear(CONNECTED);
         } else if (said.event === 'end') {
           if (said.data.why === 'restart') again = 3000;
           else if (said.data.why === 'too_many') again = NOT_NOW_MS;

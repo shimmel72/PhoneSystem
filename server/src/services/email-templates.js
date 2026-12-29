@@ -1213,11 +1213,26 @@ export function callsStoppedEmail({ to, name = '', account = '', support = '', b
   };
 }
 
+/** The same for a CRM, which is told of calls: `again` while what happens waits for them, `stopped` when it does not. */
+const CRM_STOPPED = {
+  again: (service, name) => ({
+    subject: `Connect ${service} again`,
+    what: `${service} no longer lets your phone system in${name ? ` for ${name}` : ''}, so calls are not written there at the moment. Usually our app was removed in ${service}, or whoever approved it has left.`,
+    act: 'To go on, open Settings, then Integrations, and press Connect again. Calls wait three days for that and are written then. After three days they are not. They are in the portal as always.',
+  }),
+  stopped: (service, name) => ({
+    subject: `Calls are no longer written to ${service}`,
+    what: `${service} has turned down everything your phone system wrote there lately${name ? ` for ${name}` : ''}, so it has stopped trying. Usually our app was not given a permission it needs.`,
+    act: 'To start again, open Settings, then Integrations, and connect it again. What happened in between is not written later. It is in the portal as always.',
+  }),
+};
+
 /** To an account's administrators, when a service they connected takes no more notices (services/connectors/). */
-export function connectionStoppedEmail({ to, account = '', service, name = '', link = '', support = '', brand = PLATFORM_BRAND }) {
-  const subject = `Notices to ${service} have stopped`;
-  const what = `${service} no longer takes notices from your phone system${name ? ` for ${name}` : ''}, so nobody there is told of missed calls, voicemail, texts or faxes. Usually the channel was archived or deleted, or our app was removed in ${service}.`;
-  const act = `To start them again, open Settings, then Integrations, and connect the channel again. If you have mended it in ${service}, press Send a test there instead: when it arrives, notices go on. What happened in between is not sent later. It is in the portal as always.`;
+export function connectionStoppedEmail({ to, account = '', service, name = '', link = '', support = '', crm = '', brand = PLATFORM_BRAND }) {
+  const ofCrm = crm && CRM_STOPPED[crm](service, name);
+  const subject = ofCrm ? ofCrm.subject : `Notices to ${service} have stopped`;
+  const what = ofCrm ? ofCrm.what : `${service} no longer takes notices from your phone system${name ? ` for ${name}` : ''}, so nobody there is told of missed calls, voicemail, texts or faxes. Usually the channel was archived or deleted, or our app was removed in ${service}.`;
+  const act = ofCrm ? ofCrm.act : `To start them again, open Settings, then Integrations, and connect the channel again. If you have mended it in ${service}, press Send a test there instead: when it arrives, notices go on. What happened in between is not sent later. It is in the portal as always.`;
   const lines = ['Hello,', '', what, '', act, ...(link ? ['', link] : []), ...(support ? ['', `Questions: ${support}`] : [])];
   return {
     to,

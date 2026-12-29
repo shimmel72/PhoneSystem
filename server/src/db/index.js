@@ -641,6 +641,18 @@ export const ADDED_COLUMNS = [
   ['webhook_endpoints', 'include_words', 'INTEGER NOT NULL DEFAULT 0'],
   ['webhook_deliveries', 'sealed', 'INTEGER NOT NULL DEFAULT 0'],
   ['webhook_deliveries', 'expires_at', 'TEXT'],
+  // A connected service that gives keys for half an hour: one renews at a time.
+  // And a call that went out to a CRM without an answer, which is looked for
+  // there before it is sent again (services/connectors/).
+  ['connections', 'lease_until', 'INTEGER NOT NULL DEFAULT 0'],
+  ['connections', 'lease_by', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_jobs', 'unsure', 'INTEGER NOT NULL DEFAULT 0'],
+  // Which of a service's own addresses is the customer's: the name in front of
+  // .zendesk.com, or of a data centre of Zoho's. A name and never an address (services/connectors/providers/).
+  ['connections', 'place', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_logins', 'place', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_logins', 'answer', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_logins', 'window_hash', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must
@@ -1098,6 +1110,12 @@ export const ADDED_COLUMNS = [
   ['tenants', 'personal_portal', 'INTEGER NOT NULL DEFAULT 0'],
   ['users', 'personal_portal', 'INTEGER'],
   ['users', 'portal_password_at', 'TEXT'],
+  // Who is calling, on the person's open page while their phone rings
+  // (services/ring-notice.js). Each person switches it on for themselves.
+  ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],
+  // Whether the account's people may connect a browser that places their calls
+  // from any web page (lib/calling-browsers.js).
+  ['tenants', 'browser_calling', 'INTEGER NOT NULL DEFAULT 0'],
   ['sessions', 'password_due', 'INTEGER NOT NULL DEFAULT 0'],
   // When the holder of a browser phone accepted the notice about 911 from a
   // browser, and which wording they accepted. Empty until they have; the
@@ -1927,6 +1945,9 @@ function encryptStoredSecrets() {
     // And what opens a connected service, such as a customer's Slack channel.
     ['connections', 'credential'],
     ['connector_apps', 'client_secret'],
+    // What HubSpot, Zoho or Zendesk says on the way back from being approved,
+    // for the ten minutes until the page that asked fetches the key with it.
+    ['connector_logins', 'answer'],
   ];
   let done = 0;
   const run = db.transaction(() => {

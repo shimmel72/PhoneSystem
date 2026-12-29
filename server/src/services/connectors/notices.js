@@ -1,11 +1,13 @@
 import { db } from '../../db/index.js';
-import { neverTold } from './calls.js';
-import { offered, portalAddress, settingsOf, whyNothingLeaves } from './index.js';
+import { nameSent, neverTold } from './calls.js';
+import { CRM_EVENTS, CRM_FOUND } from './crm.js';
+import { PROVIDERS, offered, portalAddress, settingsOf, whyNothingLeaves } from './index.js';
 import { addJob } from './jobs.js';
 
 /**
  * What a connected service is told: who, on which number or line, when, and
  * where to look. Never the words of a text, a transcript, a recording or a fax.
+ * A CRM is told more, and that is in crm.js.
  *
  * Events are found by the webhooks' own reader (services/webhooks.js), which
  * asks noticeTakers() who else wants to know. What it leaves out there never
@@ -23,7 +25,8 @@ export function noticeTakers() {
   const left = new Map();
   const why = (id) => left.get(id) ?? left.set(id, whyNothingLeaves(id)).get(id);
   return db
-    .prepare("SELECT * FROM connections WHERE status = 'ok'")
+    // One that has to be approved again: what happens meanwhile waits for that.
+    .prepare("SELECT * FROM connections WHERE status IN ('ok', 'reconnect')")
     .all()
     .filter((c) => offered(c.provider) && !why(c.tenant_id))
     .map((c) => ({ c, settings: settingsOf(c) }))
@@ -31,14 +34,14 @@ export function noticeTakers() {
     .map(({ c, settings }) => ({
       tenant_id: c.tenant_id,
       created_at: c.told_since,
-      events: settings.events.map((k) => EVENT_OF[k]).join(','),
+      events: settings.events.map((k) => (settings.crm ? CRM_EVENTS : EVENT_OF)[k]).join(','),
       take: (event, eventId, row) => {
         // One that cannot be made sense of is left out. The reader goes on for
         // everybody's webhooks, and would otherwise come back to it for ever.
         try {
-          const found = FOUND[event](row, c.tenant_id);
+          const found = (PROVIDERS[c.provider].crm ? CRM_FOUND : FOUND)[event](row, c.tenant_id);
           if (!found || (found.stored && utc(found.stored) < utc(c.told_since))) return;
-          if (!concerns(c.tenant_id, settings.lines, found)) return;
+          if (!settings.events.includes(found.kind) || !concerns(c.tenant_id, settings.lines, found)) return;
           const { stored: _stored, lines: _lines, ...notice } = found;
           addJob(c, notice, eventId);
         } catch (err) {
@@ -52,11 +55,11 @@ export function noticeTakers() {
 const FOUND = {
   'call.ended': (call, tenantId) => {
     if (call.direction !== 'inbound' || call.result !== 'missed') return null;
-    const rows = db.prepare('SELECT clid, line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
+    const rows = db.prepare('SELECT line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
     return {
       kind: 'missed',
       from: call.from,
-      name: rows.map((r) => /^"([^"]*)"/.exec(String(r.clid ?? '').trim())?.[1]).find(Boolean) ?? '',
+      name: nameSent(tenantId, call),
       to: call.to,
       rang: [...new Set(rows.map((r) => r.line_extension).filter(Boolean))],
       at: call.started_at,
@@ -94,13 +97,13 @@ const FOUND = {
 
 const lastTen = (n) => String(n ?? '').replace(/\D/g, '').slice(-10);
 
-/** Whether it came in on a number, or rang a line, that somebody ticked. */
-function concerns(tenantId, lines, { to, rang, lines: more = [] }) {
+/** Whether it came in on a number, or rang or was made by a line, that somebody ticked. */
+function concerns(tenantId, lines, { to, ours = to, rang, lines: more = [] }) {
   if (!lines) return true;
   const chosen = (table, column, ids) =>
     ids.length ? db.prepare(`SELECT ${column} AS n FROM ${table} WHERE tenant_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(tenantId, ...ids).map((r) => r.n) : [];
   const numbers = chosen('dids', 'e164', lines.dids).map(lastTen);
-  if (lastTen(to) && numbers.includes(lastTen(to))) return true;
+  if (lastTen(ours) && numbers.includes(lastTen(ours))) return true;
   const extensions = chosen('extensions', 'number', lines.extensions);
   return [...rang, ...more].some((n) => extensions.includes(n));
 }
@@ -108,10 +111,10 @@ function concerns(tenantId, lines, { to, rang, lines: more = [] }) {
 // ------------------------------------------------------------------ words ---
 
 /** A name as a caller sent it: one line, and no longer than a name. */
-const clean = (text, most = 80) => String(text ?? '').replace(/[\p{C}\p{Z}\s]+/gu, ' ').trim().slice(0, most);
+export const clean = (text, most = 80) => String(text ?? '').replace(/[\p{C}\p{Z}\s]+/gu, ' ').trim().slice(0, most);
 
 /** (212) 555-0143, or whatever it is where it is not a number like that. */
-function shownNumber(number) {
+export function shownNumber(number) {
   const digits = String(number ?? '').replace(/\D/g, '');
   if (/^1?[2-9]\d{9}$/.test(digits)) {
     const d = digits.slice(-10);
@@ -138,7 +141,7 @@ const HEAD = {
 };
 const PAGE = { missed: '/calls', voicemail: '/voicemail', text: '/texting', fax: '/resources', test: '/settings?tab=integrations' };
 
-function shownTime(at, zone) {
+export function shownTime(at, zone) {
   const opts = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
   try {
     return new Date(at).toLocaleString('en-US', { ...opts, timeZone: zone || 'UTC' });

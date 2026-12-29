@@ -119,6 +119,20 @@ export function countHit({ name, limit = 30, windowMs = 60_000 }, who) {
 }
 
 /**
+ * Whether a budget is used up, without using any of it. For where only the
+ * wrong tries are counted: an office of fifty that connects on one morning is
+ * one address, and is not guessing.
+ */
+export function usedUp({ name, limit }, who) {
+  const key = `${name}:${who}`;
+  try {
+    if (clusterEnabled()) return (db.prepare("SELECT count FROM rate_limits WHERE key = ? AND reset_at > datetime('now')").get(key)?.count ?? 0) >= limit;
+  } catch { /* the counter of this process, then */ }
+  const bucket = buckets.get(key);
+  return Boolean(bucket && Date.now() < bucket.resetAt && bucket.count >= limit);
+}
+
+/**
  * @param name    groups the counter, so two routes do not share a budget
  * @param limit   requests allowed per window
  * @param windowMs

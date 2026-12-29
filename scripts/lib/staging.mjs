@@ -108,6 +108,7 @@ const REACHES_OUT = [
     "UPDATE webhook_deliveries SET status = 'failed', error = 'This is a copy for testing' WHERE status IN ('pending', 'sending')"],
   ['connector_jobs', 'notice(s) waiting for a connected service', "status IN ('pending', 'sending')", 'DELETE FROM connector_jobs'],
   ['connections', 'connected service(s), such as a Slack channel', '1 = 1', 'DELETE FROM connections'],
+  ['connector_logins', 'connection(s) to a service half made, with what it answered', '1 = 1', 'DELETE FROM connector_logins'],
   ['connector_apps', 'registration(s) at a service customers connect', "enabled = 1 OR client_secret != ''", "UPDATE connector_apps SET enabled = 0, client_secret = ''"],
   ['redirect_accounts', 'phone maker account(s) that say where phones register', '1 = 1', 'DELETE FROM redirect_accounts'],
   ['redirect_orphans', 'phone(s) waiting to be taken off a phone maker\'s service', '1 = 1', 'DELETE FROM redirect_orphans'],
@@ -115,6 +116,8 @@ const REACHES_OUT = [
   ['tenant_sso', 'company sign-in(s) with a key', "enabled = 1 OR client_secret != ''", "UPDATE tenant_sso SET enabled = 0, client_secret = ''"],
   ['api_keys', 'API key(s) that open this copy too', '1 = 1', 'DELETE FROM api_keys'],
   ['setup_codes', 'code(s) for setting up a softphone that work on this copy too', '1 = 1', 'DELETE FROM setup_codes'],
+  ['calling_browsers', 'browser(s) that could place calls through this copy', '1 = 1', 'DELETE FROM calling_browsers'],
+  ['calling_browser_codes', 'code(s) for connecting a browser that work on this copy too', '1 = 1', 'DELETE FROM calling_browser_codes'],
 ];
 
 export function databaseProblems(db) {

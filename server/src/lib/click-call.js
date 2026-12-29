@@ -50,7 +50,9 @@ export const CALL_STATES = {
 /** The calls placed here and how they ended. In memory: it is a minute's news, and the call record is the history. */
 const placed = new Map();
 
-const ownerOf = (user) => `${user.is_staff ? 'staff' : 'user'}:${user.id}`;
+const ownerOf = ({ user }) => `${user.is_staff ? 'staff' : 'user'}:${user.id}`;
+/** Who may ask how a call went. A browser with a key of its own is told of the calls it placed, not of its person's others. */
+const askedBy = (req) => (req.callingBrowser ? `browser:${req.callingBrowser.id}` : ownerOf(req));
 
 /**
  * A number as typed or copied, as the digits a keypad would send. Star codes
@@ -66,6 +68,26 @@ export function numberToCall(raw) {
   const number = typed.replace(/[ \u00a0().\-\u2010-\u2015]/g, '');
   if (!/^(?:\*67)?\+?[0-9*#]{2,32}$/.test(number)) throw new HttpError(422, 'Enter a number to call, digits only.');
   return number;
+}
+
+/** Area code and exchange as they are given out, so that neither is ever 911; and a number of any country with its code. */
+const AT_HOME = /^1?[2-9](?!11)\d\d[2-9](?!11)\d{6}$/;
+const worldwide = (digits) => (digits.startsWith('1') ? digits.length === 11 && AT_HOME.test(digits) : /^[2-9]\d{7,14}$/.test(digits));
+
+/**
+ * A whole telephone number of somebody outside, and nothing else: what a browser
+ * with a key of its own may ask for. No star code, no extension, and no short
+ * number of any kind, so there is no way of writing 911 that gets past it. The
+ * pages of the portal hold a pressed number to the same (web/src/lib/dial.ts).
+ */
+export function outsideNumber(raw) {
+  const number = numberToCall(raw);
+  const digits = number.replace(/^\+/, '');
+  const whole = /^\d+$/.test(digits) && (
+    number.startsWith('+') ? worldwide(digits) : AT_HOME.test(digits) || (digits.startsWith('011') && worldwide(digits.slice(3)))
+  );
+  if (whole && !emergencyNumberIn(number)) return number;
+  throw new HttpError(422, 'Only a whole telephone number, with its area code, is called from here. Dial 911 and other short numbers on the phone itself.');
 }
 
 /** Refuses every form of 911 and its kind, unless it is a number the account gave to something of its own. */
@@ -196,7 +218,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
 
   const phone = await phoneFor(tenant, line, deviceId);
 
-  const owner = ownerOf(req.user);
+  const owner = ownerOf(req);
   for (const [name, limit, windowMs, said] of [
     ['click-call-minute', PER_MINUTE, 60_000, 'That is a lot of calls in one minute. Wait a moment and try again.'],
     ['click-call-day', PER_DAY, 86_400_000, `That is ${PER_DAY} calls placed from the portal in a day, which is as many as it will place. Dial on your phone instead.`],
@@ -205,7 +227,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
   }
 
   const call = {
-    id: crypto.randomUUID(), at: now, owner, tenantId: tenant.id, line, to: number,
+    id: crypto.randomUUID(), at: now, owner: askedBy(req), tenantId: tenant.id, line, to: number,
     device: { id: phone.id, label: phone.label || phone.sip_username }, state: 'ringing',
   };
   // Before the switch is asked, or two clicks at once both find the line free.
@@ -224,7 +246,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
     entity: 'extension',
     entityId: ext.id,
     tenantId: tenant.id,
-    detail: { from: line, to: number, device: call.device.label },
+    detail: { from: line, to: number, device: call.device.label, ...(req.callingBrowser ? { asked_from: req.callingBrowser.name } : {}) },
   });
   if (!answer.success) call.state = 'not_connected';
   const reply = { ...answer, ...shown(call), message: answer.success ? CALL_STATES.ringing : answer.message || CALL_STATES.not_connected };
@@ -232,7 +254,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
     if (call.state !== 'ringing') return;
     call.state = state in CALL_STATES ? state : 'unknown';
     // To the open page of whoever pressed the number, and to nobody else's.
-    if (!req.user.is_staff && !req.apiKey) publish({ tenantId: tenant.id, userIds: [req.user.id], event: 'click.result', data: shown(call) });
+    if (!req.user.is_staff && !req.apiKey && !req.callingBrowser) publish({ tenantId: tenant.id, userIds: [req.user.id], event: 'click.result', data: shown(call) });
   });
   return reply;
 }
@@ -240,7 +262,7 @@ export async function placeCall({ req, tenant, line, to, deviceId = null }) {
 /** What became of a call, for the person who placed it and nobody else. */
 export function placedCall({ req, id }) {
   const call = placed.get(String(id));
-  if (!call || call.owner !== ownerOf(req.user) || call.at < Date.now() - KEEP_MS) {
+  if (!call || call.owner !== askedBy(req) || call.at < Date.now() - KEEP_MS) {
     throw new HttpError(404, 'That call is not one you placed in the last ten minutes. Look in Call history.');
   }
   return shown(call);

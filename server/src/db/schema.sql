@@ -3852,6 +3852,34 @@ CREATE TABLE IF NOT EXISTS api_keys (
   created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_tenant ON api_keys (tenant_id);
+-- Browsers that may place calls for one person with the extension
+-- (lib/calling-browsers.js). Only a fingerprint of what each holds is kept. It
+-- belongs to the password the person had then, and an ended one is deleted.
+CREATE TABLE IF NOT EXISTS calling_browsers (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT    NOT NULL,               -- "Chrome on Windows", as the browser says it
+  token_hash    TEXT    NOT NULL UNIQUE,
+  password_mark TEXT    NOT NULL,
+  made_by       TEXT    NOT NULL DEFAULT '',    -- who made the code it was connected with
+  last_seen_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+  last_seen_ip  TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS calling_browsers_by_user ON calling_browsers (user_id);
+CREATE INDEX IF NOT EXISTS calling_browsers_by_tenant ON calling_browsers (tenant_id);
+-- The codes they are connected with: once, for ten minutes, one per person.
+CREATE TABLE IF NOT EXISTS calling_browser_codes (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash     TEXT    NOT NULL UNIQUE,
+  password_mark TEXT    NOT NULL,
+  made_by       TEXT    NOT NULL DEFAULT '',
+  expires_at    TEXT    NOT NULL,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
 
 -- Where an account wants to be told when something happens (G34).
 CREATE TABLE IF NOT EXISTS webhook_endpoints (
@@ -3884,14 +3912,14 @@ CREATE TABLE IF NOT EXISTS connector_calls (
   UNIQUE (tenant_id, call_key)
 );
 
--- Connected services (G34): Slack, and whatever comes to stand beside it.
+-- Connected services (G34): Slack, HubSpot, Zoho CRM, Zendesk, and whatever comes to stand beside it.
 -- services/connectors/ and docs/integrations.md.
 --
 -- What the platform's owner was given on registering this portal at a service.
 -- With no tenant_id it is for every account, which is the only kind so far.
 CREATE TABLE IF NOT EXISTS connector_apps (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider      TEXT    NOT NULL,                -- slack
+  provider      TEXT    NOT NULL,                -- slack | hubspot | zoho | zendesk
   tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
   client_id     TEXT    NOT NULL DEFAULT '',
   client_secret TEXT    NOT NULL DEFAULT '',     -- enc:v1:
@@ -3901,7 +3929,8 @@ CREATE TABLE IF NOT EXISTS connector_apps (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_apps ON connector_apps (provider, COALESCE(tenant_id, 0));
 
--- An account's own place at a service: of Slack, one channel.
+-- An account's own place at a service: of Slack, one channel; of the others, the
+-- whole of theirs.
 CREATE TABLE IF NOT EXISTS connections (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -3911,7 +3940,7 @@ CREATE TABLE IF NOT EXISTS connections (
   name          TEXT    NOT NULL DEFAULT '',     -- '#support'
   credential    TEXT    NOT NULL,                -- enc:v1:, what opens it. Never shown.
   settings      TEXT    NOT NULL DEFAULT '{}',   -- what it is told of, and for which lines
-  status        TEXT    NOT NULL DEFAULT 'ok',   -- ok | stopped
+  status        TEXT    NOT NULL DEFAULT 'ok',   -- ok | reconnect | stopped
   status_reason TEXT    NOT NULL DEFAULT '',     -- a word of ours, never the service's own
   status_at     TEXT,
   told_since    TEXT    NOT NULL DEFAULT (datetime('now')), -- nothing from before is told
@@ -3920,9 +3949,22 @@ CREATE TABLE IF NOT EXISTS connections (
   dropped       INTEGER NOT NULL DEFAULT 0,      -- not kept, because too much was waiting
   last_ok_at    TEXT,
   connected_by  TEXT    NOT NULL DEFAULT '',
-  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  lease_until   INTEGER NOT NULL DEFAULT 0,      -- milliseconds: somebody is fetching a new key for it
+  lease_by      TEXT    NOT NULL DEFAULT '',     -- and who (services/connectors/tokens.js)
+  place         TEXT    NOT NULL DEFAULT ''      -- which of the service's addresses: a name of theirs, never an address
 );
 CREATE INDEX IF NOT EXISTS idx_connections_tenant ON connections (tenant_id, provider);
+
+-- Who of the account is whom in a connected CRM, where the email address does
+-- not say so or says it wrongly. Only what an administrator chose.
+CREATE TABLE IF NOT EXISTS connection_people (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  owner_id      TEXT    NOT NULL,                -- theirs, or 'none'
+  UNIQUE (connection_id, user_id)
+);
 
 -- What is to be sent, and what became of it. Kept 14 days, the facts of the
 -- call only until they are sent.
@@ -3930,7 +3972,7 @@ CREATE TABLE IF NOT EXISTS connector_jobs (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
   tenant_id     INTEGER NOT NULL,
-  kind          TEXT    NOT NULL,                -- missed | voicemail | text | fax | test
+  kind          TEXT    NOT NULL,                -- missed | voicemail | text | fax | answered | outbound | test
   dedupe        TEXT    NOT NULL,                -- the event, so that it is told once
   data          TEXT    NOT NULL DEFAULT '',     -- enc:v1:, emptied when finished
   status        TEXT    NOT NULL DEFAULT 'pending', -- pending | sending | done | failed | skipped
@@ -3939,6 +3981,7 @@ CREATE TABLE IF NOT EXISTS connector_jobs (
   reason        TEXT    NOT NULL DEFAULT '',     -- a word of ours
   created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
   finished_at   TEXT,
+  unsure        INTEGER NOT NULL DEFAULT 0,      -- it went out, and nobody knows whether it arrived
   UNIQUE (connection_id, dedupe)
 );
 CREATE INDEX IF NOT EXISTS idx_connector_jobs ON connector_jobs (connection_id, status, id);
@@ -3953,7 +3996,10 @@ CREATE TABLE IF NOT EXISTS connector_logins (
   tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   back_to     TEXT    NOT NULL DEFAULT '',       -- the address the person was on
-  expires_at  INTEGER NOT NULL                   -- milliseconds
+  expires_at  INTEGER NOT NULL,                  -- milliseconds
+  place       TEXT    NOT NULL DEFAULT '',       -- as connections.place
+  window_hash TEXT    NOT NULL DEFAULT '',       -- of what the page that pressed Connect keeps to itself
+  answer      TEXT    NOT NULL DEFAULT ''        -- what the service said on the way back, encrypted, until the person who began asks for it
 );
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (

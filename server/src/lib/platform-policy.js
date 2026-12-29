@@ -673,14 +673,37 @@ export const POLICY = {
   'DELETE /api/integrations/webhooks/:id': 'F',
 
   // connected services
+  //
+  // Connecting one, and what it is told, is the customer's to choose: it sends
+  // who rang them to another company. Support can end one, as it can end an
+  // API key, for a customer who asks or a service that should not have it
+  // (docs/platform-roles.md). Nobody here sees what opens one.
   'GET /api/connectors': 'SR',
   'POST /api/connectors/:provider/start': 'F',
+  'POST /api/connectors/finish': 'F',
   'POST /api/connectors/:provider/address': 'F',
   'PUT /api/connectors/:id': 'F',
   'DELETE /api/connectors/:id': 'S',
   'POST /api/connectors/:id/test': 'F',
   'GET /api/connectors/:id/activity': 'F',
   'POST /api/connectors/:id/activity/:job/retry': 'F',
+  'GET /api/connectors/:id/people': 'F',
+  'PUT /api/connectors/:id/people': 'F',
+
+  // browsers that place calls
+  //
+  // One's own are a person's, and staff have none. Switching it on for an
+  // account lets every person there keep a key to their calls in a browser,
+  // which is the customer's to decide, and a code is that key. Support can end
+  // one browser, for a laptop that was lost; switching the whole of it off is
+  // the customer's too, as it ends everybody's at once.
+  'GET /api/calling-browsers': 'F',
+  'POST /api/calling-browsers/code': 'F',
+  'DELETE /api/calling-browsers/:id': 'F',
+  'GET /api/calling-browsers/account': 'SR',
+  'PUT /api/calling-browsers/account': 'F',
+  'POST /api/calling-browsers/account/code': 'F',
+  'DELETE /api/calling-browsers/account/:id': 'S',
 
   // organisation
   'GET /api/organisation/sites': 'SR',
@@ -720,6 +743,8 @@ export const POLICY = {
   // my
   'GET /api/my': 'F',
   'GET /api/my/phones': 'F',
+  'GET /api/my/ring-notice': 'F',
+  'PUT /api/my/ring-notice': 'F',
 
   // live
   'GET /api/live/stream': 'F',
@@ -965,6 +990,13 @@ export const OUTSIDE_THE_GATE = new Set([
   'POST /api/sso/exchange',
   'GET /api/connectors/go',
   'GET /api/connectors/callback',
+  'POST /api/click/connect',
+  'GET /api/click/extension.zip',
+  'GET /api/click/me',
+  'DELETE /api/click/me',
+  'POST /api/click/call',
+  'GET /api/click/call/:call',
+  'GET /api/click/stream',
   'GET /api/status',
   'GET /prov/_check',
   'GET /prov/:token/:file',

@@ -177,6 +177,18 @@ const plant = (portal) =>
     run("INSERT INTO shared_contacts (tenant_id, name, number) VALUES (?, '${CONTACT}', '+12165550188')", t.id);
     run("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://hooks.example/${SECRET}url', ?, '[]')", t.id, S('hook'));
     const slack = run("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'slack', '#front-desk', ?)", t.id, S('slack'));
+    // A CRM, the platform's registration there, one being connected, and a browser that places a person's calls.
+    run("INSERT INTO connector_apps (provider, client_id, client_secret, enabled) VALUES ('hubspot', 'c', ?, 1)", S('app'));
+    const crm = run("INSERT INTO connections (tenant_id, provider, external_id, external_name, name, credential, place) VALUES (?, 'hubspot', '77', 'Acme', 'Acme', ?, 'acme')", t.id, S('hubspot'));
+    const person = one("SELECT id FROM users WHERE tenant_id = ? AND role = 'customer_user' ORDER BY id", t.id);
+    const admin = one("SELECT id FROM users WHERE tenant_id = ? AND role = 'customer_admin' ORDER BY id", t.id);
+    run("INSERT INTO connection_people (connection_id, user_id, owner_id) VALUES (?, ?, '901')", crm, person);
+    run("INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, expires_at, answer) VALUES ('${SECRET}login', 'hubspot', ?, ?, ?, ?)", t.id, admin, Date.now() + 600000, S('answer'));
+    db.prepare('UPDATE tenants SET browser_calling = 1 WHERE id = ?').run(t.id);
+    // As lib/calling-browsers.js marks one, or it is not connected any more.
+    const mark = (await import('node:crypto')).createHash('sha256').update('calling-browser ' + db.prepare('SELECT password_hash FROM users WHERE id = ?').get(person).password_hash).digest('hex');
+    const browser = run("INSERT INTO calling_browsers (tenant_id, user_id, name, token_hash, password_mark, made_by) VALUES (?, ?, 'Chrome', '${SECRET}browser', ?, 'admin@acme.demo.com')", t.id, person, mark);
+    run("INSERT INTO calling_browser_codes (tenant_id, user_id, code_hash, password_mark, expires_at) VALUES (?, ?, '${SECRET}code', ?, datetime('now', '+10 minutes'))", t.id, person, mark);
     run("INSERT INTO sms_brands (tenant_id, company_name, ein) VALUES (?, 'Acme', '${SECRET}ein')", t.id);
     run("INSERT INTO reseller_payout_details (reseller_id, method, account_name, routing_number, account_number, account_last4, contact_email) VALUES (1, 'ach', 'Payee', '${SECRET}rtn', ?, '1234', 'pay@example.com')", S('bank'));
     run("INSERT INTO tenant_kyc (tenant_id, id_type, id_value, id_last4) VALUES (?, 'ein', ?, '6789')", t.id, S('kyc'));
@@ -195,6 +207,7 @@ const plant = (portal) =>
       '/routing/paging-groups': at('paging_groups'), slug: 'master-service-agreement', '/provisioning/devices': at('devices', "tenant_id = ? AND kind = 'desk_phone'"), '/voicemail': 1, userId: at('users'), extensionId: at('extensions'), kind: 'unavailable',
       '/organisation/sites': site, '/texting/numbers': did, '/texting/platform/numbers': did,
       '/connectors': slack, provider: 'slack', '/platform/rate-decks': at('rate_decks', '1=1'),
+      crm, '/calling-browsers/account': browser, '/calling-browsers': browser, browserOf: person,
     };`);
 
 describe('what counts as a secret', () => {
@@ -354,6 +367,70 @@ describe('on a running portal', () => {
     assert.ok(answered.status < 300, answered.text);
     assert.equal((await send('platform_support', 'PUT', `/organisation/sites/${site}`, { name: 'Akron', caller_id: '' })).status, 200);
     assert.equal((await send('platform_support', 'DELETE', `/organisation/sites/${site}`)).status, 403);
+  });
+
+  test("a customer's connected services and browsers: Support can end one, and nobody limited connects one", async () => {
+    // What docs/platform-roles.md says, and nothing more: anything else here is a full administrator's.
+    const decided = Object.fromEntries(Object.entries(POLICY).filter(([n, line]) => /\/api\/(connectors|calling-browsers)/.test(n) && line !== 'F'));
+    assert.deepEqual(decided, {
+      'GET /api/connectors': 'SR', 'DELETE /api/connectors/:id': 'S', 'GET /api/calling-browsers/account': 'SR', 'DELETE /api/calling-browsers/account/:id': 'S',
+    });
+    const at = `?tenantId=${IDS['/tenants']}`;
+    const send = (role, method, p, body) => as(role, `${p}${at}`, { method, body });
+    const left = () => portal.inDb(`return {
+      on: db.prepare('SELECT browser_calling AS v FROM tenants WHERE id = ${IDS['/tenants']}').get().v,
+      browsers: db.prepare('SELECT count(*) AS n FROM calling_browsers').get().n,
+      codes: db.prepare('SELECT count(*) AS n FROM calling_browser_codes').get().n,
+      crm: db.prepare("SELECT count(*) AS n FROM connections WHERE provider = 'hubspot'").get().n,
+      logins: db.prepare('SELECT count(*) AS n FROM connector_logins').get().n,
+    };`);
+    const before = left();
+    assert.deepEqual(before, { on: 1, browsers: 1, codes: 1, crm: 1, logins: 1 });
+    for (const role of ROLES) {
+      for (const [method, p, body] of [
+        ['POST', '/connectors/hubspot/start', { place: 'acme' }],
+        ['POST', '/connectors/finish', { finish: 'x', window_secret: 'y' }],
+        ['PUT', `/connectors/${IDS.crm}`, { events: [], lines: null, crm: { unknown: 'log', recording_link: true, words: true } }],
+        ['GET', `/connectors/${IDS.crm}/people`],
+        ['PUT', `/connectors/${IDS.crm}/people`, { people: [] }],
+        ['GET', `/connectors/${IDS.crm}/activity`],
+        ['PUT', '/calling-browsers/account', { on: false }],
+        ['PUT', '/calling-browsers/account', { on: true }],
+        ['POST', '/calling-browsers/account/code', { user_id: IDS.browserOf }],
+        ['POST', '/calling-browsers/code'],
+        ['GET', '/my/ring-notice'],
+      ]) {
+        const r = await send(role, method, p, body);
+        assert.equal(r.status, 403, `${role} ${method} ${p} ${r.text}`);
+        assert.match(r.body.error, REFUSED);
+      }
+      const seen = await send(role, 'GET', '/calling-browsers/account');
+      if (role === 'platform_billing') {
+        assert.equal(seen.status, 403);
+        continue;
+      }
+      assert.equal(seen.status, 200, seen.text);
+      assert.equal(seen.body.data.browsers.length, 1);
+      assert.doesNotMatch(seen.text, new RegExp(SECRET));
+      const services = await send(role, 'GET', '/connectors');
+      assert.ok(services.body.data.connections.some((c) => c.provider === 'hubspot'));
+      assert.equal(services.body.data.can_connect, false);
+      assert.doesNotMatch(services.text, new RegExp(SECRET));
+    }
+    for (const role of ['platform_billing', 'platform_readonly']) {
+      assert.equal((await send(role, 'DELETE', `/calling-browsers/account/${IDS['/calling-browsers/account']}`)).status, 403);
+      assert.equal((await send(role, 'DELETE', `/connectors/${IDS.crm}`)).status, 403);
+    }
+    assert.deepEqual(left(), before, 'nothing was changed by any of that');
+
+    const ended = await send('platform_support', 'DELETE', `/calling-browsers/account/${IDS['/calling-browsers/account']}`);
+    assert.equal(ended.status, 200, ended.text);
+    assert.deepEqual(ended.body.data.browsers, []);
+    const gone = await send('platform_support', 'DELETE', `/connectors/${IDS.crm}`);
+    assert.equal(gone.status, 200, gone.text);
+    assert.deepEqual({ ...left(), logins: 1 }, { on: 1, browsers: 0, codes: 1, crm: 0, logins: 1 }, 'one browser and one service, and the account switched on still');
+    const logged = auditRows("actor_role = 'platform_support' AND action IN ('calling_browser.disconnected', 'connection.removed')").map((r) => r.action);
+    assert.deepEqual(logged, ['calling_browser.disconnected', 'connection.removed']);
   });
 
   test("nobody limited reaches a toll-free form or what the platform has at a phone maker", () => {

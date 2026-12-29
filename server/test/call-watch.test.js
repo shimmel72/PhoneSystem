@@ -70,7 +70,7 @@ describe('one call, however many phones and events', () => {
     c.ring('same-1-p1002', 'same-1-web', 'same-1-p1001');
     assert.equal(watch.stateOf(person(1002)).ringing.length, 1);
     assert.deepEqual(watch.stateOf(person(1002)).ringing[0], {
-      call: c.id, lineId: made[OURS].line[1002], line: '1002', fromNumber: '+13305550199', fromName: 'Pat', direction: 'inbound', via: { kind: 'ring_group', name: 'Sales' }, at: '2026-12-27T10:00:00.000Z',
+      call: c.id, lineId: made[OURS].line[1002], line: '1002', fromNumber: '+13305550199', fromName: 'Pat', to: '600', direction: 'inbound', via: { kind: 'ring_group', name: 'Sales' }, at: '2026-12-27T10:00:00.000Z',
     });
     c.end('same-1-web');
     assert.equal(watch.stateOf(person(1002)).ringing.length, 1, 'the other one still rings');

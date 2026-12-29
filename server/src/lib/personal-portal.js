@@ -89,6 +89,9 @@ export const PERSONAL_ROUTES = [
   // Calling a number on the page from a phone of their own, and how it went
   // (lib/click-call.js, which holds them to their own lines).
   'GET /api/my/phones',
+  // Who is calling, while their own phone rings (services/ring-notice.js).
+  'GET /api/my/ring-notice',
+  'PUT /api/my/ring-notice',
   'POST /api/system/originate',
   'GET /api/system/originate/:call',
   // Being told of it at once, on the same terms (lib/live-stream.js).
@@ -138,6 +141,10 @@ export const PERSONAL_ROUTES = [
   'POST /api/e911/:id/validate',
   'POST /api/e911/:id/register',
   'GET /api/e911/:id/carrier',
+  // A browser of their own that places their calls from any web page.
+  'GET /api/calling-browsers',
+  'POST /api/calling-browsers/code',
+  'DELETE /api/calling-browsers/:id',
   // Texting, for somebody given a number to text from.
   'GET /api/texting',
   'GET /api/texting/numbers/:id/conversations',

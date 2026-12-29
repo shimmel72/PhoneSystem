@@ -75,6 +75,7 @@ function ToSignIn() {
 
 export function App() {
   const { user, loading, isPlatform } = useAuth();
+  const { pathname } = useLocation();
   // The tab's title and icon follow the brand the operator chose, if any.
   useDocumentBrand(user?.brand);
 
@@ -111,7 +112,9 @@ export function App() {
     // Their browser phone is around all of it, for the reasons given below.
     return (
       <SoftphoneProvider key={`${user.is_staff ? 's' : 'u'}${user.id}`}>
-      {user.password_due ? <><ChoosePassword /><SoftphoneDock /></> : (
+      {/* Not over a link from an email: it is how somebody chooses a password
+          who does not know the one they were given. */}
+      {user.password_due && pathname !== '/set-password' ? <><ChoosePassword /><SoftphoneDock /></> : (
       <Routes>
         <Route path="/login" element={<Navigate to={afterSignIn()} replace />} />
         <Route element={<><Outlet /><SoftphoneDock /></>}>

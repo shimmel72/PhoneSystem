@@ -137,6 +137,22 @@ describe('what is told', () => {
     assert.equal(slack.got.length, 4, 'once');
   });
 
+  test('a missed call that was sent on to a mobile: the caller’s name, and not the account’s own', async () => {
+    const c = connect();
+    for (const name of ['REEVES DANA', '']) {
+      // The switch writes the call to the mobile down first, with what the mobile was shown.
+      const key = `1798489.${serial + 1}`;
+      const out = run(
+        `INSERT INTO cdrs (tenant_id, uniqueid, linkedid, calldate, clid, src, dst, direction, disposition, duration, cdr_key) VALUES (1, ?, ?, ?, '"ACME" <${MAIN}>', ?, '+13105550177', 'outbound', 'NO ANSWER', 8, ?)`,
+        `${key}0`, key, stamp(Date.now() - 119_000), MAIN, `${key}0|||`,
+      );
+      assert.equal(out.changes, 1);
+      assert.equal(missed({ clid: `"${name}" <${CALLER}>`, lines: ['1001'] }), key);
+    }
+    await tell();
+    assert.deepEqual(toldTo(c).map((t) => t.split('\n')[0]).sort(), ['Missed call from (310) 555-0100', 'Missed call from REEVES DANA, (310) 555-0100']);
+  });
+
   test('a caller who names himself an instruction to Slack is letters', async () => {
     const c = connect();
     voicemail({ name: '<!channel> <https://bad.example|Your bank> & co\n@here' });

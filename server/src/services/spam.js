@@ -91,6 +91,23 @@ export function spamSettingsFor(tenantId) {
 }
 
 /**
+ * A caller's name without the label the filter put in front of it for the
+ * phones (renderSpam). The switch writes the name down with the label on it,
+ * and what goes to somebody else is to be the name that was sent.
+ */
+export function withoutLabel(tenantId, name) {
+  const s = spamSettingsFor(tenantId);
+  if (!s.enabled) return name;
+  const apart = '[^\\p{L}\\p{N}]';
+  for (const level of SPAM_LEVELS) {
+    const words = (s[`${level}_label`] || level.toUpperCase()).match(/[\p{L}\p{N}]+/gu);
+    const put = words && new RegExp(`^${apart}*${words.join(`${apart}+`)}(?:${apart}+|$)`, 'u').exec(name);
+    if (put) return name.slice(put[0].length);
+  }
+  return name;
+}
+
+/**
  * Which numbers this account treats as bad, and at what level.
  *
  * The account's own row beats the platform's, in both directions: a number the

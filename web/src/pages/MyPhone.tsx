@@ -10,6 +10,8 @@ import {
 } from '../components/ui';
 import { SignInBrand } from '../components/Brand';
 import { CallWith } from '../components/PhoneNumber';
+import { RingNoticeCard } from '../components/RingNotice';
+import { CallingBrowsersCard } from '../components/calling-browsers';
 import { useSoftphoneStatus } from '../components/softphone';
 import { Forwarding } from './Profile';
 import { PasswordCard, SecondFactorCard, TimeZoneCard } from './Settings';
@@ -225,6 +227,8 @@ export function MySettings() {
         <PasswordCard note="It is the password of your phone apps too. They sign out when you change it, and ask for the new one." />
         <SecondFactorCard />
         <TimeZoneCard />
+        <RingNoticeCard />
+        <CallingBrowsersCard />
       </div>
     </>
   );

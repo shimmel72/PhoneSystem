@@ -2023,6 +2023,49 @@ faxes: who and when, never what was said or written, and nothing of 911, 933,
 put its client ID and secret under **Settings → System**.
 [docs/integrations.md](docs/integrations.md).
 
+### HubSpot
+
+A customer can have each call written into their own HubSpot, beside the contact
+who has that number: who rang whom, when, how long, and who answered. Never a
+recording or a voicemail, and nothing of 911, 933, 988 or 711. Like Slack, it is
+not mentioned until you have registered an app there.
+[docs/integrations.md](docs/integrations.md#hubspot).
+
+### Zoho CRM
+
+The same for a customer who has Zoho CRM: each call beside the contact or the lead
+who has that number, under the same rules, and not mentioned until you have
+registered the portal at Zoho. That takes ten minutes and nobody has to approve it.
+[docs/integrations.md](docs/integrations.md#zoho-crm).
+
+### Zendesk
+
+A customer can have missed calls and voicemail made into tickets in their own
+Zendesk, for the customer who has that number, with an internal note that is not
+sent to anybody. Other calls too, if they tick them. The same rules as for HubSpot,
+and likewise not mentioned until you have registered the portal there. For your
+customers Zendesk has to approve that registration, so ask early.
+[docs/integrations.md](docs/integrations.md#zendesk).
+
+### Who is calling
+
+While a phone on somebody's line rings, the portal they have open can show who it
+is: the number, the name from the account's Directory, and the contact in the
+company's HubSpot, Zoho CRM or Zendesk if one is connected. Each person switches it on for themselves
+(**Settings → You**, or **Password and sign-in** on the page of somebody who only
+has a phone). It is a notice and answers nothing; nothing is shown of calls with
+911. [docs/integrations.md](docs/integrations.md#who-is-calling).
+
+### Calling from web pages
+
+An extension for Chrome and Edge calls a number on any web page: a press rings the
+person's own phone, and when they pick it up the number is called. It can also show
+who is calling while the portal is closed. Off for every account until one of its
+administrators switches it on (**Settings → Calls → Calling from web pages**). The
+portal hands the extension out itself, with your name and address in it; putting it in
+a browser's store is up to you. It never dials 911.
+[docs/browser-extension.md](docs/browser-extension.md).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

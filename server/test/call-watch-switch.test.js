@@ -31,6 +31,8 @@ const { renderQueuesConf } = await import('../src/services/queue-config.js');
 const { callWatch } = await import('../src/services/call-watch.js');
 const { endedCalls } = await import('../src/services/connectors/calls.js');
 const { pushDrivers } = await import('../src/services/push-provider.js');
+const { RingNotices } = await import('../src/services/ring-notice.js');
+const { CRM_FOUND } = await import('../src/services/connectors/crm.js');
 
 const [OURS, NEXT] = [1, 11];
 const SECRET = 'scratch-Secret-1';
@@ -160,6 +162,66 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
     await wait(500);
     assert.deepEqual(told, []);
     assert.equal(story(1001), 'R C -');
+  });
+
+  test('the notice on an open page: there while it rings, gone when it is answered, and the switch is told nothing', async () => {
+    const pages = [];
+    const browsers = [];
+    const notices = new RingNotices({ open: () => 1, tell: ({ userIds: [id], event, data, to }) => ((to === 'browsers' ? browsers : pages).push([id, event, data.ringing?.map((r) => [r.line, r.number, r.name, r.via?.name ?? ''])]), 1) });
+    const open = notices.start();
+    const sent = [];
+    const send = portal.client.action;
+    portal.client.action = function (...a) { sent.push(a); return send.apply(this, a); };
+    try {
+      // Nobody has it on: a call to the group, and not a word.
+      const first = carrier.dial(NUMBERS.group);
+      await ringing(1002);
+      pbx.cli('channel request hangup all');
+      await first.catch(() => {});
+      await quiet();
+      await wait(300);
+      assert.deepEqual(pages, []);
+      sent.length = 0;
+
+      db.prepare('UPDATE users SET ring_notice = 1 WHERE id IN (?, ?)').run(person(1001), person(1002));
+      const dialled = carrier.dial(NUMBERS.group);
+      await ringing(1002);
+      await wait(300);
+      const shown = (n) => pages.filter(([id]) => id === person(n)).map(([, , rings]) => rings);
+      const RINGS = (n) => [[String(n), '+13305550199', 'Pat Caller', 'Sales']];
+      for (const n of [1001, 1002]) assert.deepEqual(shown(n), [RINGS(n)]);
+      assert.deepEqual(shown(1003), [], '1003 rings too and did not ask for it');
+      assert.deepEqual(browsers.filter(([id]) => id === person(1003)).at(-1)?.[2], [[...RINGS(1003)[0]]], 'a browser with the extension asked by being connected');
+      pbx.cli('channel request hangup all');
+      await dialled.catch(() => {});
+      await quiet();
+      await wait(300);
+      assert.deepEqual(shown(1002), [RINGS(1002), []]);
+
+      does.p1002 = yes();
+      const { call } = await carrier.dial(NUMBERS.group);
+      await until('1002 to be on a call', () => callWatch.stateOf(person(1002)).onCall, 3_000);
+      await wait(300);
+      for (const n of [1001, 1002]) assert.deepEqual(shown(n), [RINGS(n), [], RINGS(n), []]);
+
+      // Somebody on the account has just called 911, and it is their number that rings back.
+      db.prepare("INSERT INTO emergency_calls (tenant_id, uniqueid, extension, device_id, callback_number) VALUES (?, 'e-ring', '1003', NULL, ?)").run(OURS, NUMBERS.third);
+      db.prepare('UPDATE users SET ring_notice = 1 WHERE id = ?').run(person(1003));
+      const back = carrier.dial(NUMBERS.third);
+      await ringing(1003);
+      await wait(300);
+      assert.deepEqual([shown(1003), notices.now(person(1003), OURS)], [[], []]);
+      await call.bye();
+      pbx.cli('channel request hangup all');
+      await back.catch(() => {});
+      await quiet();
+      assert.deepEqual(sent, [], 'nothing was asked of the switch');
+    } finally {
+      portal.client.action = send;
+      open();
+      db.prepare('UPDATE users SET ring_notice = 0').run();
+      db.prepare("DELETE FROM emergency_calls WHERE uniqueid = 'e-ring'").run();
+    }
   });
 
   test('answered on the app: no missed call, though the desk phone never was', async () => {
@@ -358,13 +420,51 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
       await wait(500);
 
       const heard = [];
+      const crm = [];
       endedCalls([OURS], () => {});
-      endedCalls([OURS], (_tenant, c) => heard.push([c.direction, c.from, c.to.slice(-10), c.line, c.result, c.answered_by]), { now: Date.now() + 100_000 });
+      endedCalls([OURS], (_tenant, c) => {
+        heard.push([c.direction, c.from, c.to.slice(-10), c.line, c.result, c.answered_by]);
+        // What a CRM writes: from the number the site shows, made by the line.
+        const { kind, ours, line, to } = CRM_FOUND['call.ended'](c, OURS);
+        crm.push([kind, ours, line, to.slice(-10)]);
+      }, { now: Date.now() + 100_000 });
       assert.deepEqual(heard, [
         ['outbound', NUMBERS.group, '2125550177', '1002', 'answered', ''],
         ['outbound', NUMBERS.group, '2125550178', '1002', 'answered', ''],
       ]);
+      assert.deepEqual(crm, [['outbound', NUMBERS.group, '1002', '2125550177'], ['outbound', NUMBERS.group, '1002', '2125550178']]);
     } finally {
+      db.prepare('UPDATE users SET site_id = NULL WHERE id = ?').run(person(1002));
+      db.prepare('DELETE FROM sites WHERE id = ?').run(site);
+      plan();
+    }
+  });
+
+  test('who is calling, from a colleague at a site: their line and their name, and not the number the site shows outside', async () => {
+    const plan = () => {
+      pbx.put('extensions.conf', [...[OURS, NEXT].map((t) => render.renderDialplan(t)), render.renderOutbound(), render.renderFromPstn()].join('\n').replaceAll('TrySystem(', 'NoOp('));
+      pbx.cli('dialplan reload');
+    };
+    const pages = [];
+    const notices = new RingNotices({ open: () => 1, tell: ({ userIds: [id], event, data, to }) => (to === 'pages' && event === 'ring' && pages.push([id, data.ringing.map((r) => [r.line, r.number, r.name, r.direction])]), 1) });
+    const open = notices.start();
+    const site = put('sites', { tenant_id: OURS, name: 'Akron', caller_id: NUMBERS.group });
+    db.prepare('UPDATE users SET site_id = ? WHERE id = ?').run(site, person(1002));
+    db.prepare('UPDATE users SET ring_notice = 1 WHERE id = ?').run(person(1001));
+    plan();
+    try {
+      const dialled = phones.p1002.dial('1001');
+      await ringing(1001);
+      await wait(300);
+      const name = db.prepare('SELECT display_name FROM extensions WHERE id = ?').get(ids.line[1002]).display_name;
+      assert.ok(name);
+      assert.deepEqual(pages.filter(([id]) => id === person(1001)).at(-1)?.[1], [['1001', '1002', name, 'internal']]);
+      pbx.cli('channel request hangup all');
+      await dialled.catch(() => {});
+      await quiet();
+    } finally {
+      open();
+      db.prepare('UPDATE users SET ring_notice = 0').run();
       db.prepare('UPDATE users SET site_id = NULL WHERE id = ?').run(person(1002));
       db.prepare('DELETE FROM sites WHERE id = ?').run(site);
       plan();

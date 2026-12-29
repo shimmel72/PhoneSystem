@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api, phoneBusy } from '../lib/api';
+import { api, phoneBusy, saidWhyEnded } from '../lib/api';
 import { useAuth, type User } from '../lib/auth';
 import { SignInBrand, type OwnBrand } from '../components/Brand';
 import { Button, Card, ErrorNote, Field, Input, LoadingBlock } from '../components/ui';
@@ -51,6 +51,9 @@ type SetResult = {
  */
 export function SetPassword() {
   useEffect(() => setPageTitle('Set your password'), []);
+  // Why an older session here ended is of no concern to somebody who has just
+  // chosen a password, and would be the first thing the sign-in page says.
+  useEffect(saidWhyEnded, []);
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { adopt } = useAuth();
