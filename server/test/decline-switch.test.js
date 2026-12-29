@@ -76,7 +76,8 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
         const { status, call } = await caller.dial('1001');
         assert.equal(status, 200, 'the mailbox answers');
         assert.ok(declined.rung.length > rung);
-        assert.ok(toVoicemail(from), `declined on ${who}`);
+        // The mailbox answers a few milliseconds before the switch's log says so.
+        await until(`voicemail, declined on ${who}`, () => toVoicemail(from));
         // By a leg of the caller's own Dial, never by the phone behind the app's
         // leg, which another thread of the switch looks after: that one can act
         // on a call the first has just seen answered.
