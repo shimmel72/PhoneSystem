@@ -42,7 +42,8 @@ export const answered = (name, status, ...words) => `${name} answered ${status} 
 /**
  * How one service is asked: ask(connection, method, path, body, { by }).
  * `by` is when whoever asks has to be done. Answers what came back, or throws
- * what it means for the queue.
+ * what it means for the queue; of a refusal also what came with it (`answer`),
+ * which may have a customer in it and is not for the log.
  *
  *   base(c)        where its API is, for this connection
  *   signed(key)    the headers that open it
@@ -76,7 +77,7 @@ export function asker({ name, base, signed = (key) => ({ authorization: `Bearer 
       const seconds = pause(status, said, headers);
       if (seconds) throw new Trouble('wait', { seconds, said: why });
       if (status === 401 || status >= 500 || status === 408) throw new Trouble('later', { said: why });
-      throw Object.assign(new Trouble('refused', { reason: status === 403 ? 'no_permission' : 'refused', said: why }), { status });
+      throw Object.assign(new Trouble('refused', { reason: status === 403 ? 'no_permission' : 'refused', said: why }), { status, answer: said });
     }
     throw new Trouble('later');
   };

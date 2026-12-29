@@ -1,17 +1,19 @@
-# Connected services: Slack, HubSpot and Zendesk
+# Connected services: Slack, HubSpot, Zoho CRM and Zendesk
 
-Three services a customer can connect to their account:
+Four services a customer can connect to their account:
 
 - **[Slack](#slack)**: a channel is told when somebody rang and nobody was
   there, left a voicemail, sent a text or sent a fax.
 - **[HubSpot](#hubspot)**: each call is written down there, beside the contact
   it was with.
+- **[Zoho CRM](#zoho-crm)**: the same, beside the contact or the lead.
 - **[Zendesk](#zendesk)**: a missed call or a voicemail is a ticket there, for the
   customer it was from.
 - **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
-  rings, with the HubSpot or Zendesk contact if there is one. This one needs no setting up.
+  rings, with the contact in HubSpot, Zoho CRM or Zendesk if there is one. This one
+  needs no setting up.
 
-**Nobody sees any of the three until you set it up**, each on its own. Without it no
+**Nobody sees any of the four until you set it up**, each on its own. Without it no
 customer page mentions the service, and nothing has to be set on the server.
 
 The keys of all are kept encrypted, never shown again and never logged.
@@ -305,6 +307,126 @@ A restored copy for testing has no connection and no client secret
 (`scripts/staging.mjs prepare`). Never start a copy that was not prepared: it
 would write the same calls into customers' HubSpot.
 
+# Zoho CRM
+
+Each call with somebody outside is written into the customer's Zoho CRM once it
+is over, as one of its calls, beside the contact or the lead who has that number:
+
+```
+Call from (310) 555-0100      Inbound      01:05      Contact: Dana Reeves
+  Talked for 1 min 5 s.
+  To (216) 555-0100, Main line.
+  Answered by 1002 Sales.
+  Ref PS-12-1798489.114
+```
+
+It goes one way, and nothing of Zoho's is copied into the portal, as with HubSpot.
+
+## 1. Setting it up, once (you)
+
+It takes ten minutes, and Zoho has nothing to approve.
+
+1. Sign in at <https://api-console.zoho.com/> with a Zoho login of your company,
+   **Add Client**, **Server-based Applications**. Fill in:
+
+   | Field | What |
+   |---|---|
+   | Client name | What customers see when they approve it |
+   | Homepage URL | Your company's web page |
+   | Authorized redirect URIs | `https://YOUR-PORTAL/api/connectors/callback`, as the portal shows it in step 3 |
+
+2. On the client's **Settings** page switch on **every data center** your
+   customers may be in, and **Use the same OAuth credentials for all data
+   centers**. Without the first only customers in your own can connect, and
+   without the second each other one would have a secret of its own, which the
+   portal does not know.
+3. In the portal, **Settings → System → Services customers can connect**: paste
+   the client ID and client secret from the **Client Secret** page and press
+   **Save and switch on**.
+4. Connect your own Zoho CRM (there is a free edition), ring yourself, and look
+   at the call and its length there before you tell customers.
+
+The portal has to know its own address (`PUBLIC_BASE_URL` in `server/.env`), and
+it has to be an `https` one.
+
+The data centers it knows are the United States, Europe, India, Australia, Japan,
+Saudi Arabia, Canada, the United Kingdom, the United Arab Emirates and Singapore.
+Zoho describes the way there only for the first four, so let the first customer in
+another one try before you promise it.
+Zoho's in China is a separate one that this way does not reach.
+
+**Switch off for everybody** works as for Slack.
+
+## 2. Connecting it (your customer)
+
+**Settings → Integrations → Connected services → Connect Zoho CRM**, for the
+account's own administrators. Zoho asks which organization, if they have more
+than one, and whether they approve.
+
+**Let an administrator of their Zoho connect it.** The portal can only find and
+write what that person is allowed to. Somebody who sees only their own contacts would have everybody
+else's calls taken for calls with strangers.
+
+- **What is written**: calls you answered, calls you made, missed calls and
+  voicemail at first; texts, as notes, if they tick them.
+- **When nobody in Zoho CRM has the number**: write nothing (at first), write the
+  call beside nobody, or make a contact of the number. A text is written only
+  beside somebody, because Zoho has no note that stands alone.
+- **Who is who**: a call belongs there to the person who answered or made it, or to
+  the one person whose line rang, by email address or as they choose. In
+  Zoho everything belongs to somebody: a call that is nobody's here belongs to
+  whoever connected it.
+- **Their own rules** in Zoho for new calls, notes and contacts run for these as for
+  any other. A rule that writes to a contact after a missed call will do so.
+- The link to the recording, the words of texts and **Send a test** are as for
+  HubSpot.
+
+One Zoho CRM at a time. HubSpot or Zendesk can be connected beside it, each with
+its own choice.
+
+## 3. What is copied out, and what never is
+
+As for HubSpot: both numbers, when, how long they talked, which lines rang, who
+answered or made it, whether a voicemail was left and a reference; and for a
+number nobody has, the caller's name as the telephone network sent it. **Never**
+the recording, the voicemail, a transcript or a fax, **never 911, 933, 988 or
+711** or a call that may be the dispatcher ringing back, and never a call between
+colleagues.
+
+It is the customer's own record under their own agreement with Zoho
+([cpni.md](cpni.md)), and cannot be deleted from here. What the portal is allowed
+there: read and add contacts, calls and notes, read leads, the list of people and
+the name of the organization. Not to change or delete anything.
+
+## 4. When something is wrong
+
+| What it says | What happened | What to do |
+|---|---|---|
+| Zoho shows an error in place of the page to approve | The redirect address is not on the client, or the customer's data center is not switched on for it | Steps 1 and 2 above |
+| **"Zoho CRM did not complete it"** back in the portal | The client secret is wrong or is not the same in all data centers, or whoever approved it has no Zoho CRM | The server's log says what Zoho answered |
+| **Connect again** | Somebody took the approval away in Zoho, or whoever gave it has left | Press **Connect again** within three days and what waited is written |
+| **Not answering** | Zoho does not answer, or the customer's requests for the day are used up | Everything waits, up to three days |
+| A call *Zoho CRM would not take* | Usually a field that the customer made mandatory for calls, or for contacts where one is made | They make it optional in Zoho, and press **Try again** under **Recently sent** |
+| A call says *nobody in Zoho CRM has that number* | No contact or lead has it, or whoever connected it may not see them | Add it there, connect it again as an administrator, or change what happens to unknown numbers |
+
+- **Which numbers are found**: any field of a contact or lead that is for a phone or
+  mobile phone, but not an assistant's or a fax. A US or Canadian number in its
+  usual forms, any other in full.
+- **A contact and a lead, or several, with one number**: Zoho has one of them on a
+  call. It is the first contact, or the first lead where there is no contact, and
+  the call names the others.
+- **The length** is sent as minutes and seconds. Zoho takes no call of no length, so
+  one you made that nobody answered says one second there; its title says *no
+  answer*. The description always has the time it really was.
+- **Requests**: the customer's plan has so many a day for all their apps together. A
+  call takes three to six.
+- **The keys** are kept as HubSpot's are. Zoho's works an hour, and the one that
+  fetches the next until somebody takes the approval away.
+- **Where the portal connects to**: Zoho says on the way back which data center the
+  customer is in. The portal takes only its short name, and has the addresses
+  itself, so nothing that is written there can send it anywhere but to Zoho.
+- **Disconnecting** gives the approval back, and Zoho forgets it.
+
 # Zendesk
 
 A missed call or a voicemail from a customer makes a ticket in your customer's own
@@ -390,8 +512,8 @@ are made in their name.
 - The link to the recording, the words of texts and **Send a test** are as for
   HubSpot.
 
-One Zendesk at a time. HubSpot can be connected beside it, each with its own
-choice.
+One Zendesk at a time. HubSpot or Zoho CRM can be connected beside it, each with
+its own choice.
 
 ## 3. What is copied out, and what never is
 
@@ -434,8 +556,9 @@ list of agents.
 
 A small notice in the corner of the open portal while a phone on your line rings:
 the number, the name, and through which ring group or queue it came. It works
-without HubSpot or Zendesk. With one of them connected it also shows the contact who
-has that number, with a link that opens them there; with both, from both.
+without HubSpot, Zoho CRM or Zendesk. With one of them connected it also shows the
+contact who has that number, with a link that opens them there; with more than one,
+from each.
 
 **Each person switches it on for themselves**, and it is off until they do:
 **Settings → You → Who is calling**. Somebody who only has a phone and a web page
@@ -461,13 +584,13 @@ nothing to switch on.
   asked for only when somebody with the notice on has the portal open. What was
   found is remembered for ten minutes, in the server's memory only.
 - **Everybody with the notice on sees the contact's name and company** for
-  calls that ring them, whether or not they have a login at HubSpot or Zendesk. The link asks
-  them to sign in there.
+  calls that ring them, whether or not they have a login at the service. The
+  link asks them to sign in there.
 
 | What you see | Why |
 |---|---|
 | No notice at all | It is switched off for that person, the phone that rings is on somebody else's line, or the live connection cannot be had ([live-connection.md](live-connection.md)) |
-| The number and no contact | Nobody in HubSpot or Zendesk has it, the service was too slow, or its limit is used up |
+| The number and no contact | Nobody in the connected service has it, the service was too slow, or its limit is used up |
 | A notice that is still there after you answered | It is asked about again every five seconds and goes then |
 
 On the server there is nothing to set up. It hears of a ringing call from the same

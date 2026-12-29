@@ -9,8 +9,8 @@ import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggl
 
 /**
  * Connected services (Settings → Integrations): a Slack channel that is told
- * when somebody could not reach the account, HubSpot, where each call is
- * written down beside the contact, and Zendesk, where a missed one is a ticket.
+ * when somebody could not reach the account, HubSpot and Zoho CRM, where each call
+ * is written down beside the contact, and Zendesk, where a missed one is a ticket.
  * And, under System, where the platform's owner registers this portal at each
  * service.
  */
@@ -39,6 +39,8 @@ const link = 'text-brand-600 hover:underline dark:text-brand-400';
 
 /** What a service is told becomes there. An entry beside a contact, unless it is said here. */
 const makesTickets = (provider: string) => provider === 'zendesk';
+/** Whom an entry stands beside there. */
+const somebody = (provider: string) => (provider === 'zoho' ? 'a contact or lead' : 'a contact');
 
 /** Which service the person was sent to, for the words on the way back. */
 const SENT_TO = 'connecting';
@@ -155,12 +157,14 @@ function CrmTerms({ id, name }: { id: string; name: string }) {
   return (
     <div className="space-y-2 text-sm text-slate-600 dark:text-neutral-300">
       <p>
-        From then on each call with somebody who is a contact in {name} is written there: both numbers, which lines rang, who answered, when, how long you talked, and whether a voicemail was left. Not the recording, the voicemail or its words. You choose which calls once it is connected.
+        From then on each call with somebody who is {somebody(id)} in {name} is written there: both numbers, which lines rang, who answered, when, how long you talked, and whether a voicemail was left. Not the recording, the voicemail or its words. You choose which calls once it is connected.
       </p>
       <p>
-        Everybody who can see that contact in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
+        Everybody who can see {id === 'zoho' ? 'them' : 'that contact'} in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
       </p>
-      <p>{name} asks whoever connects it to be an administrator there. It also shows us your contacts, which are only searched for the number of a call.</p>
+      {id === 'zoho'
+        ? <p>Let an administrator there connect it: we can only find and write what that person is allowed to. {name} also shows us your contacts and leads, which are only searched for the number of a call.</p>
+        : <p>{name} asks whoever connects it to be an administrator there. It also shows us your contacts, which are only searched for the number of a call.</p>}
     </div>
   );
 }
@@ -284,7 +288,7 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
             <Button size="sm" onClick={() => toggle('activity')}>{open === 'activity' ? 'Hide' : 'Recently sent'}</Button>
           </>
         )}
-        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(makesTickets(c.provider) ? `Disconnect ${c.service}? What is waiting is not written. Tickets already in ${c.service} stay there.` : c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there, and our app stays in its list of connected apps until you remove it there.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
+        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(makesTickets(c.provider) ? `Disconnect ${c.service}? What is waiting is not written. Tickets already in ${c.service} stay there.` : c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there${c.provider === 'hubspot' ? ', and our app stays in its list of connected apps until you remove it there' : ''}.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
           Disconnect
         </Button>
       </div>
@@ -356,7 +360,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
       </fieldset>
       {crm && (
         <div className="space-y-3">
-          <Field label={`When nobody in ${c.service} has the number`}>
+          <Field label={`When nobody in ${c.service} has the number`} hint={c.provider === 'zoho' && crm.unknown === 'log' && events.includes('text') ? 'A text is written only beside somebody' : undefined}>
             <Select value={crm.unknown} onChange={(e) => setCrm({ ...crm, unknown: e.target.value as Crm['unknown'] })}>
               <option value="skip">Write nothing</option>
               <option value="log">{makesTickets(c.provider) ? 'Make the ticket anyway, in the name of whoever connected it' : 'Write the call, beside nobody'}</option>
@@ -370,7 +374,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           {events.includes('text') && (
             <div>
               <Toggle checked={crm.words} label="Include the words of texts" onChange={(v) => setCrm({ ...crm, words: v })} />
-              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : 'contact'} in {c.service} can then read them.</p>
+              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : c.provider === 'zoho' ? 'contact or lead' : 'contact'} in {c.service} can then read them.</p>
             </div>
           )}
         </div>
@@ -398,7 +402,7 @@ function People({ c, params, onDone }: { c: Connection; params: Record<string, a
   const called = (id: string) => { const o = data.owners.find((x) => x.id === id); return o?.name || o?.email || ''; };
   return (
     <form className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
-      <p className={quiet}>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</p>
+      <p className={quiet}>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.{c.provider === 'zoho' && ` In ${c.service} everything belongs to somebody: a call that is nobody's here belongs to whoever connected it.`}</p>
       <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
         {data.people.map((p) => (
           <li key={p.id} className="grid gap-1 py-2 sm:grid-cols-2 sm:items-center sm:gap-4">
@@ -480,6 +484,15 @@ function stepsOf(app: App) {
       known: nobody,
       more: 'HubSpot lets a private app into ten customers you name, and one marked for its marketplace into 25 before it is listed there.',
       copy: 'Copy the client ID and secret from the Auth page of the app to here.',
+    };
+  }
+  if (app.provider === 'zoho') {
+    return {
+      make: <>At {there('api-console.zoho.com')} add a client and choose Server-based Applications.</>,
+      where: 'As its authorized redirect URI enter',
+      known: nobody,
+      more: 'On its Settings page switch on every data center and the same credentials for all of them, or only customers in your own can connect.',
+      copy: 'Copy the client ID and secret from its Client Secret page to here.',
     };
   }
   if (app.provider === 'zendesk') {

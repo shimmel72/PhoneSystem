@@ -24,7 +24,7 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Faxes** | Kept until the account sets a fax retention | Account's fax settings |
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
 | **Notices to a connected Slack channel** | The names and numbers until it is sent, encrypted, and up to 14 days for one that could not be, so that it can be tried again; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here | — |
-| **Calls written into a connected HubSpot or Zendesk** | The same: the numbers and the caller's name until it is written, and up to 14 days for one that could not be; that it was, 14 days. A contact's name looked up there is kept ten minutes, in memory only. The words of a text are read when it is written and not kept with what waits. What is in HubSpot or Zendesk is the customer's own | — |
+| **Calls written into a connected HubSpot, Zoho CRM or Zendesk** | The same: the numbers and the caller's name until it is written, and up to 14 days for one that could not be; that it was, 14 days. A contact's name looked up there is kept ten minutes, in memory only. The words of a text are read when it is written and not kept with what waits. What is in one of them is the customer's own | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
 | **911 calls, 933 tests, acceptances of the 911 notice and terms** | Never deleted, even by a purge: evidence the rules ask the provider to keep | — |
 | **Backups** | The newest of each of the last 14 days (then weekly copies where a second place is set up) | [backup-restore.md](backup-restore.md) |

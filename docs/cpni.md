@@ -82,7 +82,7 @@ staff see what they always did. The rule is in
 - **Calls told to another company, only by the customer.** An account's own
   administrator can have a Slack channel told of missed calls, voicemail, texts
   and faxes, or a webhook of their own. That is the customer sharing their own
-  records. So is having each call written into their own HubSpot or Zendesk, with both
+  records. So is having each call written into their own HubSpot, Zoho CRM or Zendesk, with both
   numbers, the time, the length and who answered. Staff and resellers cannot
   connect one for them, the page says what is told before they do, and
   connecting, changing and disconnecting are in the activity log. Have the

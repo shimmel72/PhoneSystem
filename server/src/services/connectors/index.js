@@ -8,6 +8,7 @@ import { CRM_NOTICES, UNKNOWN } from './crm.js';
 import hubspot from './providers/hubspot.js';
 import slack from './providers/slack.js';
 import zendesk from './providers/zendesk.js';
+import zoho from './providers/zoho.js';
 
 /**
  * Connected services: an account's calls, told to a service it uses itself.
@@ -19,7 +20,7 @@ import zendesk from './providers/zendesk.js';
  * account is sent to it from a queue (jobs.js, notices.js).
  */
 
-export const PROVIDERS = { slack, hubspot, zendesk };
+export const PROVIDERS = { slack, hubspot, zoho, zendesk };
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [

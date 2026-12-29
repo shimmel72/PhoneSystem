@@ -3878,14 +3878,14 @@ CREATE TABLE IF NOT EXISTS connector_calls (
   UNIQUE (tenant_id, call_key)
 );
 
--- Connected services (G34): Slack, HubSpot, Zendesk, and whatever comes to stand beside it.
+-- Connected services (G34): Slack, HubSpot, Zoho CRM, Zendesk, and whatever comes to stand beside it.
 -- services/connectors/ and docs/integrations.md.
 --
 -- What the platform's owner was given on registering this portal at a service.
 -- With no tenant_id it is for every account, which is the only kind so far.
 CREATE TABLE IF NOT EXISTS connector_apps (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider      TEXT    NOT NULL,                -- slack | hubspot | zendesk
+  provider      TEXT    NOT NULL,                -- slack | hubspot | zoho | zendesk
   tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
   client_id     TEXT    NOT NULL DEFAULT '',
   client_secret TEXT    NOT NULL DEFAULT '',     -- enc:v1:
