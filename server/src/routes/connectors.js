@@ -105,10 +105,14 @@ router.post(
     const place = provider.placeOf ? provider.placeOf(parse(placeSchema, req.body ?? {}).place) : '';
     if (provider.placeOf && !place) throw new HttpError(422, 'Validation failed', { place: provider.placeProblem });
     const ticket = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(ticket), provider.id, tenant.id, req.user.id, whereFrom(req), place, Date.now() + TICKET_MS);
+    // Kept by the window that asked and in no address, so that whoever is sent
+    // the address of the way there does not have it.
+    const windowSecret = randomToken();
+    const backTo = whereFrom(req);
+    db.prepare('INSERT INTO connector_logins (key_hash, window_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(ticket), sha(windowSecret), provider.id, tenant.id, req.user.id, backTo, place, Date.now() + TICKET_MS);
     audit(req, { action: 'connection.started', entity: 'connection', tenantId: tenant.id, detail: { service: provider.id } });
-    res.json({ data: { url: `${portalAddress()}/api/connectors/go?ticket=${ticket}` } });
+    res.json({ data: { url: `${portalAddress()}/api/connectors/go?ticket=${ticket}`, back_to: backTo, window_secret: windowSecret } });
   }),
 );
 
@@ -117,13 +121,15 @@ router.post(
  * approved it at the service has to be signed in here as the person who pressed
  * Connect: the address of the way there can be passed on, and a stranger who
  * follows it would otherwise open their own company's service to this account.
+ * And it has to be asked by the window they pressed it in: the stranger could
+ * send them the address of the way back, and opening it is not approving it.
  * Until this is asked, nothing was fetched with what the service said.
  */
 router.post(
   '/finish',
   wrap(async (req, res) => {
     const tenant = ownAccount(req);
-    const { finish } = parse(z.object({ finish: z.string().max(100) }), req.body ?? {});
+    const { finish, window_secret: windowSecret } = parse(z.object({ finish: z.string().max(100), window_secret: z.string().max(100).optional().default('') }), req.body ?? {});
     const login = db
       .prepare("DELETE FROM connector_logins WHERE key_hash = ? AND answer != '' AND user_id = ? AND tenant_id = ? AND expires_at >= ? RETURNING *")
       .get(sha(finish), req.user.id, tenant.id, Date.now());
@@ -132,6 +138,7 @@ router.post(
       res.json({ data: { connect_error: why } });
     };
     if (!login) return fail('expired');
+    if (sha(windowSecret) !== login.window_hash) return fail('other_browser');
     assertOffered(tenant, login.provider);
     const query = JSON.parse(decrypt(login.answer));
     let place;
@@ -356,8 +363,8 @@ publicRouter.get(
     if (!offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
     const state = randomToken();
     const bind = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(state), sha(bind), login.provider, login.tenant_id, login.user_id, login.back_to, login.place, Date.now() + LOGIN_MS);
+    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, window_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(state), sha(bind), login.window_hash, login.provider, login.tenant_id, login.user_id, login.back_to, login.place, Date.now() + LOGIN_MS);
     res.cookie(COOKIE, bind, { httpOnly: true, sameSite: 'lax', secure: portalAddress().startsWith('https://'), path: COOKIE_PATH, maxAge: LOGIN_MS });
     const { clientId } = appFor(login.provider);
     res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place }));
@@ -380,8 +387,8 @@ publicRouter.get(
     if (!user || whyNothingLeaves(login.tenant_id)) return fail('not_allowed');
     if (!offered(login.provider)) return fail('off');
     const finish = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, answer, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(finish), encrypt(JSON.stringify(req.query)), login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
+    db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(finish), encrypt(JSON.stringify(req.query)), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
     return back(res, login.back_to, { connect_finish: finish });
   }),
 );

@@ -55,7 +55,7 @@ async function walk(who = 'admin') {
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
   const last = (await hop(back, { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
-  return finished(last, (url, body) => call(who, 'POST', url, body));
+  return finished(last, (url, body) => call(who, 'POST', url, body), started.body.data.window_secret);
 }
 /** Whoever looks after the account names it; the account's own people cannot name another. */
 const named = (who) => (['super', 'reseller', 'support'].includes(who) ? `?tenantId=${ID.acme}` : '');

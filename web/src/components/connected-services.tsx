@@ -51,19 +51,41 @@ const sentTo = () => {
     return 'Slack';
   }
 };
-const goTo = (service: string, url: string) => {
+/**
+ * What the server gave this window when Connect was pressed, and asks for on
+ * the way back. It is in no address, so an address somebody else sends connects
+ * nothing. Good once, and forgotten when it did not work out.
+ */
+const SECRET = 'connecting.secret';
+const takeSecret = () => {
+  try {
+    const kept = sessionStorage.getItem(SECRET) ?? '';
+    sessionStorage.removeItem(SECRET);
+    return kept;
+  } catch {
+    return '';
+  }
+};
+/** Off to the service, to approve it there. */
+async function goTo(service: string, path: string, body?: unknown) {
+  const { url, back_to, window_secret } = await post(path, body) as { url: string; back_to: string; window_secret: string };
+  // The way back goes to the portal's own name, where nobody may be signed in
+  // and what this window keeps is not to be had.
+  const home = new URL(back_to).origin;
+  if (home !== window.location.origin) throw new Error(`You are using the portal at another address than its own. Open ${home}, sign in there, and connect ${service} from there.`);
   try {
     sessionStorage.setItem(SENT_TO, service);
+    sessionStorage.setItem(SECRET, window_secret);
   } catch {
-    // Private windows: the words on the way back name the wrong service at worst.
+    throw new Error('This browser does not let the portal keep anything, so it could not finish. Allow it to store data for this page, or use another browser.');
   }
   window.location.href = url;
-};
+}
 
 /** What went wrong on the way back from the service, by the word in the address. */
 const errorsOf = (service: string): Record<string, string> => ({
   expired: 'That took too long, or the page was opened twice. Press Connect again.',
-  other_browser: 'It was finished in another browser than it was started in. Press Connect again here.',
+  other_browser: 'Nothing was connected: it was not finished in the window it was started in. Press Connect again here, and stay in this window.',
   refused: `Nothing was connected: it was not approved in ${service}.`,
   not_allowed: 'Nothing was connected: your login may not do that any more.',
   off: 'This is not available at the moment.',
@@ -95,15 +117,21 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
   const qc = useQueryClient();
   const finish = address.get('connect_finish');
   const begun = useRef<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
   useEffect(() => {
     if (!finish || begun.current === finish) return;
     begun.current = finish;
+    // Out of the address first: it is good once, and a page loaded again in the
+    // meantime would say that it failed.
+    setAddress({ tab: 'integrations' }, { replace: true });
+    setConnecting(true);
     const said = (result: Record<string, string>) => {
+      setConnecting(false);
       setAddress({ tab: 'integrations', ...result }, { replace: true });
       qc.invalidateQueries({ queryKey: ['connectors'] });
     };
-    post('/connectors/finish', { finish }).then(said, (err) => {
+    post('/connectors/finish', { finish, window_secret: takeSecret() }).then(said, (err) => {
       setProblem(err instanceof ApiError ? err : new Error('The portal did not answer. If it is not listed below in a minute, press Connect again.'));
       said({});
     });
@@ -111,6 +139,9 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
   }, [finish]);
   const failed = address.get('connect_error');
   const made = address.get('connected');
+  useEffect(() => {
+    if (failed) takeSecret();
+  }, [failed]);
   if (error) return <ErrorNote error={error} />;
   // Nothing is said of a service the provider has not set up.
   if (!data || (!data.connections.length && (!data.services.length || !data.available || !data.checked))) return problem ? <ErrorNote error={problem} /> : null;
@@ -120,7 +151,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
     <Card className="lg:col-span-2">
       <CardHeader title="Connected services" subtitle={subtitleOf(data)} />
       <div className="space-y-4 p-5">
-        {finish && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
+        {connecting && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
         {Boolean(problem) && <ErrorNote error={problem} />}
         {(failed || made) && (
           <div
@@ -195,8 +226,7 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
   const [place, setPlace] = useState('');
   const [form, setForm] = useState({ name: '', webhook_secret: '' });
   const start = useAction({
-    request: () => post(`/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place } : undefined),
-    onDone: (d: any) => goTo(service.name, d.url),
+    request: () => goTo(service.name, `/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place } : undefined),
   });
   const save = useAction({
     request: () => post(`/connectors/${service.id}/address${qs(params)}`, form),
@@ -263,7 +293,7 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
     success: (d: Sent) => (d.status === 'done' ? (c.crm ? `${c.service} lets us in. Nothing was written there` : `Test sent to ${c.name}`) : `The test did not ${c.crm ? 'work' : 'arrive'}: ${reasons[d.reason] ?? 'try again in a moment'}.`),
     tone: (d: Sent) => (d.status === 'done' ? 'good' : 'critical'),
   });
-  const reconnect = useAction({ request: () => post(`/connectors/${c.provider}/start${qs(params)}`, c.place ? { place: c.place } : undefined), onDone: (d: any) => goTo(c.service, d.url) });
+  const reconnect = useAction({ request: () => goTo(c.service, `/connectors/${c.provider}/start${qs(params)}`, c.place ? { place: c.place } : undefined) });
   const remove = useAction({ request: () => del(`${base}${qs(params)}`), invalidate: [queryKey], success: 'Disconnected. Nothing more is sent.' });
   const told = (c.notices ?? data.notices).filter((n) => c.events.includes(n.key)).map((n) => n.label.toLowerCase());
   const chosen = c.lines ? c.lines.dids.length + c.lines.extensions.length : 0;

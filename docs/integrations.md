@@ -21,10 +21,12 @@ The keys of all are kept encrypted, never shown again and never logged.
 Neither is there for an account that holds health information, a self-service
 sign-up nobody has checked, or an account that is suspended or closed.
 
-**Whoever presses Connect has to approve it themselves**, in the same browser and
-signed in to the portal. If somebody else opens the address of the way there, on
-another computer or signed in as somebody else, nothing is connected, whatever they
-approve at the service.
+**Whoever presses Connect has to approve it themselves**, in the same window and
+signed in to the portal. If somebody else opens the address of the way there,
+nothing is connected, whatever they approve at the service, also when the person
+who pressed Connect then opens an address they send back. Connect it from the
+portal's own address (`PUBLIC_BASE_URL`) or a reseller's own domain: under any other
+name, such as a bare IP address, the page says which one to open instead.
 
 # Slack
 

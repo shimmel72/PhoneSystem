@@ -54,7 +54,7 @@ async function walk(change = (address) => address) {
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
   const last = (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
-  return finished(last, (url, body) => call('admin', 'POST', url, body));
+  return finished(last, (url, body) => call('admin', 'POST', url, body), started.body.data.window_secret);
 }
 const DONE = `${AT}/settings?tab=integrations&connected=zoho`;
 const FAILED = `${AT}/settings?tab=integrations&connect_error=failed`;

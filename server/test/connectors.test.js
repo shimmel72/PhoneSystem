@@ -14,7 +14,8 @@ import { slackStandIn } from './helpers/slack-stand-in.js';
  * account's own administrator connects one, and only for the account they were
  * signed in to when they pressed the button: the way back from the service
  * works once, for ten minutes, in the browser it was started in, and only while
- * that browser is signed in here as the same person, who may still do it. Neither the client secret nor the address of a
+ * that browser is signed in here as the same person, who may still do it, in the
+ * window they pressed it in. Neither the client secret nor the address of a
  * channel is in any answer, log or export. And an account that may not send
  * its calls elsewhere cannot start to.
  */
@@ -53,12 +54,13 @@ beforeEach(() => {
 });
 
 /** The way there and back, as a browser goes it. Every address is this portal's own, wherever it says it is. */
-async function walk(who = 'admin', { cookie, before: meanwhile, url, open = false } = {}) {
+async function walk(who = 'admin', { cookie, before: meanwhile, url, secret, open = false } = {}) {
   let to = url;
   if (!to) {
     const started = await call(who, 'POST', '/connectors/slack/start');
     assert.equal(started.status, 200, started.text);
     to = started.body.data.url;
+    secret = started.body.data.window_secret;
   }
   assert.ok(to.startsWith(`${AT}/api/connectors/go?ticket=`));
   const hop = (address, headers = {}) => fetch(address.replace(AT, portal.origin), { redirect: 'manual', headers });
@@ -70,7 +72,7 @@ async function walk(who = 'admin', { cookie, before: meanwhile, url, open = fals
   await meanwhile?.();
   const last = await hop(back, { cookie: cookie ?? `a=b; ${set.split(';')[0]}` });
   const at = last.headers.get('location');
-  return { end: open ? at : await finished(at, (path, body) => call(who, 'POST', path, body)), set, approve, back, cookie: set.split(';')[0], hop };
+  return { end: open ? at : await finished(at, (path, body) => call(who, 'POST', path, body), secret), secret, set, approve, back, cookie: set.split(';')[0], hop };
 }
 const list = async (who = 'admin', q = '') => (await call(who, 'GET', `/connectors${q}`)).body.data;
 const clear = () => inDb('DELETE FROM connections');
@@ -143,12 +145,17 @@ describe('connecting', () => {
       const req = http.request(`${portal.base}/connectors/slack/start`, { method: 'POST', headers: { host, authorization: `Bearer ${as.admin}` } }, (res) => {
         let text = '';
         res.on('data', (d) => { text += d; });
-        res.on('end', () => resolve(JSON.parse(text).data.url));
+        res.on('end', () => resolve(JSON.parse(text).data));
       });
       req.on('error', reject).end();
     });
-    assert.equal((await walk('admin', { url: await startAt('phones.reseller.example') })).end, 'https://phones.reseller.example/settings?tab=integrations&connected=slack');
-    assert.match((await walk('admin', { url: await startAt('evil.example') })).end, /^https:\/\/portal\.example\.com\//);
+    // The page asks for it by where the window is brought back to: it keeps its secret there and nowhere else.
+    const began = await startAt('phones.reseller.example');
+    assert.equal(began.back_to, 'https://phones.reseller.example');
+    assert.equal((await walk('admin', { url: began.url, secret: began.window_secret })).end, 'https://phones.reseller.example/settings?tab=integrations&connected=slack');
+    const elsewhere = await startAt('evil.example');
+    assert.equal(elsewhere.back_to, AT);
+    assert.match((await walk('admin', { url: elsewhere.url, secret: elsewhere.window_secret })).end, /^https:\/\/portal\.example\.com\//);
     inDb('UPDATE resellers SET custom_domain = ?, house = ?, reseller_plan_id = ? WHERE id = ?', was.custom_domain, was.house, was.reseller_plan_id, reseller);
   });
 
@@ -188,11 +195,11 @@ describe('connecting', () => {
     clear();
     const before = slack.redeemed.length;
     // The address of the way there was passed on. A stranger followed it, in one browser from end to end, and approved.
-    const { end } = await walk('admin', { open: true });
+    const { end, secret } = await walk('admin', { open: true });
     assert.match(end, /^https:\/\/portal\.example\.com\/settings\?tab=integrations&connect_finish=[\w-]{20,}$/);
     assert.deepEqual([(await list()).connections, slack.redeemed.length], [[], before]);
     const finish = new URL(end).searchParams.get('connect_finish');
-    const ask = (body, token) => portal.call('/connectors/finish', { method: 'POST', token, body });
+    const ask = (body, token) => portal.call('/connectors/finish', { method: 'POST', token, body: body && { window_secret: secret, ...body } });
     assert.equal((await ask({ finish })).status, 401);
     for (const who of ['user', 'super', 'reseller', 'support']) if (as[who]) assert.equal((await ask({ finish }, as[who])).status, who === 'user' ? 403 : (await call(who, 'POST', '/connectors/slack/start')).status, who);
     assert.deepEqual((await ask({ finish }, as.boss)).body.data, { connect_error: 'expired' }, 'the administrator of another account');
@@ -200,7 +207,7 @@ describe('connecting', () => {
     inDb('UPDATE connector_logins SET user_id = (SELECT id FROM users WHERE tenant_id = ? AND id != ? LIMIT 1)', ID.acme, ID.admin);
     assert.deepEqual((await ask({ finish }, as.admin)).body.data, { connect_error: 'expired' });
     inDb('UPDATE connector_logins SET user_id = ?', ID.admin);
-    for (const bad of [undefined, {}, { finish: 5 }, { finish: 'x'.repeat(200) }]) assert.equal((await ask(bad, as.admin)).status, 422);
+    for (const bad of [undefined, {}, { finish: 5 }, { finish: 'x'.repeat(200) }, { finish, window_secret: 5 }, { finish, window_secret: 'x'.repeat(200) }]) assert.equal((await ask(bad, as.admin)).status, 422);
     assert.deepEqual([(await list()).connections, slack.redeemed.length], [[], before]);
     // It is no ticket and no state, and what the service said is not to be read in the database.
     assert.ok(!JSON.stringify(inDb('SELECT * FROM connector_logins')).includes('code-'));
@@ -218,6 +225,27 @@ describe('connecting', () => {
       assert.equal(res.headers.get('location'), `/settings?tab=integrations&connect_error=${error}`);
     }
     assert.deepEqual((await list()).connections, []);
+  });
+
+  test('approved by a stranger, and the address they ended at opened by whoever pressed Connect: still nothing', async () => {
+    clear();
+    const before = slack.redeemed.length;
+    const other = (await call('admin', 'POST', '/connectors/slack/start')).body.data.window_secret;
+    // Their own session, but not the window that was given the secret: none, one that was guessed, one of another attempt.
+    for (const has of [undefined, '', 'A'.repeat(43), other]) {
+      const { end, secret, approve, back } = await walk('admin', { open: true });
+      for (const seen of [end, approve, back, JSON.stringify(inDb('SELECT * FROM connector_logins'))]) assert.ok(!seen.includes(secret), 'nobody who has an address has it');
+      const finish = new URL(end).searchParams.get('connect_finish');
+      const ask = (window_secret) => call('admin', 'POST', '/connectors/finish', { finish, window_secret });
+      assert.deepEqual((await ask(has)).body.data, { connect_error: 'other_browser' }, String(has));
+      assert.deepEqual((await ask(secret)).body.data, { connect_error: 'expired' }, 'and it was good once');
+    }
+    assert.deepEqual([(await list()).connections, slack.redeemed.length], [[], before]);
+    // The page keeps it in its own window, sends it, and has the value out of the address before it asks.
+    const page = fs.readFileSync(path.join(import.meta.dirname, '../../web/src/components/connected-services.tsx'), 'utf8');
+    assert.match(page, /sessionStorage\.setItem\(SECRET, window_secret\)/);
+    assert.ok(!/localStorage/.test(page));
+    assert.match(page, /setAddress\(\{ tab: 'integrations' \}, \{ replace: true \}\);\s*setConnecting\(true\);[\s\S]*?post\('\/connectors\/finish', \{ finish, window_secret: takeSecret\(\) \}\)/);
   });
 
   test('turned down at the service, or a service that will not complete it', async () => {
