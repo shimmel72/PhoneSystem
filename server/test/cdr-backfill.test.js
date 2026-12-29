@@ -286,7 +286,12 @@ describe('records that ended while the portal was not listening', () => {
     assert.equal(a.calldate, A.StartTime, 'the switch time was not read as UTC');
     assert.equal(a.direction, 'inbound');
     assert.equal(a.dst, '+13035550100', 'the dialled number did not come across from the file');
-    assert.match(output.join(''), /filed 3 call record\(s\) that ended while the portal was not listening/);
+    // A is sent live 50 ms after the login. On a busy machine it can be filed
+    // before the file is read, and then the file files only the two others.
+    // Either way each call is in once, which the lines above check.
+    const filed = /filed (\d+) call record\(s\) that ended while the portal was not listening/.exec(output.join(''));
+    assert.ok(filed, 'the portal did not say what it filed');
+    assert.ok(['2', '3'].includes(filed[1]), `filed ${filed[1]}`);
   });
 
   test('the duplicate check uses the index rather than reading every call', () => {
