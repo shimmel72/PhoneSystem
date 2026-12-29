@@ -268,7 +268,12 @@ describe('what the key opens', () => {
     const s = await listen(key);
     assert.equal(s.status, 200);
     for (let n = 0; n < 100 && !/ring/.test(s.said); n += 1) await wait(20);
-    assert.match(s.said, /^event: hello\ndata: \{\}\n\nevent: ring\ndata: \{"ringing":\[\]\}\n\n/);
+    // What rings now, which is nothing unless the simulated switch has just
+    // made up a call to one of this person's own lines.
+    const [, first] = /^event: hello\ndata: \{\}\n\nevent: ring\ndata: (\{"ringing":\[.*?\]\})\n\n/.exec(s.said) ?? [];
+    assert.ok(first, s.said);
+    const own = rows('SELECT number FROM extensions WHERE user_id = ?', ids.user).map((e) => e.number);
+    assert.deepEqual(JSON.parse(first).ringing.filter((r) => !own.includes(r.line)), []);
     // What is told to their open page is not told to it.
     run('UPDATE users SET ring_notice = 0 WHERE id = ?', ids.user);
     const { browsers } = (await portal.call('/calling-browsers', { token: user })).body.data;
