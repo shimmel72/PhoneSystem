@@ -97,6 +97,27 @@ describe('switching it on', () => {
     assert.deepEqual([on.status, on.body.data.on], [200, true], on.text);
     assert.equal(rows('SELECT count(*) AS n FROM tenants WHERE browser_calling = 1')[0].n, 1, 'and on that account only');
   });
+
+  test("by a full administrator of the platform as well, and by no reseller's staff, who see it and can end one browser", async () => {
+    const boss = await portal.login(SUPER);
+    const at = `?tenantId=${ids.tenant}`;
+    const [{ reseller_id: reseller }] = rows('SELECT reseller_id FROM tenants WHERE id = ?', ids.tenant);
+    const [{ email: theirs }] = rows("SELECT email FROM staff WHERE role = 'reseller_admin' AND reseller_id = ? ORDER BY id", reseller);
+    const made = await portal.call('/staff', { token: boss, method: 'POST', body: { email: 'tech@click-tokens.demo.com', name: 'Tech', password: 'violet harbour kettle 9', role: 'reseller_tech', reseller_id: reseller } });
+    assert.equal(made.status, 201, made.text);
+    const tech = await signIn('tech@click-tokens.demo.com', 'violet harbour kettle 9');
+    for (const [who, token] of [['reseller admin', await portal.login(theirs)], ['reseller technician', tech]]) {
+      assert.equal((await portal.call(`/calling-browsers/account${at}`, { token })).status, 200, `${who} sees it`);
+      for (const on of [false, true]) assert.equal((await portal.call(`/calling-browsers/account${at}`, { method: 'PUT', token, body: { on } })).status, 403, `${who}: ${on}`);
+      assert.equal(rows('SELECT browser_calling AS v FROM tenants WHERE id = ?', ids.tenant)[0].v, 1, `${who} left it as it was`);
+    }
+    const res = await portal.call(`/calling-browsers/account${at}`, { method: 'PUT', token: boss, body: { on: true } });
+    assert.deepEqual([res.status, res.body.data?.on], [200, true], res.text);
+    // And the page offers them no switch the server refuses.
+    const page = fs.readFileSync(path.join(ROOT, '..', 'web', 'src', 'components', 'calling-browsers.tsx'), 'utf8');
+    assert.match(page, /const maySwitch = canEdit && \(isCustomer \|\| isSuper\);/);
+    assert.match(page, /disabled=\{!maySwitch \|\| save\.isPending/);
+  });
 });
 
 describe('a code', () => {

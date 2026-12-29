@@ -48,13 +48,17 @@ beforeEach(() => {
 });
 
 /** The way there and back, as a browser goes it. `change` is what somebody does to the address in between. */
-async function walk(change = (address) => address) {
+async function wayBack(change = (address) => address) {
   const started = await start();
   assert.equal(started.status, 200, started.text);
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
   const last = (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
-  return finished(last, (url, body) => call('admin', 'POST', url, body), started.body.data.window_secret);
+  return { last, secret: started.body.data.window_secret };
+}
+async function walk(change, how) {
+  const { last, secret } = await wayBack(change);
+  return finished(last, (url, body) => call('admin', 'POST', url, body), secret, how);
 }
 const DONE = `${AT}/settings?tab=integrations&connected=zoho`;
 const FAILED = `${AT}/settings?tab=integrations&connect_error=failed`;
@@ -75,8 +79,28 @@ test('there and back, to the customer’s own data centre, with the least that i
   assert.equal(await walk(), `${AT}/settings?tab=integrations&connect_error=full`);
   await settled();
   assert.equal(zoho.refresh.size, 1, 'nor is one kept that was for nothing');
+  inDb('DELETE FROM connections');
+  assert.equal(await walk(undefined, { yes: false }), `${AT}/settings?tab=integrations&connect_error=declined`);
+  await settled();
+  assert.deepEqual([(await list()).connections, zoho.refresh.size], [[], 1], 'nor one the person said no to');
   zoho.next.push({ deny: true });
   assert.equal(await walk(), `${AT}/settings?tab=integrations&connect_error=refused`);
+});
+
+test('one the person was shown and never said yes to is given back once its ten minutes are over', async () => {
+  const { last, secret } = await wayBack();
+  const asked = await call('admin', 'POST', '/connectors/finish', { finish: new URL(last).searchParams.get('connect_finish'), window_secret: secret });
+  assert.deepEqual([asked.body.data.service, asked.body.data.name, asked.body.data.company], ['Zoho CRM', 'Acme Manufacturing', 'Organization 808232144']);
+  assert.deepEqual([(await list()).connections, zoho.refresh.size], [[], 1]);
+  inDb('UPDATE connector_logins SET expires_at = 1');
+  // The server's own sweep, in a process of its own that is pointed at the stand-in as well.
+  portal.inDb(`Object.assign(process.env, ${JSON.stringify(zoho.env)});
+    const { sweepConnectors } = await import('./src/services/connectors/jobs.js');
+    sweepConnectors();`);
+  await settled();
+  assert.deepEqual([inDb('SELECT COUNT(*) AS n FROM connector_logins')[0].n, zoho.refresh.size], [0, 0]);
+  assert.deepEqual((await call('admin', 'POST', '/connectors/confirm', { confirm: asked.body.data.confirm, connect: true })).body.data, { connect_error: 'expired' });
+  assert.deepEqual((await list()).connections, []);
 });
 
 test('whatever is written on the way back, the secret goes to Zoho or nowhere', async () => {

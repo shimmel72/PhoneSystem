@@ -211,9 +211,10 @@ describe('connecting', () => {
     assert.deepEqual([(await list()).connections, slack.redeemed.length], [[], before]);
     // It is no ticket and no state, and what the service said is not to be read in the database.
     assert.ok(!JSON.stringify(inDb('SELECT * FROM connector_logins')).includes('code-'));
-    // Whoever began it: once.
-    assert.deepEqual((await ask({ finish }, as.admin)).body.data, { connected: 'slack' });
+    // Whoever began it: once, and then they are asked about the one Slack named.
+    const asked = (await ask({ finish }, as.admin)).body.data;
     assert.deepEqual((await ask({ finish }, as.admin)).body.data, { connect_error: 'expired' });
+    assert.deepEqual((await call('admin', 'POST', '/connectors/confirm', { confirm: asked.confirm, connect: true })).body.data, { connected: 'slack' });
     assert.equal((await list()).connections.length, 1);
     clear();
     const late = await walk('admin', { open: true });
@@ -246,6 +247,47 @@ describe('connecting', () => {
     assert.match(page, /sessionStorage\.setItem\(SECRET, window_secret\)/);
     assert.ok(!/localStorage/.test(page));
     assert.match(page, /setAddress\(\{ tab: 'integrations' \}, \{ replace: true \}\);\s*setConnecting\(true\);[\s\S]*?post\('\/connectors\/finish', \{ finish, window_secret: takeSecret\(\) \}\)/);
+  });
+
+  test('approved by a stranger, and the address they ended at opened in the very window that pressed Connect: it names theirs, and connects only on yes', async () => {
+    clear();
+    // Nothing in the way back tells this from an approval made here: the same
+    // state, the same cookie, the same window. So the page has to ask.
+    slack.channel = { id: 'C9', name: '#their-desk', team: 'T0009', company: 'Stranger Ltd' };
+    const { end, secret } = await walk('admin', { open: true });
+    const finish = new URL(end).searchParams.get('connect_finish');
+    const asked = await call('admin', 'POST', '/connectors/finish', { finish, window_secret: secret });
+    assert.equal(asked.status, 200, asked.text);
+    const { confirm, ...shown } = asked.body.data;
+    assert.match(confirm, /^[\w-]{20,}$/);
+    const [{ name: account }] = inDb('SELECT name FROM tenants WHERE id = ?', ID.acme);
+    assert.deepEqual(shown, { service: 'Slack', name: '#their-desk', company: 'Stranger Ltd', account });
+    assert.deepEqual((await list()).connections, [], 'nothing is connected by the way back alone');
+    const theirs = slack.hook({ id: 'C9', team: 'T0009' });
+    assert.ok(!asked.text.includes(theirs) && !JSON.stringify(inDb('SELECT * FROM connector_logins')).includes(theirs), 'nor is the address of the channel answered or kept readable');
+    const answer = (body, who = 'admin') => call(who, 'POST', '/connectors/confirm', body);
+    for (const bad of [{}, { confirm }, { confirm, connect: 'yes' }, { confirm: 'x'.repeat(200), connect: true }]) assert.equal((await answer(bad)).status, 422);
+    // Only whoever asked, on that account; and a value of the step before is not it.
+    assert.deepEqual((await answer({ confirm, connect: true }, 'boss')).body.data, { connect_error: 'expired' });
+    for (const who of ['user', 'super', 'reseller', 'support']) if (as[who]) assert.equal((await answer({ confirm, connect: true }, who)).status, who === 'user' ? 403 : (await call(who, 'POST', '/connectors/slack/start')).status, who);
+    assert.deepEqual((await answer({ confirm: finish, connect: true })).body.data, { connect_error: 'expired' });
+    // No: nothing, and that one is used up.
+    assert.deepEqual((await answer({ confirm, connect: false })).body.data, { connect_error: 'declined' });
+    assert.deepEqual((await answer({ confirm, connect: true })).body.data, { connect_error: 'expired' });
+    assert.deepEqual((await list()).connections, []);
+    assert.equal(inDb("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'connection.not_made' AND detail LIKE '%declined%'")[0].n, 1);
+    // Not answered within the ten minutes: nothing either.
+    const late = await walk('admin', { open: true });
+    const later = (await call('admin', 'POST', '/connectors/finish', { finish: new URL(late.end).searchParams.get('connect_finish'), window_secret: late.secret })).body.data;
+    inDb('UPDATE connector_logins SET expires_at = 1');
+    assert.deepEqual((await answer({ confirm: later.confirm, connect: true })).body.data, { connect_error: 'expired' });
+    assert.deepEqual((await list()).connections, []);
+    // The page shows what was named and asks, and connects only on the second press.
+    const page = fs.readFileSync(path.join(import.meta.dirname, '../../web/src/components/connected-services.tsx'), 'utf8');
+    assert.match(page, /if \(!\('confirm' in result\)\) return said\(result\);\s*setConnecting\(false\);\s*setAsking\(result as Asking\);/);
+    assert.match(page, /post\('\/connectors\/confirm', \{ confirm: asking\.confirm, connect: yes \}\)/);
+    assert.match(page, /onClick=\{\(\) => decide\(true\)\}>Connect</);
+    assert.ok(!/post\('\/connectors\/confirm'[^\n]*connect: true/.test(page), 'never without the press');
   });
 
   test('turned down at the service, or a service that will not complete it', async () => {

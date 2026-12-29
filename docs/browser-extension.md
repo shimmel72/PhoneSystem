@@ -20,7 +20,9 @@ all of them at once, and switching it on again brings none back.
 A full administrator of the platform can do the same for an account. Staff with
 the Support role see the card and can disconnect one browser, for a laptop that
 was lost; they cannot switch it on or off, or make a code
-([platform-roles.md](platform-roles.md)).
+([platform-roles.md](platform-roles.md)). The same goes for a reseller's
+administrators and technicians on their customers' accounts: the switch is the
+customer's.
 
 It is not offered to an account that holds health information: who rings a clinic
 would show on whatever screen the browser is on. Nor to a self-service sign-up

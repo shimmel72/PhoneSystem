@@ -122,7 +122,10 @@ export function CallingBrowsersCard() {
 
 /** For the account, beside the browser phone. */
 export function CallingBrowsersSettings({ tenant, canEdit }: { tenant: { id: number }; canEdit: boolean }) {
-  const { isCustomer } = useAuth();
+  const { isCustomer, isSuper } = useAuth();
+  // The switch is the account's own administrators', and a full platform
+  // administrator's: not a reseller's staff, whom the server refuses.
+  const maySwitch = canEdit && (isCustomer || isSuper);
   const queries = useQueryClient();
   const scoped = qs(isCustomer ? {} : { tenantId: tenant.id });
   const [person, setPerson] = useState('');
@@ -147,7 +150,7 @@ export function CallingBrowsersSettings({ tenant, canEdit }: { tenant: { id: num
       <Toggle
         checked={data.on}
         needs="PUT /api/calling-browsers/account"
-        disabled={!canEdit || save.isPending || Boolean(data.problem && !data.on)}
+        disabled={!maySwitch || save.isPending || Boolean(data.problem && !data.on)}
         onChange={(on) => {
           if (on || !data.browsers.length || window.confirm(`Switch it off? The connected browsers (${data.browsers.length}) are disconnected, and each needs a new code to come back.`)) save.mutate(on);
         }}

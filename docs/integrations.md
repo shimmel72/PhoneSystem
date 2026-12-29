@@ -22,11 +22,22 @@ Neither is there for an account that holds health information, a self-service
 sign-up nobody has checked, or an account that is suspended or closed.
 
 **Whoever presses Connect has to approve it themselves**, in the same window and
-signed in to the portal. If somebody else opens the address of the way there,
-nothing is connected, whatever they approve at the service, also when the person
-who pressed Connect then opens an address they send back. Connect it from the
-portal's own address (`PUBLIC_BASE_URL`) or a reseller's own domain: under any other
-name, such as a bare IP address, the page says which one to open instead.
+signed in to the portal. If somebody else opens the address of the way there and
+approves it at the service, nothing is connected in their browser, nor when the
+person who pressed Connect opens an address they send back in another window.
+
+**And they have to say yes to what the service named.** Back in the portal,
+nothing is connected yet: the page asks *Connect HubSpot acme.com (Account 1234)
+to Acme Dental?*, with the account, company, channel or Zendesk address the
+service says it was approved for, and connects it only on **Connect**. That is
+the one case the portal cannot tell apart by itself: a stranger who approved
+their own company and sent the address they came back with to the window that
+pressed Connect. Press **Do not connect** for anything that is not your own, and
+what the service gave is given back to it.
+
+Connect it from the portal's own address (`PUBLIC_BASE_URL`) or a reseller's own
+domain: under any other name, such as a bare IP address, the page says which one
+to open instead.
 
 # Slack
 
@@ -81,7 +92,8 @@ Channels that are connected go on working.
 administrators:
 
 - **Connect Slack** opens Slack, where they choose the channel and press Allow,
-  and brings them back. For a private channel, they pick it there as well.
+  and brings them back, where they press **Connect** once more beside the name of
+  the channel and the workspace. For a private channel, they pick it there as well.
 - **or paste an incoming webhook address**, for a company whose Slack
   administrator makes these by hand. Anybody who has such an address can post
   in the channel, so it is not shown again.

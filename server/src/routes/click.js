@@ -191,10 +191,18 @@ const again = (tenant) => accountView(db.prepare('SELECT * FROM tenants WHERE id
 
 router.get('/account', wrap((req, res) => res.json({ data: accountView(account(req)) })));
 
+/**
+ * On or off for the account: the customer's to choose, and a full platform
+ * administrator's. Not a reseller's staff, who can still end one browser that
+ * should not have it (below).
+ */
 router.put(
   '/account',
   wrap((req, res) => {
     const tenant = account(req);
+    if (!isOwnAdministrator(req, tenant) && !(req.user.is_staff && req.user.role === 'super_admin')) {
+      throw new HttpError(403, "Only the account's own administrators can switch this on or off: it lets everybody on the account place calls from their browser.");
+    }
     const { on } = parse(z.object({ on: z.boolean() }), req.body ?? {});
     const why = on && whyNotHere(tenant);
     if (why) throw new HttpError(403, why);

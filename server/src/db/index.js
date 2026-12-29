@@ -1945,8 +1945,9 @@ function encryptStoredSecrets() {
     // And what opens a connected service, such as a customer's Slack channel.
     ['connections', 'credential'],
     ['connector_apps', 'client_secret'],
-    // What HubSpot, Zoho or Zendesk says on the way back from being approved,
-    // for the ten minutes until the page that asked fetches the key with it.
+    // What a service says on the way back from being approved, and then the
+    // key fetched with it, for the ten minutes until the person who asked says
+    // yes to the account it is for.
     ['connector_logins', 'answer'],
   ];
   let done = 0;

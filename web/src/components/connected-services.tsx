@@ -32,6 +32,8 @@ type Data = {
   notices: Notice[];
   lines: { dids: Choice[]; extensions: Choice[] };
 };
+/** Which account of the service it was approved for, before anything is connected. */
+type Asking = { confirm: string; service: string; name: string; company: string; account: string };
 type Sent = { id: number; kind: string; status: string; attempts: number; reason: string; created_at: string; can_retry: number };
 
 const quiet = 'text-xs text-slate-500 dark:text-neutral-400';
@@ -91,6 +93,7 @@ const errorsOf = (service: string): Record<string, string> => ({
   off: 'This is not available at the moment.',
   full: service === 'Slack' ? 'There is no room for another channel. Disconnect one you no longer use first.' : `Another ${service} account is connected already. Disconnect it first.`,
   failed: `${service} did not complete it. Try again, and if it stays that way tell your provider.`,
+  declined: 'Nothing was connected.',
 });
 const reasonsOf = (service: string): Record<string, string> => ({
   gone: 'the channel is gone, or the app may not post there any more',
@@ -112,13 +115,31 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
   const key = ['connectors', params];
   const [address, setAddress] = useSearchParams();
   const { data, error } = useQuery({ queryKey: key, queryFn: () => api<Data>(`/connectors${qs(params)}`, { background: true }), refetchInterval: untilSignedOut(30_000) });
-  // Back from the service. It is connected only now, asked for by whoever is
-  // signed in here: the server refuses anybody but the one who pressed Connect.
+  // Back from the service. Whoever is signed in here is shown which account of
+  // the service it was approved for, and it is connected only when they say yes:
+  // the server refuses anybody but the one who pressed Connect, but cannot tell
+  // their approval from a stranger's whose way back they were sent.
   const qc = useQueryClient();
   const finish = address.get('connect_finish');
   const begun = useRef<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const said = (result: Record<string, string>) => {
+    setConnecting(false);
+    setAddress({ tab: 'integrations', ...result }, { replace: true });
+    qc.invalidateQueries({ queryKey: ['connectors'] });
+  };
+  const lost = (err: unknown) => {
+    setProblem(err instanceof ApiError ? err : new Error('The portal did not answer. If it is not listed below in a minute, press Connect again.'));
+    said({});
+  };
+  const decide = (yes: boolean) => {
+    if (!asking) return;
+    setAsking(null);
+    setConnecting(yes);
+    post('/connectors/confirm', { confirm: asking.confirm, connect: yes }).then(said, lost);
+  };
   useEffect(() => {
     if (!finish || begun.current === finish) return;
     begun.current = finish;
@@ -126,15 +147,11 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
     // meantime would say that it failed.
     setAddress({ tab: 'integrations' }, { replace: true });
     setConnecting(true);
-    const said = (result: Record<string, string>) => {
+    post('/connectors/finish', { finish, window_secret: takeSecret() }).then((result: Asking | Record<string, string>) => {
+      if (!('confirm' in result)) return said(result);
       setConnecting(false);
-      setAddress({ tab: 'integrations', ...result }, { replace: true });
-      qc.invalidateQueries({ queryKey: ['connectors'] });
-    };
-    post('/connectors/finish', { finish, window_secret: takeSecret() }).then(said, (err) => {
-      setProblem(err instanceof ApiError ? err : new Error('The portal did not answer. If it is not listed below in a minute, press Connect again.'));
-      said({});
-    });
+      setAsking(result as Asking);
+    }, lost);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [finish]);
   const failed = address.get('connect_error');
@@ -152,6 +169,20 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
       <CardHeader title="Connected services" subtitle={subtitleOf(data)} />
       <div className="space-y-4 p-5">
         {connecting && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
+        {asking && (
+          <div role="alertdialog" aria-label={`Connect ${asking.service}?`} className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            <p>
+              Connect {asking.service} <strong>{asking.name}</strong>{asking.company && ` (${asking.company})`} to {asking.account}? From then on what happens on this account is written there.
+            </p>
+            <p>
+              Only if that is your own and you approved it in {asking.service} yourself just now. If somebody sent you the address you came back with, press <em>Do not connect</em>.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="primary" onClick={() => decide(true)}>Connect</Button>
+              <Button size="sm" variant="ghost" onClick={() => decide(false)}>Do not connect</Button>
+            </div>
+          </div>
+        )}
         {Boolean(problem) && <ErrorNote error={problem} />}
         {(failed || made) && (
           <div

@@ -263,6 +263,21 @@ export function letGo(c) {
   if (ownApproval || !db.prepare('SELECT 1 FROM connections WHERE provider = ? AND external_id = ?').get(c.provider, c.external_id)) giveBack(c);
 }
 
+/**
+ * An attempt to connect that ends here unconnected. Where what the service gave
+ * was fetched already and nobody said yes to it, it is given back.
+ */
+export function notConnected(login) {
+  let made;
+  try {
+    ({ made } = JSON.parse(decrypt(login.answer)));
+  } catch {
+    return;
+  }
+  if (typeof made?.credential !== 'string') return;
+  letGo({ provider: login.provider, tenant_id: login.tenant_id, external_id: String(made.externalId ?? ''), credential: encrypt(made.credential), place: made.place ?? '' });
+}
+
 /** Tells the service that an approval is not used any more, and does not wait for it. */
 export function giveBack({ provider, tenant_id: tenantId, credential, place }) {
   const { revoke } = PROVIDERS[provider] ?? {};

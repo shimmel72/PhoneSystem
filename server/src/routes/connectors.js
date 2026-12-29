@@ -13,7 +13,7 @@ import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
 import { ensureCursors } from '../services/webhooks.js';
 import {
-  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, letGo, offered, portalAddress, providerNamed, redirectAddress, saveApp,
+  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, notConnected, offered, portalAddress, providerNamed, redirectAddress, saveApp,
   settingsOf, shownApp, shownConnection, whyNothingLeaves,
 } from '../services/connectors/index.js';
 import { UNKNOWN, chosenOwners, ownerFor } from '../services/connectors/crm.js';
@@ -123,24 +123,25 @@ router.post(
  * follows it would otherwise open their own company's service to this account.
  * And it has to be asked by the window they pressed it in: the stranger could
  * send them the address of the way back, and opening it is not approving it.
- * Until this is asked, nothing was fetched with what the service said.
+ *
+ * Even then nothing is connected yet. The stranger could send the address of
+ * the way back to the window that pressed Connect, and nothing in it tells their
+ * approval from one made there. So this only fetches what the service gave, and
+ * answers which of its accounts that is; it is connected when the person says
+ * yes to that one (/confirm), and given back when they do not.
  */
 router.post(
   '/finish',
   wrap(async (req, res) => {
     const tenant = ownAccount(req);
     const { finish, window_secret: windowSecret } = parse(z.object({ finish: z.string().max(100), window_secret: z.string().max(100).optional().default('') }), req.body ?? {});
-    const login = db
-      .prepare("DELETE FROM connector_logins WHERE key_hash = ? AND answer != '' AND user_id = ? AND tenant_id = ? AND expires_at >= ? RETURNING *")
-      .get(sha(finish), req.user.id, tenant.id, Date.now());
-    const fail = (why) => {
-      audit(req, { action: 'connection.not_made', entity: 'connection', tenantId: tenant.id, detail: { service: login?.provider ?? '', why } });
-      res.json({ data: { connect_error: why } });
-    };
+    const login = takeOwn(req, tenant, finish);
+    const fail = failed(req, res, tenant, login);
     if (!login) return fail('expired');
+    const { query } = JSON.parse(decrypt(login.answer));
+    if (!query) return (notConnected(login), fail('expired'));
     if (sha(windowSecret) !== login.window_hash) return fail('other_browser');
     assertOffered(tenant, login.provider);
-    const query = JSON.parse(decrypt(login.answer));
     let place;
     try {
       place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query });
@@ -148,13 +149,38 @@ router.post(
       console.error(`[connectors] ${login.provider} could not be connected for account ${tenant.id}: ${String(err.message).slice(0, 120)}`);
       return fail('failed');
     }
+    // Good for what is left of the ten minutes, and in no address.
+    const confirm = randomToken();
+    db.prepare('INSERT INTO connector_logins (key_hash, answer, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(confirm), encrypt(JSON.stringify({ made: place })), login.provider, tenant.id, req.user.id, login.place, login.expires_at);
+    return res.json({ data: { confirm, service: PROVIDERS[login.provider].name, name: place.name, company: place.externalName ?? '', account: tenant.name } });
+  }),
+);
+
+/** Yes or no to the one the service named, by whoever asked for the end of it. */
+router.post(
+  '/confirm',
+  wrap(async (req, res) => {
+    const tenant = ownAccount(req);
+    const { confirm, connect: yes } = parse(z.object({ confirm: z.string().max(100), connect: z.boolean() }), req.body ?? {});
+    const login = takeOwn(req, tenant, confirm);
+    const fail = failed(req, res, tenant, login);
+    const { made: place } = login ? JSON.parse(decrypt(login.answer)) : {};
+    if (!place) return fail('expired');
+    if (!yes) return (notConnected(login), fail('declined'));
+    try {
+      assertOffered(tenant, login.provider);
+    } catch (err) {
+      notConnected(login);
+      throw err;
+    }
     let made;
     try {
       made = connect({ tenantId: tenant.id, provider: login.provider, ...place, by: req.user.email });
     } catch (err) {
       if (err.status !== 409) throw err;
       // Approved for nothing: not left lying there.
-      letGo({ provider: login.provider, tenant_id: tenant.id, external_id: place.externalId, credential: encrypt(place.credential), place: place.place });
+      notConnected(login);
       return fail('full');
     }
     ensureCursors();
@@ -162,6 +188,16 @@ router.post(
     return res.json({ data: { connected: login.provider } });
   }),
 );
+
+/** One step of an attempt of this person's, on this account, once. */
+const takeOwn = (req, tenant, key) =>
+  db.prepare("DELETE FROM connector_logins WHERE key_hash = ? AND answer != '' AND user_id = ? AND tenant_id = ? AND expires_at >= ? RETURNING *").get(sha(key), req.user.id, tenant.id, Date.now());
+
+/** Nothing was connected, and why, in one of our own words. */
+const failed = (req, res, tenant, login) => (why) => {
+  audit(req, { action: 'connection.not_made', entity: 'connection', tenantId: tenant.id, detail: { service: login?.provider ?? '', why } });
+  res.json({ data: { connect_error: why } });
+};
 
 router.post(
   '/:provider/address',
@@ -387,8 +423,9 @@ publicRouter.get(
     if (!user || whyNothingLeaves(login.tenant_id)) return fail('not_allowed');
     if (!offered(login.provider)) return fail('off');
     const finish = randomToken();
+    // Under a name of its own, so that nothing in an address can pass for what the service gave.
     db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(finish), encrypt(JSON.stringify(req.query)), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
+      .run(sha(finish), encrypt(JSON.stringify({ query: req.query })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
     return back(res, login.back_to, { connect_finish: finish });
   }),
 );

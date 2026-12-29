@@ -4,7 +4,7 @@ import { leaderOnly } from '../../lib/cluster.js';
 import { decrypt, encrypt } from '../../lib/secrets.js';
 import { tellCrm } from './crm.js';
 import { keepAlive } from './tokens.js';
-import { PROVIDERS, askAgain, dropWaiting, giveUpWaiting, goOn, offered, settingsOf, stopConnection, whyNothingLeaves, workingAgain } from './index.js';
+import { PROVIDERS, askAgain, dropWaiting, giveUpWaiting, goOn, notConnected, offered, settingsOf, stopConnection, whyNothingLeaves, workingAgain } from './index.js';
 import { wordsOf } from './notices.js';
 
 /**
@@ -228,7 +228,9 @@ export function retryJob(connectionId, id) {
 export function sweepConnectors() {
   giveUpWaiting();
   db.prepare("DELETE FROM connector_jobs WHERE status IN ('done', 'failed', 'skipped') AND finished_at < datetime('now', '-14 days')").run();
-  db.prepare('DELETE FROM connector_logins WHERE expires_at < ?').run(Date.now());
+  for (const login of db.prepare("DELETE FROM connector_logins WHERE expires_at < ? RETURNING provider, tenant_id, answer").all(Date.now())) {
+    if (login.answer) notConnected(login);
+  }
 }
 
 /**

@@ -390,6 +390,7 @@ describe('on a running portal', () => {
       for (const [method, p, body] of [
         ['POST', '/connectors/hubspot/start', { place: 'acme' }],
         ['POST', '/connectors/finish', { finish: 'x', window_secret: 'y' }],
+        ['POST', '/connectors/confirm', { confirm: 'x', connect: true }],
         ['PUT', `/connectors/${IDS.crm}`, { events: [], lines: null, crm: { unknown: 'log', recording_link: true, words: true } }],
         ['GET', `/connectors/${IDS.crm}/people`],
         ['PUT', `/connectors/${IDS.crm}/people`, { people: [] }],
