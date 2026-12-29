@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { everyCrm } from './helpers/every-crm.js';
 import { hubspotStandIn } from './helpers/hubspot-stand-in.js';
 import { sameNumbers } from './helpers/same-numbers.js';
 
@@ -273,8 +274,8 @@ describe('what is written there', () => {
   test('a link to the recording only where that was ticked', async () => {
     await connect();
     hub.contact({ firstname: 'Dana', phone: CALLER });
-    const recorded = () => {
-      const key = call({ answered: '1001' });
+    const recorded = (answered = '1001') => {
+      const key = call({ answered });
       run("INSERT INTO recordings (tenant_id, uniqueid, status, duration, started_at, path) VALUES (1, ?, 'stored', 12, datetime('now'), ?)", key, `${key}.wav`);
       return key;
     };
@@ -285,7 +286,20 @@ describe('what is written there', () => {
     recorded();
     await tell();
     assert.match(hub.calls[1].properties.hs_call_body, /https:\/\/portal\.example\.com\/recordings\?id=\d+</);
+    // A line that says it records has one of a call nobody took, with the ringing on it.
+    recorded('');
+    await tell();
+    assert.match(hub.calls[2].properties.hs_call_title, /^Missed call/);
+    assert.ok(!/Recording/.test(hub.calls[2].properties.hs_call_body));
   });
+});
+
+everyCrm({
+  name: 'hubspot', connect, run, jobsOf, tell, send, keysOf, sealKeys, call, standIn: hub,
+  person: (firstname) => hub.contact({ firstname, phone: CALLER }),
+  entries: () => hub.calls.map((c) => c.properties.hs_call_body),
+  people: () => hub.contacts.map((c) => c.properties.firstname),
+  on: { find: /contacts\/search$/, add: /2026-09\/calls$/, has: /calls\/search$/, token: /token$/ },
 });
 
 describe('whose call it was', () => {

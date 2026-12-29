@@ -19,6 +19,27 @@ export const json = (text) => {
     return {};
   }
 };
+/** An empty 204, which some services give for "none". */
+export const NONE = Object.freeze({});
+/**
+ * The list in an answer, which is `found`. Without one it is not the service
+ * that answered, but a page that says it is being mended or something in
+ * between, whatever number the answer has. That is not "nobody": it is asked
+ * again later.
+ */
+export function listIn(name, found) {
+  if (Array.isArray(found)) return found;
+  throw new Trouble('later', { said: `${name} answered without the list that was asked for` });
+}
+/** What was made there, by its id. An answer without one is no word that it was. */
+export function madeIn(name, id) {
+  if (['string', 'number'].includes(typeof id) && /^\d+$/.test(id)) return String(id);
+  throw new Trouble('later', { said: `${name} answered without saying what it made` });
+}
+/** Whether an answer has keys in it that can be keys. Anything else would take the place of the one that works. */
+export const givesKeys = (said) =>
+  [said.access_token, said.refresh_token ?? 'none'].every((key) => typeof key === 'string' && /^[\x21-\x7e]+$/.test(key));
+
 /** Only the service's own word for what is wrong, and only if it looks like one. */
 export const word = (value) => (/^[A-Za-z_]{1,40}$/.test(value) ? value : '');
 
@@ -67,7 +88,7 @@ export function asker({ name, base, signed = (key) => ({ authorization: `Bearer 
         throw new Trouble('later', { said: err.message });
       }
       const { status, headers, text } = answer;
-      if (status >= 200 && status < 300) return json(text);
+      if (status >= 200 && status < 300) return status === 204 ? NONE : json(text);
       const said = json(text);
       const why = answered(name, status, ...wordsOf(said));
       const own = means(status, said);

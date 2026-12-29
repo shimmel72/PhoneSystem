@@ -1,5 +1,5 @@
 import { Trouble, post, reach } from '../http.js';
-import { READ, answered, asker, digits, html, json, peopleKept, same } from '../rest.js';
+import { READ, answered, asker, digits, givesKeys, html, json, listIn, madeIn, peopleKept, same } from '../rest.js';
 
 /**
  * Zendesk, as far as this portal uses it: finding a customer by telephone
@@ -40,7 +40,7 @@ async function tokenRequest(place, body) {
     { read: READ },
   );
   const said = json(text);
-  if (status >= 200 && status < 300 && said.access_token) return said;
+  if (status >= 200 && status < 300 && givesKeys(said)) return said;
   // Only this says that the customer's approval is over.
   const over = status < 500 && said.error === 'invalid_grant';
   throw new Trouble(over ? 'signed_out' : 'later', { reason: over ? 'signed_out' : '', said: answered('Zendesk', status, said.error) });
@@ -115,7 +115,7 @@ export default {
   },
 
   /** The smallest thing that shows that we are let in. */
-  test: (c, o) => ask(c, 'GET', '/api/v2/users/me', null, o),
+  test: async (c, o) => madeIn('Zendesk', (await ask(c, 'GET', '/api/v2/users/me', null, o)).user?.id),
 
   /**
    * The customers with this number, five at most: [{ id, name, company, link }].
@@ -127,7 +127,7 @@ export default {
     const query = new URLSearchParams({ query: `role:end-user phone:*${number}`, include: 'identities', per_page: '50' });
     const said = await ask(c, 'GET', `/api/v2/users/search?${query}`, null, o);
     const more = (u) => (said.identities ?? []).some((i) => i.user_id === u.id && i.type === 'phone_number' && same(i.value, number));
-    return (said.users ?? [])
+    return listIn('Zendesk', said.users)
       .filter((u) => /^\d+$/.test(u.id) && u.active !== false && (!u.role || u.role === 'end-user') && (same(u.phone, number) || more(u)))
       .slice(0, 5)
       .map((u) => personIn(c, u));
@@ -135,20 +135,20 @@ export default {
 
   async addContact(c, { name, number }, o) {
     const said = await ask(c, 'POST', '/api/v2/users', { user: { name: plain(name), phone: number, role: 'end-user', skip_verify_email: true } }, o);
-    if (!/^\d+$/.test(said.user?.id)) throw new Trouble('later', { said: 'Zendesk did not say whom it made' });
+    madeIn('Zendesk', said.user?.id);
     return personIn(c, said.user);
   },
 
   /** Whether a ticket with this reference is there already. */
   async has(c, _what, { ref }, o) {
     const said = await ask(c, 'GET', `/api/v2/tickets?${new URLSearchParams({ external_id: ref })}`, null, o);
-    return (said.tickets ?? []).some((t) => t.external_id === ref);
+    return listIn('Zendesk', said.tickets).some((t) => t.external_id === ref);
   },
 
   /** `entry` is a whole call or a text, as crm.js writes it. */
-  add(c, _what, entry, o) {
+  async add(c, _what, entry, o) {
     const lines = [`${entry.when}${entry.talked && `, ${entry.talked}`}.`, ...entry.lines];
-    return ask(c, 'POST', '/api/v2/tickets', {
+    const said = await ask(c, 'POST', '/api/v2/tickets', {
       ticket: {
         subject: plain(entry.title),
         comment: { html_body: html(lines.map(plain)), public: false },
@@ -158,6 +158,7 @@ export default {
         ...(entry.owner && { assignee_id: Number(entry.owner) }),
       },
     }, o);
+    return madeIn('Zendesk', said.ticket?.id);
   },
 
   /** Whom a ticket can be assigned to: [{ id, name, email }]. */
@@ -167,7 +168,7 @@ export default {
     for (let page = 0; page < 50; page += 1) {
       const query = new URLSearchParams([['role[]', 'agent'], ['role[]', 'admin'], ['page[size]', '100'], ...(after ? [['page[after]', after]] : [])]);
       const said = await ask(c, 'GET', `/api/v2/users?${query}`, null, o);
-      for (const u of said.users ?? []) {
+      for (const u of listIn('Zendesk', said.users)) {
         if (u.active !== false && !u.suspended && !cannotBeAssigned.includes(u.role_type)) list.push({ id: digits(u.id), name: String(u.name ?? ''), email: String(u.email ?? '') });
       }
       after = said.meta?.has_more ? String(said.meta.after_cursor ?? '') : '';

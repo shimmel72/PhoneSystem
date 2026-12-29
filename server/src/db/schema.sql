@@ -3991,7 +3991,8 @@ CREATE TABLE IF NOT EXISTS connector_logins (
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   back_to     TEXT    NOT NULL DEFAULT '',       -- the address the person was on
   expires_at  INTEGER NOT NULL,                  -- milliseconds
-  place       TEXT    NOT NULL DEFAULT ''        -- as connections.place
+  place       TEXT    NOT NULL DEFAULT '',       -- as connections.place
+  answer      TEXT    NOT NULL DEFAULT ''        -- what the service said on the way back, encrypted, until the person who began asks for it
 );
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (

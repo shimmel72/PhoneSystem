@@ -7,13 +7,13 @@ import { HttpError, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
 import { randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
-import { encrypt } from '../lib/secrets.js';
+import { decrypt, encrypt } from '../lib/secrets.js';
 import { requireRole } from '../middleware/auth.js';
 import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
 import { ensureCursors } from '../services/webhooks.js';
 import {
-  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, giveBack, kindsOf, offered, portalAddress, providerNamed, redirectAddress, saveApp,
+  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, letGo, offered, portalAddress, providerNamed, redirectAddress, saveApp,
   settingsOf, shownApp, shownConnection, whyNothingLeaves,
 } from '../services/connectors/index.js';
 import { UNKNOWN, chosenOwners, ownerFor } from '../services/connectors/crm.js';
@@ -109,6 +109,50 @@ router.post(
       .run(sha(ticket), provider.id, tenant.id, req.user.id, whereFrom(req), place, Date.now() + TICKET_MS);
     audit(req, { action: 'connection.started', entity: 'connection', tenantId: tenant.id, detail: { service: provider.id } });
     res.json({ data: { url: `${portalAddress()}/api/connectors/go?ticket=${ticket}` } });
+  }),
+);
+
+/**
+ * The end of it, asked for by the page the browser came back to. Whoever
+ * approved it at the service has to be signed in here as the person who pressed
+ * Connect: the address of the way there can be passed on, and a stranger who
+ * follows it would otherwise open their own company's service to this account.
+ * Until this is asked, nothing was fetched with what the service said.
+ */
+router.post(
+  '/finish',
+  wrap(async (req, res) => {
+    const tenant = ownAccount(req);
+    const { finish } = parse(z.object({ finish: z.string().max(100) }), req.body ?? {});
+    const login = db
+      .prepare("DELETE FROM connector_logins WHERE key_hash = ? AND answer != '' AND user_id = ? AND tenant_id = ? AND expires_at >= ? RETURNING *")
+      .get(sha(finish), req.user.id, tenant.id, Date.now());
+    const fail = (why) => {
+      audit(req, { action: 'connection.not_made', entity: 'connection', tenantId: tenant.id, detail: { service: login?.provider ?? '', why } });
+      res.json({ data: { connect_error: why } });
+    };
+    if (!login) return fail('expired');
+    assertOffered(tenant, login.provider);
+    const query = JSON.parse(decrypt(login.answer));
+    let place;
+    try {
+      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query });
+    } catch (err) {
+      console.error(`[connectors] ${login.provider} could not be connected for account ${tenant.id}: ${String(err.message).slice(0, 120)}`);
+      return fail('failed');
+    }
+    let made;
+    try {
+      made = connect({ tenantId: tenant.id, provider: login.provider, ...place, by: req.user.email });
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      // Approved for nothing: not left lying there.
+      letGo({ provider: login.provider, tenant_id: tenant.id, external_id: place.externalId, credential: encrypt(place.credential), place: place.place });
+      return fail('full');
+    }
+    ensureCursors();
+    log(req, tenant, made.again ? 'reconnected' : 'made', made.connection, { how: 'approval', company: place.externalName });
+    return res.json({ data: { connected: login.provider } });
   }),
 );
 
@@ -287,7 +331,8 @@ router.put(
  * without the session of whoever is behind it. The first knows them by a
  * ticket that is a minute old at most, the second by what it gave the browser
  * itself: a state in the address and a cookie, both needed, both used once.
- * Neither believes an account named in an address.
+ * Neither believes an account named in an address, and neither connects
+ * anything: that is /finish above, which the page asks for with its session.
  */
 export const publicRouter = Router();
 
@@ -307,7 +352,7 @@ publicRouter.get(
   limit,
   wrap(async (req, res) => {
     const login = takeLogin(String(req.query.ticket ?? ''));
-    if (!login || login.bind_hash || !redirectAddress()) return back(res, '', { connect_error: 'expired' });
+    if (!login || login.bind_hash || login.answer || !redirectAddress()) return back(res, '', { connect_error: 'expired' });
     if (!offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
     const state = randomToken();
     const bind = randomToken();
@@ -334,28 +379,10 @@ publicRouter.get(
     const user = db.prepare("SELECT * FROM users WHERE id = ? AND tenant_id = ? AND role = 'customer_admin' AND status = 'active'").get(login.user_id, login.tenant_id);
     if (!user || whyNothingLeaves(login.tenant_id)) return fail('not_allowed');
     if (!offered(login.provider)) return fail('off');
-    let place;
-    try {
-      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(req.query.code ?? ''), place: login.place, query: req.query });
-    } catch (err) {
-      console.error(`[connectors] ${login.provider} could not be connected for account ${login.tenant_id}: ${String(err.message).slice(0, 120)}`);
-      return fail('failed');
-    }
-    let made;
-    try {
-      made = connect({ tenantId: login.tenant_id, provider: login.provider, ...place, by: user.email });
-    } catch (err) {
-      if (err.status === 409) {
-        // Approved for nothing: not left lying there, where that takes nothing from anybody else.
-        if (PROVIDERS[login.provider].ownApproval) giveBack({ provider: login.provider, tenant_id: login.tenant_id, credential: encrypt(place.credential), place: place.place });
-        return fail('full');
-      }
-      throw err;
-    }
-    ensureCursors();
-    req.user = { ...user, is_staff: false };
-    log(req, { id: login.tenant_id }, made.again ? 'reconnected' : 'made', made.connection, { how: 'approval', company: place.externalName });
-    return back(res, login.back_to, { connected: login.provider });
+    const finish = randomToken();
+    db.prepare('INSERT INTO connector_logins (key_hash, answer, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(finish), encrypt(JSON.stringify(req.query)), login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
+    return back(res, login.back_to, { connect_finish: finish });
   }),
 );
 

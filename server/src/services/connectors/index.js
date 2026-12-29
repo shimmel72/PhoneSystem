@@ -252,6 +252,11 @@ export function giveUpWaiting() {
 /** Takes it away here with everything that waits, and gives an approval back to the service that gave it. */
 export function disconnect(c) {
   db.prepare('DELETE FROM connections WHERE id = ?').run(c.id);
+  letGo(c);
+}
+
+/** Gives back an approval nothing here uses. */
+export function letGo(c) {
   const { ownApproval } = PROVIDERS[c.provider] ?? {};
   // Another account here may be connected to the same place, by the same approval
   // where the service gives one for all.

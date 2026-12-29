@@ -1,4 +1,6 @@
 import { db } from '../../db/index.js';
+import { withoutLabel } from '../spam.js';
+import { nameSent } from './calls.js';
 import { addPerson, lookable, peopleWith } from './contacts.js';
 import { PROVIDERS, portalAddress, settingsOf } from './index.js';
 import { clean, shownNumber, shownTime } from './notices.js';
@@ -46,12 +48,12 @@ function text(t) {
 export const CRM_FOUND = {
   'call.ended': (call, tenantId) => {
     const inbound = call.direction === 'inbound';
-    const rows = db.prepare('SELECT clid, line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
+    const rows = db.prepare('SELECT line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
     const rang = inbound ? [...new Set(rows.map((r) => r.line_extension).filter(Boolean))] : [call.line].filter(Boolean);
     return {
       kind: inbound ? KIND_OF[call.result] : 'outbound',
       id: call.call_id, inbound, from: call.from, to: call.to, answered: call.result === 'answered', line: inbound ? call.answered_by : call.line,
-      name: inbound ? rows.map((r) => /^"([^"]*)"/.exec(String(r.clid ?? '').trim())?.[1]).find(Boolean) ?? '' : '',
+      name: inbound ? withoutLabel(tenantId, nameSent(tenantId, call)) : '',
       rang, seconds: call.talk_seconds, recording: call.recording_id, at: call.started_at, ours: inbound ? call.to : call.from,
     };
   },
@@ -107,7 +109,8 @@ function written(c, notice, { crm }) {
     if (notice.line) parts.push(`${notice.inbound ? 'Answered' : 'Made'} by ${named(notice.line)}.`);
     else if (notice.rang.length) parts.push(`Rang ${notice.rang.slice(0, 5).map(named).join(', ')}${notice.rang.length > 5 ? ` and ${notice.rang.length - 5} more` : ''}.`);
     if (notice.kind === 'voicemail') parts.push('They left a voicemail.');
-    if (crm.recording_link && notice.recording && portalAddress()) parts.push(`Recording, for whoever may hear it in the portal: ${portalAddress()}/recordings?id=${notice.recording}`);
+    // Of a missed call it would be of the ringing.
+    if (crm.recording_link && notice.answered && notice.recording && portalAddress()) parts.push(`Recording, for whoever may hear it in the portal: ${portalAddress()}/recordings?id=${notice.recording}`);
   }
   const { timezone } = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(c.tenant_id) ?? {};
   return { title, ref, number, lines: [...parts, `Ref ${ref}`], when: shownTime(notice.at, timezone), talked: notice.answered && notice.kind !== 'text' ? talkedFor(notice.seconds) : '' };

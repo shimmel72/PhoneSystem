@@ -1,5 +1,5 @@
 import { db } from '../../db/index.js';
-import { neverTold } from './calls.js';
+import { nameSent, neverTold } from './calls.js';
 import { CRM_EVENTS, CRM_FOUND } from './crm.js';
 import { PROVIDERS, offered, portalAddress, settingsOf, whyNothingLeaves } from './index.js';
 import { addJob } from './jobs.js';
@@ -55,11 +55,11 @@ export function noticeTakers() {
 const FOUND = {
   'call.ended': (call, tenantId) => {
     if (call.direction !== 'inbound' || call.result !== 'missed') return null;
-    const rows = db.prepare('SELECT clid, line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
+    const rows = db.prepare('SELECT line_extension FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) ORDER BY id').all(tenantId, call.call_id, call.call_id);
     return {
       kind: 'missed',
       from: call.from,
-      name: rows.map((r) => /^"([^"]*)"/.exec(String(r.clid ?? '').trim())?.[1]).find(Boolean) ?? '',
+      name: nameSent(tenantId, call),
       to: call.to,
       rang: [...new Set(rows.map((r) => r.line_extension).filter(Boolean))],
       at: call.started_at,

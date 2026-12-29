@@ -666,6 +666,7 @@ export const POLICY = {
   // connected services
   'GET /api/connectors': 'SR',
   'POST /api/connectors/:provider/start': 'F',
+  'POST /api/connectors/finish': 'F',
   'POST /api/connectors/:provider/address': 'F',
   'PUT /api/connectors/:id': 'F',
   'DELETE /api/connectors/:id': 'S',

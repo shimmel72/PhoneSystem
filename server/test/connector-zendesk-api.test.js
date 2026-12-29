@@ -2,6 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { finished } from './helpers/connect-finish.js';
 import { demoPortal, ADMIN, SUPER, USER } from './helpers/demo.js';
 import { zendeskStandIn } from './helpers/zendesk-stand-in.js';
 
@@ -53,7 +54,8 @@ async function walk(place = 'acme', change = (address) => address) {
   assert.equal(started.status, 200, started.text);
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
-  return (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  const last = (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  return finished(last, (url, body) => call('admin', 'POST', url, body));
 }
 
 test('there and back, to the Zendesk that was typed, with the least that is needed', async () => {
@@ -96,7 +98,7 @@ test('an address changed on the way back changes nothing about where the secret 
   const first = await hop(started.body.data.url);
   const state = new URL(first.headers.get('location')).searchParams.get('state');
   const last = await hop(`${AT}/api/connectors/callback?state=${state}&code=x`, { cookie: first.headers.get('set-cookie').split(';')[0] });
-  assert.equal(last.headers.get('location'), `${AT}/settings?tab=integrations&connect_error=failed`);
+  assert.equal(await finished(last.headers.get('location'), (url, body) => call('admin', 'POST', url, body)), `${AT}/settings?tab=integrations&connect_error=failed`);
 });
 
 test('for the account’s own administrator; whoever looks after it can only take it away', async () => {

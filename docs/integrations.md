@@ -21,6 +21,11 @@ The keys of all are kept encrypted, never shown again and never logged.
 Neither is there for an account that holds health information, a self-service
 sign-up nobody has checked, or an account that is suspended or closed.
 
+**Whoever presses Connect has to approve it themselves**, in the same browser and
+signed in to the portal. If somebody else opens the address of the way there, on
+another computer or signed in as somebody else, nothing is connected, whatever they
+approve at the service.
+
 # Slack
 
 A customer can have a Slack channel told when somebody rang and nobody was
@@ -239,7 +244,7 @@ before.
   call beside nobody, or make a contact of the number. That one gets the name the
   telephone network sent, or the number where there was none.
 - **Add a link to the recording** and **Include the words of texts**: both off at
-  first.
+  first. Only a call somebody answered gets the link.
 - **Who is who**: a call belongs in HubSpot to the person who answered or made
   it, or to the one person whose line rang. That is whoever has the same email
   address there, unless they choose somebody else.
@@ -261,7 +266,9 @@ it works, and can disconnect it, nothing more.
   only to somebody who may hear it.
 - **Never 911, 933, 988 or 711**, in either direction, nor a call from an
   outside number in the hour after somebody called 911, which may be the
-  dispatcher. Such a number is not looked up in HubSpot either.
+  dispatcher. Such a number is not looked up in HubSpot either. A call that came in
+  in the seconds before the 911 call, or during it, is left out as well, so a missed
+  call can be in the portal's call history and not in HubSpot.
 - **Never** a call between colleagues.
 
 Everybody who can see the contact in HubSpot can read what is written there. It
@@ -537,7 +544,7 @@ list of agents.
 |---|---|---|
 | Zendesk shows an error in place of the page to approve | The client is not global yet, or the redirect address or a scope is not on it | Steps 2 and 5 above. A global client can only be changed by Zendesk's support |
 | **"Zendesk did not complete it"** back in the portal | The client secret is wrong, or whoever approved it is no agent there | The server's log says which |
-| **Connect again** | Somebody took the approval away in Zendesk, or whoever gave it has left | Press **Connect again** within three days and what waited is written |
+| **Connect again** | Somebody took the approval away in Zendesk, or whoever gave it has left. Or, rarely, Zendesk sent new keys and they were lost on the way: it does not take the old ones a second time | Press **Connect again** within three days and what waited is written. The settings stay as they were |
 | **Not answering** | Zendesk does not answer, or their Zendesk has another name now | See <https://status.zendesk.com>. For a new name: disconnect, and connect the new one |
 | A call says *nobody in Zendesk has that number* | No customer has it, as first or further number | Add it there, or change what happens to unknown numbers |
 

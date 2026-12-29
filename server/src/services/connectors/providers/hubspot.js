@@ -1,5 +1,5 @@
 import { Trouble, post, reach } from '../http.js';
-import { FORM, READ, answered, asker, holds, html, json, peopleKept, same } from '../rest.js';
+import { FORM, READ, answered, asker, givesKeys, holds, html, json, listIn, madeIn, peopleKept, same } from '../rest.js';
 
 /**
  * HubSpot, as far as this portal uses it: finding a contact by telephone
@@ -22,7 +22,7 @@ const WORDS_OF = { calls: 'hs_call_body', notes: 'hs_note_body' };
 async function tokenRequest(form) {
   const { status, text } = await post(reach(TOKENS), new URLSearchParams(form).toString(), FORM, { read: READ });
   const said = json(text);
-  if (status === 200 && said.access_token) return said;
+  if (status === 200 && givesKeys(said)) return said;
   const why = answered('HubSpot', status, said.error, said.status);
   // Only this says that the customer's approval is over. A wrong secret of ours,
   // a limit and a fault at HubSpot all look like a refusal, and are not theirs.
@@ -76,7 +76,7 @@ export default {
   revoke: (credential) => post(reach(`${API}/oauth/v1/refresh-tokens/${encodeURIComponent(JSON.parse(credential).refresh)}`), '', {}, { method: 'DELETE' }),
 
   /** The smallest thing that shows that we are let in and may read the people. */
-  test: (c, o) => ask(c, 'GET', '/crm/owners/2026-09?limit=1', null, o),
+  test: async (c, o) => listIn('HubSpot', (await ask(c, 'GET', '/crm/owners/2026-09?limit=1', null, o)).results),
 
   /**
    * The contacts with this number, five at most: [{ id, name, company, link }].
@@ -88,7 +88,7 @@ export default {
       ? { query: number }
       : { filterGroups: ['phone', 'mobilephone'].map((propertyName) => ({ filters: [{ propertyName, operator: 'EQ', value: `+${number}` }] })) };
     const said = await ask(c, 'POST', '/crm/objects/2026-09/contacts/search', { ...query, properties: ['firstname', 'lastname', 'company', 'phone', 'mobilephone'], limit: 20 }, o);
-    return (said.results ?? [])
+    return listIn('HubSpot', said.results)
       .filter(({ id, properties: p }) => /^\d+$/.test(id) && p && (same(p.phone, number) || same(p.mobilephone, number)))
       .slice(0, 5)
       .map(({ id, properties: p }) => ({
@@ -101,7 +101,8 @@ export default {
 
   async addContact(c, { name, number }, o) {
     const said = await ask(c, 'POST', '/crm/objects/2026-09/contacts', { properties: { firstname: name, phone: number } }, o);
-    return { id: String(said.id), name, company: '', link: `https://app.hubspot.com/contacts/${c.external_id}/record/0-1/${said.id}` };
+    const id = madeIn('HubSpot', said.id);
+    return { id, name, company: '', link: `https://app.hubspot.com/contacts/${c.external_id}/record/0-1/${id}` };
   },
 
   /** Whether an entry with this reference is there already, made at that moment. */
@@ -109,11 +110,11 @@ export default {
     const property = WORDS_OF[what];
     const near = { propertyName: 'hs_timestamp', operator: 'BETWEEN', value: String(at - 1000), highValue: String(at + 1000) };
     const said = await ask(c, 'POST', `/crm/objects/2026-09/${what}/search`, { filterGroups: [{ filters: [near] }], properties: [property, 'hs_timestamp'], limit: 200 }, o);
-    return (said.results ?? []).some((r) => holds(r.properties?.[property], ref));
+    return listIn('HubSpot', said.results).some((r) => holds(r.properties?.[property], ref));
   },
 
   /** `entry` is a whole call or a note, as crm.js writes it. */
-  add(c, what, entry, o) {
+  async add(c, what, entry, o) {
     const properties = what === 'calls'
       ? {
           hs_timestamp: entry.at,
@@ -128,7 +129,7 @@ export default {
       : { hs_timestamp: entry.at, hs_note_body: html(entry.lines) };
     if (entry.owner) properties.hubspot_owner_id = entry.owner;
     const associations = entry.people.map((id) => ({ to: { id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: TO_CONTACT[what] }] }));
-    return ask(c, 'POST', `/crm/objects/2026-09/${what}`, { properties, associations }, o);
+    return madeIn('HubSpot', (await ask(c, 'POST', `/crm/objects/2026-09/${what}`, { properties, associations }, o)).id);
   },
 
   /** Whom an entry can belong to there: [{ id, name, email }]. Kept an hour. */
@@ -137,7 +138,7 @@ export default {
     let after = '';
     for (let page = 0; page < 50; page += 1) {
       const said = await ask(c, 'GET', `/crm/owners/2026-09?limit=100${after && `&after=${encodeURIComponent(after)}`}`, null, o);
-      for (const p of said.results ?? []) {
+      for (const p of listIn('HubSpot', said.results)) {
         if (!p.archived) list.push({ id: String(p.id), name: [p.firstName, p.lastName].filter(Boolean).join(' '), email: String(p.email ?? '') });
       }
       after = said.paging?.next?.after ?? '';

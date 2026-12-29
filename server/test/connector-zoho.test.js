@@ -1,6 +1,7 @@
 import { after, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BACK, CALLER, MAIN, NEXT, OURS, crmPortal } from './helpers/crm-calls.js';
+import { everyCrm } from './helpers/every-crm.js';
 import { zohoStandIn } from './helpers/zoho-stand-in.js';
 
 /**
@@ -80,6 +81,14 @@ describe('where it asks', () => {
     }
     assert.deepEqual([zoho.got, zoho.strays], [[], []]);
   });
+});
+
+everyCrm({
+  name: 'zoho', connect, run, jobsOf, tell, send, keysOf, sealKeys, call, standIn: zoho,
+  person: (name) => zoho.contact({ Full_Name: name, Phone: CALLER }),
+  entries: () => zoho.Calls.map((c) => c.Description),
+  people: () => zoho.Contacts.map((c) => c.Full_Name ?? c.Last_Name),
+  on: { find: /\/search$/, add: /\/Calls$/, has: /coql$/, token: /v2\/token$/ },
 });
 
 describe('what is written there', () => {

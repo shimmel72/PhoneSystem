@@ -113,6 +113,21 @@ function talkSeconds(rows) {
 const hidden = (number) => !/\d{3}/.test(String(number ?? ''));
 const sameCaller = (a, b) => (hidden(a) || hidden(b) ? hidden(a) && hidden(b) : lastTen(a).length === 10 ? lastTen(a) === lastTen(b) : a === b);
 
+/**
+ * The name the telephone network sent with a caller, or ''. From the caller's
+ * own records only: a call has others, of the colleague who picked a ring
+ * group's call up and of the account's own number where it was sent on to a
+ * mobile, and those carry their names.
+ */
+export function nameSent(tenantId, { call_id: key, from }) {
+  return db
+    .prepare("SELECT src, clid FROM cdrs WHERE tenant_id = ? AND (linkedid = ? OR uniqueid = ?) AND direction = 'inbound' ORDER BY id")
+    .all(tenantId, key, key)
+    .filter((r) => sameCaller(r.src, from))
+    .map((r) => /^"([^"]*)"/.exec(String(r.clid ?? '').trim())?.[1])
+    .find(Boolean) ?? '';
+}
+
 /** The message left on this call: from that number, while it lasted or the moment after. */
 const messageLeft = (tenantId, from, started, ended) =>
   db

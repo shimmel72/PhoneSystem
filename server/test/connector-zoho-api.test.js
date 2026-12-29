@@ -2,6 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { finished } from './helpers/connect-finish.js';
 import { demoPortal, ADMIN, SUPER, USER } from './helpers/demo.js';
 import { zohoStandIn } from './helpers/zoho-stand-in.js';
 
@@ -52,7 +53,8 @@ async function walk(change = (address) => address) {
   assert.equal(started.status, 200, started.text);
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
-  return (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  const last = (await hop(change(back), { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  return finished(last, (url, body) => call('admin', 'POST', url, body));
 }
 const DONE = `${AT}/settings?tab=integrations&connected=zoho`;
 const FAILED = `${AT}/settings?tab=integrations&connect_error=failed`;

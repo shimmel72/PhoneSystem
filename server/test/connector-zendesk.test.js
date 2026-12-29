@@ -1,6 +1,7 @@
 import { after, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BACK, CALLER, MAIN, NEXT, OURS, crmPortal } from './helpers/crm-calls.js';
+import { everyCrm } from './helpers/every-crm.js';
 import { zendeskStandIn } from './helpers/zendesk-stand-in.js';
 
 /**
@@ -219,6 +220,14 @@ describe('what is written there', () => {
     await tell();
     assert.equal(zen.tickets.length, 3);
   });
+});
+
+everyCrm({
+  name: 'zendesk', connect, run, jobsOf, tell, send, keysOf, sealKeys, call, standIn: zen,
+  person: (name) => zen.customer({ name, phone: CALLER }),
+  entries: () => zen.tickets.map((t) => t.comment.html_body),
+  people: () => zen.users.map((u) => u.name),
+  on: { find: /users\/search$/, add: /tickets$/, has: /tickets$/, token: /oauth\/tokens$/ },
 });
 
 describe('once, and the key', () => {

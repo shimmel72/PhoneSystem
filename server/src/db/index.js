@@ -637,6 +637,7 @@ export const ADDED_COLUMNS = [
   // .zendesk.com, or of a data centre of Zoho's. A name and never an address (services/connectors/providers/).
   ['connections', 'place', "TEXT NOT NULL DEFAULT ''"],
   ['connector_logins', 'place', "TEXT NOT NULL DEFAULT ''"],
+  ['connector_logins', 'answer', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

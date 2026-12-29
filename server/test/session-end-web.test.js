@@ -499,7 +499,7 @@ test('the pages use it', async () => {
   assert.match(app, /<Route element=\{<><Outlet \/><SoftphoneDock \/><\/>\}>\s*<Route path="\/q\/:token"/);
   // The same for somebody who only has a phone, who has routes of their own.
   const personal = app.slice(app.indexOf("if (user.role === 'customer_user')"), app.indexOf('const isAdmin'));
-  assert.match(personal, /<SoftphoneProvider key=\{[^\n]*user\.id\}`\}>\s*\{user\.password_due \? <><ChoosePassword \/><SoftphoneDock \/><\/> : \(\s*<Routes>/);
+  assert.match(personal, /<SoftphoneProvider key=\{[^\n]*user\.id\}`\}>\s*(?:\{\/\*[^{}]*\*\/\}\s*)?\{user\.password_due && pathname !== '\/set-password' \? <><ChoosePassword \/><SoftphoneDock \/><\/> : \(\s*<Routes>/);
   assert.match(personal, /<Route element=\{<><Outlet \/><SoftphoneDock \/><\/>\}>\s*<Route path="\/q\/:token"/);
   for (const [f, to] of [['pages/Login.tsx', 'afterSignIn()'], ['pages/SetPassword.tsx', "'/'"]]) {
     const went = read(f).match(/navigate\([^\n]*/g);

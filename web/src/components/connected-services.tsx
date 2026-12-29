@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { api, qs, untilSignedOut } from '../lib/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError, api, qs, untilSignedOut } from '../lib/api';
 import { dateTime, number, phone } from '../lib/format';
 import { may } from '../lib/may';
 import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
@@ -90,17 +90,38 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
   const key = ['connectors', params];
   const [address, setAddress] = useSearchParams();
   const { data, error } = useQuery({ queryKey: key, queryFn: () => api<Data>(`/connectors${qs(params)}`, { background: true }), refetchInterval: untilSignedOut(30_000) });
+  // Back from the service. It is connected only now, asked for by whoever is
+  // signed in here: the server refuses anybody but the one who pressed Connect.
+  const qc = useQueryClient();
+  const finish = address.get('connect_finish');
+  const begun = useRef<string | null>(null);
+  const [problem, setProblem] = useState<unknown>(null);
+  useEffect(() => {
+    if (!finish || begun.current === finish) return;
+    begun.current = finish;
+    const said = (result: Record<string, string>) => {
+      setAddress({ tab: 'integrations', ...result }, { replace: true });
+      qc.invalidateQueries({ queryKey: ['connectors'] });
+    };
+    post('/connectors/finish', { finish }).then(said, (err) => {
+      setProblem(err instanceof ApiError ? err : new Error('The portal did not answer. If it is not listed below in a minute, press Connect again.'));
+      said({});
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finish]);
   const failed = address.get('connect_error');
   const made = address.get('connected');
   if (error) return <ErrorNote error={error} />;
   // Nothing is said of a service the provider has not set up.
-  if (!data || (!data.connections.length && (!data.services.length || !data.available || !data.checked))) return null;
+  if (!data || (!data.connections.length && (!data.services.length || !data.available || !data.checked))) return problem ? <ErrorNote error={problem} /> : null;
   const read = () => setAddress({ tab: 'integrations' }, { replace: true });
 
   return (
     <Card className="lg:col-span-2">
       <CardHeader title="Connected services" subtitle={subtitleOf(data)} />
       <div className="space-y-4 p-5">
+        {finish && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
+        {Boolean(problem) && <ErrorNote error={problem} />}
         {(failed || made) && (
           <div
             role="status"

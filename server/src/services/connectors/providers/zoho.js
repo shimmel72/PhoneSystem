@@ -1,5 +1,5 @@
 import { Trouble, post, reach } from '../http.js';
-import { FORM, READ, answered, asker, holds, json, peopleKept, same } from '../rest.js';
+import { FORM, NONE, READ, answered, asker, givesKeys, holds, json, listIn, peopleKept, same } from '../rest.js';
 
 /**
  * Zoho CRM, as far as this portal uses it: finding a contact or a lead by
@@ -44,7 +44,7 @@ async function tokenRequest(place, form) {
   const { status, text } = await post(reach(`${at(place).accounts}/oauth/v2/token`), new URLSearchParams(form).toString(), FORM, { read: READ });
   const said = json(text);
   // Zoho says no with a 200 as well.
-  if (status === 200 && said.access_token) return said;
+  if (status === 200 && givesKeys(said)) return said;
   // Only this says that the customer's approval is over. "Access Denied" is
   // too many keys in ten minutes, and "invalid_client" is a secret of ours.
   const over = status < 500 && form.grant_type === 'refresh_token' && said.error === 'invalid_code';
@@ -74,6 +74,9 @@ async function make(c, module, record, o) {
   if (code === 'SUCCESS' && /^\d+$/.test(details?.id)) return details.id;
   throw Object.assign(new Trouble(code ? 'refused' : 'later', { reason: forbidden(said) ? 'no_permission' : 'refused', said: answered('Zoho CRM', 200, code, details?.api_name) }), { answer: said });
 }
+
+/** What a search or a list found. Of nothing, Zoho says so with a 204 and no words. */
+const rowsIn = (said, rows = said.data) => (said === NONE ? [] : listIn('Zoho CRM', rows));
 
 /** Somebody is a contact or a lead, and the call has to say which. */
 const personIn = (c, module, r) => ({
@@ -152,7 +155,7 @@ export default {
   revoke: async (credential, { place }) => post(reach(`${at(place).accounts}/oauth/v2/token/revoke?${new URLSearchParams({ token: JSON.parse(credential).refresh })}`), '', {}),
 
   /** The smallest thing that shows that we are let in and may read the people. */
-  test: (c, o) => ask(c, 'GET', '/users?type=ActiveUsers&page=1&per_page=1', null, o),
+  test: async (c, o) => listIn('Zoho CRM', (await ask(c, 'GET', '/users?type=ActiveUsers&page=1&per_page=1', null, o)).users),
 
   /**
    * The contacts and then the leads with this number, five at most:
@@ -163,7 +166,7 @@ export default {
   async find(c, number, o) {
     const among = async (module, query) => {
       const said = await ask(c, 'GET', `/${module}/search?${new URLSearchParams(query)}`, null, o);
-      return (said.data ?? []).filter((r) => /^\d+$/.test(r.id) && hasNumber(r, number)).map((r) => personIn(c, module, r));
+      return rowsIn(said).filter((r) => /^\d+$/.test(r.id) && hasNumber(r, number)).map((r) => personIn(c, module, r));
     };
     for (const query of [{ phone: number }, { criteria: criteria(number) }]) {
       // Some companies have switched leads off, or taken a field out that the second question names.
@@ -187,14 +190,14 @@ export default {
   async has(c, what, { at: when, ref, who }, o) {
     if (what === 'calls') {
       const near = await ask(c, 'POST', '/coql', { select_query: `select id from Calls where Call_Start_Time between '${iso(when - 1000)}' and '${iso(when + 1000)}' limit 100` }, o);
-      const ids = (near.data ?? []).map((r) => String(r.id));
+      const ids = rowsIn(near).map((r) => String(r.id));
       if (!ids.length) return false;
       const said = await ask(c, 'GET', `/Calls?${new URLSearchParams({ ids: ids.join(','), fields: 'Description' })}`, null, o);
-      return (said.data ?? []).some((r) => holds(r.Description, ref));
+      return rowsIn(said).some((r) => holds(r.Description, ref));
     }
     for (const { id } of await who()) {
       const said = await ask(c, 'GET', `/${id}/Notes?${new URLSearchParams({ fields: 'Note_Content', sort_by: 'id', sort_order: 'desc', per_page: '200' })}`, null, o);
-      if ((said.data ?? []).some((r) => holds(r.Note_Content, ref))) return true;
+      if (rowsIn(said).some((r) => holds(r.Note_Content, ref))) return true;
     }
     return false;
   },
@@ -220,7 +223,7 @@ export default {
     const list = [];
     for (let page = 1; page <= 25; page += 1) {
       const said = await ask(c, 'GET', `/users?type=ActiveUsers&page=${page}&per_page=200`, null, o);
-      for (const u of said.users ?? []) if (/^\d+$/.test(u.id)) list.push({ id: String(u.id), name: String(u.full_name ?? ''), email: String(u.email ?? '') });
+      for (const u of rowsIn(said, said.users)) if (/^\d+$/.test(u.id)) list.push({ id: String(u.id), name: String(u.full_name ?? ''), email: String(u.email ?? '') });
       if (!said.info?.more_records) break;
     }
     return list;

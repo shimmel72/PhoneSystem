@@ -2,6 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { finished } from './helpers/connect-finish.js';
 import { demoPortal, ADMIN, SUPER, USER } from './helpers/demo.js';
 import { hubspotStandIn } from './helpers/hubspot-stand-in.js';
 
@@ -53,7 +54,8 @@ async function walk(who = 'admin') {
   const hop = (address, headers = {}) => fetch(address.replace(AT, portal.origin), { redirect: 'manual', headers });
   const first = await hop(started.body.data.url);
   const back = (await hop(first.headers.get('location'))).headers.get('location');
-  return (await hop(back, { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  const last = (await hop(back, { cookie: first.headers.get('set-cookie').split(';')[0] })).headers.get('location');
+  return finished(last, (url, body) => call(who, 'POST', url, body));
 }
 /** Whoever looks after the account names it; the account's own people cannot name another. */
 const named = (who) => (['super', 'reseller', 'support'].includes(who) ? `?tenantId=${ID.acme}` : '');
@@ -83,8 +85,19 @@ test('there and back, with the least that is needed, and nothing pasted', async 
   // The same one again, and another one.
   await walk();
   assert.equal((await list()).connections.length, 1);
+  // The approval that was for nothing is given back, unless another account here lives by it.
+  const givenBack = async () => {
+    await new Promise((r) => setTimeout(r, 200));
+    return hub.got.filter((g) => g.method === 'DELETE').length;
+  };
+  assert.equal(await givenBack(), 0);
   hub.hub = 9999;
+  assert.equal(await walk('boss'), `${AT}/settings?tab=integrations&connected=hubspot`);
   assert.equal(await walk(), `${AT}/settings?tab=integrations&connect_error=full`);
+  assert.equal(await givenBack(), 0);
+  hub.hub = 9998;
+  assert.equal(await walk(), `${AT}/settings?tab=integrations&connect_error=full`);
+  assert.equal(await givenBack(), 1);
   hub.next.push({ deny: true });
   assert.equal(await walk(), `${AT}/settings?tab=integrations&connect_error=refused`);
   hub.next.push({ on: /introspect$/, status: 500 });
