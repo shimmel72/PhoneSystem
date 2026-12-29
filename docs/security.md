@@ -71,7 +71,9 @@ account, what was changed, and the address it came from.
 - **Limits.** Sign-in is limited per address (`AUTH_RATE_LIMIT`) and per
   account; every other API request has a per-address ceiling
   (`API_RATE_LIMIT`, 1,200 a minute), not applied from the server itself or a
-  private network. Phone provisioning and quote links have their own.
+  private network. Team chat and who is available are counted per signed-in
+  person instead, with the same number, so that a busy office behind one
+  address cannot use up what signing in and the browser phone need there. Phone provisioning and quote links have their own.
 - **Addresses that cannot be forged.** Only proxies in front of the portal
   are believed about the visitor's address (`TRUST_PROXY`; unset means nginx
   or cloudflared on the same machine, or a private network). A request

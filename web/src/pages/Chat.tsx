@@ -51,6 +51,8 @@ export function Chat() {
   return (
     <>
       {header}
+      {/* On a phone the conversation takes the page, and the heading above is not shown: still there to be read out. */}
+      {open > 0 && <h1 className="sr-only md:hidden">Chat{c && `: ${c.kind === 'channel' ? '#' : ''}${c.title}`}</h1>}
       <ErrorNote error={list.error} />
       <Card className={cx('flex overflow-hidden', open ? 'h-[calc(100dvh-6.5rem)] md:h-[calc(100dvh-11.5rem)]' : 'h-[calc(100dvh-11.5rem)]', 'min-h-104')}>
         <div className={cx('w-full shrink-0 flex-col md:flex md:w-72 md:border-r md:border-slate-200 lg:w-80 dark:md:border-neutral-800', open ? 'hidden' : 'flex')}>

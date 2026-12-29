@@ -15,6 +15,8 @@ import { chatPortal, until } from './helpers/chat.js';
 let chat;
 let ids;
 const SECRET = `zq${crypto.randomBytes(9).toString('hex')}`;
+/** The conversations the first test writes in: between two, a group, a private channel. */
+let written = [];
 before(async () => {
   chat = await chatPortal({ prefix: 'chat-privacy-' });
   ids = chat.ids;
@@ -41,6 +43,7 @@ describe('where the words are not', () => {
     const dm = await chat.ok('pat', 'POST', '/conversations', { kind: 'dm', user_ids: [ids.dee] });
     const group = await chat.ok('pat', 'POST', '/conversations', { kind: 'group', user_ids: [ids.dee, ids.bo] });
     const channel = await chat.ok('ann', 'POST', '/conversations', { kind: 'channel', name: 'plain', user_ids: [ids.pat, ids.dee] });
+    written = [dm, group, channel];
     let last;
     for (const c of [dm, group, channel]) {
       const m = await chat.send('pat', c.id, `${SECRET} one @Dee Dunn`, { mentions: [ids.dee] });
@@ -80,19 +83,39 @@ describe('where the words are not', () => {
     assert.ok(filesWith('Dee Dunn').length > 0);
   });
 
-  test('the activity log says that a channel was made and a message deleted, and nothing of who talks to whom', async () => {
-    const log = chat.inDb("return db.prepare(\"SELECT action, entity_id, detail FROM audit_log WHERE action LIKE '%chat%' OR detail LIKE '%/chat%' OR action LIKE '%conversation%'\").all()");
-    assert.deepEqual([...new Set(log.map((r) => r.action))].sort(), ['chat.channel_created', 'chat.message_deleted']);
-    assert.ok(!JSON.stringify(log).includes('plain'), 'not even the channel’s name');
+  test('the activity log says nothing of who talks to whom, nor that a private channel exists', async () => {
+    // Pat and Dee each deleted a message in each of them, Ann made the channel.
+    const log = chat.inDb("return db.prepare(\"SELECT action, entity, entity_id, detail FROM audit_log WHERE action LIKE '%chat%' OR detail LIKE '%/chat%' OR action LIKE '%conversation%'\").all()");
+    assert.deepEqual(log, []);
+    // Nor by number, in any entry of any kind.
+    const numbers = new RegExp(`"conversation_id":(${written.map((c) => c.id).join('|')})\\b`);
+    const every = chat.inDb('return db.prepare("SELECT entity, entity_id, detail FROM audit_log").all()');
+    assert.ok(!every.some((r) => numbers.test(r.detail ?? '') || (r.entity === 'chat_conversation' && written.some((c) => String(c.id) === String(r.entity_id)))));
   });
 
-  test('a change with no words in it is still recorded by the route that makes it', async () => {
-    const c = await chat.ok('ann', 'POST', '/conversations', { kind: 'channel', name: 'watched' });
+  test('a change to an open channel, with no words in it, is still recorded by the route that makes it', async () => {
+    const c = await chat.ok('ann', 'POST', '/conversations', { kind: 'channel', name: 'watched', is_private: false });
     await chat.ok('ann', 'POST', `/conversations/${c.id}/members`, { user_ids: [ids.pat] });
+    const m = await chat.send('pat', c.id, 'to be taken back');
+    await chat.ok('pat', 'DELETE', `/messages/${m.id}`);
     await chat.ok('ann', 'DELETE', `/conversations/${c.id}/members/${ids.pat}`);
     await chat.ok('ann', 'PATCH', `/conversations/${c.id}`, { archived: true });
     const log = chat.inDb(`return db.prepare("SELECT action FROM audit_log WHERE entity = 'chat_conversation' AND entity_id = '${c.id}' ORDER BY id").all().map((r) => r.action)`);
     assert.deepEqual(log, ['chat.channel_created', 'chat.people_added', 'chat.person_removed', 'chat.channel_archived']);
+    const deleted = chat.inDb(`return db.prepare("SELECT detail FROM audit_log WHERE action = 'chat.message_deleted' AND entity_id = '${m.id}'").all()`);
+    assert.equal(JSON.parse(deleted[0].detail).conversation_id, c.id);
+    assert.ok(!JSON.stringify(chat.inDb('return db.prepare("SELECT detail FROM audit_log").all()')).includes('watched'), 'not even its name');
+  });
+
+  test('of a private channel, nothing: not that it was made, who is in it, or what was done there', async () => {
+    const c = await chat.ok('ann', 'POST', '/conversations', { kind: 'channel', name: 'quiet', is_private: true, user_ids: [ids.bo] });
+    await chat.ok('ann', 'POST', `/conversations/${c.id}/members`, { user_ids: [ids.pat] });
+    const m = await chat.send('pat', c.id, 'gone soon');
+    await chat.ok('ann', 'DELETE', `/messages/${m.id}`);
+    await chat.ok('ann', 'DELETE', `/conversations/${c.id}/members/${ids.pat}`);
+    await chat.ok('ann', 'PATCH', `/conversations/${c.id}`, { topic: 'still quiet', archived: true });
+    const log = chat.inDb(`return db.prepare("SELECT action FROM audit_log WHERE (entity = 'chat_conversation' AND entity_id = '${c.id}') OR (entity = 'chat_message' AND entity_id = '${m.id}')").all()`);
+    assert.deepEqual(log, []);
   });
 });
 

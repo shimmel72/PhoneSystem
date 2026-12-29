@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, phoneBusy } from '../../lib/api';
-import { aloud, chatChanged, lookingAt, tellOfChat, type ChatEvent, type Conversation } from '../../lib/chat';
+import { aloud, chatChanged, lookingAt, patchConversation, readByThisTab, tellOfChat, type ChatEvent, type Counted } from '../../lib/chat';
 import { isLive, useLive } from '../../lib/live';
 import { setUnreadTitle } from '../../lib/title';
 import { useToast } from '../ui';
@@ -59,7 +59,10 @@ export function ChatWatcher({ userId, unread, from }: { userId: number; unread: 
     // for; on a screen beside it, the page can.
     const notice = !looks && how.on;
     if (notice ? seenElsewhere.current.has(e.message_id) : !visible || shown) return;
-    const c = await api<Conversation>(`/chat/conversations/${e.conversation_id}`, { background: true }).catch(() => null);
+    const asked = Date.now();
+    const c = await api<Counted>(`/chat/conversations/${e.conversation_id}`, { background: true }).catch(() => null);
+    // What it says goes into the count as well, which then need not ask.
+    if (c) patchConversation(qc, c, asked);
     if (!c?.unread || !c.last_message || c.notify === 'none') return;
     const open = () => navigate(`/chat/${c.id}`);
     const who = c.last_message.author;
@@ -88,7 +91,7 @@ export function ChatWatcher({ userId, unread, from }: { userId: number; unread: 
     heard.current.add(e.id);
     upTo.current = Math.max(upTo.current, e.id);
     tellOfChat(e);
-    if (e.kind !== 'reaction') chatChanged(qc);
+    if (e.kind !== 'reaction' && !readByThisTab(e)) chatChanged(qc, e.conversation_id);
     if (now && e.kind === 'message' && e.alert) void say(e);
   };
   useLive('chat', (e) => take(e));

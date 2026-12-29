@@ -37,7 +37,7 @@ export const FILE_LIMITS = {
   perMessage: 10,
   /** Uploaded and not sent yet, by one person. */
   unsent: 20,
-  /** Uploaded by one person in a day, whatever became of it. */
+  /** Uploaded by one person in a day, whatever became of it, and what is on its way. One stopped before the end is not counted. */
   perDay: 500 * MB,
   /** What one part carries. Under 1 MB, which is all an nginx takes that was never told otherwise. */
   part: 900 * 1024,
@@ -54,7 +54,8 @@ export const FILE_LIMITS = {
  */
 const PROGRAMS = new Set(
   ('exe msi msp mst bat cmd com scr pif cpl hta js jse mjs vbs vbe wsf wsh ps1 psm1 msh sh bash command run jar jnlp lnk url inf reg scf chm ' +
-    'iso img vhd vhdx dmg pkg app apk aab ipa deb rpm appimage appx msix gadget msc xll desktop').split(' '),
+    'iso img vhd vhdx dmg pkg app apk aab ipa deb rpm appimage appx msix gadget msc xll desktop ' +
+    'application appref-ms library-ms search-ms searchconnector-ms settingcontent-ms website py pyw pyz ws wsc sct scpt workflow').split(' '),
 );
 /** Windows, Linux and Mac programs, whatever they are called. */
 const isProgram = (b) =>
@@ -99,7 +100,8 @@ export function cleanName(typed) {
 const sum = (sql, ...params) => db.prepare(`SELECT coalesce(sum(bytes), 0) AS bytes, count(*) AS n FROM chat_files WHERE ${sql}`).get(...params);
 export const fileBytes = (tenantId) => sum(`tenant_id = ? AND ${ON_DISK}`, tenantId).bytes;
 
-const size = (bytes) => (bytes >= 1024 * MB ? `${+(bytes / 1024 / MB).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`);
+/** Rounded up: a file a byte over 25 MB is not "25 MB" in the sentence that refuses it. */
+const size = (bytes) => (bytes >= 1024 * MB ? `${+(Math.ceil(bytes / 1024 / MB * 10) / 10).toFixed(1)} GB` : `${Math.max(1, Math.ceil(bytes / MB))} MB`);
 
 /** What a page is told of a file. `stored` is false for one that is not on the disk any more. */
 export const fileShown = (f) => ({
@@ -152,7 +154,10 @@ export function beginFile(user, conversation, tenant, { name: typed, bytes }) {
   if (sum(`${mine} AND message_id IS NULL AND ${THERE}`, tenant.id, user.id).n >= FILE_LIMITS.unsent) {
     throw new HttpError(409, 'There are too many files waiting to be sent. Send or remove some first.');
   }
-  if (sum(`${mine} AND created_at > datetime('now', '-1 day')`, tenant.id, user.id).bytes + bytes > FILE_LIMITS.perDay) {
+  // What arrived whole, and what is arriving. One that was stopped or failed
+  // before its end left nothing on the disk, and pressing Try again over a bad
+  // connection must not use the day up.
+  if (sum(`${mine} AND created_at > datetime('now', '-1 day') AND (status = 'uploading' OR content_type <> '')`, tenant.id, user.id).bytes + bytes > FILE_LIMITS.perDay) {
     throw new HttpError(409, `You have uploaded ${size(FILE_LIMITS.perDay)} in a day, which is the most there is. Send it tomorrow.`);
   }
   if (fileBytes(tenant.id) + bytes > tenant.chat_storage_mb * MB) {

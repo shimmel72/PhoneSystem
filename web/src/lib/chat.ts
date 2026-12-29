@@ -125,11 +125,68 @@ export const useConversations = (on: boolean) =>
     refetchInterval: untilSignedOut(5 * 60_000),
   });
 
-/** The count in the menu and the list beside the conversation, after something happened. */
-export function chatChanged(qc: QueryClient) {
-  void qc.invalidateQueries({ queryKey: ['chat', 'list'] });
-  void qc.invalidateQueries({ queryKey: ['chat', 'me'] });
+/**
+ * The count in the menu and the list beside the conversation, after something
+ * happened in a conversation (or 0: anywhere).
+ *
+ * Gathered for two seconds and then asked about once, and for the
+ * conversations it was in rather than for the whole list. Every open page of
+ * everybody in a conversation asks after each message, so in a busy channel
+ * this is most of what the portal is asked. What an open conversation or a
+ * notice has asked meanwhile is not asked again (`patchConversation`).
+ */
+const GATHER_MS = 2000;
+/** Conversation -> when something last happened in it. */
+const changed = new Map<number, number>();
+let soon: ReturnType<typeof setTimeout> | undefined;
+export function chatChanged(qc: QueryClient, conversationId = 0) {
+  changed.set(conversationId, Date.now());
+  soon ??= setTimeout(() => {
+    soon = undefined;
+    void askAgain(qc);
+  }, GATHER_MS);
 }
+
+/** A conversation as GET /chat/conversations/:id answers it, with the count over all of them. */
+export type Counted = Conversation & { unread_total: number };
+
+async function askAgain(qc: QueryClient) {
+  const ids = [...changed.keys()];
+  changed.clear();
+  if (!ids.length) return;
+  const everything = () => {
+    void qc.invalidateQueries({ queryKey: ['chat', 'list'] });
+    void qc.invalidateQueries({ queryKey: ['chat', 'me'] });
+  };
+  const list = qc.getQueryData<Conversation[]>(['chat', 'list']);
+  // Without the list on the page, the count is all there is to know.
+  if (!qc.getQueryCache().find({ queryKey: ['chat', 'list'] })?.isActive()) return void qc.invalidateQueries({ queryKey: ['chat', 'me'] });
+  if (!list || ids.length > 3 || ids.some((id) => !list.some((c) => c.id === id))) return everything();
+  for (const id of ids) {
+    const asked = Date.now();
+    const c = await api<Counted>(`/chat/conversations/${id}`, { background: true }).catch(() => null);
+    if (!c) return everything();
+    patchConversation(qc, c, asked);
+  }
+}
+
+/** What the server said of one conversation at `asked` or later: into the list and the count, and not asked for again. */
+export function patchConversation(qc: QueryClient, c: Counted, asked: number) {
+  const { unread_total: total, ...one } = c;
+  qc.setQueryData<Conversation[]>(['chat', 'list'], (all) =>
+    all?.some((x) => x.id === one.id)
+      ? all.map((x) => (x.id === one.id ? one : x)).sort((a, b) => b.last_activity.localeCompare(a.last_activity) || b.id - a.id)
+      : all,
+  );
+  qc.setQueryData<ChatMe>(['chat', 'me'], (me) => me && { ...me, unread_total: total });
+  if ((changed.get(one.id) ?? Infinity) <= asked) changed.delete(one.id);
+}
+
+/** Read as far as this, said by this tab: the word of it that comes back is no news here. */
+const readHere = new Map<number, number>();
+export const noteRead = (conversationId: number, messageId: number) =>
+  void readHere.set(conversationId, Math.max(readHere.get(conversationId) ?? 0, messageId));
+export const readByThisTab = (e: ChatEvent) => e.kind === 'read' && (readHere.get(e.conversation_id) ?? 0) >= e.message_id;
 
 // ------------------------------------------------------------ what happened ---
 

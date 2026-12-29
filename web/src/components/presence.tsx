@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
@@ -15,15 +15,22 @@ import { Button, Card, CardHeader, cx, ErrorNote, Field, Input, Modal, Select, T
  * and the account's switch for it (server/src/services/presence.js).
  */
 
-const SIGN: Record<PersonPresence['state'], string> = {
-  available: 'bg-emerald-500',
-  away: 'bg-amber-500',
-  on_call: 'bg-red-500',
-  dnd: 'bg-red-500 ring-2 ring-red-200 dark:ring-red-900',
-  phone: 'border border-emerald-600 dark:border-emerald-400',
-  offline: 'border border-slate-400 dark:border-neutral-500',
+/**
+ * A shape of its own for each, and not a colour alone, for where the sign is
+ * all there is room for: a dot, half a dot, a square, a dot with a bar across,
+ * and rings. The words are beside it or in its title, and read out.
+ */
+const SIGN: Record<PersonPresence['state'], ReactNode> = {
+  available: <circle cx="5" cy="5" r="4" className="fill-emerald-500" />,
+  away: <><circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-amber-500" /><path d="M5 1.5a3.5 3.5 0 0 0 0 7z" className="fill-amber-500" /></>,
+  on_call: <rect x="1" y="1" width="8" height="8" rx="1.5" className="fill-red-500" />,
+  dnd: <><circle cx="5" cy="5" r="4" className="fill-red-500" /><rect x="2.5" y="4.25" width="5" height="1.5" className="fill-white" /></>,
+  phone: <circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-emerald-600 dark:stroke-emerald-400" />,
+  offline: <circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-slate-400 dark:stroke-neutral-500" />,
 };
-const Sign = ({ state }: { state: PersonPresence['state'] }) => <span aria-hidden className={cx('inline-block h-2 w-2 shrink-0 rounded-full', SIGN[state])} />;
+const Sign = ({ state }: { state: PersonPresence['state'] }) => (
+  <svg viewBox="0 0 10 10" aria-hidden className="inline-block h-2.5 w-2.5 shrink-0">{SIGN[state]}</svg>
+);
 
 /** Until when, in as few words as say it. */
 const until = (at: string) => (localInput(at).slice(0, 10) === localInput(new Date().toISOString()).slice(0, 10) ? timeOfDay(at) : dateTime(at));
@@ -148,8 +155,13 @@ export function MyPresence() {
         <Sign state={mine.state} />
         <span className="hidden max-w-40 truncate sm:inline">{mine.says}</span>
       </Button>
-      {/* Not inside the bar at the top of the page: its blur would hold a dialog within it. */}
-      {open && createPortal(<Choose me={presence.me} onClose={() => setOpen(false)} />, document.body)}
+      {/*
+        Not inside the bar at the top of the page: its blur would hold a dialog
+        within it. In the page, as every other dialog is, and not at the end of
+        it: a browser phone call in the corner comes after the page and stays
+        above the dialog, where Answer and Hang up can be pressed.
+      */}
+      {open && createPortal(<Choose me={presence.me} onClose={() => setOpen(false)} />, document.getElementById('main') ?? document.body)}
     </>
   );
 }

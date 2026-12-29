@@ -2,6 +2,7 @@
 // below this line may read process.env at evaluation time.
 import './lib/env.js';
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import cors from 'cors';
 import { autoApplyMiddleware } from './services/auto-apply.js';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { offerDefaultOrbits } from './lib/parking.js';
-import { authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
+import { JWT_SECRET, authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { platformGate } from './middleware/platform-gate.js';
 import { errorHandler, HttpError } from './lib/http.js';
@@ -412,12 +413,31 @@ app.get('/api/health', (_req, res) =>
 // address does (pages poll, dashboards refresh). API_RATE_LIMIT per minute.
 // Not applied from the server itself or a private network: on-box tooling,
 // a load balancer, and the test suite.
-const apiThrottle = throttle({
-  name: 'api',
-  limit: Math.max(60, Number(process.env.API_RATE_LIMIT || 1200)),
-  windowMs: 60_000,
+const apiLimit = Math.max(60, Number(process.env.API_RATE_LIMIT || 1200));
+const apiThrottle = throttle({ name: 'api', limit: apiLimit, windowMs: 60_000 });
+// Team chat and who is available are counted per person and not per address.
+// Every open page asks after every message, so an office behind one address
+// with a busy channel would otherwise use up the budget that signing in, the
+// browser phone and the phone app share, and nobody there could open the
+// portal for the rest of the minute. Only with a token this server signed:
+// one that is made up is counted by its address like anything else.
+const TALK = /^\/(chat|presence)(\/|$)/i;
+const talkThrottle = throttle({ name: 'api-talk', limit: apiLimit, windowMs: 60_000, keyBy: (req) => req.talker });
+function talker(req) {
+  const header = req.headers.authorization || '';
+  if (!TALK.test(req.path) || !header.startsWith('Bearer ')) return '';
+  try {
+    const { actor, sub } = jwt.verify(header.slice(7), JWT_SECRET, { algorithms: ['HS256'] });
+    return actor && sub ? `${actor}-${sub}` : '';
+  } catch {
+    return '';
+  }
+}
+app.use('/api', (req, res, next) => {
+  if (fromInside(req)) return next();
+  req.talker = talker(req);
+  return (req.talker ? talkThrottle : apiThrottle)(req, res, next);
 });
-app.use('/api', (req, res, next) => (fromInside(req) ? next() : apiThrottle(req, res, next)));
 
 // Sign-in is the one authenticated route a stranger can reach, and the only
 // one where guessing is the whole attack. Counted per address rather than per

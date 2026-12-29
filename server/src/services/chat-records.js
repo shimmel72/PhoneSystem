@@ -141,8 +141,31 @@ function names(line, name) {
 }
 
 /**
+ * Every name somebody has had here: the one their login has now, the ones it had
+ * when they were put in a conversation, and the ones they wrote under. A login
+ * is renamed after a marriage or a typing mistake, and the lines the page wrote
+ * say the name of that day.
+ */
+function namesOf(tenantId, personId) {
+  const all = db
+    .prepare(
+      `SELECT name FROM users WHERE id = @person AND tenant_id = @tenant
+       UNION SELECT name FROM chat_periods WHERE tenant_id = @tenant AND person_id = @person
+       UNION SELECT author_name FROM chat_messages WHERE tenant_id = @tenant AND author_id = @person`,
+    )
+    .all({ tenant: tenantId, person: personId })
+    .map((r) => String(r.name ?? '').trim());
+  return [...new Set(all)].filter((n) => n && n !== 'Somebody');
+}
+
+/** No hold that a person's being in a conversation may matter to, or did until a day ago. */
+const NO_HOLD_ON_PERIOD = `NOT EXISTS (SELECT 1 FROM chat_holds h WHERE h.tenant_id = chat_periods.tenant_id
+  AND (h.released_at IS NULL OR h.released_at > datetime('now', '-1 day')) AND (h.scope <> 'person' OR h.ref_id = chat_periods.person_id))`;
+
+/**
  * Takes away everything one person wrote: the words, the files, their name on
- * it, their reactions, and the lines the page wrote about them ("Ann added Pat"). What a hold
+ * it, their reactions, and the lines the page wrote about them ("Ann added Pat"),
+ * under every name they have had. What a hold
  * covers stays as it is and is counted. What others wrote is theirs, and stays,
  * also where it says the name.
  */
@@ -150,6 +173,8 @@ export function eraseWords(tenantId, personId, byId) {
   const person = personOfRecord(tenantId, personId);
   let files = [];
   const done = inOneGo((tellOf) => {
+    // Before anything is emptied: the messages carry some of them.
+    const called = namesOf(tenantId, person.id);
     const theirs = db.prepare(`SELECT x.id, x.kind, x.conversation_id, ${HELD} AS held FROM chat_messages x WHERE x.tenant_id = ? AND x.author_id = ?`).all(tenantId, person.id);
     const touched = new Set();
     const empty = db.prepare(
@@ -180,12 +205,11 @@ export function eraseWords(tenantId, personId, byId) {
           WHERE x.tenant_id = ? AND x.kind <> 'text' AND x.conversation_id IN (SELECT conversation_id FROM chat_periods WHERE tenant_id = ? AND person_id = ?) AND NOT ${HELD}`,
       )
       .all(tenantId, tenantId, person.id);
-    if (person.name !== 'Somebody') {
-      for (const line of about) {
-        if (!names(openWords(line.body, ''), person.name)) continue;
-        gone.run(line.id);
-        touched.add(line.conversation_id);
-      }
+    for (const line of about) {
+      const text = openWords(line.body, '');
+      if (!called.some((name) => names(text, name))) continue;
+      gone.run(line.id);
+      touched.add(line.conversation_id);
     }
     // What they put on what others wrote.
     const marked = db
@@ -201,10 +225,11 @@ export function eraseWords(tenantId, personId, byId) {
     db.prepare('DELETE FROM presence_status WHERE tenant_id = ? AND user_id = ?').run(tenantId, person.id);
     // Of somebody who is gone, that they were ever in one: unless a hold may ask.
     if (person.gone && !kept) {
-      db.prepare(
-        `DELETE FROM chat_periods WHERE tenant_id = ? AND person_id = ? AND NOT EXISTS (SELECT 1 FROM chat_holds h WHERE h.tenant_id = chat_periods.tenant_id
-            AND (h.released_at IS NULL OR h.released_at > datetime('now', '-1 day')) AND (h.scope <> 'person' OR h.ref_id = chat_periods.person_id))`,
-      ).run(tenantId, person.id);
+      db.prepare(`DELETE FROM chat_periods WHERE tenant_id = ? AND person_id = ? AND ${NO_HOLD_ON_PERIOD}`).run(tenantId, person.id);
+    } else if (!kept) {
+      // Still here: when they were in what stays, and not under which name, which
+      // would come back in the list once their login is deleted, and in a copy.
+      db.prepare(`UPDATE chat_periods SET name = '' WHERE tenant_id = ? AND person_id = ? AND ${NO_HOLD_ON_PERIOD}`).run(tenantId, person.id);
     }
     // One word for each conversation, however much went: begin again.
     for (const id of touched) tellOf(tenantId, id, 'reset');

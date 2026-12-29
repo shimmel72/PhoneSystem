@@ -499,6 +499,55 @@ describe('erasing what one person wrote', () => {
   });
 });
 
+describe('erasing somebody who was called something else before', () => {
+  const PERSON = (email, name) => sql(`
+    const ann = db.prepare('SELECT * FROM users WHERE id = ${ids.ann}').get();
+    return Number(db.prepare("INSERT INTO users (email, name, password_hash, role, account_kind, tenant_id, reseller_id, portal_password_at, personal_portal) VALUES (?, ?, ?, 'customer_user', 'phone', ?, ?, datetime('now'), 1)")
+      .run('${email}', '${name}', ann.password_hash, ann.tenant_id, ann.reseller_id).lastInsertRowid);`);
+  const lines = (c) => all(`SELECT body FROM chat_messages WHERE conversation_id = ${c}`).length;
+  const said = async (c) => (await chat.ok('bo', 'GET', `/conversations/${c}/messages`)).messages.map((m) => m.text).join('\n');
+
+  test('every name they had goes, and their name does not come back when the login is deleted', async () => {
+    const ivy = PERSON('ivy@acme.demo.com', 'Ivy Ink');
+    chat.tokens.ivy = await chat.login('ivy@acme.demo.com');
+    const first = await group('dee', 'bo');
+    await chat.ok('pat', 'POST', `/conversations/${first.id}/members`, { user_ids: [ivy] });
+    await chat.send('ivy', first.id, 'ivy wrote this');
+    run(`UPDATE users SET name = 'Ivy Newname' WHERE id = ${ivy}`);
+    const second = await group('dee', 'bo');
+    await chat.ok('pat', 'POST', `/conversations/${second.id}/members`, { user_ids: [ivy] });
+    assert.match(await said(first.id), /added Ivy Ink/);
+    assert.match(await said(second.id), /added Ivy Newname/);
+    const before = lines(first.id) + lines(second.id);
+
+    const done = await chat.as('ann', 'POST', `/records/people/${ivy}/erase`, { password: PASSWORD, confirm: 'Ivy Newname' });
+    assert.equal(done.status, 200, done.text);
+    for (const c of [first.id, second.id]) assert.doesNotMatch(await said(c), /Ivy/);
+    assert.equal(lines(first.id) + lines(second.id), before - 2, 'the two lines about them, and nothing else');
+    assert.deepEqual(all(`SELECT DISTINCT name FROM chat_periods WHERE person_id = ${ivy}`), [{ name: '' }]);
+
+    await chat.call(`/users/${ivy}`, { method: 'DELETE', token: chat.tokens.ann, body: {} });
+    const people = (await chat.ok('ann', 'GET', '/records')).people;
+    assert.ok(!JSON.stringify(people).includes('Ivy'), JSON.stringify(people));
+  });
+
+  test('also when the login is gone and the list knows them by one of their names', async () => {
+    const jo = PERSON('jo@acme.demo.com', 'Jo One');
+    const first = await group('dee', 'bo');
+    await chat.ok('pat', 'POST', `/conversations/${first.id}/members`, { user_ids: [jo] });
+    run(`UPDATE users SET name = 'Jo Two' WHERE id = ${jo}`);
+    const second = await group('dee', 'bo');
+    await chat.ok('pat', 'POST', `/conversations/${second.id}/members`, { user_ids: [jo] });
+    await chat.call(`/users/${jo}`, { method: 'DELETE', token: chat.tokens.ann, body: {} });
+    const { name } = (await chat.ok('ann', 'GET', '/records')).people.find((p) => p.id === jo);
+    assert.ok(['Jo One', 'Jo Two'].includes(name), name);
+
+    assert.equal((await chat.as('ann', 'POST', `/records/people/${jo}/erase`, { password: PASSWORD, confirm: name })).status, 200);
+    for (const c of [first.id, second.id]) assert.doesNotMatch(await said(c), /Jo One|Jo Two/);
+    assert.ok(!(await chat.ok('ann', 'GET', '/records')).people.some((p) => p.id === jo));
+  });
+});
+
 test('a database from before this keeps everything, and knows who was in what', async () => {
   const before = all('SELECT id, conversation_id, user_id, body FROM chat_messages');
   const members = all('SELECT count(*) AS n FROM chat_members')[0].n;

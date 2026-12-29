@@ -8,7 +8,7 @@ import { throttle } from '../middleware/throttle.js';
 import { requireCustomerAdmin } from './extensions.js';
 import {
   LIMITS, chatOn, chatSettings, chatFor, peopleOf, conversationsOf, conversationShown, peopleIn, openChannels, start, change,
-  join, leave, addPeople, removePerson, setMine, messagesOf, messageShown, send, edit, remove, react, markRead, typing, syncFor,
+  join, leave, addPeople, removePerson, setMine, messagesOf, messageShown, send, edit, remove, react, markRead, typing, syncFor, unreadTotal,
   startFile, fileFor, filesIn,
 } from '../services/chat.js';
 import { FILE_LIMITS, addPart, cancelFile, finishFile } from '../services/chat-files.js';
@@ -70,9 +70,16 @@ router.use(['/conversations', '/messages', '/files', '/search'], (req, _res, nex
   next();
 });
 
-/** What an administrator would ask about later: who, which, and when. No name and no word. */
-const record = (req, action, conversationId, detail = {}) =>
-  audit(req, { action, entity: 'chat_conversation', entityId: conversationId, tenantId: req.user.tenant_id, detail });
+/**
+ * What an administrator would ask about later: who, which, and when. No name
+ * and no word. Of an open channel only, which anybody on the account can see
+ * for themselves: of a private one, as of a group, the entry alone would say
+ * that it exists and who is in it.
+ */
+const record = (req, action, conversation, detail = {}) => {
+  if (conversation.kind !== 'channel' || conversation.is_private) return;
+  audit(req, { action, entity: 'chat_conversation', entityId: conversation.id, tenantId: req.user.tenant_id, detail });
+};
 
 const byPerson = (req) => `${req.user.is_staff ? 'staff' : 'user'}-${req.user.id}`;
 const sending = throttle({ name: 'chat-send', limit: LIMITS.sends, windowMs: LIMITS.sendsMs, keyBy: byPerson });
@@ -131,12 +138,19 @@ router.post(
       req.body,
     );
     const made = start(user, body);
-    if (body.kind === 'channel') record(req, 'chat.channel_created', made.id, { private: made.is_private, people: made.member_count });
+    record(req, 'chat.channel_created', made, { people: made.member_count });
     res.status(201).json({ data: made });
   }),
 );
 
-router.get('/conversations/:id', wrap(async (req, res) => res.json({ data: conversationShown(requireChat(req), req.params.id) })));
+/** With the count over all of them, so that a page told of a message asks once and not twice. */
+router.get(
+  '/conversations/:id',
+  wrap(async (req, res) => {
+    const user = requireChat(req);
+    res.json({ data: { ...conversationShown(user, req.params.id), unread_total: unreadTotal(user) } });
+  }),
+);
 
 router.patch(
   '/conversations/:id',
@@ -152,10 +166,8 @@ router.patch(
       req.body,
     );
     const { before, conversation } = change(user, req.params.id, body);
-    if (conversation.kind === 'channel') {
-      const action = conversation.archived === Boolean(before.archived_at) ? 'chat.channel_changed' : conversation.archived ? 'chat.channel_archived' : 'chat.channel_reopened';
-      record(req, action, conversation.id, { changed: Object.keys(body) });
-    }
+    const action = conversation.archived === Boolean(before.archived_at) ? 'chat.channel_changed' : conversation.archived ? 'chat.channel_archived' : 'chat.channel_reopened';
+    record(req, action, conversation, { changed: Object.keys(body) });
     res.json({ data: conversation });
   }),
 );
@@ -190,7 +202,7 @@ router.post(
     const user = requireChat(req);
     const body = parse(z.object({ user_ids: ids.min(1) }), req.body);
     const { conversation, added } = addPeople(user, req.params.id, body.user_ids);
-    if (conversation.kind === 'channel' && added.length) record(req, 'chat.people_added', conversation.id, { user_ids: added });
+    if (added.length) record(req, 'chat.people_added', conversation, { user_ids: added });
     res.json({ data: peopleIn(user, conversation.id) });
   }),
 );
@@ -201,7 +213,7 @@ router.delete(
   wrap(async (req, res) => {
     const user = requireChat(req);
     const conversation = removePerson(user, req.params.id, req.params.userId);
-    if (conversation.kind === 'channel') record(req, 'chat.person_removed', conversation.id, { user_id: Number(req.params.userId) });
+    record(req, 'chat.person_removed', conversation, { user_id: Number(req.params.userId) });
     res.json({ data: peopleIn(user, conversation.id) });
   }),
 );
@@ -240,7 +252,9 @@ router.post(
   '/conversations/:id/read',
   wrap(async (req, res) => {
     const user = requireChat(req);
-    res.json({ data: markRead(user, req.params.id, parse(z.object({ message_id: id }), req.body).message_id) });
+    const read = markRead(user, req.params.id, parse(z.object({ message_id: id }), req.body).message_id);
+    // As the list shows it now, for the page not to ask for the list again.
+    res.json({ data: { ...read, conversation: { ...conversationShown(user, req.params.id), unread_total: read.unread_total } } });
   }),
 );
 
@@ -266,7 +280,9 @@ router.delete(
   wrap(async (req, res) => {
     const user = requireChat(req);
     const { message, conversation, already } = remove(user, req.params.id);
-    if (!already) {
+    // Only in an open channel: two people each deleting a message in the same
+    // conversation would otherwise say in the log that they write to each other.
+    if (!already && conversation.kind === 'channel' && !conversation.is_private) {
       audit(req, {
         action: 'chat.message_deleted', entity: 'chat_message', entityId: message.id, tenantId: user.tenant_id,
         detail: { conversation_id: conversation.id, own: message.user_id === user.id },

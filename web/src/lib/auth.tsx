@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  api, forgetSession, isTransient, keepSession, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
+  api, ApiError, forgetSession, isTransient, keepSession, leavePage, onSessionOver, sessionChangedElsewhere, sessionOver, startAfresh,
   setToken, getToken, getDeviceToken, setDeviceToken, forgetTenantSelection,
 } from './api';
 import { setViewerZone } from './format';
@@ -178,7 +178,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         })
         .catch((err) => {
           if (cancelled) return;
-          if (!isTransient(err)) {
+          // Too many requests from this address is not an answer about the
+          // session either: an office behind one address can be there for the
+          // rest of a minute, and the browser phone goes with the token.
+          if (!isTransient(err) && !(err instanceof ApiError && err.status === 429)) {
             setToken(null);
             setLoading(false);
             return;

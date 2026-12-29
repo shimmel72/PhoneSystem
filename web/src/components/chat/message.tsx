@@ -50,6 +50,13 @@ export function MessageRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  // Done with changing it: the keyboard goes back to the message, and not to the top of the page.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !editing) row.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus({ preventScroll: true });
+    wasEditing.current = editing;
+  }, [editing]);
   const toast = useToast();
   const react = useAction({
     request: ({ reaction, on }: { reaction: string; on: boolean }) =>
@@ -67,6 +74,7 @@ export function MessageRow({
   return (
     <div
       id={`message-${m.id}`}
+      ref={row}
       className={cx(
         'group relative px-4 py-0.5 hover:bg-slate-50 dark:hover:bg-neutral-800/40 [@media(pointer:coarse)]:py-2.5',
         first && 'mt-2.5',
@@ -91,6 +99,8 @@ export function MessageRow({
         <p className="pr-10 text-sm text-slate-500 italic dark:text-neutral-400">This message was deleted</p>
       ) : (m.text || m.edited) && (
         <p className="pr-10 text-sm break-words whitespace-pre-wrap text-slate-800 dark:text-neutral-200">
+          {/* The name is shown once over several in a row, and read out with each of them. */}
+          {!first && <span className="sr-only">{m.mine ? 'You' : m.author}: </span>}
           <Words text={m.text} names={names} />
           {m.edited && <span className="ml-1.5 text-xs whitespace-nowrap text-slate-500 dark:text-neutral-400">(edited)</span>}
         </p>
@@ -259,6 +269,8 @@ function EditBox({ m, people, onDone }: { m: Message; people: Named[]; onDone: (
     <div className="space-y-1.5 py-1">
       <textarea
         autoFocus
+        // At the end of what is there, to go on writing, and not before its first letter.
+        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
         aria-label="Change your message"
         value={text}
         rows={Math.min(8, text.split('\n').length + 1)}

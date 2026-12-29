@@ -64,7 +64,7 @@ export function NewMessage({ me, people, onClose }: { me: ChatMe; people: ChatPe
         <ErrorNote error={start.error} />
         <Choose people={people} chosen={chosen} setChosen={setChosen} without={[me.user_id]} />
         {chosen.length > 1 && (
-          <Field label="Name of the group" hint="Not needed. Without one it is called by who is in it.">
+          <Field label="Name of the group" hint="Not needed. Without one it is called by who is in it. Names are not encrypted where they are kept, as messages are: put nothing confidential in one.">
             <Input value={name} maxLength={me.limits.name} onChange={(e) => setName(e.target.value)} />
           </Field>
         )}
@@ -92,7 +92,7 @@ export function NewChannel({ me, people, onClose }: { me: ChatMe; people: ChatPe
     <Modal open onClose={onClose} title="New channel" description="A conversation about one thing, for as many people as you like">
       <div className="space-y-4">
         <ErrorNote error={make.error} />
-        <Field label="Name" hint="Names and topics of channels are not encrypted where they are kept, as messages are. Put nothing confidential in them.">
+        <Field label="Name" hint="Names and topics are not encrypted where they are kept, as messages are. Put nothing confidential in them.">
           <Input value={form.name} maxLength={me.limits.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </Field>
         <Field label="Topic">
@@ -180,7 +180,8 @@ export function ConversationDetails({
         <p className="text-xs text-slate-600 dark:text-neutral-300">
           Only the people here can read it and open the files in it. Support cannot, and an administrator who is not in it cannot open it. For a court, an
           audit or somebody’s request for their data, an administrator can have a copy made of what is written on the account, and keep it from being
-          deleted. A copy needs a reason, and the other administrators see that it was made. Messages are {me.retention_days ? `deleted after ${me.retention_days} days` : 'kept until somebody deletes them'}.
+          deleted. A copy needs a reason, and the other administrators see that it was made. Whoever can give somebody here a new password could sign in
+          as them; that person is told by email. Messages are {me.retention_days ? `deleted after ${me.retention_days} days` : 'kept until somebody deletes them'}.
         </p>
         <Field label="Notices">
           <Select value={choices.some(([v]) => v === c.notify) ? c.notify : 'all'} disabled={mine.isPending} onChange={(e) => mine.mutate({ notify: e.target.value as Notify })}>
@@ -190,7 +191,7 @@ export function ConversationDetails({
 
         {c.kind !== 'dm' && c.runs && !c.archived && (
           <div className="space-y-3">
-            <Field label={`Name of the ${word}`}>
+            <Field label={`Name of the ${word}`} hint="Names and topics are not encrypted where they are kept. Put nothing confidential in them.">
               <Input value={form.name} maxLength={me.limits.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </Field>
             <Field label="Topic">

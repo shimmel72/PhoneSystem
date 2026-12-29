@@ -166,7 +166,7 @@ describe('what one may be', () => {
   });
 
   test('not a program, by its name or by what it is', async () => {
-    for (const name of ['setup.exe', 'invoice.pdf.EXE', 'run.ps1', 'x.lnk', 'photo.jpg.scr', 'a.hta. ', 'photo.\u202Egpj.exe']) {
+    for (const name of ['setup.exe', 'invoice.pdf.EXE', 'run.ps1', 'x.lnk', 'photo.jpg.scr', 'a.hta. ', 'photo.\u202Egpj.exe', 'tool.py', 'a.appref-ms', 'b.library-ms', 'c.search-ms', 'd.settingcontent-ms', 'e.website', 'f.scpt', 'g.workflow', 'h.SearchConnector-ms']) {
       const res = await chat.upload('pat', room.id, name, Buffer.from('x'));
       assert.equal(res.status, 422, name);
       assert.match(res.body.error, /Programs cannot be sent/);
@@ -205,7 +205,7 @@ describe('what one may be', () => {
 describe('how much there is room for', () => {
   const begin = (who, bytes, name = 'big.bin') => chat.as(who, 'POST', `/conversations/${room.id}/files`, { name, bytes });
   test('25 MB in one, and what is said is what has to come', async () => {
-    assert.match((await begin('pat', 25 * MB + 1)).body.error, /25 MB at most/);
+    assert.match((await begin('pat', 25 * MB + 1)).body.error, /25 MB at most\. This one is 26 MB\./, 'and not "this one is 25 MB"');
     assert.match((await begin('pat', 0)).body.error, /empty/);
     const { body: { data } } = await begin('pat', MB);
     assert.deepEqual([data.parts, data.part_bytes], [2, 900 * 1024]);
@@ -224,13 +224,19 @@ describe('how much there is room for', () => {
     await chat.ok('pat', 'DELETE', `/files/${data.id}`);
   });
 
-  test('ten in a message, twenty waiting, and 500 MB a person a day whatever became of them', async () => {
+  test('ten in a message, twenty waiting, and 500 MB a person a day of what arrived, whatever became of it', async () => {
     const mine = [];
-    for (let i = 0; i < 20; i += 1) mine.push((await begin('dee', 1)).body.data.id);
+    for (let i = 0; i < 20; i += 1) mine.push((await begin('dee', 25 * MB)).body.data.id);
     assert.match((await begin('dee', 1)).body.error, /too many files waiting/);
     assert.equal((await chat.as('dee', 'POST', `/conversations/${room.id}/messages`, { text: '', file_ids: mine.slice(0, 11) })).status, 422);
     for (const id of mine) await chat.ok('dee', 'DELETE', `/files/${id}`);
-    chat.inDb(`db.prepare("UPDATE chat_files SET bytes = ? WHERE id = ?").run(${499 * MB}, ${mine[0]})`);
+    // Twenty of the largest, begun and stopped before a byte of them arrived:
+    // somebody pressing Try again over a bad line. They did not use the day up.
+    const again = await begin('dee', 2 * MB);
+    assert.equal(again.status, 201, again.text);
+    await chat.ok('dee', 'DELETE', `/files/${again.body.data.id}`);
+    // One that arrived whole counts, also once it is gone.
+    chat.inDb(`db.prepare("UPDATE chat_files SET bytes = ?, content_type = 'application/octet-stream' WHERE id = ?").run(${499 * MB}, ${mine[0]})`);
     assert.equal((await begin('dee', 2 * MB)).status, 409);
     assert.equal((await begin('bo', 2 * MB)).status, 201, 'which is that person’s');
     chat.inDb(`db.prepare("UPDATE chat_files SET created_at = datetime('now', '-25 hours') WHERE id = ?").run(${mine[0]})`);

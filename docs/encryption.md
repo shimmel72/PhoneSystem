@@ -37,7 +37,7 @@ hashed (the switch has to present them), so they are encrypted in the database
 with AES-256-GCM. So are the transcripts of voicemail and of recordings, on
 every account ([recording-transcripts.md](recording-transcripts.md)), and what
 people write in [team chat](team-chat.md) and the names of the files they send, though
-not the names of its channels.
+not the names and topics of its groups and channels.
 The key is either:
 
 - `data/secret.key`, beside the database (made automatically on first start), or

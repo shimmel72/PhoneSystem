@@ -1999,7 +1999,8 @@ The people on an account write to each other in the portal, one to one, in group
 and in channels (**Chat** in the menu). Off until the platform makes it available
 to an account and an administrator there turns it on. Messages can carry files, which
 are encrypted and not checked for viruses, and can be searched. Only the people in a
-conversation can read it: not the account's administrator, a reseller or you.
+conversation can read it: not the account's administrator, a reseller or you, unless
+somebody signs in as them with a new password, which they are told of by email.
 It does not reach 911, and says so. The account's administrator chooses how long it is
 kept (for ever until they do), places legal holds, erases what one person wrote, and
 can have a copy made with a reason that is recorded. [docs/team-chat.md](docs/team-chat.md).

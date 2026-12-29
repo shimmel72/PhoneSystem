@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../../lib/api';
 import {
-  chatChanged, hold, onChatEvent, setLookingAt, useHeld, type ChatMe, type ChatPerson, type Conversation, type Member, type Message, type MessagePage, type Unsent,
+  chatChanged, hold, noteRead, onChatEvent, patchConversation, setLookingAt, useHeld, type ChatMe, type Counted, type ChatPerson, type Conversation, type Member, type Message, type MessagePage, type Unsent,
 } from '../../lib/chat';
 import { addFiles, forget } from '../../lib/chat-files';
 import { fileSize } from '../../lib/chat-text';
@@ -61,8 +61,19 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
   const place = useRef<'end' | 'new' | 'it' | { from: number } | null>(null);
   const atEnd = useRef(true);
   const readTo = useRef(c.last_read_id);
+  /**
+   * Everything up to this one is here. One's own that was just sent is put in
+   * at once and may be further on, with what others wrote meanwhile between:
+   * what is asked for next is after this, so that nothing between is left out.
+   */
+  const edge = useRef(0);
   const gone = useRef(false);
-  useEffect(() => () => void (gone.current = true), []);
+  /** Asking again after a failure, sooner the first time. */
+  const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; n: number }>({ n: 0 });
+  useEffect(() => () => {
+    gone.current = true;
+    clearTimeout(retry.current.timer);
+  }, []);
   // The page is drawn twice in development, and the second time it is here.
   useEffect(() => void (gone.current = false), []);
 
@@ -81,6 +92,7 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
       if (!around) setNewFrom(unread?.id ?? 0);
       place.current = around ? 'it' : unread ? 'new' : 'end';
       readTo.current = Math.max(readTo.current, page.last_read_id);
+      edge.current = page.messages[page.messages.length - 1]?.id ?? 0;
       setError(null);
       setMore({ before: page.more_before, after: page.more_after });
       setMessages(page.messages);
@@ -104,19 +116,42 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
     if (now.current.some((x) => x.id === m.id)) put([m]);
   }, [put]);
 
-  /** Everything after what is here. Not while an older part is open: it is there when they come to the end. */
-  const newer = useCallback(async (all = false) => {
+  /**
+   * Everything after what is here. Not while an older part is open: it is there
+   * when they come to the end. A failure is asked again a few seconds later,
+   * until it works: the word that there was something has been heard already,
+   * and nothing else would ask for it.
+   */
+  const newer = useCallback(async (all = false): Promise<void> => {
     if (more_.current.after && !all) return setBelow(true);
-    const last = now.current[now.current.length - 1]?.id ?? 0;
-    try {
-      const page = await api<MessagePage>(`/chat/conversations/${c.id}/messages?${last ? `after=${last}&` : ''}limit=100`, { background: !all });
-      setMore((m) => ({ ...m, after: page.more_after }));
+    clearTimeout(retry.current.timer);
+    for (let n = 0; n < 5; n += 1) {
+      const from = edge.current;
+      let page: MessagePage;
+      try {
+        page = await api<MessagePage>(`/chat/conversations/${c.id}/messages?${from ? `after=${from}&` : ''}limit=100`, { background: !all });
+      } catch (err) {
+        if (gone.current) return;
+        if (all || (err instanceof ApiError && err.status === 404)) return failed(err);
+        const wait = [3000, 6000, 15_000, 30_000][Math.min(retry.current.n++, 3)];
+        retry.current.timer = setTimeout(() => void newer(), wait);
+        return;
+      }
+      if (gone.current) return;
+      retry.current.n = 0;
+      edge.current = Math.max(edge.current, page.messages[page.messages.length - 1]?.id ?? 0);
       if (!atEnd.current && page.messages.some((m) => !m.mine)) setBelow(true);
       put(page.messages);
-    } catch (err) {
-      if (all || (err instanceof ApiError && err.status === 404)) failed(err);
+      if (!page.more_after) return setMore((m) => ({ ...m, after: false }));
     }
-  }, [c.id, failed, put]);
+    // More came meanwhile than is worth asking for in pieces: the end, as when it is opened.
+    await load(null, true);
+  }, [c.id, failed, put, load]);
+  // The list beside it knows of a newer one than is here: a word of it was lost.
+  const listLast = c.last_message?.id ?? 0;
+  useEffect(() => {
+    if (messages && listLast > edge.current && !more_.current.after) void newer();
+  }, [listLast, Boolean(messages)]);
   const older = async () => {
     const first = now.current[0]?.id;
     if (!first) return;
@@ -199,7 +234,12 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
     const last = now.current[now.current.length - 1]?.id ?? 0;
     if (!looks || !atEnd.current || more_.current.after || last <= readTo.current) return;
     readTo.current = last;
-    api(`/chat/conversations/${c.id}/read`, { method: 'POST', body: { message_id: last }, background: true }).then(() => chatChanged(qc), () => undefined);
+    noteRead(c.id, last);
+    const asked = Date.now();
+    api<{ conversation: Counted }>(`/chat/conversations/${c.id}/read`, { method: 'POST', body: { message_id: last }, background: true }).then(
+      ({ conversation }) => (conversation ? patchConversation(qc, conversation, asked) : chatChanged(qc, c.id)),
+      () => undefined,
+    );
   }, [c.id, qc]);
   useEffect(() => {
     seen();
@@ -235,13 +275,14 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
         body: { text: u.text, file_ids: u.files.map((f) => f.id), client_key: key, reply_to: u.reply?.id ?? null, mentions: u.mentions, everyone: u.everyone },
       });
       readTo.current = Math.max(readTo.current, m.id);
+      noteRead(c.id, m.id);
       hold(c.id, (h) => ({ unsent: h.unsent.filter((x) => x.key !== key) }));
       setNewFrom(0);
       put([m]);
-      // What the others wrote in the same moment comes before it, and by its
-      // number nothing would ask for it any more.
-      void refresh(m.id);
-      chatChanged(qc);
+      // What the others wrote before it and this page has not had yet, while it
+      // was away or in the same moment: from where everything is here, up to it.
+      void newer();
+      chatChanged(qc, c.id);
     } catch (err) {
       hold(c.id, (h) => ({ unsent: h.unsent.map((x) => (x.key === key ? { ...x, state: 'failed' as const, why: err instanceof ApiError ? toastMessage(err) : 'The portal could not be reached.' } : x)) }));
     }
@@ -251,12 +292,6 @@ export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conv
     const arrived = new Set(messages?.map((m) => m.client_key).filter(Boolean));
     if (unsent.some((u) => arrived.has(u.key))) hold(c.id, (h) => ({ unsent: h.unsent.filter((u) => !arrived.has(u.key)) }));
   }, [messages, unsent, c.id]);
-  const refresh = async (before: number) => {
-    const page = await api<MessagePage>(`/chat/conversations/${c.id}/messages?before=${before}&limit=20`, { background: true }).catch(() => null);
-    // Only what belongs between the messages that are here.
-    const first = now.current[0]?.id ?? 0;
-    if (page) put(page.messages.filter((m) => m.id > first));
-  };
 
   const canDrop = me.can_send_files && c.can_write;
   const add = (files: File[]) => {

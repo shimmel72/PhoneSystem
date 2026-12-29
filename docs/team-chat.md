@@ -159,7 +159,13 @@ opened again.
 [copy](#copies), which leaves a record.
 
 - Otherwise an administrator of the account does not read a conversation they are not in,
-  and is not told that it exists. A private channel is not hinted at either.
+  and is not told that it exists. A private channel is not hinted at either, in the
+  activity log neither.
+- **Except by signing in as somebody.** Whoever may set a new password for a login (an
+  administrator of the account, its reseller, the platform) or take its authenticator
+  off could sign in as that person and read what they can. Nothing in chat stops that.
+  The person is told by email that their password was changed, they cannot sign in
+  with their own any more, and the change is in the activity log.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
   cannot open it."* They see whether it is on, how it is set, and how many bytes
@@ -167,17 +173,18 @@ opened again.
 - The phone apps' sign-ins and API keys are refused.
 - No word of a message is in the activity log, the server's log, a webhook, a
   Slack notice, an email or an error. The activity log says that chat was
-  turned on or off or set differently, that a channel was made, changed or
-  archived, who was put in one or taken out, and that a message was deleted: by
-  number, without a name or a word. Starting a conversation between two people
-  or a group is not in it at all, since that would say who talks to whom. The reasons
+  turned on or off or set differently, and of an **open** channel that it was made,
+  changed or archived, who was put in it or taken out, and that a message in it was
+  deleted: by number, without a name or a word. Nothing that happens in a conversation
+  between two people, a group or a private channel is in it at all, since that would
+  say who talks to whom and that the private channel exists. The reasons
   given for holds and copies are in it, as they were typed.
 
 What was written is encrypted in the database with the portal's own key
 ([encryption.md](encryption.md)). **It is not end-to-end encryption.** The server
 can open it, files included, and somebody who holds both the server and its key could. Not
 encrypted: who wrote, when and in which conversation, how large a file is and
-which kind of picture, and the **name and topic of a channel**. The page says that where a channel is made.
+which kind of picture, and the **names and topics of groups and channels**. The page says that where a group or a channel is named.
 
 ## How long it is kept
 
@@ -205,6 +212,13 @@ encrypted, until they age out, and so they do what went by age.
 
 When a login is deleted, that person's messages stay for those they wrote to,
 with their name. When the account itself is deleted, all of it goes, files and copies too.
+
+**Going back to an older version** of the portal for a while is safe for chat: what
+was written, the files and who was in what are there again afterwards. While it is
+back, **do not purge an account and do not change the encryption key.** The older
+version does not know of chat: a purged account's files would stay in the `chat`
+folder for good (under the number of the account, encrypted; delete that folder by
+hand), and a key changed then would leave them unreadable.
 
 ## Legal holds
 
@@ -237,8 +251,8 @@ have asked your lawyer** ([legal-requests.md](legal-requests.md)).
 ## Copies
 
 **Settings → Calls → Team chat → Copies → Make a copy**: for a court, an audit, or
-somebody who asks for what is kept about them. **This is the one way an administrator
-gets to read conversations they are not in**, so
+somebody who asks for what is kept about them. **This is the way an administrator
+gets to read conversations they are not in** (signing in as somebody else is the other, [above](#who-can-read-what)), so
 
 - it needs their password and a reason;
 - every administrator of the account sees who asked, when, why and for what, and so does the activity log
@@ -263,7 +277,9 @@ many messages and files there are.
 **Settings → Calls → Team chat → Erase what one person wrote**, by an administrator of
 the account or by the platform, with their password and the person's name typed. It works
 for somebody whose login is gone. Their messages are emptied, their files deleted, and
-their name, their reactions, and lines such as "Ann added Pat" are taken away.
+their name, their reactions, and lines such as "Ann added Pat" are taken away, under
+every name they have had here (a login renamed after a marriage, say). Which conversations
+they were in and when is kept, without the name.
 
 It leaves what others wrote, also where it says the name; whatever a legal hold covers,
 and says how many those are; copies made before, until their week is over (press
@@ -275,6 +291,17 @@ do it again.
 8,000 characters to a message; 500 people in a conversation; 200 channels on an
 account; 30 messages in ten seconds from one person; 20 people called by name in
 one message; `@everyone` in a channel of more than 50 only by whoever runs it.
+
+What a page asks about chat and who is available is counted **per person**
+(`API_RATE_LIMIT` a minute each, 1,200 unless set), not against the address the
+request comes from. An office behind one address with a busy channel therefore
+cannot use up what the same address needs to sign in, connect the browser phone or
+reach the phone app.
+
+**A channel with hundreds of people in it is heavy.** Every open page of everybody
+in it asks after each message: about two requests a page that is looking at it, one
+for the others. Three hundred people in one channel writing a message a second slow
+the whole portal down, though not calls. Ten conversations of thirty are no burden.
 
 ## How it is built
 
@@ -318,7 +345,7 @@ GET    /api/chat/sync?after=                         what happened since; reset:
 GET    /api/chat/channels                            open channels
 GET    /api/chat/conversations
 POST   /api/chat/conversations                       { kind: dm|group|channel, user_ids, name?, topic?, is_private? }
-GET    /api/chat/conversations/:id
+GET    /api/chat/conversations/:id                   with unread_total, the count over all of them
 PATCH  /api/chat/conversations/:id                   { name?, topic?, archived? }        (whoever runs it)
 PATCH  /api/chat/conversations/:id/me                { notify?: all|mentions|none, hidden? }
 POST   /api/chat/conversations/:id/(join|leave)
@@ -327,7 +354,7 @@ POST   /api/chat/conversations/:id/members           { user_ids }               
 DELETE /api/chat/conversations/:id/members/:userId                                       (whoever runs it)
 GET    /api/chat/conversations/:id/messages          ?before= | ?after= | ?around=, ?limit= up to 100
 POST   /api/chat/conversations/:id/messages          { text, client_key?, reply_to?, mentions?, everyone?, file_ids? }
-POST   /api/chat/conversations/:id/read              { message_id }
+POST   /api/chat/conversations/:id/read              { message_id }: last_read_id, unread_total, conversation
 POST   /api/chat/conversations/:id/typing
 GET    /api/chat/messages/:id
 PATCH  /api/chat/messages/:id                        { text, mentions?, everyone? }
