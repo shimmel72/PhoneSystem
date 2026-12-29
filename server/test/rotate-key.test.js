@@ -155,13 +155,22 @@ describe('rotating the encryption key', () => {
           execFileSync(
             process.execPath,
             ['--input-type=module', '-e', `const { db } = await import('./src/db/index.js'); const f = await import('./src/services/reseller-tax-forms.js'); const p = await import('./src/services/reseller-payout-details.js'); process.stdout.write(JSON.stringify(${source} ?? null));`],
-            { cwd: ROOT, env: { ...d.env, DB_PATH: d.p('data/db.sqlite') }, encoding: 'utf8' },
+            { cwd: ROOT, env: { ...d.env, DB_PATH: d.p('data/db.sqlite'), CHAT_MIN_FREE_MB: '1' }, encoding: 'utf8' },
           ),
         );
       inServer(`[f.storeTaxForm(1, { kind: 'w9', legal_name: 'N', id_type: 'ein', tax_id: '123456789', signed_on: '2026-11-02', buffer: Buffer.from('%PDF-1.4 form') }),
         p.savePayoutDetails(1, { method: 'ach', account_name: 'N', bank_name: 'B', routing_number: '021000021', account_number: '000123454417', contact_email: 'a@b.example' }, { byPlatform: true }),
+        // A message in team chat, and a file with its name.
+        await (async () => {
+          const words = await import('./src/lib/chat-words.js'); const files = await import('./src/services/chat-files.js');
+          const c = db.prepare("INSERT INTO chat_conversations (tenant_id, kind) VALUES (1, 'group')").run().lastInsertRowid;
+          db.prepare("INSERT INTO chat_messages (tenant_id, conversation_id, author_name, body) VALUES (1, ?, 'A', ?)").run(c, words.sealWords('CHAT-WORDS'));
+          const user = db.prepare('SELECT * FROM users WHERE tenant_id = 1').get(); const tenant = db.prepare('SELECT * FROM tenants WHERE id = 1').get();
+          const { id } = files.beginFile(user, { id: c }, tenant, { name: 'CHAT-NAME.txt', bytes: 9 });
+          files.addPart(user, id, 0, Buffer.from('CHAT-FILE')); files.finishFile(user, id);
+        })(),
         // And what signs in to a phone maker's cloud.
-        (await import('./src/lib/secrets.js')).encrypt('MAKER-LOGIN')].map((v, i) => i === 2
+        (await import('./src/lib/secrets.js')).encrypt('MAKER-LOGIN')].map((v, i) => i === 3
           && db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id, access_key, login_name, login_secret) VALUES ('grandstream', 'K', ?, 'user', ?)").run(v, v))`);
 
       const r = d.run('--yes');
@@ -191,6 +200,11 @@ describe('rotating the encryption key', () => {
       assert.deepEqual(
         inServer(`await (async () => { const { decrypt } = await import('./src/lib/secrets.js'); const a = db.prepare("SELECT * FROM redirect_accounts WHERE vendor = 'grandstream'").get(); return [a.access_key, a.login_secret].map(decrypt); })()`),
         ['MAKER-LOGIN', 'MAKER-LOGIN'],
+      );
+      assert.deepEqual(
+        inServer(`await (async () => { const w = await import('./src/lib/chat-words.js'); const f = await import('./src/services/chat-files.js');
+          const file = db.prepare("SELECT * FROM chat_files").get(); return [w.openWords(db.prepare("SELECT body FROM chat_messages WHERE author_name = 'A'").get().body), w.openWords(file.name), f.bytesOf(file).toString()]; })()`),
+        ['CHAT-WORDS', 'CHAT-NAME.txt', 'CHAT-FILE'],
       );
     } finally {
       d.done();

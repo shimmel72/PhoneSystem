@@ -4,6 +4,7 @@ import { REACTIONS, type Message } from '../../lib/chat';
 import { currentZone, dateTime, moment } from '../../lib/format';
 import { del, patch, put, useAction } from '../../lib/hooks';
 import { NumbersInText } from '../PhoneNumber';
+import { Files } from './files';
 import { Button, cx, Modal, useToast } from '../ui';
 
 /** The time beside a message. The whole of it, with the zone, is in its title. */
@@ -88,12 +89,13 @@ export function MessageRow({
         <EditBox m={m} people={people} onDone={(next) => (setEditing(false), next && onChanged(next))} />
       ) : m.deleted ? (
         <p className="pr-10 text-sm text-slate-500 italic dark:text-neutral-400">This message was deleted</p>
-      ) : (
+      ) : (m.text || m.edited) && (
         <p className="pr-10 text-sm break-words whitespace-pre-wrap text-slate-800 dark:text-neutral-200">
           <Words text={m.text} names={names} />
           {m.edited && <span className="ml-1.5 text-xs whitespace-nowrap text-slate-500 dark:text-neutral-400">(edited)</span>}
         </p>
       )}
+      {!m.deleted && <Files files={m.files} />}
       {m.reactions.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {m.reactions.map((r) => {
@@ -145,7 +147,7 @@ export function MessageRow({
               )}
               {canWrite && <Item onClick={() => (close(), onReply())}>Reply</Item>}
               {m.can_edit && <Item onClick={() => (close(), setEditing(true))}>Edit</Item>}
-              <Item onClick={() => (close(), copy(m.text, 'Copied'))}>Copy the text</Item>
+              {m.text && <Item onClick={() => (close(), copy(m.text, 'Copied'))}>Copy the text</Item>}
               <Item onClick={() => (close(), copy(`${location.origin}/chat/${m.conversation_id}?m=${m.id}`, 'Link copied. It opens only for people in this conversation'))}>Copy a link to it</Item>
               {m.can_delete && <Item danger onClick={() => (close(), setAsking(true))}>Delete</Item>}
             </>
@@ -154,7 +156,7 @@ export function MessageRow({
       )}
       <Modal open={asking} onClose={() => setAsking(false)} title="Delete this message?">
         <div className="space-y-4 text-sm text-slate-700 dark:text-neutral-300">
-          <p>It goes for everybody in this conversation. What stays is that there was a message.</p>
+          <p>It goes for everybody in this conversation{m.files.length > 0 && `, with the ${m.files.length === 1 ? 'file' : `${m.files.length} files`} on it`}. What stays is that there was a message.</p>
           <div className="flex justify-end gap-2">
             <Button onClick={() => setAsking(false)}>Keep it</Button>
             <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(undefined)}>Delete</Button>
@@ -265,13 +267,13 @@ function EditBox({ m, people, onDone }: { m: Message; people: Named[]; onDone: (
           if (e.key === 'Escape') onDone();
           else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            if (text.trim()) save.mutate(undefined);
+            if (text.trim() || m.files.length) save.mutate(undefined);
           }
         }}
         className="w-full resize-none rounded-lg border border-brand-500 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:bg-neutral-950 dark:text-neutral-100"
       />
       <div className="flex gap-2">
-        <Button size="sm" variant="primary" disabled={!text.trim() || save.isPending} onClick={() => save.mutate(undefined)}>Save</Button>
+        <Button size="sm" variant="primary" disabled={(!text.trim() && !m.files.length) || save.isPending} onClick={() => save.mutate(undefined)}>Save</Button>
         <Button size="sm" onClick={() => onDone()}>Leave it as it was</Button>
       </div>
     </div>

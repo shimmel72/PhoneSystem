@@ -23,7 +23,7 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Voicemail** | 90 days after it is listened to, by default; unheard messages are never swept | Per mailbox / account |
 | **Faxes** | Kept until the account sets a fax retention | Account's fax settings |
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
-| **[Team chat](team-chat.md) messages**, where an account has it | Until somebody deletes them or the account is purged. Encrypted, and read only by the people in the conversation: you cannot open them | — |
+| **[Team chat](team-chat.md) messages and files**, where an account has it | Until somebody deletes them or the account is purged. Encrypted, and read only by the people in the conversation: you cannot open them | — |
 | **Notices to a connected Slack channel** | The names and numbers until it is sent, three days at most; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
 | **911 calls, 933 tests, acceptances of the 911 notice and terms** | Never deleted, even by a purge: evidence the rules ask the provider to keep | — |
@@ -89,8 +89,8 @@ Do these from the portal, inside the customer's account:
 4. **Recordings of their calls**: **Call recordings → filter by their
    extension → delete**, unless the account must keep them (a regulated
    business, a legal hold). Deletion is recorded.
-   **Team chat**, where the account has it: they delete their own messages
-   before their login is removed. Afterwards the messages stay, with their name,
+   **Team chat**, where the account has it: they delete their own messages,
+   which deletes the files on them, before their login is removed. Afterwards the messages stay, with their name,
    for the people they wrote to. In a group or a channel whoever runs it can
    still delete them; between two people nobody can.
 5. **Their devices**: **Devices → revoke** any phone or app that was theirs.

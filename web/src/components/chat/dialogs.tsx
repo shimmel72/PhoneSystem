@@ -5,6 +5,7 @@ import { api } from '../../lib/api';
 import type { ChatMe, ChatPerson, Conversation, Member, Notify } from '../../lib/chat';
 import { del, patch, post, useAction } from '../../lib/hooks';
 import { Badge, Button, cx, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, Select } from '../ui';
+import { FilesIn } from './files';
 
 const LIST = [['chat', 'list'], ['chat', 'me']];
 
@@ -175,7 +176,7 @@ export function ConversationDetails({
       <div className="space-y-5">
         <ErrorNote error={save.error || mine.error || add.error || remove.error || leave.error} />
         <p className="text-xs text-slate-600 dark:text-neutral-300">
-          Only the people here can read it. An administrator who is not in it cannot, and neither can support. Messages are kept until
+          Only the people here can read it or open the files in it. An administrator who is not in it cannot, and neither can support. Messages are kept until
           somebody deletes them.
         </p>
         <Field label="Notices">
@@ -231,6 +232,8 @@ export function ConversationDetails({
             <Button size="sm" className="mt-2" onClick={() => setAdding(true)}>Add people</Button>
           ))}
         </div>
+
+        <FilesIn conversation={c.id} />
 
         <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4 dark:border-neutral-800">
           {!channel && <Button size="sm" disabled={mine.isPending} onClick={() => mine.mutate({ hidden: true })}>Take it off my list</Button>}

@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { calledIn, namingAt, type Named } from '../../lib/chat-text';
-import { hold, NOT_911, useHeld, type Conversation, type Unsent } from '../../lib/chat';
+import { hold, NOT_911, useHeld, type ChatFile, type ChatMe, type Conversation, type Unsent } from '../../lib/chat';
 import { api } from '../../lib/api';
 import { Button, cx } from '../ui';
+import { Waiting } from './files';
 
 /** A finger types with a keyboard that has a key for the next line and none for "send". */
 const byFinger = () => window.matchMedia?.('(pointer: coarse)').matches ?? false;
@@ -13,8 +14,10 @@ const TYPING_MS = 3000;
  * "@" offers the people in the conversation. What is not sent yet is kept while
  * the page is open and nowhere else.
  */
-export function Composer({ c, people, limit, send }: { c: Conversation; people: Named[]; limit: number; send: (u: Omit<Unsent, 'state' | 'why' | 'key'>) => void }) {
-  const { text, reply } = useHeld(c.id);
+export function Composer({ c, people, me, add, send }: { c: Conversation; people: Named[]; me: ChatMe; add: (files: File[]) => void; send: (u: Omit<Unsent, 'state' | 'why' | 'key'>) => void }) {
+  const { text, reply, files } = useHeld(c.id);
+  const limit = me.limits.text;
+  const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const [cursor, setCursor] = useState(0);
   const [at, setAt] = useState(0);
@@ -65,10 +68,13 @@ export function Composer({ c, people, limit, send }: { c: Conversation; people: 
     goTo.current = to;
   };
   const tooLong = text.length > limit;
+  const ready = files.flatMap((f): ChatFile[] => (f.file ? [f.file] : []));
+  const wait = ready.length < files.length;
+  const can = (Boolean(text.trim()) || ready.length > 0) && !tooLong && !wait;
   const go = () => {
-    if (!text.trim() || tooLong) return;
-    send({ text, reply, ...calledIn(text, people) });
-    hold(c.id, () => ({ text: '', reply: null }));
+    if (!can) return;
+    send({ text, files: ready, reply, ...calledIn(text, people) });
+    hold(c.id, () => ({ text: '', reply: null, files: [] }));
     toldAt.current = 0;
     box.current?.focus();
   };
@@ -100,7 +106,26 @@ export function Composer({ c, people, limit, send }: { c: Conversation; people: 
           ))}
         </ul>
       )}
+      <Waiting conversation={c.id} files={files} />
       <div className="flex items-end gap-2">
+        {me.can_send_files && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                add(Array.from(e.target.files ?? []));
+                // The same one again is a choice too.
+                e.target.value = '';
+              }}
+            />
+            <Button aria-label="Add files" title="Add files, or drop them on the conversation" onClick={() => picker.current?.click()}>
+              <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" aria-hidden><path d="M20 11.5l-8.3 8.3a5.2 5.2 0 01-7.4-7.4l8.7-8.7a3.5 3.5 0 015 5l-8.6 8.6a1.7 1.7 0 01-2.5-2.5l7.8-7.8" /></svg>
+            </Button>
+          </>
+        )}
         <textarea
           ref={box}
           rows={1}
@@ -118,6 +143,13 @@ export function Composer({ c, people, limit, send }: { c: Conversation; people: 
               toldAt.current = Date.now();
               void api(`/chat/conversations/${c.id}/typing`, { method: 'POST', background: true }).catch(() => undefined);
             }
+          }}
+          onPaste={(e) => {
+            const some = Array.from(e.clipboardData.files);
+            // A table copied from a spreadsheet is words and a picture of them.
+            if (!me.can_send_files || !some.length || e.clipboardData.getData('text/plain')) return;
+            e.preventDefault();
+            add(some);
           }}
           onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
           onKeyDown={(e) => {
@@ -140,8 +172,13 @@ export function Composer({ c, people, limit, send }: { c: Conversation; people: 
             tooLong ? 'border-red-500 focus:ring-red-500' : 'border-slate-300 focus:border-brand-500 focus:ring-brand-500 dark:border-neutral-700',
           )}
         />
-        <Button variant="primary" disabled={!text.trim() || tooLong} onClick={go}>Send</Button>
+        <Button variant="primary" disabled={!can} onClick={go}>Send</Button>
       </div>
+      {wait && (
+        <p role="status" className="mt-1 text-xs text-slate-600 dark:text-neutral-300">
+          {files.some((f) => f.state === 'sending') ? 'You can send it when the files are there.' : 'Leave out what could not be uploaded, and send the rest.'}
+        </p>
+      )}
       {text.length > limit - 500 && (
         <p role="status" className={cx('mt-1 text-xs', tooLong ? 'text-red-700 dark:text-red-400' : 'text-slate-500 dark:text-neutral-400')}>
           {tooLong ? `${(text.length - limit).toLocaleString('en-US')} characters too many` : `${(limit - text.length).toLocaleString('en-US')} characters left`}

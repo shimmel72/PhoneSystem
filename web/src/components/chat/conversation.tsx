@@ -5,11 +5,13 @@ import { api, ApiError } from '../../lib/api';
 import {
   chatChanged, hold, onChatEvent, setLookingAt, useHeld, type ChatMe, type ChatPerson, type Conversation, type Member, type Message, type MessagePage, type Unsent,
 } from '../../lib/chat';
+import { addFiles, forget } from '../../lib/chat-files';
+import { fileSize } from '../../lib/chat-text';
 import { toastMessage } from '../../lib/errors';
 import { date, moment } from '../../lib/format';
 import { useLive } from '../../lib/live';
 import { PhoneNumber } from '../PhoneNumber';
-import { Button, ErrorNote, LoadingBlock } from '../ui';
+import { Button, ErrorNote, LoadingBlock, useToast } from '../ui';
 import { Composer } from './composer';
 import { ConversationDetails } from './dialogs';
 import { MessageRow } from './message';
@@ -33,8 +35,10 @@ const dayName = (d: string) => (d === today() ? 'Today' : d === yesterday() ? 'Y
  * (onChatEvent), and the message is asked for, so that what is shown is always
  * what the server would show this person now.
  */
-export function ConversationPane({ c, me, people, at, onGone }: { c: Conversation; me: ChatMe; people: ChatPerson[]; at: number | null; onGone: () => void }) {
+export function ConversationPane({ c, me, people, at, asked, onGone }: { c: Conversation; me: ChatMe; people: ChatPerson[]; at: number | null; asked: string; onGone: () => void }) {
   const qc = useQueryClient();
+  const toast = useToast();
+  const [over, setOver] = useState(false);
   const [messages, setMessages] = useState<Message[] | null>(null);
   const [more, setMore] = useState({ before: false, after: false });
   const [error, setError] = useState<unknown>(null);
@@ -83,7 +87,8 @@ export function ConversationPane({ c, me, people, at, onGone }: { c: Conversatio
       failed(err);
     }
   }, [c.id, failed]);
-  useEffect(() => void load(at), [load, at]);
+  // The same link pressed again goes there again.
+  useEffect(() => void load(at), [load, at, at ? asked : '']);
 
   const put = useCallback((some: Message[]) => {
     if (!some.length || gone.current) return;
@@ -226,7 +231,7 @@ export function ConversationPane({ c, me, people, at, onGone }: { c: Conversatio
     try {
       const m = await api<Message>(`/chat/conversations/${c.id}/messages`, {
         method: 'POST',
-        body: { text: u.text, client_key: key, reply_to: u.reply?.id ?? null, mentions: u.mentions, everyone: u.everyone },
+        body: { text: u.text, file_ids: u.files.map((f) => f.id), client_key: key, reply_to: u.reply?.id ?? null, mentions: u.mentions, everyone: u.everyone },
       });
       readTo.current = Math.max(readTo.current, m.id);
       hold(c.id, (h) => ({ unsent: h.unsent.filter((x) => x.key !== key) }));
@@ -252,11 +257,42 @@ export function ConversationPane({ c, me, people, at, onGone }: { c: Conversatio
     if (page) put(page.messages.filter((m) => m.id > first));
   };
 
+  const canDrop = me.can_send_files && c.can_write;
+  const add = (files: File[]) => {
+    const why = files.length ? addFiles(c.id, files, me.limits) : '';
+    if (why) toast(why, 'warning');
+  };
+  // One let go of beside the conversation would be opened by the browser in
+  // the place of the portal, and the browser phone is in this page.
+  useEffect(() => {
+    const no = (e: DragEvent) => e.dataTransfer?.types.includes('Files') && e.preventDefault();
+    window.addEventListener('dragover', no);
+    window.addEventListener('drop', no);
+    return () => {
+      window.removeEventListener('dragover', no);
+      window.removeEventListener('drop', no);
+    };
+  }, []);
+
   // ------------------------------------------------------------- what it shows ---
 
   const other = c.kind === 'dm' ? people.find((p) => p.id === c.others[0]?.id) : undefined;
   return (
-    <section aria-label={`Conversation: ${c.title}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section
+      aria-label={`Conversation: ${c.title}`}
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+      onDragOver={(e) => canDrop && e.dataTransfer.types.includes('Files') && setOver(true)}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        if (canDrop) add(Array.from(e.dataTransfer.files));
+      }}
+    >
+      {over && (
+        <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-brand-500 bg-white/90 text-sm font-medium text-slate-800 dark:bg-neutral-900/90 dark:text-neutral-100">
+          Let go to add it to your message
+        </div>
+      )}
       <header className="flex items-center gap-2 border-b border-slate-200 px-3 py-2 dark:border-neutral-800">
         <Link to="/chat" aria-label="Back to the list" className="rounded p-1.5 text-slate-600 hover:bg-slate-100 md:hidden dark:text-neutral-300 dark:hover:bg-neutral-800 [@media(pointer:coarse)]:p-3">
           <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden><path d="M15 5l-7 7 7 7" /></svg>
@@ -330,13 +366,14 @@ export function ConversationPane({ c, me, people, at, onGone }: { c: Conversatio
           {unsent.map((u) => (
             <div key={u.key} className="mt-2 px-4">
               <p className="text-sm break-words whitespace-pre-wrap text-slate-500 dark:text-neutral-400">{u.text}</p>
+              {u.files.map((f) => <p key={f.id} className="truncate text-xs text-slate-500 dark:text-neutral-400">{f.name}, {fileSize(f.bytes)}</p>)}
               {u.state === 'sending' ? (
                 <p className="text-xs text-slate-500 dark:text-neutral-400">Sending…</p>
               ) : (
                 <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-xs text-red-700 dark:text-red-400">
                   <span>Not sent. {u.why}</span>
                   <Button size="sm" onClick={() => void send(u)}>Try again</Button>
-                  <Button size="sm" variant="ghost" onClick={() => hold(c.id, (h) => ({ unsent: h.unsent.filter((x) => x.key !== u.key) }))}>Do not send it</Button>
+                  <Button size="sm" variant="ghost" onClick={() => (u.files.forEach((f) => forget(f.id)), hold(c.id, (h) => ({ unsent: h.unsent.filter((x) => x.key !== u.key) })))}>Do not send it</Button>
                 </div>
               )}
             </div>
@@ -359,7 +396,7 @@ export function ConversationPane({ c, me, people, at, onGone }: { c: Conversatio
       <p role="status" className="h-5 truncate px-4 text-xs text-slate-500 dark:text-neutral-400">
         {typing.length > 2 ? 'Several people are typing…' : typing.length ? `${typing.map((t) => t.name).join(' and ')} ${typing.length === 1 ? 'is' : 'are'} typing…` : ''}
       </p>
-      <Composer c={c} people={others} limit={me.limits.text} send={(u) => void send(u)} />
+      <Composer c={c} people={others} me={me} add={add} send={(u) => void send(u)} />
       {details && <ConversationDetails c={c} me={me} members={members} people={people} onClose={() => setDetails(false)} onGone={onGone} />}
     </section>
   );

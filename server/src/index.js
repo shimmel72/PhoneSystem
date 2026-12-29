@@ -116,6 +116,7 @@ import { router as textingRoutes, mediaRouter as textingMediaRouter } from './ro
 import { pruneTexting } from './services/texting.js';
 import { router as chatRoutes } from './routes/chat.js';
 import { pruneChatEvents, watchOthers } from './services/chat.js';
+import { sweepChatFiles } from './services/chat-files.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
@@ -237,6 +238,10 @@ app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12m
 app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
 // A reseller's W-9, the same.
 app.use('/api/reseller-programme/:id/tax-form', express.json({ limit: '20mb' }));
+
+// One part of a file sent in team chat, as it is: a page sends 900 KB at a
+// time, so that it also passes a web server in front that takes no more than 1 MB.
+app.use('/api/chat/files/:id/parts/:n', express.raw({ type: 'application/octet-stream', limit: '1mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -758,6 +763,9 @@ function runRetentionSweep() {
   try {
     // What happened in chat, by number, for a page that was away. Not the messages.
     pruneChatEvents();
+    // Files uploaded and never sent, and any that could not be deleted at the time.
+    const files = sweepChatFiles();
+    if (files.gone || files.stuck) console.log(`[chat] files: deleted ${files.gone}, could not delete ${files.stuck}`);
   } catch (err) {
     console.error(`[chat] prune failed: ${err.message}`);
   }

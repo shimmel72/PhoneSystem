@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { NOT_911, useChatMe, useChatPeople, useConversations } from '../lib/chat';
 import { ConversationPane } from '../components/chat/conversation';
@@ -24,6 +24,7 @@ export function Chat() {
   const people = useChatPeople(on);
   const [params] = useSearchParams();
   const at = Number(params.get('m')) || null;
+  const { key: asked } = useLocation();
   const navigate = useNavigate();
   const [making, setMaking] = useState<'message' | 'channel' | 'browse' | null>(null);
   const close = useCallback(() => setMaking(null), []);
@@ -61,7 +62,7 @@ export function Chat() {
         </div>
         {open ? (
           c ? (
-            <ConversationPane key={c.id} c={c} me={me} people={people.data ?? []} at={at} onGone={gone} />
+            <ConversationPane key={c.id} c={c} me={me} people={people.data ?? []} at={at} asked={asked} onGone={gone} />
           ) : (
             <div className="flex-1">
               {list.isPending || list.isFetching ? <LoadingBlock /> : (

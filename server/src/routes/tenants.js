@@ -25,6 +25,7 @@ import {
 import { contractFields } from '../services/contracts.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
 import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
+import { removeAccountFiles } from '../services/chat-files.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
 import { asterisk, NOTIFY_TARGET } from '../services/asterisk.js';
@@ -1291,6 +1292,7 @@ router.delete(
     // reseller's record of what was filed; these are not part of that. After
     // the delete, because a file cannot be rolled back.
     for (const paper of portPapers) removeDocument(paper.order_id, paper.id);
+    removeAccountFiles(tenant.id);
 
     const numbers = ours;
 

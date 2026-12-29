@@ -169,6 +169,13 @@ export const PERSONAL_ROUTES = [
   'DELETE /api/chat/messages/:id',
   'PUT /api/chat/messages/:id/reactions/:kind',
   'DELETE /api/chat/messages/:id/reactions/:kind',
+  'GET /api/chat/conversations/:id/files',
+  'POST /api/chat/conversations/:id/files',
+  'PUT /api/chat/files/:id/parts/:id',
+  'POST /api/chat/files/:id/done',
+  'GET /api/chat/files/:id',
+  'DELETE /api/chat/files/:id',
+  'POST /api/chat/search',
 ];
 
 /** What each word in a pattern may be. Anything else in that place is a different address. */

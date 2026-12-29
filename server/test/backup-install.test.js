@@ -87,6 +87,8 @@ describe('the settings', () => {
     assert.equal(s.media.voicemail, '/var/spool/asterisk/voicemail');
     assert.equal(s.media.fax, '/var/spool/asterisk/fax');
     assert.equal(s.media['reseller-forms'], '/opt/phonesystem/data/reseller-forms');
+    assert.equal(s.media.chat, '/opt/phonesystem/data/chat');
+    assert.equal(backupSettings({ env: { CHAT_MEDIA_DIR: '/mnt/chat' }, serverDir }).media.chat, '/mnt/chat');
     assert.equal(s.mediaDir, '/mnt/backup/media');
   });
 

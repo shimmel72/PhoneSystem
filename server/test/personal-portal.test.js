@@ -75,7 +75,8 @@ before(async () => {
       const chat = db.prepare("INSERT INTO chat_conversations (tenant_id,kind,name,created_by) VALUES (?,'channel',?,?)").run(tenant, mark, user).lastInsertRowid;
       db.prepare('INSERT INTO chat_members (tenant_id,conversation_id,user_id) VALUES (?,?,?)').run(tenant, chat, user);
       const said = db.prepare("INSERT INTO chat_messages (tenant_id,conversation_id,user_id,author_name,body) VALUES (?,?,?,?,'')").run(tenant, chat, user, mark).lastInsertRowid;
-      out[key] = { ext, box, message, recording, desk, web, did, chat, said };
+      const file = db.prepare("INSERT INTO chat_files (tenant_id,conversation_id,message_id,user_id,bytes,path,status) VALUES (?,?,?,?,1,?,'stored')").run(tenant, chat, said, user, tenant + '/none-' + key).lastInsertRowid;
+      out[key] = { ext, box, message, recording, desk, web, did, chat, said, file };
     };
     make('mine', 1, pat.id, patLine.number, '');
     make('colleague', 1, cole, '2877', 'Cole League');
@@ -320,6 +321,7 @@ describe('what the page may reach', () => {
       [/\/system\/originate\/:call/, 'call'],
       [/\/chat\/conversations\/:id/, 'chat'],
       [/\/chat\/messages\/:id/, 'said'],
+      [/\/chat\/files\/:id/, 'file'],
     ];
     const BODY = {
       'PATCH /api/extensions/:id': { dnd: true },
@@ -330,6 +332,7 @@ describe('what the page may reach', () => {
       'POST /api/chat/conversations/:id/members': { user_ids: [ids.pat] },
       'POST /api/chat/conversations/:id/messages': { text: 'hello' },
       'POST /api/chat/conversations/:id/read': { message_id: 1 },
+      'POST /api/chat/conversations/:id/files': { name: 'a.txt', bytes: 1 },
       'PATCH /api/chat/messages/:id': { text: 'hello' },
     };
     // A call is asked after by a number nobody can guess, and by whoever placed it.

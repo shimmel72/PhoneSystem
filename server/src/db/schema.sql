@@ -4253,6 +4253,36 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_user ON chat_reactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_tenant ON chat_reactions(tenant_id);
+-- For looking through an account's messages newest first (services/chat-search.js).
+CREATE INDEX IF NOT EXISTS idx_chat_messages_tenant ON chat_messages(tenant_id, id);
+
+-- Files sent in chat (services/chat-files.js). The bytes are on disk, always
+-- encrypted, at `path` under the chat folder; `name` is encrypted as a message
+-- is. A file belongs to whoever is uploading it until it is sent with a
+-- message, and from then on to whoever may read that message.
+--
+-- status: uploading, stored, or removed. A removed one keeps its size for a
+-- day, for the most one person may upload in one, and its path until the file
+-- is really gone.
+CREATE TABLE IF NOT EXISTS chat_files (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id       INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL,
+  message_id      INTEGER,
+  user_id         INTEGER,
+  name            TEXT    NOT NULL DEFAULT '',
+  content_type    TEXT    NOT NULL DEFAULT '',
+  bytes           INTEGER NOT NULL,
+  sha256          TEXT    NOT NULL DEFAULT '',
+  path            TEXT    NOT NULL,
+  width           INTEGER NOT NULL DEFAULT 0,
+  height          INTEGER NOT NULL DEFAULT 0,
+  status          TEXT    NOT NULL DEFAULT 'uploading',
+  created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_files_message ON chat_files(message_id);
+CREATE INDEX IF NOT EXISTS idx_chat_files_conversation ON chat_files(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_chat_files_tenant ON chat_files(tenant_id, user_id);
 
 -- What happened, by number and never in words, for a page that was away to ask
 -- what it missed. user_id: only that person is told. Kept a week.

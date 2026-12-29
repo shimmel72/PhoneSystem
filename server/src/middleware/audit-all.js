@@ -33,7 +33,7 @@ const NOT_A_CHANGE = [
   // and who talks to whom, where an administrator and support read. What an
   // administrator does there is recorded by the route (routes/chat.js). Found
   // however Express finds the route: in any case, with a slash at the end or not.
-  /^\/api\/chat\/(conversations|messages)(\/|$)/i,
+  /^\/api\/chat\/(conversations|messages|files|search)(\/|$)/i,
   /\/softphone\/browser$/, // where a browser phone is connected; the route records it when that changes
 ];
 

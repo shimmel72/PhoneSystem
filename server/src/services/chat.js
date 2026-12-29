@@ -1,10 +1,13 @@
 import { db } from '../db/index.js';
 import { HttpError } from '../lib/http.js';
-import { encrypt, decrypt } from '../lib/secrets.js';
+import { openWords as open, sealWords as seal } from '../lib/chat-words.js';
 import { directory } from '../lib/directory.js';
 import { personalPortalSql } from '../lib/personal-portal.js';
 import { publish, openStreams } from '../lib/live-stream.js';
 import { clusterEnabled } from '../lib/cluster.js';
+import {
+  FILE_LIMITS, beginFile, bytesOf, fileBytes, fileShown, filesInWords, filesOn, idsOn, markRemoved, putOn, takeOffDisk, toBeSent,
+} from './chat-files.js';
 
 /**
  * Team chat: messages between the people on one account.
@@ -14,8 +17,9 @@ import { clusterEnabled } from '../lib/cluster.js';
  *   A conversation is read by the people in it and by nobody else. Not by an
  *   administrator of the account who is not in it, not by a reseller, not by
  *   the platform's staff. Everything that answers with a word somebody wrote,
- *   or with who is talking to whom, comes through conversationFor() or
- *   messageFor() below, and both begin with a live row in chat_members.
+ *   a file they sent, or with who is talking to whom, comes through
+ *   conversationFor() or messageFor() below, and both begin with a live row in
+ *   chat_members. So does looking for a word (services/chat-search.js).
  *
  *   No word of a message leaves this file except in the answer to somebody who
  *   may read it. Not in the activity log, an error, the server's log, a
@@ -76,6 +80,9 @@ export function chatSettings(tenantId) {
     user_delete: Boolean(t.chat_user_delete),
     who_creates: t.chat_who_creates,
     bytes: db.prepare('SELECT coalesce(sum(length(body)), 0) AS n FROM chat_messages WHERE tenant_id = ?').get(t.id).n,
+    files: Boolean(t.chat_send_files),
+    file_bytes: fileBytes(t.id),
+    storage_mb: t.chat_storage_mb,
   };
 }
 
@@ -193,28 +200,13 @@ function assertRuns(user, conversation) {
 
 // ---------------------------------------------------------------- the words ---
 
-/**
- * Always wrapped before it is encrypted. encrypt() hands back anything that
- * already begins as an encrypted value does, so somebody who typed that would
- * have their message kept in the clear, and unreadable.
- */
-const seal = (text) => encrypt(JSON.stringify({ t: text }));
-
-function open(body) {
-  if (!body) return '';
-  try {
-    return String(JSON.parse(decrypt(body)).t ?? '');
-  } catch {
-    // A key that is not the one it was written with. The rest of the
-    // conversation is still worth showing.
-    return 'This message could not be opened.';
-  }
-}
-
 const short = (text) => {
   const line = text.replace(/\s+/g, ' ').trim();
   return line.length > 140 ? `${line.slice(0, 139)}…` : line;
 };
+
+/** A message in a line, for the list and a quotation: its words, or else what it carries. */
+const inALine = (m) => (m.deleted_at ? 'This message was deleted' : short(open(m.body)) || filesInWords(filesOn([m.id]).get(m.id)));
 
 /** When a time of the database's own was. They are UTC, without saying so. */
 const when = (stamp) => Date.parse(`${stamp.replace(' ', 'T')}Z`);
@@ -245,6 +237,7 @@ function shown(user, conversation, rows) {
     )
     .all(...ids);
   const quoted = db.prepare('SELECT * FROM chat_messages WHERE id = ? AND conversation_id = ?');
+  const files = filesOn(ids);
 
   return rows.map((m) => {
     const mine = m.user_id === user.id;
@@ -266,7 +259,7 @@ function shown(user, conversation, rows) {
       const hidden = !to || to.id <= conversation.from_message_id;
       reply = hidden
         ? { id: null, author: '', text: 'An earlier message' }
-        : { id: to.id, author: to.author_name, text: to.deleted_at ? 'This message was deleted' : short(open(to.body)) };
+        : { id: to.id, author: to.author_name, text: inALine(to) };
     }
     return {
       id: m.id,
@@ -276,6 +269,7 @@ function shown(user, conversation, rows) {
       mine,
       kind: m.kind,
       text: m.deleted_at ? '' : open(m.body),
+      files: m.deleted_at ? [] : files.get(m.id) ?? [],
       reply_to: reply,
       mentions: here.filter(Boolean),
       everyone: here.includes(0),
@@ -323,6 +317,50 @@ export function messagesOf(user, conversationId, { before, after, around, limit 
     more_before: first ? older(first, 1).length > 0 : false,
     more_after: last ? newer(last, 1).length > 0 : false,
     last_read_id: conversation.last_read_id,
+  };
+}
+
+// --------------------------------------------------------------------- files ---
+
+/** A file this person may have: on a message they may read, or their own and not sent yet. */
+export function fileFor(user, id) {
+  const missing = new HttpError(404, 'There is no such file, or you are not in its conversation.');
+  const file = db.prepare("SELECT * FROM chat_files WHERE id = ? AND tenant_id = ? AND status = 'stored'").get(Number(id), user.tenant_id);
+  if (!file) throw missing;
+  if (!file.message_id) {
+    if (file.user_id !== user.id) throw missing;
+    conversationFor(user, file.conversation_id);
+  } else {
+    try {
+      if (messageFor(user, file.message_id).message.deleted_at) throw missing;
+    } catch (err) {
+      throw err instanceof HttpError ? missing : err;
+    }
+  }
+  return { file, shown: fileShown(file), bytes: () => bytesOf(file) };
+}
+
+/** Makes room for a file somebody is about to send here. */
+export function startFile(user, conversationId, body) {
+  const conversation = conversationFor(user, conversationId);
+  assertWritable(conversation);
+  return beginFile(user, conversation, tenantRow(user.tenant_id), body);
+}
+
+/** The files in a conversation, newest first. */
+export function filesIn(user, conversationId, { before, limit = 50 } = {}) {
+  const conversation = conversationFor(user, conversationId);
+  const rows = db
+    .prepare(
+      `SELECT f.*, x.created_at AS sent_at, coalesce(u.name, x.author_name) AS author
+         FROM chat_files f JOIN chat_messages x ON x.id = f.message_id LEFT JOIN users u ON u.id = x.user_id
+        WHERE f.conversation_id = ? AND f.status = 'stored' AND f.id < ? AND x.id > ? AND x.deleted_at IS NULL
+        ORDER BY f.id DESC LIMIT ?`,
+    )
+    .all(conversation.id, before ?? Number.MAX_SAFE_INTEGER, conversation.from_message_id, limit + 1);
+  return {
+    files: rows.slice(0, limit).map((f) => ({ ...fileShown(f), message_id: f.message_id, author: f.author || SOMEBODY, sent_at: f.sent_at })),
+    more: rows.length > limit,
   };
 }
 
@@ -397,7 +435,7 @@ export function conversationsOf(user, onlyId = null) {
             author: last.author_name,
             mine: last.user_id === user.id,
             kind: last.kind,
-            text: last.deleted_at ? 'This message was deleted' : short(open(last.body)),
+            text: inALine(last),
             created_at: last.created_at,
           }
         : null,
@@ -616,8 +654,8 @@ function setCalled(user, conversationId, messageId, called) {
   for (const id of called) add.run(user.tenant_id, conversationId, messageId, id);
 }
 
-function assertWords(text) {
-  if (!text.trim()) throw new HttpError(422, 'Write something first.');
+function assertWords(text, files = 0) {
+  if (!text.trim() && !files) throw new HttpError(422, 'Write something first.');
   if (text.length > LIMITS.text) throw new HttpError(422, `A message can be ${LIMITS.text.toLocaleString('en-US')} characters at most. This one is ${text.length.toLocaleString('en-US')}.`);
 }
 
@@ -627,7 +665,7 @@ function assertWritable(conversation) {
 }
 
 /** Sends, and answers the message. The same `client_key` again answers the one there is. */
-export function send(user, conversationId, { text, client_key: clientKey = '', reply_to: replyTo = null, mentions = [], everyone = false }) {
+export function send(user, conversationId, { text, client_key: clientKey = '', reply_to: replyTo = null, mentions = [], everyone = false, file_ids: fileIds = [] }) {
   const conversation = conversationFor(user, conversationId);
   if (clientKey) {
     const already = db
@@ -636,7 +674,8 @@ export function send(user, conversationId, { text, client_key: clientKey = '', r
     if (already) return { created: false, message: shown(user, conversation, [already])[0] };
   }
   assertWritable(conversation);
-  assertWords(text);
+  const files = toBeSent(user, conversation, fileIds);
+  assertWords(text, files.length);
   if (replyTo) {
     const { message } = messageFor(user, replyTo);
     if (message.conversation_id !== conversation.id || message.kind !== 'text') throw new HttpError(422, 'That message is not in this conversation.');
@@ -645,6 +684,7 @@ export function send(user, conversationId, { text, client_key: clientKey = '', r
   const id = inOneGo((tellOf) => {
     const made = addMessage(tellOf, user, conversation.id, { text, replyTo, clientKey });
     setCalled(user, conversation.id, made, called);
+    putOn(made, files);
     // Whoever put it out of sight wanted the quiet, not to miss what comes next.
     db.prepare('UPDATE chat_members SET hidden = 0 WHERE conversation_id = ? AND hidden = 1').run(conversation.id);
     // Somebody writing has read what is above.
@@ -664,7 +704,7 @@ export function edit(user, messageId, { text, mentions = [], everyone = false })
   if (!editable(user, message, conversation, tenant)) {
     throw new HttpError(409, tenant.chat_edit_minutes ? 'It is too late to change this message.' : 'This account does not let a message be changed once it is sent.');
   }
-  assertWords(text);
+  assertWords(text, idsOn([message.id]).length);
   if (text === open(message.body)) return messageShown(user, message.id);
   const called = calledIn(user, conversation, { text, mentions, everyone });
   inOneGo((tellOf) => {
@@ -685,12 +725,15 @@ export function remove(user, messageId) {
       message.user_id === user.id && message.kind === 'text' ? 'This account does not let people delete their messages.' : 'You can only delete a message of your own.',
     );
   }
+  const files = idsOn([message.id]);
   inOneGo((tellOf) => {
+    markRemoved(files);
     db.prepare("UPDATE chat_messages SET body = '', deleted_at = datetime('now'), deleted_by = ? WHERE id = ?").run(user.id, message.id);
     db.prepare('DELETE FROM chat_mentions WHERE message_id = ?').run(message.id);
     db.prepare('DELETE FROM chat_reactions WHERE message_id = ?').run(message.id);
     tellOf(user.tenant_id, conversation.id, 'deleted', { ref: message.id });
   });
+  takeOffDisk(files);
   return { message, conversation, already: false };
 }
 
@@ -913,7 +956,11 @@ export function chatFor(user) {
     can_set_up: admin,
     user_id: user.id,
     can_create_channels: on && (admin || tenant.chat_who_creates !== 'admins'),
-    limits: { text: LIMITS.text, people: LIMITS.people, mentions: LIMITS.mentions, name: LIMITS.name, topic: LIMITS.topic },
+    limits: {
+      text: LIMITS.text, people: LIMITS.people, mentions: LIMITS.mentions, name: LIMITS.name, topic: LIMITS.topic,
+      file_bytes: FILE_LIMITS.bytes, files: FILE_LIMITS.perMessage,
+    },
+    can_send_files: on && Boolean(tenant.chat_send_files),
     reactions: REACTIONS,
     unread_total: on ? unreadTotal(user) : 0,
     last_event: on ? newestEvent(tenant.id) : 0,

@@ -4,10 +4,14 @@ import { shownCount } from '../../lib/chat-text';
 import { aloud, canNotify, setAloud, type ChatMe, type Conversation } from '../../lib/chat';
 import { relative } from '../../lib/format';
 import { Button, cx, Input } from '../ui';
+import { SearchResults } from './search';
 
 /** Who this person talks with, and what is new. */
 export function ConversationList({ me, all, onMessage, onChannel, onBrowse }: { me: ChatMe; all: Conversation[]; onMessage: () => void; onChannel: () => void; onBrowse: () => void }) {
   const [q, setQ] = useState('');
+  /** The words that were looked for in what was written, while that is shown. */
+  const [searched, setSearched] = useState('');
+  const words = q.trim();
   const groups = useMemo(() => {
     const wanted = q.trim().toLowerCase();
     // One that was taken off the list is still found by its name.
@@ -28,9 +32,21 @@ export function ConversationList({ me, all, onMessage, onChannel, onBrowse }: { 
           <Button size="sm" variant="primary" className="flex-1" onClick={onMessage}>New message</Button>
           {me.can_create_channels && <Button size="sm" className="flex-1" onClick={onChannel}>New channel</Button>}
         </div>
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a conversation" aria-label="Find a conversation" />
+        <form onSubmit={(e) => (e.preventDefault(), words && setSearched(words))}>
+          <Input
+            type="search"
+            value={q}
+            maxLength={200}
+            onChange={(e) => (setQ(e.target.value), setSearched(''))}
+            placeholder="Find a conversation or a message"
+            aria-label="Find a conversation or a message"
+          />
+        </form>
+        {words && !searched && (
+          <Button size="sm" className="w-full" onClick={() => setSearched(words)}><span className="truncate">Search messages for “{words}”</span></Button>
+        )}
       </div>
-      <nav aria-label="Conversations" className="min-h-0 flex-1 overflow-y-auto p-2">
+      {searched ? <div className="min-h-0 flex-1 overflow-y-auto"><SearchResults q={searched} all={all} onClose={() => (setSearched(''), setQ(''))} /></div> : <nav aria-label="Conversations" className="min-h-0 flex-1 overflow-y-auto p-2">
         {groups.map((g) => (
           <div key={g.name} className="mb-3">
             <h2 className="px-2 pb-1 text-xs font-semibold text-slate-500 dark:text-neutral-400">{g.name}</h2>
@@ -38,10 +54,10 @@ export function ConversationList({ me, all, onMessage, onChannel, onBrowse }: { 
           </div>
         ))}
         {!groups.length && (
-          <p className="px-2 py-6 text-center text-sm text-slate-500 dark:text-neutral-400">{q ? 'None by that name' : 'No conversations yet. Press New message to write to somebody.'}</p>
+          <p className="px-2 py-6 text-center text-sm text-slate-500 dark:text-neutral-400">{words ? 'No conversation by that name' : 'No conversations yet. Press New message to write to somebody.'}</p>
         )}
         <Button size="sm" variant="ghost" className="w-full justify-start" onClick={onBrowse}>Open channels to join</Button>
-      </nav>
+      </nav>}
       <Aloud userId={me.user_id} />
     </div>
   );

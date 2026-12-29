@@ -3,13 +3,15 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { NOT_911 } from '../../lib/chat';
+import { fileSize } from '../../lib/chat-text';
 import { put, useAction } from '../../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, Field, Select, Toggle } from '../ui';
 
-type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number };
+type ChatSettings = { allowed: boolean; enabled: boolean; on: boolean; edit_minutes: number; user_delete: boolean; who_creates: 'everyone' | 'admins'; bytes: number; files: boolean; file_bytes: number; storage_mb: number };
 
 const EDIT: [number, string][] = [[0, 'Never'], [5, 'For 5 minutes'], [60, 'For an hour'], [1440, 'For a day'], [10_080, 'For a week'], [525_600, 'For a year']];
-const kept = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024).toLocaleString('en-US')} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+/** How much the platform gives for files. */
+const ROOM: [number, string][] = [[1024, '1 GB'], [5120, '5 GB'], [10_240, '10 GB'], [25_600, '25 GB'], [51_200, '50 GB'], [102_400, '100 GB']];
 
 function useChatSettings(tenantId: number) {
   const { isCustomer } = useAuth();
@@ -25,10 +27,11 @@ export function ChatAllowed({ tenantId }: { tenantId: number }) {
     invalidate: [key],
     success: (d: ChatSettings) => (d.allowed ? 'Available. An administrator of the account turns it on under Settings, Calls' : 'Not available any more. What was written is kept'),
   });
+  const room = useAction({ request: (storage_mb: number) => put(`/chat/platform${scoped}`, { storage_mb }), invalidate: [key], success: 'Saved' });
   if (error) return <ErrorNote error={error} />;
   return (
     <div className="space-y-1.5">
-      <ErrorNote error={save.error} />
+      <ErrorNote error={save.error || room.error} />
       <Toggle
         needs="PUT /api/chat/platform"
         label="Team chat may be used on this account"
@@ -36,6 +39,14 @@ export function ChatAllowed({ tenantId }: { tenantId: number }) {
         disabled={!data || save.isPending}
         onChange={(v) => save.mutate(v)}
       />
+      {data?.allowed && (
+        <Field label="Room for files" hint={`${fileSize(data.file_bytes)} of it used. When it is full, messages without a file still work.`} className="max-w-xs" needs="PUT /api/chat/platform">
+          <Select value={data.storage_mb} disabled={room.isPending} onChange={(e) => room.mutate(Number(e.target.value))}>
+            {!ROOM.some(([n]) => n === data.storage_mb) && <option value={data.storage_mb}>{fileSize(data.storage_mb * 1024 * 1024)}</option>}
+            {ROOM.map(([n, said]) => <option key={n} value={n}>{said}</option>)}
+          </Select>
+        </Field>
+      )}
       <p className="text-xs text-slate-500 dark:text-neutral-400">
         {data?.allowed ? (data.enabled ? 'The account has it turned on.' : 'The account has not turned it on.') : 'Nothing on the account mentions it until it is available.'}{' '}
         Neither you nor a reseller can read what is written. It is kept until somebody deletes it: there is no legal hold, no
@@ -100,9 +111,16 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
               </Field>
             </div>
             <Toggle label="People may delete their own messages" checked={data.user_delete} disabled={!mine || save.isPending} onChange={(v) => save.mutate({ user_delete: v })} />
+            <div className="space-y-1">
+              <Toggle label="People may send files" checked={data.files} disabled={!mine || save.isPending} onChange={(v) => save.mutate({ files: v })} />
+              <p className="text-xs text-slate-500 dark:text-neutral-400">
+                Up to 25 MB each. {fileSize(data.file_bytes)} of {fileSize(data.storage_mb * 1024 * 1024)} used. Programs are refused, and nothing else is checked: there is no
+                virus scan. Turned off, the files that are here can still be opened.
+              </p>
+            </div>
             <p className="text-xs text-slate-500 dark:text-neutral-400">
               A conversation is read by the people in it and by nobody else. {mine ? 'You do not see one you are not in, and your phone company has no page that opens one.' : 'It cannot be opened from here.'}{' '}
-              Messages are encrypted where they are kept, and are kept until somebody deletes them: {kept(data.bytes)} at the moment. The names
+              Messages and files are encrypted where they are kept, and are kept until somebody deletes them. The messages take {fileSize(data.bytes)} at the moment. The names
               and topics of channels are not encrypted.
             </p>
           </>

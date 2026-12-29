@@ -48,6 +48,7 @@ const KIND_LABEL: Record<string, string> = {
   recording: 'Call recordings',
   voicemail: 'Voicemail',
   fax: 'Faxes',
+  chat: 'Files in team chat',
 };
 
 const gb = (bytes: number) =>

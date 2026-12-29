@@ -531,22 +531,35 @@ export async function apiPage<T = any>(
  * name invented here would be a second place that rule lives.
  */
 export async function download(path: string, fallbackName: string) {
-  const res = await fetch(`/api${path}`, {
-    headers: { ...(pageToken() ? { authorization: `Bearer ${pageToken()}` } : {}), ...viewingResellerHeader() },
-  });
-  if (!res.ok) {
-    const payload = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, payload.error || refused(res.status), payload.details);
-  }
-
-  const disposition = res.headers.get('content-disposition') ?? '';
-  const named = /filename="([^"]+)"/.exec(disposition)?.[1];
-  const url = URL.createObjectURL(await res.blob());
+  const { blob, named } = await fetchFile(path);
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = named || fallbackName;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** The bytes of a file from an authenticated endpoint, and what the server called it. */
+export async function fetchFile(path: string, { signal, background }: { signal?: AbortSignal; background?: boolean } = {}) {
+  const res = await fetch(`/api${path}`, { headers: { ...who(), ...(background ? { 'x-background': '1' } : {}) }, signal });
+  await orRefused(res);
+  const disposition = res.headers.get('content-disposition') ?? '';
+  return { blob: await res.blob(), named: /filename="([^"]+)"/.exec(disposition)?.[1] ?? '' };
+}
+
+/** Sends bytes as they are, where api() would send JSON. */
+export async function sendBytes(path: string, body: Blob, signal?: AbortSignal) {
+  if (over) throw isOver();
+  await orRefused(await fetch(`/api${path}`, { method: 'PUT', headers: { ...who(), 'content-type': 'application/octet-stream' }, body, signal }));
+}
+
+const who = (): Record<string, string> => ({ ...(pageToken() ? { authorization: `Bearer ${pageToken()}` } : {}), ...viewingResellerHeader() });
+
+async function orRefused(res: Response) {
+  if (res.ok) return;
+  const payload = await res.json().catch(() => ({}));
+  throw new ApiError(res.status, payload.error || refused(res.status), payload.details);
 }
 
 /** Builds `?a=1&b=2`, skipping empty values. */

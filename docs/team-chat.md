@@ -26,7 +26,8 @@ written is kept, and is there again when it is turned back on.
 
 The administrator also sets how long a message can be changed after it is sent
 (a day to begin with, 0 for never), whether people may delete their own, and
-whether anybody may start a channel or only administrators.
+whether anybody may start a channel or only administrators, and whether people
+may send files.
 
 It adds nothing to a bill.
 
@@ -53,7 +54,9 @@ to, because the app has no chat and they would not see it.
 - A message that could not be sent stays where it is with **Try again** beside it.
   Pressing that never sends it twice. What is typed and not sent yet is kept
   while the page is open, and gone when the page is closed or the person signs out.
-- **Details** in a conversation: who is in it, what to be told of, leaving it, and
+- The paper clip adds files, as does dropping them on the conversation or pasting a
+  picture. **Send** can be pressed when they have arrived.
+- **Details** in a conversation: the files in it, who is in it, what to be told of, leaving it, and
   for whoever runs it the name, the topic and the people.
 - A number in a message can be pressed to call it, as everywhere in the portal; 911
   never can.
@@ -66,6 +69,56 @@ computer while the portal is behind another window. It says who wrote, and what 
 wrote only if *Show message text* is ticked as well. **All of it works only while the
 portal is open in a tab.** Nothing is sent to a phone or by email, so chat is not the
 place for something somebody must see at once.
+
+## Files
+
+A message can carry ten files of up to 25 MB each, with or without words. A JPEG,
+PNG, GIF or WebP picture is shown in the conversation; everything else is a name
+and a size, and pressing it saves it.
+
+**Files are not checked for viruses.** There is no scanner on the server, and the
+page says so. Programs are refused, by their name (`.exe`, `.msi`, `.bat`, `.ps1`,
+`.lnk`, `.dmg`, `.apk` and the like) and by their first bytes. That stops an
+ordinary mistake. A document with a macro in it, or a program inside a zip file,
+is not stopped: the computer it is opened on needs its own protection.
+
+Nothing in a file can run in the portal. Which picture something is comes from its
+own bytes, not from its name; a web page or an SVG drawing is never shown, only
+saved; and there is no address that opens a file without being signed in and in
+the conversation.
+
+Files are encrypted on the disk while they arrive and afterwards, on every account,
+whatever `MEDIA_ENCRYPTION` says. Their names are encrypted too. Deleting a message
+deletes its files from the disk at once. One that was uploaded and never sent is
+deleted a day later.
+
+**They cannot fill the server.**
+
+| | |
+|---|---|
+| A file | 25 MB |
+| A message | 10 files |
+| A person | 500 MB in a day, and 20 files waiting to be sent |
+| An account | 5 GB. The platform changes it where it makes chat available: **Room for files** |
+| The server | none are taken once the disk has less free than the line where the watchdog begins to warn (15 percent of it, at least 1 GB, at most 100 GB), or than `CHAT_MIN_FREE_MB` in `server/.env` |
+
+Whoever runs into one is told which. Messages without a file go on working.
+
+They are kept in a `chat` folder beside the database, or in `CHAT_MEDIA_DIR`. **The
+nightly backup of the database does not have them**: they are copied with the
+recordings, which needs `BACKUP_MEDIA_DIR`
+([backup-restore.md](backup-restore.md)).
+
+## Looking for something
+
+Type in the box above the list. It finds conversations by name as you type;
+**Search messages for ...**, or Enter, looks in what was written and in the names of
+files, in the conversations you are in and nowhere else. Every word has to be there,
+in any order; capitals and accents do not matter. Pressing a message goes to it.
+
+What was written is encrypted, so the server opens the messages one after another,
+newest first, for about a second. Then it shows what it found and how far back it
+got, and **Keep looking** goes on from there. What was looked for is not recorded.
 
 ## Conversations
 
@@ -93,7 +146,7 @@ opened again.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
   cannot open it."* They see whether it is on, how it is set, and how many bytes
-  are kept.
+  of messages and files are kept.
 - The phone apps' sign-ins and API keys are refused.
 - No word of a message is in the activity log, the server's log, a webhook, a
   Slack notice, an email or an error. The activity log says that chat was
@@ -104,9 +157,9 @@ opened again.
 
 What was written is encrypted in the database with the portal's own key
 ([encryption.md](encryption.md)). **It is not end-to-end encryption.** The server
-can open it, and somebody who holds both the server and its key could. Not
-encrypted: who wrote, when and in which conversation, and the **name and topic of
-a channel**. The page says that where a channel is made.
+can open it, files included, and somebody who holds both the server and its key could. Not
+encrypted: who wrote, when and in which conversation, how large a file is and
+which kind of picture, and the **name and topic of a channel**. The page says that where a channel is made.
 
 ## How long it is kept
 
@@ -117,8 +170,8 @@ delete their own messages*, set the time for changing one to 0, and tell whoever
 runs the channels not to delete. Do not make chat available to an account that
 must delete messages after a set time.
 
-A deleted message is emptied where it is kept, and leaves "This message was
-deleted" in its place. Backups made before that still hold it, encrypted, until
+A deleted message is emptied where it is kept, its files with it, and leaves "This
+message was deleted" in its place. Backups made before that still hold it, encrypted, until
 they age out.
 
 When a login is deleted, that person's messages stay for those they wrote to,
@@ -137,10 +190,10 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
   Nothing about it is written to the switch configuration, and a message does
   not make the portal set the switch up again.
 - `chat_conversations`, `chat_members`, `chat_messages`, `chat_mentions`,
-  `chat_reactions`, and `chat_events`, which says by number what happened and is
+  `chat_reactions`, `chat_files`, and `chat_events`, which says by number what happened and is
   kept a week. New columns: `tenants.chat_allowed` (0), `chat_enabled` (0),
   `chat_edit_minutes` (1440), `chat_user_delete` (1), `chat_who_creates`
-  (`everyone`).
+  (`everyone`), `chat_send_files` (1), `chat_storage_mb` (5120).
 - An open page is told of something over the live connection
   ([live-connection.md](live-connection.md)), by number only, and asks for the
   message itself. A page that was away asks `/api/chat/sync` what it missed.
@@ -148,9 +201,13 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
   is no live connection, so chat works without one, more slowly.
 - What people wrote is on the page and nowhere else in the browser: not in its
   storage, and gone when somebody else signs in on the same computer.
+- A file is sent in parts of 900 KB, so a web server in front that takes no more than
+  1 MB is no obstacle, and a part that got lost is sent again by itself. It is handed
+  out as `attachment`, under a policy that allows it nothing.
 - With more than one server, each looks in `chat_events` once a second while it
-  has a page open, and tells its own pages. On a single server nothing looks.
-- Code: `server/src/services/chat.js` (the rules), `server/src/routes/chat.js`,
+  has a page open, and tells its own pages. On a single server nothing looks. The
+  folder of files has to be shared like the recordings.
+- Code: `server/src/services/chat.js` (the rules), `chat-files.js`, `chat-search.js`, `server/src/routes/chat.js`,
   `web/src/pages/Chat.tsx`, `web/src/components/chat/`, `web/src/lib/chat.ts`.
   Every route that answers with somebody's words goes through
   `conversationFor()` or `messageFor()`, which begin with being in the
@@ -171,7 +228,7 @@ GET    /api/chat/conversations/:id/members
 POST   /api/chat/conversations/:id/members           { user_ids }                        (whoever runs it)
 DELETE /api/chat/conversations/:id/members/:userId                                       (whoever runs it)
 GET    /api/chat/conversations/:id/messages          ?before= | ?after= | ?around=, ?limit= up to 100
-POST   /api/chat/conversations/:id/messages          { text, client_key?, reply_to?, mentions?, everyone? }
+POST   /api/chat/conversations/:id/messages          { text, client_key?, reply_to?, mentions?, everyone?, file_ids? }
 POST   /api/chat/conversations/:id/read              { message_id }
 POST   /api/chat/conversations/:id/typing
 GET    /api/chat/messages/:id
@@ -179,9 +236,16 @@ PATCH  /api/chat/messages/:id                        { text, mentions?, everyone
 DELETE /api/chat/messages/:id
 PUT    /api/chat/messages/:id/reactions/:reaction    thumbs_up heart laugh tada eyes check thanks sad
 DELETE /api/chat/messages/:id/reactions/:reaction
+GET    /api/chat/conversations/:id/files             ?before=
+POST   /api/chat/conversations/:id/files             { name, bytes }: answers id, parts, part_bytes
+PUT    /api/chat/files/:id/parts/:n                  the bytes, as application/octet-stream
+POST   /api/chat/files/:id/done                      all of it is there
+GET    /api/chat/files/:id                           the file
+DELETE /api/chat/files/:id                           one's own, not sent yet
+POST   /api/chat/search                              { q, conversation_id?, before? }: results, next, searched_back_to
 GET    /api/chat/settings
-PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates? }  (account administrator)
-PUT    /api/chat/platform                            { allowed }                         (platform)
+PUT    /api/chat/settings                            { enabled?, edit_minutes?, user_delete?, who_creates?, files? }  (account administrator)
+PUT    /api/chat/platform                            { allowed?, storage_mb? }           (platform)
 ```
 
 `client_key` is the page's own name for a message: the same one sent again
@@ -190,4 +254,5 @@ answers with the message there is, so a lost answer never makes two.
 `server/test/chat-access.test.js` tries every route as an administrator who is
 not in the conversation, a reseller, a member of staff with the same number as a
 customer, and another account. `chat-privacy.test.js` looks for a random phrase
-in every file the portal keeps and everything it prints.
+in every file the portal keeps and everything it prints. `chat-files.test.js` does
+the same with files, and tries each limit.

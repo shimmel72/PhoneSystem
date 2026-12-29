@@ -1137,6 +1137,10 @@ export const ADDED_COLUMNS = [
   ['tenants', 'chat_edit_minutes', 'INTEGER NOT NULL DEFAULT 1440'],
   ['tenants', 'chat_user_delete', 'INTEGER NOT NULL DEFAULT 1'],
   ['tenants', 'chat_who_creates', "TEXT NOT NULL DEFAULT 'everyone'"],
+  // Files in chat: the administrator's switch, and how much of the disk the
+  // platform gives the account for them.
+  ['tenants', 'chat_send_files', 'INTEGER NOT NULL DEFAULT 1'],
+  ['tenants', 'chat_storage_mb', 'INTEGER NOT NULL DEFAULT 5120'],
   // Hot desking (services/hotdesk.js). Off until an administrator turns it
   // on; the sign-out time is "HH:MM" in the account's zone, '' for none.
   ['tenants', 'hotdesk_enabled', 'INTEGER NOT NULL DEFAULT 0'],

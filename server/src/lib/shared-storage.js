@@ -55,6 +55,14 @@ export function mediaRoots(env = process.env) {
       name: 'recording archive',
       dir: path.resolve(env.RECORDING_ARCHIVE_DIR || path.join(recordings, '..', 'recordings-archive')),
       writtenBy: 'the portal',
+      optional: true,
+    },
+    {
+      // Beside the database, as services/chat-files.js has it.
+      name: 'team chat files',
+      dir: path.resolve(env.CHAT_MEDIA_DIR || path.join(path.dirname(path.resolve(env.DB_PATH || path.join(data, 'phonesystem.db'))), 'chat')),
+      writtenBy: 'the portal',
+      optional: true,
     },
   ];
 }
@@ -106,9 +114,9 @@ export function sharedStorageProblems(env = process.env) {
   }
 
   // A root that does not exist is only a fault when something writes to it.
-  // The archive is optional; the other three are not.
+  // The archive is optional, and chat's is made with the first file sent.
   for (const n of notes) {
-    if (n.name === 'recording archive') continue;
+    if (n.optional) continue;
     if (!n.exists) {
       problems.push(`The ${n.name} directory does not exist: ${n.dir} (written by ${n.writtenBy}).`);
     } else if (!n.writable) {

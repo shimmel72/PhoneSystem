@@ -234,10 +234,10 @@ backup. The portal warns about this at boot.
   a card number or similar. It is off by default; leave it off for an
   account whose recordings must be complete.
 - **[Team chat](team-chat.md)**: off until the platform makes it available and
-  the account turns it on. Messages are encrypted in the database on every
-  account, read only by the people in the conversation, and never in the
+  the account turns it on. Messages and files are encrypted where they are
+  kept on every account, read only by the people in the conversation, and never in the
   activity log. The names and topics of channels are not encrypted, so no
-  patient's name belongs in one. There is no legal hold, no automatic deletion
+  patient's name belongs in one. Files are not checked for viruses. There is no legal hold, no automatic deletion
   and no export yet: do not make it available to an account whose rules need one.
 - **Directory, sites, departments, conference rooms**: carry no health
   information themselves. A conference room's PIN is stored encrypted.

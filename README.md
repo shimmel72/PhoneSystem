@@ -1997,7 +1997,8 @@ recorded by hand. Steps:
 
 The people on an account write to each other in the portal, one to one, in groups
 and in channels (**Chat** in the menu). Off until the platform makes it available
-to an account and an administrator there turns it on. Only the people in a
+to an account and an administrator there turns it on. Messages can carry files, which
+are encrypted and not checked for viruses, and can be searched. Only the people in a
 conversation can read it: not the account's administrator, a reseller or you.
 It does not reach 911, and says so. There is no legal hold, automatic deletion or
 export yet. [docs/team-chat.md](docs/team-chat.md).

@@ -77,3 +77,7 @@ function namesIn(text: string, names: string[]): Part[] {
 
 /** A count as it is shown: the server stops at a hundred. */
 export const shownCount = (n: number) => (n > 99 ? '99+' : String(n));
+
+/** The size of a file, as somebody would say it. */
+export const fileSize = (bytes: number) =>
+  bytes < 1000 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`;

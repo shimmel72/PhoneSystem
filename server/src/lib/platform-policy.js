@@ -778,6 +778,13 @@ export const POLICY = {
   'DELETE /api/chat/messages/:id': 'F',
   'PUT /api/chat/messages/:id/reactions/:reaction': 'F',
   'DELETE /api/chat/messages/:id/reactions/:reaction': 'F',
+  'GET /api/chat/conversations/:id/files': 'F',
+  'POST /api/chat/conversations/:id/files': 'F',
+  'PUT /api/chat/files/:id/parts/:n': 'F',
+  'POST /api/chat/files/:id/done': 'F',
+  'GET /api/chat/files/:id': 'F',
+  'DELETE /api/chat/files/:id': 'F',
+  'POST /api/chat/search': 'F',
   // The switches, how long something can be changed, and how much is kept.
   'GET /api/chat/settings': 'SR',
   'PUT /api/chat/settings': 'F',

@@ -37,11 +37,14 @@ const everyRoute = (c, m, person) => [
   ['DELETE', `/messages/${m}`],
   ['PUT', `/messages/${m}/reactions/heart`],
   ['DELETE', `/messages/${m}/reactions/heart`],
+  ['GET', `/conversations/${c}/files`],
+  ['POST', `/conversations/${c}/files`, { name: 'a.txt', bytes: 5 }],
+  ['POST', '/search', { q: 'hello', conversation_id: c }],
   ['POST', `/conversations/${c}/leave`],
 ];
 const general = [
   ['GET', '/people'], ['GET', '/sync'], ['GET', '/channels'], ['GET', '/conversations'],
-  ['POST', '/conversations', { kind: 'dm', user_ids: [1] }],
+  ['POST', '/conversations', { kind: 'dm', user_ids: [1] }], ['POST', '/search', { q: 'hello' }],
 ];
 
 describe('a conversation is read by the people in it', () => {
@@ -247,7 +250,7 @@ describe('the switches', () => {
 
   test('whoever looks after the account sees the switches and how much is kept, and no more', async () => {
     const seen = await chat.ok('staff', 'GET', `/settings?tenantId=${ids.tenant}`);
-    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'on', 'user_delete', 'who_creates']);
+    assert.deepEqual(Object.keys(seen).sort(), ['allowed', 'bytes', 'edit_minutes', 'enabled', 'file_bytes', 'files', 'on', 'storage_mb', 'user_delete', 'who_creates']);
     assert.ok(seen.bytes > 0);
     assert.equal((await chat.as('pat', 'GET', '/settings')).status, 403);
   });

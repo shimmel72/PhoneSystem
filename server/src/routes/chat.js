@@ -8,7 +8,10 @@ import { requireCustomerAdmin } from './extensions.js';
 import {
   LIMITS, chatOn, chatSettings, chatFor, peopleOf, conversationsOf, conversationShown, peopleIn, openChannels, start, change,
   join, leave, addPeople, removePerson, setMine, messagesOf, messageShown, send, edit, remove, react, markRead, typing, syncFor,
+  startFile, fileFor, filesIn,
 } from '../services/chat.js';
+import { FILE_LIMITS, addPart, cancelFile, finishFile } from '../services/chat-files.js';
+import { searchFor } from '../services/chat-search.js';
 
 export const router = Router();
 
@@ -55,7 +58,7 @@ function requireChat(req) {
  * here: it would hold their words. Said twice, here and in
  * middleware/audit-all.js, because forgetting it once would be enough.
  */
-router.use(['/conversations', '/messages'], (req, _res, next) => {
+router.use(['/conversations', '/messages', '/files', '/search'], (req, _res, next) => {
   req.audited = true;
   next();
 });
@@ -67,6 +70,9 @@ const record = (req, action, conversationId, detail = {}) =>
 const byPerson = (req) => `${req.user.is_staff ? 'staff' : 'user'}-${req.user.id}`;
 const sending = throttle({ name: 'chat-send', limit: LIMITS.sends, windowMs: LIMITS.sendsMs, keyBy: byPerson });
 const changing = throttle({ name: 'chat-change', limit: 120, windowMs: 60_000, keyBy: byPerson });
+/** Ten files of the largest size are 290 parts. */
+const uploading = throttle({ name: 'chat-upload', limit: 600, windowMs: 60_000, keyBy: byPerson });
+const searching = throttle({ name: 'chat-search', limit: 40, windowMs: 60_000, keyBy: byPerson });
 
 /** A number in an address. Anything else is no conversation at all. */
 router.param('id', (req, _res, next, value) => next(/^\d{1,15}$/.test(value) ? undefined : new HttpError(404, 'There is no such conversation, or you are not in it.')));
@@ -211,7 +217,11 @@ router.post(
   wrap(async (req, res) => {
     const user = requireChat(req);
     const body = parse(
-      words.extend({ client_key: z.string().regex(/^[\w-]{0,64}$/).optional().default(''), reply_to: id.nullable().optional().default(null) }),
+      words.extend({
+        client_key: z.string().regex(/^[\w-]{0,64}$/).optional().default(''),
+        reply_to: id.nullable().optional().default(null),
+        file_ids: z.array(id).max(FILE_LIMITS.perMessage + 1).optional().default([]),
+      }),
       req.body,
     );
     const { created, message } = send(user, req.params.id, body);
@@ -262,6 +272,85 @@ router.delete(
 router.put('/messages/:id/reactions/:reaction', changing, wrap(async (req, res) => res.json({ data: react(requireChat(req), req.params.id, req.params.reaction, true) })));
 router.delete('/messages/:id/reactions/:reaction', changing, wrap(async (req, res) => res.json({ data: react(requireChat(req), req.params.id, req.params.reaction, false) })));
 
+// --------------------------------------------------------- files, and looking ---
+
+router.post(
+  '/conversations/:id/files',
+  uploading,
+  wrap(async (req, res) => {
+    const user = requireChat(req);
+    // A file can be called anything, a line break included; what is kept of it is cleanName()'s.
+    const body = parse(z.object({ name: z.string().max(1000), bytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }), req.body, { verbatim: ['name'] });
+    res.status(201).json({ data: startFile(user, req.params.id, body) });
+  }),
+);
+
+/** The bytes are read ahead of the general parser, in index.js: a part, and never more. */
+router.put(
+  '/files/:id/parts/:n',
+  uploading,
+  wrap(async (req, res) => {
+    addPart(requireChat(req), req.params.id, /^\d{1,4}$/.test(req.params.n) ? Number(req.params.n) : -1, req.body);
+    res.json({ data: { ok: true } });
+  }),
+);
+
+router.post('/files/:id/done', uploading, wrap(async (req, res) => res.json({ data: finishFile(requireChat(req), req.params.id) })));
+
+router.delete(
+  '/files/:id',
+  uploading,
+  wrap(async (req, res) => {
+    cancelFile(requireChat(req), req.params.id);
+    res.json({ data: { ok: true } });
+  }),
+);
+
+/**
+ * The file itself. A page asks for it as it asks for anything else, with who
+ * it is, so there is no address that opens one without being signed in and in
+ * the conversation. And whatever it is, a picture too, it is handed out as a
+ * download that may do nothing: opened on its own it is saved and not shown,
+ * and a page that made a browser show it would show it with no script, no
+ * form and none of the portal's session.
+ */
+router.get(
+  '/files/:id',
+  wrap(async (req, res) => {
+    const { file, shown, bytes } = fileFor(requireChat(req), req.params.id);
+    const whole = bytes();
+    res.set({
+      'content-type': file.content_type || 'application/octet-stream',
+      'content-disposition': `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(shown.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+      'content-security-policy': "default-src 'none'; sandbox",
+      'cross-origin-resource-policy': 'same-origin',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+    });
+    res.end(whole);
+  }),
+);
+
+router.get(
+  '/conversations/:id/files',
+  wrap(async (req, res) => {
+    const user = requireChat(req);
+    const { before } = parse(z.object({ before: id.optional() }), { before: req.query.before || undefined });
+    res.json({ data: filesIn(user, req.params.id, { before }) });
+  }),
+);
+
+/** In the body and not the address, because an address is written into the web server's log. */
+router.post(
+  '/search',
+  searching,
+  wrap(async (req, res) => {
+    const user = requireChat(req);
+    const body = parse(z.object({ q: z.string().trim().min(1, 'Type a word to look for').max(200), conversation_id: id.optional(), before: id.optional() }), req.body);
+    res.json({ data: await searchFor(user, body) });
+  }),
+);
+
 // -------------------------------------------------------- whoever looks after it ---
 
 router.get(
@@ -286,16 +375,19 @@ router.put(
         edit_minutes: z.coerce.number().int().min(0).max(525_600).optional(),
         user_delete: z.boolean().optional(),
         who_creates: z.enum(['everyone', 'admins']).optional(),
+        files: z.boolean().optional(),
       }),
       req.body,
     );
     if (body.enabled && !tenant.chat_allowed) throw new HttpError(409, 'Chat is not available on this account yet. Ask your phone company to make it available.');
     db.prepare(
       `UPDATE tenants SET chat_enabled = coalesce(?, chat_enabled), chat_edit_minutes = coalesce(?, chat_edit_minutes),
-              chat_user_delete = coalesce(?, chat_user_delete), chat_who_creates = coalesce(?, chat_who_creates) WHERE id = ?`,
+              chat_user_delete = coalesce(?, chat_user_delete), chat_who_creates = coalesce(?, chat_who_creates),
+              chat_send_files = coalesce(?, chat_send_files) WHERE id = ?`,
     ).run(
       body.enabled === undefined ? null : Number(body.enabled), body.edit_minutes ?? null,
-      body.user_delete === undefined ? null : Number(body.user_delete), body.who_creates ?? null, tenant.id,
+      body.user_delete === undefined ? null : Number(body.user_delete), body.who_creates ?? null,
+      body.files === undefined ? null : Number(body.files), tenant.id,
     );
     audit(req, {
       action: body.enabled === undefined || body.enabled === Boolean(tenant.chat_enabled) ? 'chat.settings_changed' : body.enabled ? 'chat.enabled' : 'chat.disabled',
@@ -305,15 +397,20 @@ router.put(
   }),
 );
 
-/** Whether the account may have it at all. Turning it off keeps what was written. */
+/** Whether the account may have it at all, and how much of the disk its files may take. Turning it off keeps what was written. */
 router.put(
   '/platform',
   wrap(async (req, res) => {
     if (!req.scope.isSuper) throw new HttpError(403, 'Only the platform can do this');
     const tenant = req.scope.resolveTenant(req);
-    const { allowed } = parse(z.object({ allowed: z.boolean() }), req.body);
-    db.prepare('UPDATE tenants SET chat_allowed = ? WHERE id = ?').run(Number(allowed), tenant.id);
-    audit(req, { action: allowed ? 'chat.allowed' : 'chat.not_allowed', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: { allowed } });
+    const body = parse(z.object({ allowed: z.boolean().optional(), storage_mb: z.coerce.number().int().min(0).max(10_000_000).optional() }), req.body);
+    db.prepare('UPDATE tenants SET chat_allowed = coalesce(?, chat_allowed), chat_storage_mb = coalesce(?, chat_storage_mb) WHERE id = ?').run(
+      body.allowed === undefined ? null : Number(body.allowed), body.storage_mb ?? null, tenant.id,
+    );
+    audit(req, {
+      action: body.allowed === undefined ? 'chat.storage_changed' : body.allowed ? 'chat.allowed' : 'chat.not_allowed',
+      entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: body,
+    });
     res.json({ data: chatSettings(tenant.id) });
   }),
 );

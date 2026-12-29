@@ -308,6 +308,7 @@ export function watchdogSettings({ env = process.env, serverDir }) {
       { label: 'the database', path: path.dirname(backup.dbPath) },
       { label: 'call recordings', path: backup.media.recordings },
       { label: 'voicemail', path: backup.media.voicemail },
+      { label: 'files sent in team chat', path: backup.media.chat },
       { label: 'the logs', path: path.join(root, 'var/log') },
       { label: "Asterisk's spool", path: path.join(root, 'var/spool/asterisk') },
     ],

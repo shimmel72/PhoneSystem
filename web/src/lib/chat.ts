@@ -17,7 +17,8 @@ export type ChatMe = {
   can_set_up: boolean;
   user_id: number;
   can_create_channels: boolean;
-  limits: { text: number; people: number; mentions: number; name: number; topic: number };
+  can_send_files: boolean;
+  limits: { text: number; people: number; mentions: number; name: number; topic: number; file_bytes: number; files: number };
   unread_total: number;
   last_event: number;
 };
@@ -44,6 +45,8 @@ export type Conversation = {
   can_write: boolean;
   notice: string;
 };
+/** `picture`: one a page may draw. Anything else is only ever saved. */
+export type ChatFile = { id: number; name: string; bytes: number; type: string; picture: boolean; width: number; height: number };
 export type Reaction = { reaction: string; count: number; mine: boolean; names: string[] };
 export type Message = {
   id: number;
@@ -53,6 +56,7 @@ export type Message = {
   mine: boolean;
   kind: 'text' | 'system';
   text: string;
+  files: ChatFile[];
   reply_to: { id: number | null; author: string; text: string } | null;
   mentions: number[];
   everyone: boolean;
@@ -142,10 +146,12 @@ export const lookingAt = () => (document.visibilityState === 'visible' ? looking
 
 // --------------------------------------------------- what is not sent yet ---
 
-export type Unsent = { key: string; text: string; reply: Message | null; mentions: number[]; everyone: boolean; state: 'sending' | 'failed'; why: string };
-type Held = { text: string; reply: Message | null; unsent: Unsent[] };
+/** A file chosen for the message that is being written. `failed` can be tried again, `refused` cannot. */
+export type Upload = { key: string; name: string; bytes: number; sent: number; state: 'sending' | 'ready' | 'failed' | 'refused'; why: string; file: ChatFile | null };
+export type Unsent = { key: string; text: string; files: ChatFile[]; reply: Message | null; mentions: number[]; everyone: boolean; state: 'sending' | 'failed'; why: string };
+type Held = { text: string; reply: Message | null; files: Upload[]; unsent: Unsent[] };
 const held = new Map<string, Held>();
-const nothing: Held = { text: '', reply: null, unsent: [] };
+const nothing: Held = { text: '', reply: null, files: [], unsent: [] };
 const waiting = new Set<() => void>();
 /** By person as well as conversation: two people can use one page after the other. */
 const slot = (conversation: number) => `${accountOf(pageToken())}/${conversation}`;
@@ -159,8 +165,13 @@ export function hold(conversation: number, change: (h: Held) => Partial<Held>) {
 export const useHeld = (conversation: number) =>
   useSyncExternalStore((tell) => (waiting.add(tell), () => void waiting.delete(tell)), () => held.get(slot(conversation)) ?? nothing);
 
+const whenOver = new Set<() => void>();
+/** For what goes with a draft and cannot be kept in it: lib/chat-files.ts. */
+export const onHeldOver = (listener: () => void) => void whenOver.add(listener);
 onSessionOver(() => {
-  if (sessionOver()) held.clear();
+  if (!sessionOver()) return;
+  held.clear();
+  whenOver.forEach((tell) => tell());
 });
 
 // ----------------------------------------------------- being told out loud ---

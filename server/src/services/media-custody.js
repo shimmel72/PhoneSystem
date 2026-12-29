@@ -2,6 +2,7 @@ import { db } from '../db/index.js';
 import { resolveFile } from './recording.js';
 import { resolveFile as resolveVoicemail } from './voicemail.js';
 import { resolveFax } from './fax-store.js';
+import { resolveChatFile } from './chat-files.js';
 import {
   locate, sealFile, shouldSeal, verifyMedia, policy, mediaBytes,
 } from '../lib/media-vault.js';
@@ -24,10 +25,10 @@ import {
  */
 
 /**
- * The three kinds of stored media, in one shape.
+ * The kinds of stored media, in one shape.
  *
  * Written out rather than special-cased at each call site: the failure this
- * prevents is a fourth kind being added and quietly not being swept, which is
+ * prevents is another kind being added and quietly not being swept, which is
  * invisible until somebody asks why one screen's files are in the clear.
  */
 const KINDS = [
@@ -49,7 +50,19 @@ const KINDS = [
     resolve: resolveFax,
     live: "status IN ('received', 'delivered', 'sent')",
   },
+  {
+    // The portal's own, and never written in the clear, so it is encrypted
+    // whatever the policy says and there is nothing here to catch up on.
+    kind: 'chat',
+    table: 'chat_files',
+    resolve: resolveChatFile,
+    live: "status = 'stored'",
+    always: true,
+  },
 ];
+
+/** Whether a file of this kind on this account ought to be encrypted. */
+const ought = (spec, tenantId) => Boolean(spec.always) || shouldSeal(tenantId);
 
 /** Faxes have no sha column of their own until this ships; recordings do. */
 const hashColumn = (table) => (table === 'fax_messages' ? 'sha256' : table === 'recordings' ? 'sha256' : 'sha256');
@@ -64,9 +77,9 @@ const hashColumn = (table) => (table === 'fax_messages' ? 'sha256' : table === '
  */
 export function sealPending({ limit = 200 } = {}) {
   const out = { sealed: 0, failed: 0, skipped: 0, remaining: 0 };
-  if (policy() === 'off') return out;
 
   for (const spec of KINDS) {
+    if (policy() === 'off' && !spec.always) continue;
     const rows = db
       .prepare(
         `SELECT id, tenant_id, path FROM ${spec.table}
@@ -76,7 +89,7 @@ export function sealPending({ limit = 200 } = {}) {
       .all(limit);
 
     for (const row of rows) {
-      if (!shouldSeal(row.tenant_id)) continue;
+      if (!ought(spec, row.tenant_id)) continue;
       const full = spec.resolve(row.path);
       if (!full) continue;
       const at = locate(full);
@@ -114,7 +127,7 @@ export function countClear(tenantId = null) {
       .all(...(tenantId ? [tenantId] : []));
     let clear = 0;
     for (const row of rows) {
-      if (!shouldSeal(row.tenant_id)) continue;
+      if (!ought(spec, row.tenant_id)) continue;
       const full = spec.resolve(row.path);
       const at = full ? locate(full) : { exists: false, sealed: false };
       if (at.exists && !at.sealed) clear++;

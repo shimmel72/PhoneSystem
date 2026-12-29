@@ -14,7 +14,7 @@ import { ADMIN, SUPER, USER, demoPortal } from './demo.js';
  *   seller administrator of the reseller the account is with
  */
 export async function chatPortal({ prefix = 'chat-', env = {}, on = true } = {}) {
-  const portal = await demoPortal({ prefix, env: { LOGIN_ACCOUNT_RATE_LIMIT: '1000', IDLE_MINUTES: '0', ...env } });
+  const portal = await demoPortal({ prefix, env: { LOGIN_ACCOUNT_RATE_LIMIT: '1000', IDLE_MINUTES: '0', CHAT_MIN_FREE_MB: '1', ...env } });
   const ids = portal.inDb(`
     const ann = db.prepare("SELECT * FROM users WHERE email = '${ADMIN}'").get();
     const pat = db.prepare("SELECT * FROM users WHERE email = '${USER}'").get();
@@ -56,6 +56,24 @@ export async function chatPortal({ prefix = 'chat-', env = {}, on = true } = {})
     assert.ok(res.status < 300, `${args.slice(0, 3).join(' ')}: ${res.status} ${res.text}`);
     return res.body.data;
   };
+  /** A file as a page sends it, up to and including the last word of it. Answers the first refusal, or what was stored. */
+  const upload = async (who, conversation, name, bytes) => {
+    const begun = await as(who, 'POST', `/conversations/${conversation}/files`, { name, bytes: bytes.length });
+    if (begun.status !== 201) return begun;
+    const { id, parts, part_bytes: each } = begun.body.data;
+    for (let n = 0; n < parts; n += 1) {
+      const res = await part(who, id, n, bytes.subarray(n * each, (n + 1) * each));
+      if (res.status !== 200) return res;
+    }
+    return as(who, 'POST', `/files/${id}/done`);
+  };
+  const part = (who, id, n, bytes) =>
+    portal.call(`/chat/files/${id}/parts/${n}`, { method: 'PUT', token: tokens[who] ?? who, rawBody: bytes, headers: { 'content-type': 'application/octet-stream' } });
+  /** The bytes of one, as somebody is given them. */
+  const fetchFile = async (who, id) => {
+    const res = await fetch(`${portal.base}/chat/files/${id}`, { headers: { authorization: `Bearer ${tokens[who] ?? who}` } });
+    return { status: res.status, headers: res.headers, bytes: Buffer.from(await res.arrayBuffer()) };
+  };
   const open = new Set();
   return {
     ...portal,
@@ -63,6 +81,9 @@ export async function chatPortal({ prefix = 'chat-', env = {}, on = true } = {})
     tokens,
     as,
     ok,
+    upload,
+    part,
+    fetchFile,
     send: (who, conversation, text, more = {}) => ok(who, 'POST', `/conversations/${conversation}/messages`, { text, ...more }),
     listen: async (who) => {
       const s = await listenTo(portal.base, tokens[who] ?? who);
