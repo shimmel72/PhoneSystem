@@ -654,6 +654,12 @@ describe('in the portal', () => {
         invoice: db.prepare('SELECT id FROM invoices WHERE tenant_id = ${acme} LIMIT 1').get().id };`);
     const resellerToken = await portal.login('admin@northwind.demo.com');
     const techToken = await portal.login('tech@northwind.demo.com');
+    // A reseller neither, whose log has the entry without it.
+    for (const token of [resellerToken, techToken]) {
+      assert.equal((await log(token)).length, 1);
+      assert.doesNotMatch(JSON.stringify(await log(token)), /Acme phones/);
+      assert.equal((await log(token, '&q=Acme%20phones')).length, 0);
+    }
     const account = ['/tenants', `/tenants/${acme}`, `/dashboard?tenantId=${acme}`, `/billing/invoices/${of.invoice}`];
     const read = [
       [adminToken, account], [await portal.login(USER), account.slice(0, 3)],

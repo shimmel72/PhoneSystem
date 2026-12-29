@@ -208,6 +208,10 @@ const POLY_PROFILE = 'provisioning.poly_profile_saved';
 /** The rows a customer is given with something left out: a search must not find them by what that is. */
 export const TRIMMED_FOR_CUSTOMER = `(${PROVIDER_PRICE_ROWS} OR a.action IN (${[...STAFF_REASON_ROWS, POLY_PROFILE].map((r) => `'${r}'`).join(', ')}))`;
 
+/** The same for a reseller, who reads everything else of its own accounts: what a Poly profile is called is the operator's (withoutPolyProfile). */
+export const TRIMMED_FOR_RESELLER = `a.action = '${POLY_PROFILE}'`;
+export const logRowForReseller = (row) => (row.action === POLY_PROFILE ? logRowForCustomer(row) : row);
+
 /** A row of the activity log as the account it is about may read it: the same figures and words are left out. */
 export function logRowForCustomer(row) {
   const aboutALimit = ABOUT_A_LIMIT.test(row.action);

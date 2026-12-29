@@ -12,7 +12,7 @@ import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
 import { HIDDEN_IN_LOG_ROWS, logRowForLimitedRole } from '../lib/platform-policy.js';
-import { TRIMMED_FOR_CUSTOMER, logRowForCustomer, logRowsFor } from '../lib/own-lines.js';
+import { TRIMMED_FOR_CUSTOMER, TRIMMED_FOR_RESELLER, logRowForCustomer, logRowForReseller, logRowsFor } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
   asterisk, renderPjsipConf, renderDialplan, renderFeatures, renderFromPstn, renderOutbound,
@@ -546,7 +546,7 @@ function auditQuery(req) {
   const like = (v) => `%${v.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   // Support, let through by middleware/platform-gate.js.
   const limited = Boolean(req.user.platform_role);
-  const trimmed = s.isCustomer ? TRIMMED_FOR_CUSTOMER : limited ? HIDDEN_IN_LOG_ROWS : '';
+  const trimmed = s.isCustomer ? TRIMMED_FOR_CUSTOMER : s.byReseller ? TRIMMED_FOR_RESELLER : limited ? HIDDEN_IN_LOG_ROWS : '';
   const q = text(req.query.q);
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
@@ -573,7 +573,7 @@ function auditQuery(req) {
     where.push('a.created_at <= ?');
     params.push(`${day(req.query.to)} 23:59:59`);
   }
-  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : limited ? logRowForLimitedRole : (row) => row };
+  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : s.byReseller ? logRowForReseller : limited ? logRowForLimitedRole : (row) => row };
 }
 
 router.get(
