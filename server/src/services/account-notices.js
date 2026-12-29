@@ -3,6 +3,7 @@ import { mailer } from './mailer.js';
 import { PLATFORM_BRAND } from '../lib/email-layout.js';
 import { accountChangeEmail, connectionStoppedEmail, phonesKeptEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
+import { PLATFORM_ROLES } from '../lib/platform-policy.js';
 
 /**
  * Telling somebody that their sign-in details changed.
@@ -294,6 +295,73 @@ function tenantNotice({ tenantId, change, actor, recipients }) {
     );
   } catch (err) {
     console.error(`[notice] ${label} not emailed: ${err.message}`);
+  }
+}
+
+/**
+ * Whether this person is one of the account's own administrators: signed in
+ * as a person (not with a key), on this account, as its administrator.
+ */
+export const isOwnAdministrator = (actor, tenantId) =>
+  Boolean(actor && !actor.is_staff && !actor.link && actor.role === 'customer_admin' && Number(actor.tenant_id) === Number(tenantId));
+
+/** In which role somebody from outside the account acted, in the words the notice uses. */
+function roleOf(actor, apiKey) {
+  if (apiKey) return 'with an API key of this account';
+  if (!actor?.is_staff) return actor?.role === 'customer_admin' ? 'an administrator of another account' : 'a person on this account who is not one of its administrators';
+  if (actor.role === 'super_admin') return 'a full administrator of the platform';
+  if (PLATFORM_ROLES[actor.role]) return `${PLATFORM_ROLES[actor.role].label}, of the platform’s staff`;
+  if (actor.role === 'reseller_admin') return 'an administrator at your provider';
+  if (actor.role === 'reseller_tech') return 'technical staff at your provider';
+  return 'staff of your provider';
+}
+
+/**
+ * Single sign-on of an account was set up, changed or switched off by
+ * somebody who is not one of its administrators: every administrator is told
+ * at once, by name, who it was and in which role.
+ *
+ * Unlike the notices above, this one names the person. It goes only to the
+ * account's own administrators, never to an address that may have changed
+ * hands, and it is about somebody from outside the account who can now sign
+ * in as anybody on it: who that is, is the one thing the administrators need
+ * to know to ask about it.
+ *
+ * `change` is sso_on, sso_changed or sso_off; `signsInAt` the host of the
+ * identity provider, never the whole address or anything secret. Answers how
+ * many administrators it is sent to.
+ */
+export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, signsInAt = '', offered = null }) {
+  const label = `${change} on tenant ${tenantId}`;
+  try {
+    const row = db.prepare('SELECT id, name, timezone FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!row) return 0;
+    const { brand, tenant } = brandForTenant(row.id);
+    const when = whenFor(row.timezone || platformZone());
+    const who = [actor?.name, actor?.email && `(${actor.email})`].filter(Boolean).join(' ') || 'somebody';
+    const by = `${who}, ${roleOf(actor, apiKey)}`;
+    const to = recipientsOf(accountAdmins(row.id));
+    deliver(
+      to.map((address) =>
+        accountChangeEmail({
+          to: address,
+          name: row.name,
+          change,
+          when,
+          by,
+          support: supportFor(brand),
+          tenant: tenant ?? { id: row.id, name: row.name },
+          brand,
+          signsInAt,
+          offered,
+        }),
+      ),
+      label,
+    );
+    return to.length;
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+    return 0;
   }
 }
 

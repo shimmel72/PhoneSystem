@@ -181,7 +181,7 @@ export function ConversationDetails({
           Only the people here can read it and open the files in it. Support cannot, and an administrator who is not in it cannot open it. For a court, an
           audit or somebody’s request for their data, an administrator can have a copy made of what is written on the account, and keep it from being
           deleted. A copy needs a reason, and the other administrators see that it was made. Whoever can give somebody here a new password could sign in
-          as them; that person is told by email. Whoever can set up single sign-on for the account could too, and nobody is told. Messages are {me.retention_days ? `deleted after ${me.retention_days} days` : 'kept until somebody deletes them'}.
+          as them; that person is told by email. Whoever can set up single sign-on for the account could too; that person is not told, but when it is anybody other than the account’s administrators, the administrators are emailed who it was. Messages are {me.retention_days ? `deleted after ${me.retention_days} days` : 'kept until somebody deletes them'}.
         </p>
         <Field label="Notices">
           <Select value={choices.some(([v]) => v === c.notify) ? c.notify : 'all'} disabled={mine.isPending} onChange={(e) => mine.mutate({ notify: e.target.value as Notify })}>

@@ -54,7 +54,8 @@ export function ChatAllowed({ tenantId }: { tenantId: number }) {
         {data?.allowed ? (data.enabled ? 'The account has it turned on.' : 'The account has not turned it on.') : 'Nothing on the account mentions it until it is available.'}{' '}
         Neither you nor a reseller can open a conversation here. Setting somebody a new password and signing in as them would show what they can
         read: they are told by email, and it is in the activity log. So would setting up single sign-on for the account and signing in through it
-        as somebody without an authenticator, and of that nobody is told. How long it is kept, legal holds and copies of it are the account’s own to
+        as somebody without an authenticator: that person is not told, but every administrator of the account is emailed at once that you, or
+        anybody else who is not one of them, set it up or changed it. How long it is kept, legal holds and copies of it are the account’s own to
         set, under Settings, Calls. You can place a hold there too.
       </p>
     </div>
@@ -135,7 +136,8 @@ export function ChatSettingsCard({ tenantId, className }: { tenantId: number; cl
               A conversation is read by the people in it. {mine ? 'You do not see one you are not in, except in a copy you ask for below, and your phone company has no page that opens one.' : 'It cannot be opened from here.'}{' '}
               Whoever can give somebody a new password, here or at your phone company, could sign in as them and read what they can; that person is
               told by email, and it is in the activity log. Whoever can set up single sign-on for the account, here or at your phone company, could sign in
-              through it as anybody without an authenticator, and nobody is told. Messages and files are encrypted where they are kept. The messages take {fileSize(data.bytes)} at the moment. The names
+              through it as anybody without an authenticator. That person is not told; when it is set up, changed or switched off by somebody
+              who is not an administrator here, every administrator is emailed at once who it was. Messages and files are encrypted where they are kept. The messages take {fileSize(data.bytes)} at the moment. The names
               and topics of groups and channels are not encrypted.
             </p>
           </>

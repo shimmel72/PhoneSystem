@@ -100,6 +100,12 @@ export const SAMPLE_TEMPLATES = [
     when: 'The email address a login signs in with is changed. The billing contact address on an account sends the same notice, worded for it, to its old and new address; a change of the account’s postal address is told to the billing contact.',
   },
   {
+    slug: 'notice-sso',
+    title: 'Single sign-on changed by somebody else',
+    audience: 'Every administrator of the account',
+    when: 'Single sign-on of the account is set up, changed or switched off by its reseller or the platform, or anybody else who is not one of its administrators. Says who, in which role, and the identity provider’s host.',
+  },
+  {
     slug: 'voicemail',
     title: 'Voicemail',
     audience: 'The mailbox’s delivery address',
@@ -443,6 +449,19 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
         support: customerBrand.support_email,
         tenant,
         brand: customerBrand,
+      });
+    case 'notice-sso':
+      return accountChangeEmail({
+        to: user.email,
+        name: tenant.name,
+        change: 'sso_on',
+        when: 'Mon, Oct 5, 2026, 10:12 AM EDT',
+        by: `Jamie Chen (${seller.email}), an administrator at your provider`,
+        support: customerBrand.support_email,
+        tenant,
+        brand: customerBrand,
+        signsInAt: 'login.microsoftonline.com',
+        offered: true,
       });
     case 'voicemail':
       return voicemailEmail(box, {

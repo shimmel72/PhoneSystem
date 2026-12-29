@@ -58,5 +58,26 @@ started it. A provider address on a private network or this server is
 refused. The client secret is stored encrypted and never shown
 again. Each sign-in is in the activity log.
 
+## Who is told
+
+Whoever can change this card (the account's administrators, its reseller, the
+platform) can point it at an identity provider they run and sign in through it as
+anybody on the account who has no authenticator, and read what they can: voicemail,
+recordings, [team chat](team-chat.md). So:
+
+- When single sign-on is set up, changed or switched off (or removed) by somebody
+  who is **not one of the account's own administrators**, every administrator of the
+  account is emailed at once: who it was, by name and address, in which role (for
+  example *an administrator at your provider* or *a full administrator of the
+  platform*), when, the host of the identity provider it now sends people to, and how
+  to switch it off. The platform sees it on its **Email templates** page.
+  Saving it again unchanged sends nothing.
+- Every change, by anybody, is in the activity log (`sso.configured`,
+  `sso.removed`) with the provider's host (`issuer_host`), and, where the
+  administrators were emailed, how many (`administrators_emailed`).
+- A change one of the account's own administrators makes is in the activity log
+  and emails nobody, as before. The person who is signed in as is not told; nothing
+  is sent to the people on the account when they first sign in this way.
+
 Not done: provisioning people automatically from the identity provider
 (SCIM). Add people in the portal as before.

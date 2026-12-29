@@ -2001,8 +2001,9 @@ to an account and an administrator there turns it on. Messages can carry files, 
 are encrypted and not checked for viruses, and can be searched. Only the people in a
 conversation can read it: not the account's administrator, a reseller or you, unless
 somebody signs in as them: with a new password, which they are told of by email, or
-through single sign-on that whoever looks after the account set up, which they are
-not told of.
+through single sign-on that whoever looks after the account set up. Of that the person is
+not told, but the account's administrators are: when somebody who is not one of them sets up,
+changes or switches off single sign-on, every one of them is emailed at once who it was.
 It does not reach 911, and says so. The account's administrator chooses how long it is
 kept (for ever until they do), places legal holds, erases what one person wrote, and
 can have a copy made with a reason that is recorded. [docs/team-chat.md](docs/team-chat.md).

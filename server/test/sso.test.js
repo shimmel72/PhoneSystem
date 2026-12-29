@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import jwt from 'jsonwebtoken';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { demoPortal, SUPER, ADMIN } from './helpers/demo.js';
+import { allMail } from './helpers/mail.js';
 
 /**
  * Single sign-on against a stand-in identity provider.
@@ -62,13 +66,16 @@ function startIdp() {
 }
 
 let portal;
+// What the portal emails, as files: nothing leaves this machine.
+const outbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sso-outbox-'));
 before(async () => {
   await startIdp();
-  portal = await demoPortal({ prefix: 'sso-', env: { PUBLIC_BASE_URL: 'http://portal.test', OIDC_ALLOW_HTTP_FOR_TESTS: '1' } });
+  portal = await demoPortal({ prefix: 'sso-', env: { PUBLIC_BASE_URL: 'http://portal.test', OIDC_ALLOW_HTTP_FOR_TESTS: '1', MAIL_DRIVER: 'file', MAIL_OUTBOX: outbox } });
 });
 after(() => {
   portal?.stop();
   idp?.close();
+  fs.rmSync(outbox, { recursive: true, force: true });
 });
 const as = async (email, p, opts = {}) => portal.call(p, { ...opts, token: await portal.login(email) });
 
@@ -248,5 +255,114 @@ describe('signing in', () => {
     portal.inDb(`const b = (await import('bcryptjs')).default;
       db.prepare("INSERT INTO users (email, name, password_hash, role, tenant_id, reseller_id) VALUES ('plain.sso@acme.demo.com', 'Plain', ?, 'customer_user', 1, 1)").run(b.hashSync('demo1234', 4)); return 1;`);
     assert.equal((await as('plain.sso@acme.demo.com', '/sso/config')).status, 403);
+  });
+});
+
+describe('telling the account', () => {
+  // Whoever can set it up can point it at a provider of their own and sign in
+  // through it as anybody on the account, so the account is told when that is
+  // somebody other than its own administrators.
+  const mail = () => allMail(outbox).map((m) => ({ to: String(m.headers.to), subject: String(m.subject ?? m.headers.subject), text: String(m.text ?? '') }));
+  const ssoMail = () => mail().filter((m) => /single sign-on/i.test(m.subject));
+  const settle = async (n) => {
+    for (let i = 0; i < 50 && ssoMail().length < n; i += 1) await new Promise((r) => setTimeout(r, 100));
+    // And a little longer, for one that should not come.
+    await new Promise((r) => setTimeout(r, 300));
+    return ssoMail();
+  };
+  const logOf = (action) => portal.inDb(`return db.prepare("SELECT actor_email, detail FROM audit_log WHERE action = '${action}' ORDER BY id DESC LIMIT 1").get()`);
+  const host = () => new URL(issuer).host;
+  let admins;
+  let reseller;
+  let config;
+  before(() => {
+    admins = portal.inDb(`return db.prepare("SELECT email FROM users WHERE tenant_id = 1 AND role = 'customer_admin' AND status = 'active' ORDER BY id").all().map((r) => r.email)`);
+    reseller = portal.inDb(`return db.prepare("SELECT email, name FROM staff WHERE role = 'reseller_admin' AND reseller_id = (SELECT reseller_id FROM tenants WHERE id = 1)").get()`);
+    config = { provider: 'oidc', issuer, client_id: CLIENT_ID, client_secret: CLIENT_SECRET, domains: 'acme.demo.com', enabled: true };
+    assert.ok(admins.length >= 1 && reseller, 'the demo account has administrators and a reseller');
+  });
+
+  test('its own administrator sets it up: nobody is emailed, and the log has the provider', async () => {
+    const before = ssoMail().length;
+    assert.equal((await as(ADMIN, '/sso/config', { method: 'DELETE' })).status, 200);
+    assert.equal((await as(ADMIN, '/sso/config', { method: 'PUT', body: config })).status, 200);
+    assert.equal((await settle(before + 1)).length, before);
+    const log = logOf('sso.configured');
+    assert.equal(log.actor_email, ADMIN);
+    assert.equal(JSON.parse(log.detail).issuer_host, host());
+    assert.ok(!('administrators_emailed' in JSON.parse(log.detail)));
+  });
+
+  test('its reseller changes it: every administrator is emailed who, in which role, the provider, and how to switch it off', async () => {
+    const before = ssoMail().length;
+    const res = await as(reseller.email, '/sso/config?tenantId=1', { method: 'PUT', body: { ...config, client_id: 'their-own-client' } });
+    assert.equal(res.status, 200, res.text);
+    const sent = (await settle(before + admins.length)).slice(before);
+    assert.deepEqual(sent.map((m) => m.to).sort(), [...admins].sort());
+    for (const m of sent) {
+      assert.match(m.subject, /Single sign-on for your account was changed/);
+      assert.ok(m.text.includes(reseller.email), 'who it was');
+      assert.ok(m.text.includes(reseller.name), 'by name');
+      assert.match(m.text, /an administrator at your provider/);
+      assert.ok(m.text.includes(host()), 'the provider it trusts');
+      assert.match(m.text, /switch it off now: open Settings, then Account, then Single sign-on \(http:\/\/portal\.test\/settings\?tab=account\)/);
+      assert.match(m.text, /voicemail, recordings and team chat/);
+      assert.ok(!m.text.includes(CLIENT_SECRET) && !m.text.includes('their-own-client'), 'nothing that opens it');
+    }
+    const detail = JSON.parse(logOf('sso.configured').detail);
+    assert.equal(detail.issuer_host, host());
+    assert.equal(detail.administrators_emailed, admins.length);
+    assert.equal(detail.by_outside_the_account, true);
+  });
+
+  test('saved again as it was, by the reseller: no second email, still in the log', async () => {
+    const before = ssoMail().length;
+    const count = portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'sso.configured'").get().n`);
+    assert.equal((await as(reseller.email, '/sso/config?tenantId=1', { method: 'PUT', body: { ...config, client_secret: undefined, client_id: 'their-own-client' } })).status, 200);
+    assert.equal((await settle(before + 1)).length, before);
+    assert.equal(portal.inDb(`return db.prepare("SELECT count(*) AS n FROM audit_log WHERE action = 'sso.configured'").get().n`), count + 1);
+  });
+
+  test('the platform switches it off, and then removes it: the administrators are told each time', async () => {
+    let before = ssoMail().length;
+    assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'PUT', body: { ...config, enabled: false } })).status, 200);
+    let sent = (await settle(before + admins.length)).slice(before);
+    assert.equal(sent.length, admins.length);
+    assert.match(sent[0].subject, /was switched off/);
+    assert.match(sent[0].text, /a full administrator of the platform/);
+    assert.ok(sent[0].text.includes(SUPER));
+    assert.match(sent[0].text, /Not offered/);
+
+    // Set up again by the platform, which is a new way in.
+    before = ssoMail().length;
+    assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'PUT', body: config })).status, 200);
+    sent = (await settle(before + admins.length)).slice(before);
+    assert.match(sent[0].subject, /was set up/);
+
+    before = ssoMail().length;
+    assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'DELETE' })).status, 200);
+    sent = (await settle(before + admins.length)).slice(before);
+    assert.equal(sent.length, admins.length);
+    assert.match(sent[0].subject, /was switched off/);
+    assert.ok(sent[0].text.includes(host()));
+    const detail = JSON.parse(logOf('sso.removed').detail);
+    assert.equal(detail.issuer_host, host());
+    assert.equal(detail.administrators_emailed, admins.length);
+
+    // Removing what is not there tells nobody.
+    before = ssoMail().length;
+    assert.equal((await as(SUPER, '/sso/config?tenantId=1', { method: 'DELETE' })).status, 200);
+    assert.equal((await settle(before + 1)).length, before);
+    // And sign-in with it works as before, once its administrator has it back.
+    assert.equal((await as(ADMIN, '/sso/config', { method: 'PUT', body: config })).status, 200);
+    assert.equal((await signIn(ADMIN)).exchange.status, 200);
+  });
+
+  test('the notice is one of the samples the operator can see', async () => {
+    const samples = await import('../src/services/email-samples.js');
+    const { text, subject } = samples.renderSample('notice-sso');
+    assert.match(subject, /Single sign-on was set up/);
+    assert.match(text, /login\.microsoftonline\.com/);
+    assert.match(text, /Jamie Chen/);
   });
 });

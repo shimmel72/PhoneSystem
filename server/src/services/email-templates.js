@@ -374,7 +374,27 @@ export const ACCOUNT_CHANGES = {
     subject: 'The postal address on the account was changed',
     what: 'The postal address on record for this account was changed.',
   },
+  // Single sign-on of a customer account, set up, changed or switched off by
+  // somebody who is not one of its administrators (routes/sso.js). Told to
+  // every administrator, with who it was: whoever runs the identity provider
+  // it trusts can sign in as anybody on the account and read what they can,
+  // and nothing else would tell them.
+  sso_on: {
+    subject: 'Single sign-on was set up for your account',
+    what: 'Single sign-on was set up for this account by somebody who is not one of its administrators. Whoever runs the identity provider it trusts can now sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
+  },
+  sso_changed: {
+    subject: 'Single sign-on for your account was changed',
+    what: 'Single sign-on for this account was changed by somebody who is not one of its administrators. Whoever runs the identity provider it trusts can sign in to the portal as the people on the account whose email is in its domains, and read what they can: their voicemail, recordings and team chat.',
+  },
+  sso_off: {
+    subject: 'Single sign-on for your account was switched off',
+    what: 'Single sign-on for this account was switched off by somebody who is not one of its administrators. People sign in with their passwords, as before it was set up.',
+  },
 };
+
+/** Who changed single sign-on, by name and address, and in which role: it is told to the account's administrators only. */
+const SSO_CHANGES = new Set(['sso_on', 'sso_changed', 'sso_off']);
 
 /**
  * One of the notices above, to one recipient.
@@ -384,15 +404,20 @@ export const ACCOUNT_CHANGES = {
  * sent to an old address would be giving away -- and `when` is already in the
  * reader's time zone. `support` is who to tell if it was not them.
  */
-export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND }) {
+export function accountChangeEmail({ to, name = '', change, whose = '', when, by, support = '', tenant = null, brand = PLATFORM_BRAND, signsInAt = '', offered = null }) {
   const words = ACCOUNT_CHANGES[change] ?? { subject: 'Your sign-in details were changed', what: 'Your sign-in details were changed.' };
   const base = baseUrl();
   const tell = support || 'your administrator or your provider’s support team';
+  const sso = SSO_CHANGES.has(change);
+  const where = base ? ` (${base}/settings?tab=account)` : '';
   // An address change sends reset links to the new address from now on, so
   // somebody reading this at the old one cannot fix it themselves: they are
   // sent to a person. Everyone else can lock the door first and then say so.
-  const notMe =
-    change === 'billing_email' || change === 'address'
+  const notMe = sso
+    ? change === 'sso_off'
+      ? `If you did not ask for this and want it back, set it up again under Settings, Account, Single sign-on${where}, and tell ${tell} straight away.`
+      : `If you did not ask for this, switch it off now: open Settings, then Account, then Single sign-on${where}, turn off “Offer single sign-on” and save, or press Remove. Then tell ${tell} straight away.`
+    : change === 'billing_email' || change === 'address'
       ? `If you did not expect this, contact ${tell} straight away.`
       : change === 'mfa_reset_other'
         ? `If you do not know why this was done, ask that person now, by telephone. If they do not know either, somebody may be trying to use their sign-in: reset their password, and contact ${tell} straight away.`
@@ -402,7 +427,15 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
           ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
           : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
 
-  const fine = whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
+  const fine = sso
+    ? 'If you asked for this, there is nothing more to do.'
+    : whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
+  const ssoFacts = sso
+    ? [
+        ...(signsInAt ? [[change === 'sso_off' ? 'It went to' : 'Signs in through', signsInAt]] : []),
+        ...(offered === null ? [] : [['On the sign-in page', offered ? 'Offered' : 'Not offered']]),
+      ]
+    : [];
 
   const lines = [
     name ? `Hello ${name},` : 'Hello,',
@@ -412,6 +445,7 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
     ...(whose ? [`Whose:       ${whose}`] : []),
     `When:        ${when}`,
     `Changed by:  ${by}`,
+    ...ssoFacts.map(([k, v]) => `${`${k}:`.padEnd(13)}${v}`),
     '',
     fine,
     notMe,
@@ -424,6 +458,7 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
       ...(whose ? [['Whose', whose]] : []),
       ['When', when],
       ['Changed by', by],
+      ...ssoFacts,
     ]),
     p(fine, { size: 14 }),
     callout('warning', escapeHtml(notMe)),
@@ -441,7 +476,9 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
       title: words.subject,
       context: tenant?.name ?? '',
       body,
-      footer: 'Sent whenever sign-in or contact details change, so that a change you did not make does not go unnoticed.',
+      footer: sso
+        ? `Sent to every administrator of ${escapeHtml(tenant?.name || 'the account')} when somebody else changes how its people sign in.`
+        : 'Sent whenever sign-in or contact details change, so that a change you did not make does not go unnoticed.',
     }),
   };
 }

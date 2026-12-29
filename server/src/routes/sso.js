@@ -12,6 +12,7 @@ import { authorizeUrl, discover, issuerFor, randomToken, redeem, vouchedEmail } 
 import { assertAccountOpen, finishSignIn } from './auth.js';
 import { isPersonal, personalPortalOn } from '../lib/personal-portal.js';
 import { requireCustomerAdmin } from './extensions.js';
+import { isOwnAdministrator, noticeOfSsoChange } from '../services/account-notices.js';
 
 /**
  * Single sign-on with an account's own identity provider.
@@ -233,6 +234,42 @@ const shown = (c) =>
       }
     : { redirect_uri: redirectUri(), enabled: false };
 
+/** The host of the identity provider a configuration sends people to, or '' where it has none that can be worked out. */
+function hostOf(config) {
+  if (!config) return '';
+  try {
+    return new URL(issuerFor(config)).host;
+  } catch {
+    return '';
+  }
+}
+
+/** What changes where people are sent to sign in, compared before and after. The secret by whether it changed. */
+const SAYS = ['provider', 'issuer', 'directory', 'client_id', 'client_secret', 'domains', 'enabled', 'skip_mfa'];
+const differs = (before, after) => !before || SAYS.some((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
+
+/**
+ * Whoever can change an account's single sign-on can point it at an identity
+ * provider of their own and sign in through it as anybody on the account. So
+ * when that is somebody who is not one of the account's own administrators
+ * -- its reseller, the platform -- every administrator is told at once, by
+ * email, who it was. An administrator's own change is told to nobody, as
+ * before; every change is in the activity log with the provider's host.
+ * Answers the words for the activity log.
+ */
+function tellAccount(req, tenantId, before, after) {
+  const wasOn = Boolean(before?.enabled);
+  const isOn = Boolean(after?.enabled);
+  const host = hostOf(after) || hostOf(before);
+  const logged = { issuer_host: host };
+  if (isOwnAdministrator(req.user, tenantId) && !req.apiKey) return logged;
+  if (after ? !differs(before, after) : !before) return logged;
+  // Removed altogether, or no longer offered: people sign in with passwords.
+  const change = !after || (wasOn && !isOn) ? 'sso_off' : isOn && !wasOn ? 'sso_on' : 'sso_changed';
+  const told = noticeOfSsoChange({ tenantId, actor: req.user, apiKey: req.apiKey, change, signsInAt: host, offered: isOn });
+  return { ...logged, administrators_emailed: told, by_outside_the_account: true };
+}
+
 export const configRouter = Router();
 configRouter.use(authenticate, requireMfaComplete, attachScope);
 
@@ -304,9 +341,11 @@ configRouter.put(
       skip_mfa: body.skip_mfa ? 1 : 0,
       by: req.user.email,
     });
+    const after = configFor(tenant.id);
+    const told = tellAccount(req, tenant.id, before, after);
     const { client_secret, ...logged } = body;
-    audit(req, { action: 'sso.configured', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: { ...logged, ...(client_secret ? { client_secret: 'changed' } : {}) } });
-    res.json({ data: shown(configFor(tenant.id)) });
+    audit(req, { action: 'sso.configured', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: { ...logged, ...(client_secret ? { client_secret: 'changed' } : {}), ...told } });
+    res.json({ data: shown(after) });
   }),
 );
 
@@ -315,8 +354,9 @@ configRouter.delete(
   wrap(async (req, res) => {
     const tenant = req.scope.resolveTenant(req);
     requireCustomerAdmin(req);
+    const before = configFor(tenant.id);
     db.prepare('DELETE FROM tenant_sso WHERE tenant_id = ?').run(tenant.id);
-    audit(req, { action: 'sso.removed', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id });
+    audit(req, { action: 'sso.removed', entity: 'tenant', entityId: tenant.id, tenantId: tenant.id, detail: tellAccount(req, tenant.id, before, null) });
     res.json({ data: shown(null) });
   }),
 );

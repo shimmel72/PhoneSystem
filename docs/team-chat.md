@@ -166,12 +166,17 @@ opened again.
   off could sign in as that person and read what they can. The person is told by email
   that their password was changed, they cannot sign in with their own any more, and the
   change is in the activity log.
-  **Single sign-on is a way in without any of that.** Whoever can set it up for the
-  account (its administrators, its reseller, the platform) can point it at an identity
-  provider they run and sign in through it as anybody on the account who has no
-  authenticator, or as anybody whose second step the account leaves to Microsoft or
-  Google. No password changes, nobody is emailed, and their own password goes on
-  working; only that single sign-on was set up is in the activity log.
+  **Single sign-on is another way in.** Whoever can set it up for the account (its
+  administrators, its reseller, the platform) can point it at an identity provider they
+  run and sign in through it as anybody on the account who has no authenticator, or as
+  anybody whose second step the account leaves to Microsoft or Google. No password
+  changes and their own password goes on working. So when somebody who is not one of
+  the account's administrators sets it up, changes it or switches it off, **every
+  administrator of the account is emailed at once**: who it was, in which role, when,
+  the host of the identity provider, and how to switch it off; the activity log says
+  that they were. Every change, by anybody, is in the activity log with that host
+  ([sso.md](sso.md#who-is-told)). The person signed in as is not told, and the
+  administrators are not told of a change one of them made.
   Nothing in chat stops either.
 - A reseller, and the platform's own staff of every kind, a full administrator
   included, are refused: *"Chat belongs to the people in this account. Support
