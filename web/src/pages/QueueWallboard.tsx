@@ -8,6 +8,7 @@ import { post, put, useAction } from '../lib/hooks';
 import { duration, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, LoadingBlock, PageHeader, StatusDot } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 
 type Agent = {
   extension_id: number;
@@ -189,7 +190,7 @@ export function QueueWallboard() {
                   <li key={a.extension_id} className="flex flex-wrap items-center gap-2 px-5 py-2.5">
                     <div className="min-w-0 flex-1">
                       <p className="text-sm text-slate-800 dark:text-neutral-200">
-                        <span className="tnum">{a.number}</span> {a.name}
+                        <PhoneNumber value={a.number} is="extension" name={a.name} /> {a.name}
                         {a.mine ? <span className="ml-1.5 text-xs text-slate-500">(you)</span> : null}
                       </p>
                       {a.state_note && <p className="text-xs text-red-600 dark:text-red-400">{a.state_note}</p>}
@@ -219,7 +220,7 @@ export function QueueWallboard() {
                     {canMonitor && (a.state === 'on_call' || !d.live) && !a.mine && (
                       <div className="flex gap-1">
                         {(['listen', 'whisper', 'barge'] as const).map((mode) => (
-                          <Button key={mode} size="sm" disabled={monitor.isPending} onClick={() => monitor.mutate({ extensionId: a.extension_id, mode })}>
+                          <Button needs="POST /api/queues/:id/monitor" key={mode} size="sm" disabled={monitor.isPending} onClick={() => monitor.mutate({ extensionId: a.extension_id, mode })}>
                             {mode[0].toUpperCase() + mode.slice(1)}
                           </Button>
                         ))}
@@ -289,7 +290,7 @@ function MonitoringSettings({ data }: { data: Monitoring }) {
           ))}
         </ul>
         {data.enabled ? (
-          <Button disabled={save.isPending} onClick={() => save.mutate(false)}>
+          <Button needs="PUT /api/queues/monitoring" disabled={save.isPending} onClick={() => save.mutate(false)}>
             Switch monitoring off
           </Button>
         ) : (
@@ -298,7 +299,7 @@ function MonitoringSettings({ data }: { data: Monitoring }) {
               <input type="checkbox" className="mt-0.5" checked={ack} onChange={(e) => setAck(e.target.checked)} />
               <span>The people on these calls are told they may be monitored, where the law asks for it.</span>
             </label>
-            <Button variant="primary" disabled={!ack || save.isPending} onClick={() => save.mutate(true)}>
+            <Button needs="PUT /api/queues/monitoring" variant="primary" disabled={!ack || save.isPending} onClick={() => save.mutate(true)}>
               Switch monitoring on
             </Button>
           </div>

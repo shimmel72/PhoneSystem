@@ -2,11 +2,12 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { money, moneyShort, number, percent, minutes, dateTime, phone } from '../lib/format';
+import { money, moneyShort, number, percent, minutes, dateTime } from '../lib/format';
 import { BarChart, LineChart, Meter, StatTile } from '../components/charts';
 import {
   Badge, Card, CardHeader, Column, DataTable, LoadingBlock, PageHeader, StatusDot, statusTone,
 } from '../components/ui';
+import { CallFrom, CallTo } from '../components/PhoneNumber';
 
 /**
  * What /dashboard answers, by who is asking.
@@ -422,8 +423,8 @@ function CustomerView({ d }: { d: CustomerDashboard }) {
                   </span>
                 ),
               },
-              { key: 'from', header: 'From', render: (c) => <span className="tnum text-xs">{phone(c.src)}</span> },
-              { key: 'to', header: 'To', render: (c) => <span className="tnum text-xs">{phone(c.dst)}</span> },
+              { key: 'from', header: 'From', render: (c) => <CallFrom call={c} className="text-xs" /> },
+              { key: 'to', header: 'To', render: (c) => <CallTo call={c} className="text-xs" /> },
               { key: 'when', header: 'When', render: (c) => <span className="text-xs">{dateTime(c.calldate)}</span> },
               {
                 key: 'status', header: 'Result', align: 'right',

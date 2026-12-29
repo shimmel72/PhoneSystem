@@ -24,9 +24,10 @@ const page = async (file) => {
   const js = ts.transpileModule(source, { compilerOptions: { module: 'ESNext', target: 'ES2022' } }).outputText;
   return import(`data:text/javascript,${encodeURIComponent(js)}`);
 };
-const { cleanDial, isEmergency, isTestCall } = await page('dial.ts');
+const { cleanDial, isEmergency, isTestCall, numberToCall } = await page('dial.ts');
 const { db, migrate } = await import('../src/db/index.js');
 const { renderDialplan } = await import('../src/services/asterisk.js');
+const { EMERGENCY_NUMBERS, SERVICE_NUMBERS, emergencyNumberIn } = await import('../src/lib/service-numbers.js');
 
 migrate();
 sameNumbers(db);
@@ -60,6 +61,46 @@ test('as people type it', () => {
   assert.equal(cleanDial('+1 (310) 555-0100'), '+13105550100');
   assert.equal(cleanDial('*98#'), '*98#');
   assert.equal(cleanDial('*679911'), '9911');
+});
+
+test('a press on a number never calls 911, 933, 988, 711 or another short number, in any form', () => {
+  const shown = new Set();
+  const forms = ['', '+', '1', '+1', '9', '91', '9 1', '*67', '*67 ', '*67+1', '*679', '*67*67', '011', '9011', '00', '+1 ', '*82'];
+  // The others only as they are: 9211 and 1311 are extensions like any other.
+  const short = SERVICE_NUMBERS.map((s) => s.number).filter((n) => !EMERGENCY_NUMBERS.has(n));
+  assert.ok(short.includes('9911') && short.includes('411'));
+  for (const [n, before] of [...[...EMERGENCY_NUMBERS].map((n) => [n, forms]), ...short.map((n) => [n, ['', '+', '*67', '*82']])].flatMap(([n, all]) => all.map((b) => [n, b]))) {
+    for (const written of [n, [...n].join('-'), `(${n})`, `${n.slice(0, 1)} ${n.slice(1)} `, `${n}#`]) shown.add(before + written);
+  }
+  for (const n of shown) for (const is of [undefined, 'outside', 'extension']) assert.equal(numberToCall(n, is), null, `${n} as ${is}`);
+  // Nor anything the switch itself answers as one.
+  for (const t of SAME_ACCOUNTS) {
+    for (const [, n] of renderDialplan(t).matchAll(/^exten => ([+*0-9]+),1,/gm)) {
+      if (!emergencyNumberIn(n) && !isEmergency(n)) continue;
+      assert.equal(numberToCall(n), null, n);
+    }
+  }
+  // And whatever it does give is not one, however it is dialled.
+  for (let n = 0; n < 200_000; n += 7) {
+    const to = numberToCall(String(n));
+    if (to !== null) assert.ok(!emergencyNumberIn(to) && !isEmergency(to) && !/^[2-9]11$/.test(to), to);
+  }
+});
+
+test('what a press on a number does call', () => {
+  for (const [shown, to] of [
+    ['(216) 555-0143', '2165550143'], ['12165550143', '12165550143'], ['+12165550143', '+12165550143'], ['+1 216-555-0143', '+12165550143'],
+    ['216.555.0143', '2165550143'], ['+44 20 7123 4567', '+442071234567'], ['011442071234567', '011442071234567'], ['1002', '1002'], ['2911', '2911'],
+  ]) assert.equal(numberToCall(shown), to, shown);
+  // Not somebody to call: withheld, a feature, a number that cannot be, words.
+  for (const shown of [null, undefined, '', 's', '—', 'anonymous', 'Dana', '*97', '*67 2165550143', '7', '1165550143', '9115550143', '2169110143', '+1216555014', '+1234', '2165550143 x5', '1'.repeat(30), '100\n200']) {
+    assert.equal(numberToCall(shown), null, String(shown));
+  }
+  // Five digits that sent a text are nobody's extension; and the account's own number is nobody to ring back.
+  assert.equal(numberToCall('72345', 'outside'), null);
+  assert.equal(numberToCall('72345', 'extension'), '72345');
+  assert.equal(numberToCall('+12165550100', 'extension'), null);
+  assert.equal(numberToCall('+12165550143', 'outside'), '+12165550143');
 });
 
 test('signing out, or a session that has ended, waits for a 911 call; and why it ended is kept for the sign-in page', async (t) => {

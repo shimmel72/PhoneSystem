@@ -37,7 +37,8 @@ are charged like calls from any other phone where the plan charges for calls.
 A list, in `server/src/lib/personal-portal.js`, and nothing that is not on it:
 their own line's settings (`/api/my`, and `PATCH /api/extensions/:id` for a line
 they hold), voicemail, call history, recordings, the directory, the browser
-phone with its 911 address, texting from a number they were given, and their own
+phone with its 911 address, calling a number from a phone of their own
+(`/api/my/phones` and `/api/system/originate`), texting from a number they were given, and their own
 password, second factor and sessions. Every other route answers 403, including
 one added tomorrow. The routes' own rules, whose mailbox and which account, apply
 after that.

@@ -16,6 +16,7 @@ import {
   tollAlertEmail,
   spendAlertEmail,
   callsStoppedEmail,
+  connectionStoppedEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -181,6 +182,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Outside calls stopped',
     audience: 'The account’s administrators',
     when: 'The daily limit on outside calls has stopped them. Only where somebody turned that blocking on.',
+  },
+  {
+    slug: 'connection-stopped',
+    title: 'Connected service stopped',
+    audience: 'The account’s administrators',
+    when: 'Slack answers that a channel somebody connected is gone, or that the app may not post there any more. Once, until it works again.',
   },
   {
     slug: 'call-report',
@@ -550,6 +557,8 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       };
     case 'outside-calls-stopped':
       return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
+    case 'connection-stopped':
+      return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'Slack', name: '#front-desk', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
     case 'call-report':
       return {
         to: 'owner@acme.example',

@@ -207,7 +207,7 @@ export function Porting() {
             {/* Only the provider raises an order -- the API refuses it from a
                 customer either way. */}
             {!isCustomer && (
-              <Button variant="primary" onClick={() => setCreating(true)}>
+              <Button needs="POST /api/porting" variant="primary" onClick={() => setCreating(true)}>
                 New port request
               </Button>
             )}
@@ -358,33 +358,33 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
         <>
           <Button onClick={onClose}>Close</Button>
           {editable && order.numbers.length > 0 && (
-            <Button disabled={checkPortability.isPending} onClick={() => checkPortability.mutate(undefined)}>
+            <Button needs="POST /api/porting/:id/check-portability" disabled={checkPortability.isPending} onClick={() => checkPortability.mutate(undefined)}>
               {checkPortability.isPending ? 'Checking…' : 'Check portability'}
             </Button>
           )}
           {order.loa_available && (
-            <Button disabled={loa.isPending} onClick={() => loa.mutate(undefined)}>
+            <Button needs="GET /api/porting/:id/loa" disabled={loa.isPending} onClick={() => loa.mutate(undefined)}>
               {loa.isPending ? 'Fetching…' : 'Download LOA'}
             </Button>
           )}
-          {editable && <Button onClick={() => setEditing(true)}>Edit details</Button>}
+          {editable && <Button needs="PATCH /api/porting/:id" onClick={() => setEditing(true)}>Edit details</Button>}
           {!['completed', 'cancelled'].includes(order.status) && (
-            <Button disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
+            <Button needs="POST /api/porting/:id/refresh" disabled={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {refresh.isPending ? 'Checking…' : 'Check status'}
             </Button>
           )}
           {canEdit && !isCustomer && !['completed', 'cancelled'].includes(order.status) && (
-            <Button variant="ghost" onClick={() => confirm(`Cancel ${order.reference}?`) && cancel.mutate(undefined)}>
+            <Button needs="POST /api/porting/:id/cancel" variant="ghost" onClick={() => confirm(`Cancel ${order.reference}?`) && cancel.mutate(undefined)}>
               Cancel port
             </Button>
           )}
           {canEdit && order.can_reopen && (
-            <Button variant="primary" disabled={reopen.isPending} onClick={() => reopen.mutate(undefined)}>
+            <Button needs="POST /api/porting/:id/reopen" variant="primary" disabled={reopen.isPending} onClick={() => reopen.mutate(undefined)}>
               Correct and resubmit
             </Button>
           )}
           {!isCustomer && order.status === 'draft' && (
-            <Button
+            <Button needs="POST /api/porting/:id/submit"
               variant="primary"
               disabled={!order.can_submit || submit.isPending}
               title={order.can_submit ? '' : `Still needed: ${order.blockers.join(', ')}`}
@@ -464,7 +464,7 @@ function PortDetailModal({ id, onClose }: { id: number; onClose: () => void }) {
                   placeholder="+12165550123, +12165550124"
                   onChange={(e) => setAdding(e.target.value)}
                 />
-                <Button
+                <Button needs="POST /api/porting/:id/numbers"
                   size="sm"
                   disabled={!adding.trim() || addNumbers.isPending}
                   onClick={() =>
@@ -596,12 +596,12 @@ function PortDocuments({ order, editable }: { order: PortDetail; editable: boole
               </div>
               <span className="flex items-center gap-1.5">
                 {doc && (
-                  <Button size="sm" disabled={open.isPending} onClick={() => open.mutate(doc)}>
+                  <Button needs="GET /api/porting/:id/documents/:documentId" size="sm" disabled={open.isPending} onClick={() => open.mutate(doc)}>
                     Download
                   </Button>
                 )}
                 {doc && editable && (
-                  <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(doc)}>
+                  <Button needs="DELETE /api/porting/:id/documents/:documentId" size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(doc)}>
                     Remove
                   </Button>
                 )}

@@ -12,7 +12,9 @@ import * as dial from '../../web/src/lib/dial.ts';
  *
  * No browser is installed here, so the provider is run by a few lines that do
  * what React does for it, against a phone library that writes down what it is
- * told. What only a browser and a switch can show is in docs/browser-phone.md.
+ * told; where what matters is what the library itself does, against that and a
+ * made-up switch. What only a browser and a switch can show is in
+ * docs/browser-phone.md.
  */
 
 const SRC = path.join(import.meta.dirname, '..', '..', 'web', 'src');
@@ -24,7 +26,7 @@ const code = compiled('softphone.tsx');
 const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: '' };
 
 const kept = Object.fromEntries(
-  ['fetch', 'localStorage', 'sessionStorage', 'location', 'window', 'navigator', 'MediaStream', 'AudioContext', 'BroadcastChannel'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
+  ['fetch', 'localStorage', 'sessionStorage', 'location', 'window', 'navigator', 'MediaStream', 'AudioContext', 'BroadcastChannel', 'WebSocket', 'RTCSessionDescription', 'RTCPeerConnection', 'setTimeout'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
 );
 const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
@@ -121,8 +123,11 @@ let said;
 let hears;
 /** As the server has it now; a test changes it. */
 let status;
+/** The phone library the page is given. */
+let library;
 
-beforeEach(async () => {
+beforeEach(() => open());
+async function open(real = null) {
   const store = new Map([['phonesystem.token', token]]);
   const area = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
   put('localStorage', area);
@@ -162,8 +167,9 @@ beforeEach(async () => {
     register() {}
     call(to) { placed.push(Object.assign(new Call(), { to: /^sip:(.*)@/.exec(to)[1] })); return placed.at(-1); }
   }
+  library = real ?? { UA, WebSocketInterface: class {} };
   status = {
-    config: { device_id: 1, sip: { ws_uri: 'wss://x', domain: 'x', ice_servers: [] }, emergency: { dispatchable: true, address: '' }, notice: { accepted: true, text: [] }, warnings: [] },
+    config: { device_id: 1, sip: { ws_uri: 'wss://x', domain: 'x', username: 'web', password: 'x', ice_servers: [] }, emergency: { dispatchable: true, address: '' }, notice: { accepted: true, text: [] }, warnings: [] },
   };
   const api = await import(`../../web/src/lib/api.ts?phone=${(loads += 1)}`);
   const parts = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : () => null) });
@@ -173,7 +179,7 @@ beforeEach(async () => {
     react: new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : (...a) => page.hooks[name](...a)) }),
     'react/jsx-runtime': jsx,
     '@tanstack/react-query': { useQuery: () => ({ data: status }), useQueryClient: () => ({ invalidateQueries: async () => {}, refetchQueries: async () => {}, getQueryData: () => status }) },
-    jssip: { __esModule: true, default: { UA, WebSocketInterface: class {} } },
+    jssip: { __esModule: true, default: library },
     '../lib/api': api,
     '../lib/auth': { useAuth: () => ({ user: { id: 7, tenant_id: 1 } }) },
     '../lib/dial': dial,
@@ -185,8 +191,9 @@ beforeEach(async () => {
   page.draw();
   phone = page.phone;
   await phone().connect();
+  await settled();
   assert.equal(phone().line, 'ready', phone().lineError);
-});
+}
 afterEach(async () => {
   page.close();
   waits.splice(0).forEach((t) => clearTimeout(t));
@@ -485,6 +492,144 @@ test('disconnecting quiets it, whoever was ringing', async () => {
   ring(new Call('3035550102'));
   phone().disconnect();
   assert.equal(rings(), 0);
+});
+
+/**
+ * The switch at the other end of the connection of the real library, far enough
+ * for one call: `answers()` is the answer leaving it, and what it is sent
+ * afterwards reaches it. `up` is whether it still has the call.
+ */
+class Switch {
+  via_transport = 'WSS';
+  sip_uri = 'sip:x;transport=ws';
+  url = 'wss://x';
+  got = [];
+  up = false;
+  constructor() { Switch.last = this; }
+  isConnected() { return true; }
+  connect() { queueMicrotask(() => this.onconnect()); }
+  disconnect() {}
+  tell(m, status, extra = [], body = '') {
+    const kept = m.split('\r\n').filter((l) => /^(Via|From|Call-ID|CSeq):/i.test(l));
+    const to = /^To: .*$/im.exec(m)[0];
+    this.ondata([`SIP/2.0 ${status}`, ...kept, /;tag=/.test(to) ? to : `${to};tag=there`, 'Contact: <sip:x@x>', ...extra, `Content-Length: ${body.length}`, '', body].join('\r\n'));
+  }
+  send(message) {
+    const m = String(message);
+    const method = m.split(' ', 1)[0];
+    if (method !== 'REGISTER') this.got.push(method);
+    if (method === 'REGISTER') queueMicrotask(() => this.tell(m, '200 OK', [`${/^Contact: .*$/im.exec(m)[0]}`]));
+    if (method === 'INVITE') {
+      this.invite = m;
+      this.up = true;
+      this.tell(m, '100 Trying');
+      this.tell(m, '180 Ringing');
+    }
+    if (method === 'CANCEL') {
+      queueMicrotask(() => {
+        this.tell(m, '200 OK');
+        if (!this.answered) this.up = false;
+        if (!this.answered) this.tell(this.invite, '487 Request Terminated');
+      });
+    }
+    if (method === 'BYE') {
+      this.up = false;
+      queueMicrotask(() => this.tell(m, '200 OK'));
+    }
+    return true;
+  }
+  /** Its answer on the way: it arrives when what this returns is called. */
+  answers() {
+    this.answered = true;
+    return () => this.tell(this.invite, '200 OK', ['Content-Type: application/sdp'], 'v=0\r\n');
+  }
+}
+
+/** The page on the library that is really used. Its timers, half a minute long, must not keep the tests waiting. */
+async function openWithLibrary() {
+  page.close();
+  put('WebSocket', class {});
+  put('RTCSessionDescription', class { constructor(d) { Object.assign(this, d); } });
+  put('RTCPeerConnection', class {
+    iceGatheringState = 'complete';
+    signalingState = 'have-local-offer';
+    localDescription = { type: 'offer', sdp: 'v=0\r\n' };
+    addEventListener() {}
+    addTrack() {}
+    getReceivers() { return []; }
+    getSenders() { return []; }
+    async createOffer() { return this.localDescription; }
+    async setLocalDescription() {}
+    async setRemoteDescription() { if (this.signalingState === 'closed') throw new Error('closed'); }
+    close() { this.signalingState = 'closed'; }
+  });
+  const wait = kept.setTimeout.value;
+  put('setTimeout', (f, ms, ...rest) => (ms > 1000 ? wait(f, ms, ...rest).unref() : wait(f, ms, ...rest)));
+  const JsSIP = createRequire(path.join(SRC, '..', 'package.json'))('jssip');
+  await open({ UA: JsSIP.UA, WebSocketInterface: Switch });
+  window.RTCPeerConnection = RTCPeerConnection;
+  return Switch.last;
+}
+
+test('Hang up in the moment of the answer ends the call on the switch, 911 as well', async () => {
+  for (const number of ['911', '933', '3035550100']) {
+    // Disconnect ends an ordinary call in the same way, and takes the phone down with it.
+    for (const leave of [() => phone().hangup(), ...(number === '3035550100' ? [() => phone().disconnect()] : [])]) {
+      const there = await openWithLibrary();
+      phone().dial(number);
+      await settled();
+      assert.equal(phone().call.phase, 'early', number);
+      const arrive = there.answers();
+      leave();
+      assert.equal(phone().call.phase, 'ended');
+      await settled();
+      assert.ok(there.up, 'the answer had left before the switch heard of it');
+      arrive();
+      await settled();
+      assert.deepEqual(there.got.slice(-3), ['CANCEL', 'ACK', 'BYE'], number);
+      assert.ok(!there.up, `${number}: over where the page says it is`);
+      // The switch says it again until it has heard that the answer arrived.
+      arrive();
+      await settled();
+      assert.deepEqual(there.got.slice(-2), ['BYE', 'ACK'], 'and is told, not hung up on twice');
+      assert.equal(phone().call.phase, 'ended');
+    }
+  }
+});
+
+test('an answer nobody crossed is a call, and a call given up before the answer is only taken back', async () => {
+  const there = await openWithLibrary();
+  phone().dial('911');
+  await settled();
+  there.answers()();
+  await settled();
+  assert.equal(phone().call.phase, 'up');
+  assert.ok(there.up && there.got.at(-1) === 'ACK', 'nobody hangs up on it');
+  phone().disconnect();
+  await settled();
+  assert.ok(there.up, 'nothing but Hang up ends it');
+  phone().hangup();
+  await settled();
+  assert.deepEqual([there.up, there.got.at(-1)], [false, 'BYE']);
+
+  const other = await openWithLibrary();
+  phone().dial('911');
+  await settled();
+  phone().hangup();
+  await settled();
+  assert.ok(!other.up);
+  assert.deepEqual(other.got.slice(-2), ['CANCEL', 'ACK'], 'the last being for the 487');
+});
+
+test('Hang up as the answer is being taken in is said once, and not as a failure', async () => {
+  const there = await openWithLibrary();
+  phone().dial('911');
+  await settled();
+  there.answers()();
+  phone().hangup();
+  await settled();
+  assert.ok(!there.up);
+  assert.deepEqual([phone().call.phase, phone().call.endedReason], ['ended', '']);
 });
 
 test('the notice and the terms never take the place of the call', () => {

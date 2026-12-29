@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { may } from '../lib/may';
 import { api } from '../lib/api';
 import { patch, post } from '../lib/hooks';
 import { Button, ErrorNote, Field, Input, Select, Toggle, cx } from './ui';
@@ -245,9 +246,12 @@ export function AgentPanel(
   const vars: Record<string, string> = settings.dynamic_variables ?? {};
   const entries = Object.entries(vars);
   const [draft, setDraft] = useState<{ key: string; value: string }>({ key: '', value: '' });
+  // Support staff change the words and not the agent: see AGENT in pages/Routing.tsx.
+  const whole = may('PATCH /api/routing/:resource/:id#agent_settings');
 
   return (
     <div className="space-y-4">
+      {whole && <>
       <TemplateHeader form={form} set={set} row={row} applied={applied} onApplied={onApplied} />
       <CatalogNote catalog={catalog} />
       <div className="grid gap-4 sm:grid-cols-2">
@@ -269,6 +273,7 @@ export function AgentPanel(
           </Select>
         </Field>
       </div>
+      </>}
 
       {mode === 'speaks' && (
         <Field label="What it says first" hint="Spoken, not a recording. {{caller_name}} and other variables work here.">
@@ -301,7 +306,7 @@ export function AgentPanel(
         />
       </Field>
 
-      {workflow && (
+      {workflow && whole && (
         <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
           <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Workflow</p>
           <p className="mb-3 text-xs text-slate-500 dark:text-neutral-400">
@@ -315,6 +320,7 @@ export function AgentPanel(
         </div>
       )}
 
+      {whole && <>
       <div className="border-t border-slate-200 pt-4 dark:border-neutral-800">
         <p className="text-xs font-medium text-slate-700 dark:text-neutral-300">Dynamic variables</p>
         <p className="mb-2 text-xs text-slate-500 dark:text-neutral-400">
@@ -395,6 +401,7 @@ export function AgentPanel(
           />
         </Field>
       </div>
+      </>}
     </div>
   );
 }

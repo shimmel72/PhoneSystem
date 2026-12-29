@@ -9,6 +9,7 @@ import {
   Badge, Button, Column, DataTable, ErrorNote, Field, Input, Modal, Select, StatusDot,
   statusTone, Toggle,
 } from './ui';
+import { PhoneNumber } from './PhoneNumber';
 
 /**
  * A line, and the form for one.
@@ -477,7 +478,11 @@ export function LinesTable({
     {
       key: 'number',
       header: 'Ext',
-      render: (e) => <span className="tnum font-medium text-slate-900 dark:text-neutral-100">{e.number}</span>,
+      render: (e) => (
+        <span className="font-medium text-slate-900 dark:text-neutral-100">
+          <PhoneNumber value={e.number} is="extension" name={e.display_name} />
+        </span>
+      ),
     },
     {
       key: 'name',
@@ -622,7 +627,7 @@ export function LinesTable({
             </Button>
           )}
           {canEdit && (
-            <Button
+            <Button needs="DELETE /api/extensions/:id"
               size="sm"
               variant="ghost"
               onClick={() => {

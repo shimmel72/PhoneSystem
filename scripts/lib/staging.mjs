@@ -21,7 +21,7 @@ import path from 'node:path';
 const KEEP = new Set([
   'NODE_ENV', 'PORT', 'DB_PATH', 'SECRET_KEY', 'TOKEN_TTL', 'APP_TOKEN_TTL', 'APP_IDLE_MINUTES', 'TRUST_PROXY',
   'RECORDINGS_DIR', 'RECORDINGS_ARCHIVE_DIR', 'VOICEMAIL_DIR', 'FAX_DIR', 'PORTING_DIR', 'TEXTING_MEDIA_DIR',
-  'AUTH_RATE_LIMIT', 'API_RATE_LIMIT', 'AUDIT_LOG_MAX_MB', 'AUDIT_LOG_RETENTION_YEARS',
+  'AUTH_RATE_LIMIT', 'API_RATE_LIMIT', 'LIVE_STREAMS_MAX', 'AUDIT_LOG_MAX_MB', 'AUDIT_LOG_RETENTION_YEARS',
   'TAX_RATE', 'PLATFORM_NAME', 'PLATFORM_TIMEZONE', 'MFA_REQUIRED', 'MFA_APP', 'MFA_ISSUER',
   'IDLE_MINUTES', 'PHI_IDLE_MINUTES', 'SESSION_MAX_HOURS', 'SETUP_LINK_DAYS', 'QUOTE_REMIND_DAYS',
   'BILLING_PRORATION', 'CDR_RETENTION_YEARS', 'ACCOUNT_RECORD_RETENTION_YEARS', 'PAYOUT_MINIMUM_CENTS',
@@ -106,6 +106,9 @@ const REACHES_OUT = [
     "UPDATE webhook_endpoints SET enabled = 0, disabled_reason = 'This is a copy for testing'"],
   ['webhook_deliveries', 'webhook message(s) waiting to go', "status IN ('pending', 'sending')",
     "UPDATE webhook_deliveries SET status = 'failed', error = 'This is a copy for testing' WHERE status IN ('pending', 'sending')"],
+  ['connector_jobs', 'notice(s) waiting for a connected service', "status IN ('pending', 'sending')", 'DELETE FROM connector_jobs'],
+  ['connections', 'connected service(s), such as a Slack channel', '1 = 1', 'DELETE FROM connections'],
+  ['connector_apps', 'registration(s) at a service customers connect', "enabled = 1 OR client_secret != ''", "UPDATE connector_apps SET enabled = 0, client_secret = ''"],
   ['redirect_accounts', 'phone maker account(s) that say where phones register', '1 = 1', 'DELETE FROM redirect_accounts'],
   ['redirect_orphans', 'phone(s) waiting to be taken off a phone maker\'s service', '1 = 1', 'DELETE FROM redirect_orphans'],
   ['push_tokens', 'mobile app(s) that could be rung', '1 = 1', 'DELETE FROM push_tokens'],

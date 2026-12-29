@@ -508,7 +508,19 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         setNote(joining.current);
         joining.current = '';
       };
+      let finished = false;
       const finish = (e: any) => {
+        // Hung up in the same moment as the other side answered: the answer is
+        // on its way here while the call is being taken back, and the library
+        // then takes no notice of it. The switch would keep the call for half a
+        // minute with nobody on this end of it, and a dispatcher at the other.
+        // With this mark, which the library sets itself on a call taken back
+        // before anything was heard of it, it accepts the answer and hangs up.
+        // Only a call that was taken back from here is ever marked.
+        if (direction === 'out' && e?.originator === 'local' && e?.cause === 'Canceled') session._is_canceled = true;
+        // The library can say it twice of a call hung up just as it was answered.
+        if (finished) return;
+        finished = true;
         ringer.stop(session);
         if (/911$/.test(target) && direction === 'out' && initial.emergency) {
           ringBack(Date.now() + RING_BACK_MS);

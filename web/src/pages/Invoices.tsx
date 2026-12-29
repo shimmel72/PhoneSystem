@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { post, useAction } from '../lib/hooks';
 import { date, dateTime, money, number, ordinal } from '../lib/format';
 import {
@@ -55,7 +56,7 @@ export function Invoices() {
   const [open, setOpen] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const { isSuper, user, canPrice } = useAuth();
+  const { isPlatform, user, canPrice } = useAuth();
   const toast = useToast();
   // Under Co-Op the platform bills this reseller's customers. They read the
   // invoices here and are paid from Payouts; the buttons that change an
@@ -107,7 +108,7 @@ export function Invoices() {
 
   const columns: Column<Invoice>[] = [
     // Ticks are for the bulk actions, and a Co-Op reseller has none.
-    ...(bills ? [{
+    ...(bills && may('POST /api/billing/invoices/issue') ? [{
       key: 'pick',
       header: (
         <input
@@ -177,7 +178,7 @@ export function Invoices() {
               <option value="void">Void</option>
             </Select>
             {/* Every invoice the filter matches, not only the ones listed. */}
-            <Button
+            <Button needs="GET /api/billing/invoices.csv"
               onClick={() =>
                 download(`/billing/invoices.csv${qs({ status })}`, 'invoices.csv').catch((err) =>
                   toast(err?.message ?? 'Could not download the invoices', 'critical'),
@@ -187,14 +188,14 @@ export function Invoices() {
               Export CSV
             </Button>
             {bills && (
-              <Button variant="primary" onClick={() => setRunning(true)}>
+              <Button needs="POST /api/billing/invoices/generate" variant="primary" onClick={() => setRunning(true)}>
                 Run billing now
               </Button>
             )}
             {/* The year's money, laid out for a return. A new tab, because it
                 is read beside a return rather than instead of this list, and
                 the operator's alone: it shows every reseller's earnings. */}
-            {isSuper && (
+            {isPlatform && (
               <Button as="a" href="/tax-tool" target="_blank" rel="noopener noreferrer">
                 Tax Tool
               </Button>
@@ -228,10 +229,10 @@ export function Invoices() {
         </Card>
       )}
       <CardPaymentStatus />
-      {isSuper && <CollectionsSettings />}
-      {isSuper && <PartMonths />}
+      {isPlatform && may('GET /api/billing/collections/settings') && <CollectionsSettings />}
+      {isPlatform && may('GET /api/billing/proration') && <PartMonths />}
       <BillingSchedule onOpen={setOpen} />
-      <ChargesAndCredit manage={bills && canPrice} />
+      <ChargesAndCredit manage={bills && canPrice && may('POST /api/billing/charges')} />
 
       <Card>
         {/* What to do with the ticked invoices. Deleting is for a run made
@@ -241,11 +242,11 @@ export function Invoices() {
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-3 text-sm dark:border-neutral-800">
             <span className="font-medium text-slate-900 dark:text-neutral-100">{chosen.length} selected</span>
             {drafts.length > 0 && (
-              <Button size="sm" disabled={issue.isPending} onClick={() => issue.mutate(drafts.map((i) => i.id))}>
+              <Button needs="POST /api/billing/invoices/issue" size="sm" disabled={issue.isPending} onClick={() => issue.mutate(drafts.map((i) => i.id))}>
                 Issue {drafts.length} draft{drafts.length === 1 ? '' : 's'}
               </Button>
             )}
-            <Button
+            <Button needs="POST /api/billing/invoices/delete"
               size="sm"
               variant="danger"
               disabled={!removable.length || remove.isPending}
@@ -290,7 +291,7 @@ export function Invoices() {
  * page.
  */
 function CardPaymentStatus() {
-  const { isSuper } = useAuth();
+  const { isPlatform: isSuper } = useAuth();
   const { data } = useQuery({ queryKey: ['card-payments', 'status'], queryFn: () => api<CardPayments>('/billing/card-payments') });
   if (!data) return null;
   const problems = data.problems ?? [];
@@ -329,7 +330,7 @@ function CardPaymentStatus() {
  * invoice, and the date the automatic run next acts on it.
  */
 function BillingSchedule({ onOpen }: { onOpen: (id: number) => void }) {
-  const { isSuper } = useAuth();
+  const { isPlatform: isSuper } = useAuth();
   const [shown, setShown] = useState(false);
   const { data: rows = [] } = useQuery({
     queryKey: ['billing-schedule'],

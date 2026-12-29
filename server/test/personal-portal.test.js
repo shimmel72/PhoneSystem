@@ -1,5 +1,6 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { demoPortal, ADMIN, USER, SUPER } from './helpers/demo.js';
@@ -313,6 +314,7 @@ describe('what the page may reach', () => {
       [/\/e911\/:id/, 'web'],
       [/\/texting\/numbers\/:id/, 'did'],
       [/\/texting\/media\/:id/, 'did'],
+      [/\/system\/originate\/:call/, 'call'],
     ];
     const BODY = {
       'PATCH /api/extensions/:id': { dnd: true },
@@ -321,6 +323,12 @@ describe('what the page may reach', () => {
       'POST /api/voicemail/:id/forward': { to: [ids.mine.box], box_id: ids.mine.box },
       'POST /api/texting/numbers/:id/messages': { to: '+12125550001', body: 'hello', text: 'hello' },
     };
+    // A call is asked after by a number nobody can guess, and by whoever placed it.
+    const lines = (await as(ADMIN, '/system/registrations')).body.data.filter((r) => r.registered && r.extension);
+    const placed = await as(ADMIN, '/system/originate', { method: 'POST', body: { from: lines[0].extension, to: '2165550143' } });
+    assert.equal(placed.status, 200, placed.text);
+    ids.colleague.call = placed.body.data.call_id;
+    ids.elsewhere.call = randomUUID();
     let asked = 0;
     for (const line of PERSONAL_ROUTES) {
       const [method, pattern] = line.split(' ');
@@ -331,7 +339,7 @@ describe('what the page may reach', () => {
       // For the browser phone's address, a colleague's desk phone too.
       if (kind[1] === 'web') targets.push(ids.colleague.desk, ids.elsewhere.desk);
       for (const id of targets) {
-        const url = pattern.replace(':id', id).replace(':kind', 'unavail').replace(':folder', 'old').replace(':peer', '%2B12125550001').replace('/api', '');
+        const url = pattern.replace(':id', id).replace(':call', id).replace(':kind', 'unavail').replace(':folder', 'old').replace(':peer', '%2B12125550001').replace('/api', '');
         const res = await call(url, token, { method, ...(method === 'GET' ? {} : { body: BODY[line] ?? {} }) });
         assert.ok([403, 404].includes(res.status), `${method} ${url} answered ${res.status} ${res.text.slice(0, 160)}`);
         assert.ok(!res.text.includes(SECRET), `${method} ${url}`);
@@ -348,7 +356,7 @@ describe('what the page may reach', () => {
 
   test('the lists hold their own things, whatever filter is asked for', async () => {
     const lists = [
-      '/my', '/voicemail', '/voicemail/summary', '/voicemail/boxes', '/cdrs', '/cdrs/summary', '/cdrs/timeseries', '/cdrs/export',
+      '/my', '/my/phones', '/voicemail', '/voicemail/summary', '/voicemail/boxes', '/cdrs', '/cdrs/summary', '/cdrs/timeseries', '/cdrs/export',
       '/recordings', '/recordings/summary', '/e911', '/softphone', '/texting', '/organisation/directory', '/organisation/directory.csv',
       '/auth/me', '/auth/sessions', '/auth/devices', '/legal/pending', '/legal/notice',
     ];

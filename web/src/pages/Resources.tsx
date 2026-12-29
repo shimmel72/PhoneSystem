@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useTenantScope } from '../lib/tenant';
 import { del, patch, post, useAction, usePaging } from '../lib/hooks';
 import { dateTime, phone } from '../lib/format';
@@ -153,7 +154,7 @@ export function Resources() {
                   <Button size="sm" onClick={() => setEditing(r)}>
                     Edit
                   </Button>
-                  <Button
+                  <Button needs="DELETE /api/resources/fax/:id"
                     size="sm"
                     variant="ghost"
                     onClick={() => confirm(`Remove ${r.name}?`) && remove.mutate(r)}
@@ -240,12 +241,14 @@ export function Resources() {
         )}
       </Card>
 
-      <FaxLog
-        params={params}
-        ready={ready}
-        canEdit={canEdit}
-        lines={rows.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata')}
-      />
+      {may('GET /api/resources/fax-messages') && (
+        <FaxLog
+          params={params}
+          ready={ready}
+          canEdit={canEdit}
+          lines={rows.filter((r) => r.kind === 'web_fax' || r.kind === 'fax_ata')}
+        />
+      )}
 
       {creating && <CreateModal onClose={() => setCreating(false)} invalidate={key} params={params} />}
       {editing && <FaxModal line={editing} onClose={() => setEditing(null)} invalidate={key} params={params} />}
@@ -310,7 +313,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
 
   const create = useAction({
     request: () =>
-      post(`/resources${qs(params)}`, {
+      post(`/resources${qs(params)}`, onlyWhatMay('POST /api/resources', {
         kind: form.kind,
         name: form.name,
         ...(needsNumber ? { number } : {}),
@@ -322,7 +325,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
           ? { vendor: form.vendor, model: form.model, mac_address: form.mac_address }
           : {}),
         tenant_id: params.tenantId,
-      }),
+      })),
     invalidate: [invalidate, ['resources'], ['extensions'], ['voicemail-boxes'], ['devices'], ['dids']],
     success: (d: any) => `${d.name} created`,
     onDone: onClose,
@@ -352,7 +355,9 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
 
         <Field label="What to create" hint={kindInfo?.hint}>
           <Select value={form.kind} onChange={(e) => set({ kind: e.target.value })}>
-            {Object.entries(KIND_LABEL).map(([v, l]) => (
+            {/* A web fax line has to be told where faxes are emailed, which
+                support staff are not given to decide. */}
+            {Object.entries(KIND_LABEL).filter(([v]) => v !== 'web_fax' || may('POST /api/resources#deliver_to')).map(([v, l]) => (
               <option key={v} value={v}>
                 {l}
               </option>
@@ -469,7 +474,7 @@ function CreateModal({ onClose, invalidate, params }: { onClose: () => void; inv
         )}
 
         {form.kind === 'mailbox' && (
-          <Field label="Email messages to" hint="Optional. A mailbox with no email is checked by dialling *98.">
+          <Field needs="POST /api/resources#email" label="Email messages to" hint="Optional. A mailbox with no email is checked by dialling *98.">
             <Input
               type="email"
               value={form.email}
@@ -508,11 +513,11 @@ function FaxModal({
 
   const save = useAction({
     request: () =>
-      patch(`/resources/fax/${line.id}`, {
+      patch(`/resources/fax/${line.id}`, onlyWhatMay('PATCH /api/resources/fax/:id', {
         name: form.name,
         deliver_to: form.deliver_to,
         ...(form.did_id ? { did_id: form.did_id } : {}),
-      }),
+      })),
     invalidate: [invalidate, ['resources'], ['dids']],
     success: 'Fax line saved',
     onDone: onClose,
@@ -561,7 +566,7 @@ function FaxModal({
         </Field>
 
         {line.kind === 'web_fax' && (
-          <Field label="Deliver received faxes to" hint="Where the received TIFF is emailed">
+          <Field needs="PATCH /api/resources/fax/:id#deliver_to" label="Deliver received faxes to" hint="Where the received TIFF is emailed">
             <Input
               type="email"
               value={form.deliver_to}

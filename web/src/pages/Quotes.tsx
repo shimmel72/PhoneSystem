@@ -136,7 +136,7 @@ const MODEL_LABEL: Record<string, (rate: number) => string> = {
 };
 
 export function Quotes() {
-  const { isSuper } = useAuth();
+  const { isPlatform: isSuper } = useAuth();
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<number | null>(null);
@@ -253,7 +253,7 @@ export function Quotes() {
         title="Quotes"
         subtitle="Price a deal, see what it earns, and turn a won one into an account"
         actions={
-          <Button variant="primary" onClick={() => setCreating(true)}>
+          <Button needs="POST /api/quotes" variant="primary" onClick={() => setCreating(true)}>
             New quote
           </Button>
         }
@@ -414,7 +414,7 @@ function QuoteDetail({
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex gap-2">
             {!settled && (
-              <Button onClick={() => setEditing(true)} disabled={!options}>
+              <Button needs="PATCH /api/quotes/:id" onClick={() => setEditing(true)} disabled={!options}>
                 Edit
               </Button>
             )}
@@ -422,7 +422,7 @@ function QuoteDetail({
             {/* The prospect's own link. Minted on demand rather than at
                 create time, so a quote nobody sends never has one. */}
             {!settled && (
-              <Button disabled={link.isPending} onClick={() => link.mutate(quote.has_link)}>
+              <Button needs="POST /api/quotes/:id/link" disabled={link.isPending} onClick={() => link.mutate(quote.has_link)}>
                 {link.isPending ? 'Copying…' : quote.has_link ? 'Copy a new link' : 'Copy the link'}
               </Button>
             )}
@@ -433,14 +433,14 @@ function QuoteDetail({
                 {/* Two ways to send, and they claim different things. This
                     one hands it to a mail server; the other records that
                     somebody sent it themselves. */}
-                <Button
+                <Button needs="POST /api/quotes/:id/status"
                   disabled={move.isPending || quote.gaps.length > 0}
                   title={quote.gaps.length ? `Not ready: ${quote.gaps.join(', ')}` : undefined}
                   onClick={() => move.mutate('sent')}
                 >
                   I sent it myself
                 </Button>
-                <Button
+                <Button needs="POST /api/quotes/:id/email"
                   variant="primary"
                   disabled={email.isPending || quote.gaps.length > 0}
                   title={quote.gaps.length ? `Not ready: ${quote.gaps.join(', ')}` : undefined}
@@ -452,27 +452,27 @@ function QuoteDetail({
             )}
             {/* Nothing went out, and it could. */}
             {quote.status !== 'draft' && ['failed', 'skipped', 'pending'].includes(quote.delivery_status) && (
-              <Button disabled={email.isPending} onClick={() => email.mutate(undefined)}>
+              <Button needs="POST /api/quotes/:id/email" disabled={email.isPending} onClick={() => email.mutate(undefined)}>
                 {email.isPending ? 'Sending…' : 'Try emailing again'}
               </Button>
             )}
             {(quote.status === 'sent' || quote.status === 'expired') && (
               <>
-                <Button disabled={move.isPending} onClick={() => move.mutate('declined')}>
+                <Button needs="POST /api/quotes/:id/status" disabled={move.isPending} onClick={() => move.mutate('declined')}>
                   Declined
                 </Button>
-                <Button variant="primary" disabled={move.isPending} onClick={() => move.mutate('accepted')}>
+                <Button needs="POST /api/quotes/:id/status" variant="primary" disabled={move.isPending} onClick={() => move.mutate('accepted')}>
                   Accepted
                 </Button>
               </>
             )}
             {quote.status === 'accepted' && !quote.converted_tenant_id && (
-              <Button variant="primary" disabled={convert.isPending} onClick={() => convert.mutate(undefined)}>
+              <Button needs="POST /api/quotes/:id/convert" variant="primary" disabled={convert.isPending} onClick={() => convert.mutate(undefined)}>
                 {convert.isPending ? 'Opening…' : 'Open the account'}
               </Button>
             )}
             {!quote.converted_tenant_id && (
-              <Button
+              <Button needs="DELETE /api/quotes/:id"
                 variant="ghost"
                 onClick={() => confirm(`Delete ${quote.reference}?`) && remove.mutate(undefined)}
               >
@@ -900,7 +900,7 @@ const blankItem = (kind: Item['kind']): Item => ({
 function QuoteEditor({
   quote, options, invalidate, onClose,
 }: { quote?: Quote; options: Options; invalidate: any[]; onClose: () => void }) {
-  const { isSuper } = useAuth();
+  const { isPlatform: isSuper } = useAuth();
   const [form, setForm] = useState({
     reseller_id: quote?.reseller_id ?? options.resellers[0]?.id ?? 0,
     prospect_name: quote?.prospect_name ?? '',

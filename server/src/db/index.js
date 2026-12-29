@@ -635,6 +635,12 @@ export const ADDED_COLUMNS = [
   // rings twelve phones and is then passed on is many records and one of these
   // (services/call-watch.js). Empty where the portal did not hear the call.
   ['cdrs', 'linkedid', "TEXT NOT NULL DEFAULT ''"],
+  // Whether a webhook may carry the words of a text, off unless ticked; whether
+  // the message waiting to go is stored encrypted, which one with words is; and
+  // until when it is worth sending, for a ringing phone (services/webhooks.js).
+  ['webhook_endpoints', 'include_words', 'INTEGER NOT NULL DEFAULT 0'],
+  ['webhook_deliveries', 'sealed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['webhook_deliveries', 'expires_at', 'TEXT'],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must
@@ -1918,6 +1924,9 @@ function encryptStoredSecrets() {
     // the account-wide provisioning password above.
     ['reseller_payout_details', 'account_number'],
     ['reseller_tax_forms', 'tax_id'],
+    // And what opens a connected service, such as a customer's Slack channel.
+    ['connections', 'credential'],
+    ['connector_apps', 'client_secret'],
   ];
   let done = 0;
   const run = db.transaction(() => {

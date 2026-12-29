@@ -182,6 +182,44 @@ describe('through the portal, as each kind of person', () => {
     assert.equal((await portal.call(`/system/originate/${placed}`, { token: await portal.login(twin) })).status, 404);
   });
 
+  test('the phones a person may call from by pressing a number are their own, whatever their role', async () => {
+    const t = tenantOf();
+    // A phone they carry on a line that is a colleague's; one of a colleague's on
+    // it; a phone no call can be made from; and a phone of another account with
+    // the same person number, as ids and numbers meet between accounts.
+    portal.inDb(`
+      const u = db.prepare("SELECT id FROM users WHERE email = '${USER}'").get().id;
+      const line = db.prepare("SELECT id FROM extensions WHERE number = '${theirs}' AND tenant_id = ${t}").get().id;
+      const own = db.prepare("SELECT id FROM extensions WHERE number = '${mine}' AND tenant_id = ${t}").get().id;
+      const other = db.prepare('SELECT id FROM tenants WHERE id != ${t} ORDER BY id').get().id;
+      const add = db.prepare("INSERT INTO devices (id, tenant_id, extension_id, user_id, label, kind, sip_username, sip_password) VALUES (?, ?, ?, ?, ?, ?, ?, 'x')");
+      add.run(1100, ${t}, line, u, 'carried', 'mobile', 'own-carried');
+      add.run(1101, ${t}, line, null, 'a colleague desk', 'desk_phone', 'own-colleague');
+      add.run(1102, ${t}, own, null, 'fax box', 'fax_ata', 'own-fax');
+      const there = db.prepare("INSERT INTO extensions (tenant_id, number, display_name) VALUES (?, '${mine}8', 'There')").run(other).lastInsertRowid;
+      add.run(1103, other, there, u, 'elsewhere', 'desk_phone', 'own-elsewhere');
+      return 1;`);
+    const phones = async (who) => (await portal.call('/my/phones', { token: await tokenOf(who) })).body.data;
+    const got = await phones(USER);
+    assert.equal(got.line, mine);
+    const labels = got.phones.map((p) => p.label);
+    for (const l of ['on', 'off', 'carried']) assert.ok(labels.includes(l), `${l}: ${labels}`);
+    for (const l of ['a colleague desk', 'fax box', 'elsewhere']) assert.ok(!labels.includes(l), l);
+    assert.equal(got.phones.find((p) => p.label === 'carried').line, theirs);
+    assert.deepEqual(Object.keys(got.phones[0]).sort(), ['id', 'kind', 'label', 'line']);
+    // What it offers, the server takes.
+    const res = await ring(USER, { from: theirs, to: '2165550143', device_id: 1100 });
+    assert.ok([200, 409].includes(res.status), res.text);
+
+    // An administrator may ring any line through the API; the button has their own.
+    const admin = await phones(ADMIN);
+    const adminLines = portal.inDb(`return db.prepare("SELECT e.number FROM extensions e JOIN users u ON u.id = e.user_id WHERE u.email = '${ADMIN}'").all().map((e) => e.number)`);
+    assert.ok(admin.phones.every((p) => adminLines.includes(p.line)), JSON.stringify(admin));
+    // Staff have no phone on an account, though a person has the same number.
+    for (const who of [SUPER, RESELLER]) assert.deepEqual(await phones(who), { line: null, lines: [], phones: [] }, who);
+    portal.inDb('db.prepare("DELETE FROM devices WHERE id BETWEEN 1100 AND 1103").run(); return 1');
+  });
+
   test('a phone that is not connected is said to be, not rung', async () => {
     const off = await ring(USER, { from: mine, to: '2165550143', device_id: 1001 });
     assert.equal(off.status, 409, off.text);
@@ -267,11 +305,29 @@ describe('on a real switch', { skip: NO_SWITCH }, () => {
     await quiet();
   });
 
-  test('busy is busy, not a success', async () => {
+  test('busy is busy, not a success, and the open page of whoever pressed it hears so at once', async () => {
+    const { signToken } = await import('../src/middleware/auth.js');
+    const { openStream, closeStreams } = await import('../src/lib/live-stream.js');
+    const page = (name) => {
+      const id = db.prepare("INSERT INTO users (tenant_id, email, name, role, account_kind, password_hash) VALUES (?, ?, ?, 'customer_admin', 'portal', 'x')").run(T, `${name}@example.com`, name).lastInsertRowid;
+      const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+      const got = [];
+      openStream(
+        { user, tokenAudience: 'portal', headers: { authorization: `Bearer ${signToken(user, 'portal', { mfaOk: true })}` } },
+        { on() {}, writeHead() {}, write: (t) => got.push(t), end() {}, destroy() {}, writableLength: 0 },
+      );
+      return { user, got };
+    };
+    const [mine, colleague] = [page('presses'), page('colleague')];
     answer = busy;
-    const call = await place('2125550143');
-    assert.equal((await ends(call.call_id)).state, 'busy');
+    const req = { ...REQ, user: { ...mine.user, is_staff: false } };
+    const call = await placeCall({ req, tenant: tenant(), line: '1002', to: '2125550143' });
+    await until('the page to hear', () => mine.got.length > 1);
+    assert.deepEqual(JSON.parse(mine.got[1].split('data: ')[1]), placedCall({ req, id: call.call_id }));
+    assert.equal(placedCall({ req, id: call.call_id }).state, 'busy');
+    assert.equal(colleague.got.length, 1);
     assert.deepEqual(left, []);
+    closeStreams();
   });
 
   test('rung out is not picked up; and the line is not rung twice at once', async () => {

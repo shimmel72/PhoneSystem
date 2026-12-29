@@ -57,7 +57,7 @@ function callingTerms(p: Plan): string {
  * around it is an edit box around their own bill.
  */
 export function Plans() {
-  const { isSuper, user } = useAuth();
+  const { isPlatform: isSuper, user } = useAuth();
   const [editing, setEditing] = useState<Plan | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -105,7 +105,7 @@ export function Plans() {
           // would be inventing something with no wholesale behind it: nothing
           // it cost, nothing owed on it, and the whole price shown as margin.
           isSuper ? (
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Button needs="POST /api/billing/plans" variant="primary" onClick={() => setCreating(true)}>
               New plan
             </Button>
           ) : null
@@ -158,10 +158,10 @@ export function Plans() {
               <div className="mt-4 flex items-center gap-2 pt-1">
                 {canEdit(p) && (
                   <>
-                    <Button size="sm" onClick={() => setEditing(p)}>
+                    <Button needs="PATCH /api/billing/plans/:id" size="sm" onClick={() => setEditing(p)}>
                       {isSuper ? 'Edit' : 'Change your price'}
                     </Button>
-                    <Button
+                    <Button needs="DELETE /api/billing/plans/:id"
                       size="sm"
                       variant="ghost"
                       onClick={() => confirm(`Delete the ${p.name} plan?`) && remove.mutate(p)}
@@ -172,7 +172,7 @@ export function Plans() {
                 )}
                 {canPrice(p) && (
                   <>
-                    <Button size="sm" onClick={() => setEditing(p)}>
+                    <Button needs="POST /api/billing/plans/:id/resell" size="sm" onClick={() => setEditing(p)}>
                       Set your price
                     </Button>
                     {/* Said rather than left to be inferred from a blank. A

@@ -115,6 +115,55 @@ test('a timer leaves the page alone when time ended the session, and not when so
   }
 });
 
+test('why it ended is still there for the sign-in page, however long that takes to load', async () => {
+  // What the next page to load finds: the same storage, and nothing else.
+  const loaded = (pathname) => {
+    globalThis.location = { pathname, href: pathname };
+    return import(`${API}?page=${(count += 1)}`);
+  };
+  answer = over('revoked');
+  await assert.rejects(web.api('/auth/me'));
+  assert.ok(left());
+  // The form is drawn on the page that is leaving as well, and is gone with it.
+  assert.equal(web.whyEnded(), 'over: revoked');
+  web.saidWhyEnded();
+  web = await loaded('/login');
+  assert.equal(web.whyEnded(), 'over: revoked');
+  web.saidWhyEnded();
+  assert.equal(web.whyEnded(), '', 'said once');
+  assert.equal((await loaded('/login')).whyEnded(), '');
+});
+
+test('and is never said of somebody who signs in there', async () => {
+  const LEE = token(8);
+  // Before it was read, on the page that is leaving.
+  answer = over('disabled');
+  await assert.rejects(web.api('/devices'));
+  web.setToken(LEE);
+  assert.equal(web.whyEnded(), '');
+  // An answer about the last person that comes in only now changes nothing.
+  web = await page();
+  answer = () => {
+    web.setToken(LEE);
+    return over('disabled')();
+  };
+  await assert.rejects(web.api('/devices'));
+  assert.deepEqual([web.whyEnded(), web.getToken(), left()], ['', LEE, false]);
+});
+
+test('the sign-in page opened with a session that is over says why, and a sign-in that failed there is not one', async () => {
+  globalThis.location = { pathname: '/login', href: '/login' };
+  answer = over('disabled');
+  await assert.rejects(web.api('/auth/me'));
+  assert.deepEqual([web.whyEnded(), web.getToken()], ['over: disabled', null]);
+  web.saidWhyEnded();
+  // Half signed in on this page for too long: the form says so itself.
+  web.setToken(token(8));
+  answer = over('expired');
+  await assert.rejects(web.api('/auth/mfa/verify', { method: 'POST', body: {} }));
+  assert.equal(web.whyEnded(), '');
+});
+
 test('ended by somebody, only a 911 call keeps the page', async () => {
   for (const why of BY_SOMEBODY) {
     for (const [phone, stays] of [[['911', 'call'], true], [['call'], false], [['callback'], false], [['call', 'callback'], false]]) {
@@ -373,7 +422,7 @@ test('911 and 933 are known in every form people type', () => {
   assert.equal(cleanDial('+1 (310) 555-0100'), '+13105550100');
 });
 
-test('the pages use it', () => {
+test('the pages use it', async () => {
   const read = (f) => fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'web', 'src', f), 'utf8');
   const phone = read('components/softphone.tsx');
   assert.match(phone, /holdPage\(\(\) => \{/);
@@ -388,9 +437,18 @@ test('the pages use it', () => {
   assert.equal(phone.match(/void ifAllowed\(target, \(\) =>/g).length, 4);
   assert.match(phone, /void askAboutSession\(\{ background: true \}\)/);
   assert.equal(phone.match(/uaRef\.current\.call\(|\.refer\(/g).length, 3, 'a new way of calling a number has to go through ifAllowed');
+  // A number on a page calls by the keypad's own way in, or rings the person's
+  // phone; and what it calls is asked at the moment of the press.
+  const numbers = read('components/PhoneNumber.tsx');
+  assert.equal(numbers.match(/\.dial\(|post\(/g).length, 2);
+  assert.match(numbers, /const number = numberToCall\(shownNumber, is\);\s+if \(!number\) return;[\s\S]*web\.dial\(number\);[\s\S]*post\('\/system\/originate', \{ from: line, to: number,/);
+  assert.ok(!/uaRef|jssip|\.refer\(|tel:/i.test(numbers));
+  assert.match(read('components/voicemail-parts.tsx'), /const number = numberToCall\(m\.caller_id_num\);[\s\S]*\{number && \([\s\S]*onCall\(number\)/);
   assert.match(read('pages/Phone.tsx'), /<Button disabled=\{phone\.onEmergency\} onClick=\{phone\.disconnect\}>Disconnect/);
   assert.match(read('pages/Phone.tsx'), /\{!config && phone\.call && \(/);
-  assert.match(read('pages/Login.tsx'), /useState\(whyEnded\)/);
+  assert.match(read('pages/Login.tsx'), /useState\(whyEnded\);\s+useEffect\(saidWhyEnded, \[\]\)/);
+  // Nor is it there to come back to once somebody has typed a password.
+  assert.equal(read('pages/Login.tsx').match(/await login\([^\n]*\n\s+setEnded\(''\)|\.then\(\(res\) => \{\s+setEnded\(''\)/g)?.length, 2);
   assert.match(read('lib/auth.tsx'), /forgetSession\(\);\s+return leavePage\(\(\) => \{\s+arrive\(null\);\s+startAfresh\(\);/);
   assert.match(read('lib/auth.tsx'), /addEventListener\('storage', changed\)/);
   // For somebody signed in, Back must not come to a page that takes the phone
@@ -402,9 +460,17 @@ test('the pages use it', () => {
   const personal = app.slice(app.indexOf("if (user.role === 'customer_user')"), app.indexOf('const isAdmin'));
   assert.match(personal, /<SoftphoneProvider key=\{[^\n]*user\.id\}`\}>\s*\{user\.password_due \? <><ChoosePassword \/><SoftphoneDock \/><\/> : \(\s*<Routes>/);
   assert.match(personal, /<Route element=\{<><Outlet \/><SoftphoneDock \/><\/>\}>\s*<Route path="\/q\/:token"/);
-  for (const f of ['pages/Login.tsx', 'pages/SetPassword.tsx']) {
-    assert.ok(!/navigate\('\/'\)/.test(read(f)) && read(f).includes("navigate('/', { replace: true })"), f);
+  for (const [f, to] of [['pages/Login.tsx', 'afterSignIn()'], ['pages/SetPassword.tsx', "'/'"]]) {
+    const went = read(f).match(/navigate\([^\n]*/g);
+    assert.ok(went.length && went.every((n) => n.startsWith(`navigate(${to}, { replace: true })`)), `${f}: ${went}`);
   }
+  // Where that is: the recording a link was about, and otherwise the front page.
+  const { cameFor, afterSignIn } = await import(path.join(import.meta.dirname, '..', '..', 'web', 'src', 'lib', 'after-sign-in.ts'));
+  for (const [address, to] of [['/recordings?id=12', '/recordings?id=12'], ['/calls', '/'], ['/recordings?id=12', '/recordings?id=12'], ['//evil.example/recordings?id=1', '/'], ['/recordings?id=1&x=//evil', '/'], ['/', '/']]) {
+    cameFor(address);
+    assert.equal(afterSignIn(), to, address);
+  }
+  assert.equal(app.match(/<Route path="\/login" element=\{<Navigate to=\{afterSignIn\(\)\} replace \/>\} \/>/g).length, 2);
   assert.match(read('pages/SetPassword.tsx'), /if \(phoneBusy\('911'\)\) return setError/);
   const layout = read('components/Layout.tsx');
   assert.ok(!layout.includes('<SoftphoneProvider'));

@@ -318,7 +318,7 @@ describe('the Voicemail page manages every mailbox', async () => {
     assert.doesNotMatch(page, /Settings on Users/);
     assert.doesNotMatch(page, /b\.shared\s*\?\s*canEdit/);
     assert.match(page, /\{canEdit && \(\s*<Button size="sm" onClick=\{\(\) => setEditing\(b\)\}>/);
-    assert.match(page, /\{canEdit && \(\s*<Button size="sm" variant="ghost" onClick=\{\(\) => setRemoving\(b\)\}>/);
+    assert.match(page, /\{canEdit && \(\s*<Button needs="DELETE \/api\/voicemail\/boxes\/:id" size="sm" variant="ghost" onClick=\{\(\) => setRemoving\(b\)\}>/);
   });
 
   test('every mailbox is listed without having to ask', () => {

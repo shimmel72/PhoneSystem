@@ -224,7 +224,7 @@ export function CollectionsSettings() {
 
           <ErrorNote error={save.error} />
           <div className="flex justify-end">
-            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
+            <Button needs="PUT /api/billing/collections/settings" variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
               {save.isPending ? 'Saving…' : 'Save'}
             </Button>
           </div>
@@ -299,7 +299,7 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
         {manage && (
           <div className="flex flex-wrap items-end gap-3">
             {data.restricted ? (
-              <Button disabled={change.isPending} onClick={() => change.mutate(false)}>
+              <Button needs="PUT /api/billing/collections/account/:tenantId/restriction" disabled={change.isPending} onClick={() => change.mutate(false)}>
                 Lift the restriction
               </Button>
             ) : (
@@ -311,7 +311,7 @@ export function AccountCollections({ tenantId, manage = false }: { tenantId?: nu
                   <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
                   Email the account
                 </label>
-                <Button
+                <Button needs="PUT /api/billing/collections/account/:tenantId/restriction"
                   variant="danger"
                   disabled={change.isPending}
                   onClick={() =>

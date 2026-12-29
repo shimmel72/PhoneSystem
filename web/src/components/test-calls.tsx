@@ -77,7 +77,7 @@ export function TestCallsCard() {
         <section className="space-y-3">
           <h3 className={heading}>On the switch</h3>
           <p className={says}>Every 15 minutes, to an echo on this server. It never reaches your carrier and costs nothing.</p>
-          <Toggle checked={d.inside.on} disabled={save.isPending} onChange={(on) => save.mutate({ inside: on })} label={d.inside.on ? 'On' : 'Off'} />
+          <Toggle needs="PUT /api/test-calls" checked={d.inside.on} disabled={save.isPending} onChange={(on) => save.mutate({ inside: on })} label={d.inside.on ? 'On' : 'Off'} />
           {d.inside.on && <Result last={d.inside.last} waiting="No result yet. The first comes a few minutes after the switch has it." />}
         </section>
 
@@ -122,7 +122,7 @@ export function TestCallsCard() {
               </label>
             </div>
           ))}
-          <Button
+          <Button needs="PUT /api/test-calls"
             size="sm" variant="primary"
             disabled={save.isPending || !changed || (form.did !== '' && (cost === null || !form.agreed))}
             onClick={() => save.mutate({ outside: form.did === '' ? null : { did_id: Number(form.did), per_day: perDay, agreed_cost_cents: cost } })}
@@ -131,7 +131,7 @@ export function TestCallsCard() {
           </Button>
           {d.outside.did_id && !d.outside.why && !changed && <Result last={d.outside.last} waiting="No result yet. The call is made a few minutes after the switch has it." />}
           {d.outside.did_id && !d.outside.why && !changed && d.outside.last?.stopped && (
-            <Button size="sm" disabled={again.isPending} onClick={() => again.mutate({})}>Try again</Button>
+            <Button needs="POST /api/test-calls/try-again" size="sm" disabled={again.isPending} onClick={() => again.mutate({})}>Try again</Button>
           )}
         </section>
 
@@ -146,10 +146,10 @@ export function TestCallsCard() {
             <Input value={form.addresses} placeholder="203.0.113.9" onChange={(e) => setForm({ ...form, addresses: e.target.value })} />
           </Field>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="primary" disabled={save.isPending || addresses.join() === d.remote.addresses.join()} onClick={() => save.mutate({ remote: { addresses } })}>
+            <Button needs="PUT /api/test-calls" size="sm" variant="primary" disabled={save.isPending || addresses.join() === d.remote.addresses.join()} onClick={() => save.mutate({ remote: { addresses } })}>
               {d.remote.addresses.length && !addresses.length ? 'Turn off' : 'Save'}
             </Button>
-            {d.remote.addresses.length > 0 && !password && <Button size="sm" disabled={show.isPending} onClick={() => show.mutate({})}>Show its settings</Button>}
+            {d.remote.addresses.length > 0 && !password && <Button needs="POST /api/test-calls/remote-password" size="sm" disabled={show.isPending} onClick={() => show.mutate({})}>Show its settings</Button>}
           </div>
           {password && d.remote.addresses.length > 0 && (
             <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">

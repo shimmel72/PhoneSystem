@@ -11,6 +11,9 @@ Each customer account can connect its own systems to the phone system:
 Nothing changes for an account that does not use them. Nothing needs to be
 set on the server.
 
+No system of their own, only a Slack channel to tell? That needs neither:
+[integrations.md](integrations.md).
+
 ## Where
 
 **Settings → Integrations**, for the account's administrators. Your staff
@@ -57,14 +60,15 @@ What a key can and cannot do:
 ## Placing a call from the portal
 
 `POST /api/system/originate` rings a person's own phone and, when they pick it
-up, calls the number from it. It needs a signed-in person, not an API key.
+up, calls the number from it. It needs a signed-in person, not an API key. The
+numbers in the portal do this when they are pressed.
 
 ```json
 { "from": "1001", "to": "(216) 555-0143", "device_id": 12 }
 ```
 
 `device_id` is optional; without it the first phone on the line that is
-connected right now is rung. What it will and will not do:
+connected right now is rung. `GET /api/my/phones` lists the person's own. What it will and will not do:
 
 - An ordinary user can only use their own lines. An administrator can use any
   line on the account.
@@ -96,8 +100,22 @@ Events:
 |---|---|---|
 | `call.completed` | A call ended, answered or not | `call_id`, `started_at`, `direction`, `from`, `to`, `caller_id`, `result`, `duration_seconds`, `talk_seconds` |
 | `voicemail.received` | A new voicemail was left (sent about half a minute after) | `mailbox_id`, `from`, `from_name`, `called_number`, `duration_seconds`, `received_at` |
+| `call.ended` | A call with somebody outside is over: once per call | `call_id`, `direction`, `from`, `to`, `result`, `line`, `answered_by`, `started_at`, `talk_seconds`, `recording_id` |
+| `call.ringing` | A line starts to ring: at once, and once for each line | `call_id`, `line`, `person`, `direction`, `from`, `from_name`, `to`, `at` |
+| `call.answered` | A line answers: at once | the same as `call.ringing` |
+| `text.received`, `text.sent` | A text arrived on, or went from, a texting number | `id`, `number`, `peer`, `at`, `has_media`, and `body` if the words are included |
+| `fax.received` | A fax arrived | `id`, `from`, `to`, `pages`, `at` |
+| `recording.ready` | A call's recording can be listened to | `id`, `call_id`, `duration_seconds`, `at`, `link` |
 
-No recordings, transcripts or audio are sent. Each message looks like:
+`called_number` is the number a caller from outside rang. It is empty if the call
+records do not say, for example because the same caller had two calls at once.
+
+A new webhook has the first two ticked. A webhook that was there before the
+others existed goes on getting exactly what it got; **Change events** adds to it.
+
+No recordings, transcripts or audio are sent. `link` opens the recording in the
+portal, where whoever follows it signs in and must be allowed to hear it (it is
+empty if the server has no `PUBLIC_BASE_URL`). Each message looks like:
 
 ```json
 { "id": "evt_call_123", "event": "call.completed", "created_at": "...", "account_id": 1, "data": { ... } }
@@ -105,6 +123,78 @@ No recordings, transcripts or audio are sent. Each message looks like:
 
 `id` stays the same if a message is sent again, so the receiver can ignore
 repeats.
+
+### `call.completed` or `call.ended`
+
+`call.completed` is one message for each record the switch writes: a group of
+four phones is five of them, and the last says `ANSWERED` whether or not anybody
+picked up. `call.ended` is the whole call, once, about half a minute after it is
+over (up to a minute and a half if nobody answered, because a voicemail has to
+be looked for first). Calls between two extensions are not sent.
+
+- `result` is `answered` (a person picked up), `voicemail` or `missed` for a call
+  in. `missed` includes a caller who only heard a menu, a robot receptionist or
+  an empty conference room. For a call out it is `answered` or `not_answered`.
+- `answered_by` is the extension that picked up a call in; of several, the one
+  that talked longest. It is empty if it was taken on a mobile the call was
+  forwarded to. `line` is the extension that made a call out.
+- `talk_seconds` is how long somebody was talking to the caller.
+- `call_id` is the same in every message about one call.
+
+### Ringing and answered
+
+These are for opening a customer's record while the phone rings, so they are
+sent at once, and only while they are news: one second try after five seconds,
+and nothing later than 30 seconds. A failure of one of these does not count
+towards switching the webhook off. Do not count calls with them. A call picked
+up from another phone with a pickup code sends no `call.answered`; `call.ended`
+is right about it. Calls between extensions are sent too, with `direction`
+`internal`.
+
+### 911, 988 and 711
+
+None of the events after the first two are sent for a call or text to or from
+911, 933, 988 or 711. For an hour after somebody calls 911, calls in to that
+line and its numbers are left out as well, because one of them may be the
+dispatcher ringing back. That goes for a voicemail (`voicemail.received`) too,
+in whichever mailbox it was left; if the call records do not say which number was
+rung, or the caller sent no number, no voicemail of that hour is sent. A colleague
+passing such a message on later does not send it either. A call
+that was already up when its line called 911 can have `call.ringing` and
+`call.answered` and no `call.ended`, so do not wait for one.
+`call.completed` is sent for all of them, as before.
+
+### The words of a text
+
+**Include the words of texts** adds `body` to the two text events. It is off
+unless ticked, and only the account's own administrators can tick it: staff never
+read an account's texts. For the same reason staff cannot change the address or
+the events of a webhook that has it ticked, or make it a new secret. They can
+switch it off, remove it, or take the words out. Unticking it drops the messages
+still waiting with words in them.
+
+Think first about who can read the system that receives them; nothing here can
+delete them there. While such a message waits to be sent it is stored encrypted,
+and its words are removed once it has been sent or given up.
+
+### Zapier and Make
+
+Both can start from a webhook, with nothing to install:
+
+1. Zapier: make a Zap with the trigger **Webhooks by Zapier**, **Catch Hook**.
+   Make: add the module **Webhooks**, **Custom webhook**. Copy the address
+   it gives.
+2. Here, paste it as the address of a new webhook, untick the two that are
+   ticked and tick **A whole call ended**. Press **Add webhook**, then **Send a
+   test**. The test only shows that the address works: call a number of yours
+   from outside to give the other side a real message to pick fields from.
+3. Treat the address as a password: whoever has it can send to it. Catch Hook
+   does not show the signature; **Catch Raw Hook** does, if you want to check it.
+4. If the Zap is off or deleted the messages may be refused. After a day of
+   nothing but refusals the webhook switches itself off, as below.
+
+To have a Zap change something here, use its webhook action with a **Read and
+change** API key in the header `Authorization: Bearer psk_...`.
 
 ### Checking the signature
 
@@ -131,3 +221,7 @@ attempts. Delivery records are kept for 14 days.
 
 Only events that happen after the webhook is added are sent. If the portal
 runs on more than one server, only the leader sends.
+
+If you go back to a version from before `call.ended`, first empty what waits
+with words in it, which the older version would send in its encrypted form:
+`DELETE FROM webhook_deliveries WHERE sealed = 1 AND status IN ('pending', 'sending')`.

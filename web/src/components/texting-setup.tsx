@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useTenant } from '../lib/tenant';
 import { phone as fmtPhone, dateTime } from '../lib/format';
 import {
@@ -167,13 +168,13 @@ function Overview({ data, q, keyOf }: Props) {
         {data.is_platform && (
           <div className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
-            <Button variant={data.enabled ? 'secondary' : 'primary'} size="sm" disabled={save.isPending} onClick={() => save.mutate({ enabled: !data.enabled })}>
+            <Button needs="PUT /api/texting/platform" variant={data.enabled ? 'secondary' : 'primary'} size="sm" disabled={save.isPending} onClick={() => save.mutate({ enabled: !data.enabled })}>
               {data.enabled ? 'Turn texting off' : 'Turn texting on'}
             </Button>
             <Field label="Texts per 24 hours" className="w-40">
               <Input type="number" min={0} value={limit} onChange={(e) => setLimit(e.target.value)} />
             </Field>
-            <Button size="sm" disabled={save.isPending} onClick={() => save.mutate({ daily_limit: Number(limit) })}>
+            <Button needs="PUT /api/texting/platform" size="sm" disabled={save.isPending} onClick={() => save.mutate({ daily_limit: Number(limit) })}>
               Save limit
             </Button>
           </div>
@@ -200,17 +201,17 @@ function RegistrationActions({
     <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-neutral-800">
       <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
       {!submitted && row.status !== 'approved' && (
-        <Button size="sm" variant="primary" disabled={!data.telnyx_ready || act.isPending} onClick={() => act.mutate('submit')}
+        <Button needs="POST /api/texting/platform/campaigns/:id/:action" size="sm" variant="primary" disabled={!data.telnyx_ready || act.isPending} onClick={() => act.mutate('submit')}
           title={data.telnyx_ready ? undefined : 'No Telnyx API key on this platform: use “Record by hand”'}>
           Submit to Telnyx
         </Button>
       )}
       {submitted && (
-        <Button size="sm" disabled={!data.telnyx_ready || act.isPending} onClick={() => act.mutate('refresh')}>
+        <Button needs="POST /api/texting/platform/campaigns/:id/:action" size="sm" disabled={!data.telnyx_ready || act.isPending} onClick={() => act.mutate('refresh')}>
           Check status now
         </Button>
       )}
-      <Button size="sm" variant="ghost" onClick={() => setManual(true)}>Record by hand</Button>
+      <Button needs="POST /api/texting/platform/campaigns/:id/:action" size="sm" variant="ghost" onClick={() => setManual(true)}>Record by hand</Button>
       <ErrorNote error={act.error} />
       {manual && <ManualModal what={what} url={at(base, 'manual')} keyOf={keyOf} row={row} onClose={() => setManual(false)} />}
     </div>
@@ -290,13 +291,13 @@ function BrandCode({ data, q, keyOf }: Props) {
         {data.brand.code_sent_at ? ` Last sent ${dateTime(data.brand.code_sent_at)}.` : ''}
       </p>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(e: FormEvent) => { e.preventDefault(); confirm.mutate(undefined); }}>
-        <Button type="button" size="sm" disabled={!data.telnyx_ready || send.isPending} onClick={() => send.mutate(undefined)}>
+        <Button needs="POST /api/texting/brand/code" type="button" size="sm" disabled={!data.telnyx_ready || send.isPending} onClick={() => send.mutate(undefined)}>
           {data.brand.code_sent_at ? 'Send another code' : 'Send the code'}
         </Button>
         <Field label="Code from the text">
           <Input value={code} inputMode="numeric" autoComplete="one-time-code" onChange={(e) => setCode(e.target.value)} />
         </Field>
-        <Button type="submit" size="sm" variant="primary" disabled={!code.trim() || confirm.isPending}>Confirm</Button>
+        <Button needs="POST /api/texting/brand/code/confirm" type="submit" size="sm" variant="primary" disabled={!code.trim() || confirm.isPending}>Confirm</Button>
       </form>
       <ErrorNote error={send.error ?? confirm.error} />
     </div>
@@ -360,7 +361,7 @@ function BrandCard({ data, q, keyOf }: Props) {
           ))}
           {!locked && (
             <div className="sm:col-span-2 flex items-center gap-3">
-              <Button type="submit" variant="primary" size="sm" disabled={save.isPending}>Save details</Button>
+              <Button needs="PUT /api/texting/brand" type="submit" variant="primary" size="sm" disabled={save.isPending}>Save details</Button>
               {data.brand_gaps.length > 0 && (
                 <span className="text-xs text-slate-500 dark:text-neutral-400">Still needed: {data.brand_gaps.join(', ')}.</span>
               )}
@@ -382,7 +383,7 @@ function Campaigns({ data, q, keyOf }: Props) {
       <CardHeader
         title="What you text about (10DLC campaigns)"
         subtitle="Each local number sends under one approved campaign"
-        action={<Button size="sm" onClick={() => setEditing('new')}>Add a campaign</Button>}
+        action={<Button needs="POST /api/texting/campaigns" size="sm" onClick={() => setEditing('new')}>Add a campaign</Button>}
       />
       {!data.campaigns.length ? (
         <p className="p-5 text-sm text-slate-500 dark:text-neutral-400">No campaigns yet.</p>
@@ -396,11 +397,11 @@ function Campaigns({ data, q, keyOf }: Props) {
                 <StateBadge state={c.status} />
                 <span className="text-xs text-slate-500 dark:text-neutral-400">{c.numbers} number{c.numbers === 1 ? '' : 's'}</span>
                 <span className="ml-auto flex gap-2">
-                  <Button size="sm" variant="ghost" onClick={() => setEditing(c)}>
+                  <Button needs="PUT /api/texting/campaigns/:id" size="sm" variant="ghost" onClick={() => setEditing(c)}>
                     {c.status === 'pending' || c.status === 'approved' ? 'View' : 'Edit'}
                   </Button>
                   {(c.status === 'not_started' || c.status === 'rejected') && (
-                    <Button size="sm" variant="ghost" onClick={() => remove.mutate(c.id)}>Delete</Button>
+                    <Button needs="DELETE /api/texting/campaigns/:id" size="sm" variant="ghost" onClick={() => remove.mutate(c.id)}>Delete</Button>
                   )}
                 </span>
               </div>
@@ -509,7 +510,7 @@ function Numbers({ data, q, keyOf }: Props) {
                 <span className="font-medium text-slate-900 dark:text-neutral-100">{fmtPhone(n.e164)}</span>
                 {n.label && <span className="text-slate-500 dark:text-neutral-400">{n.label}</span>}
                 <Badge>{n.kind === 'toll_free' ? 'Toll-free' : 'Local'}</Badge>
-                <Toggle
+                <Toggle needs="PUT /api/texting/numbers/:id"
                   checked={n.texting}
                   label={n.texting ? 'Texting on' : 'Texting off'}
                   disabled={change.isPending || !data.enabled}
@@ -526,7 +527,7 @@ function Numbers({ data, q, keyOf }: Props) {
                   <div className="flex flex-wrap items-center gap-2">
                     Toll-free verification: <StateBadge state={n.tollfree.status} />
                     {n.tollfree.provider_status && <span className="text-xs text-slate-500 dark:text-neutral-400">Telnyx says: {n.tollfree.provider_status}</span>}
-                    <Button size="sm" onClick={() => setForm(n.id)}>
+                    <Button needs="GET /api/texting/numbers/:id/tollfree-form" size="sm" onClick={() => setForm(n.id)}>
                       {n.tollfree.status === 'approved' || (n.tollfree.status === 'pending' && !n.tollfree.reason) ? 'View the form' : n.tollfree.status === 'not_started' ? 'Fill in the form' : 'Correct the form'}
                     </Button>
                   </div>
@@ -543,6 +544,7 @@ function Numbers({ data, q, keyOf }: Props) {
                     <Field label="Campaign" className="w-64">
                       <Select
                         value={n.campaign_id ?? ''}
+                        disabled={!may('PUT /api/texting/numbers/:id#campaign_id')}
                         onChange={(e) => change.mutate({ id: n.id, body: { campaign_id: e.target.value ? Number(e.target.value) : null } })}
                       >
                         <option value="">None</option>
@@ -550,7 +552,7 @@ function Numbers({ data, q, keyOf }: Props) {
                       </Select>
                     </Field>
                   ) : null}
-                  <Button size="sm" variant="ghost" onClick={() => setPeople(n)}>
+                  <Button needs="PUT /api/texting/numbers/:id#people" size="sm" variant="ghost" onClick={() => setPeople(n)}>
                     People ({n.people.length})
                   </Button>
                   {n.kind === 'local' && n.assignment && <span className="text-xs text-slate-500 dark:text-neutral-400">At the carrier: {n.assignment}</span>}
@@ -560,24 +562,24 @@ function Numbers({ data, q, keyOf }: Props) {
               {n.texting && n.messaging_profile.checked_at && !n.messaging_profile.id && (
                 <p className="text-red-700 dark:text-red-300">
                   On no messaging profile at the carrier, so nothing sent from it goes out.
-                  {data.is_platform ? ' Choose one below.' : ' Your provider has to choose one.'}
+                  {!data.is_platform ? ' Your provider has to choose one.' : may('POST /api/texting/platform/numbers/:id/:action') ? ' Choose one below.' : ' A full administrator has to choose one.'}
                 </p>
               )}
-              {(n.texting || n.kind === 'toll_free') && data.is_platform && (
+              {(n.texting || n.kind === 'toll_free') && data.is_platform && may('POST /api/texting/platform/numbers/:id/:action') && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
-                  <Button size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => setProfile(n)}>Messaging profile</Button>
+                  <Button needs="POST /api/texting/platform/numbers/:id/:action" size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => setProfile(n)}>Messaging profile</Button>
                   {n.kind === 'local' && campaign?.mode === 'telnyx' && campaign.provider_id && (
                     <>
-                      <Button size="sm" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'assign' })}>Attach to campaign at Telnyx</Button>
-                      <Button size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'assignment' })}>Check</Button>
+                      <Button needs="POST /api/texting/platform/numbers/:id/:action" size="sm" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'assign' })}>Attach to campaign at Telnyx</Button>
+                      <Button needs="POST /api/texting/platform/numbers/:id/:action" size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'assignment' })}>Check</Button>
                     </>
                   )}
                   {n.kind === 'toll_free' && (
                     <>
-                      <Button size="sm" variant="ghost" onClick={() => setTollFree(n)}>Record verification</Button>
+                      <Button needs="POST /api/texting/platform/numbers/:id/:action" size="sm" variant="ghost" onClick={() => setTollFree(n)}>Record verification</Button>
                       {n.tollfree.request_id && (
-                        <Button size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'tollfree-refresh' })}>Check at Telnyx</Button>
+                        <Button needs="POST /api/texting/platform/numbers/:id/:action" size="sm" variant="ghost" disabled={!data.telnyx_ready} onClick={() => platform.mutate({ id: n.id, action: 'tollfree-refresh' })}>Check at Telnyx</Button>
                       )}
                     </>
                   )}
@@ -730,7 +732,7 @@ function Keeping({ data, q, keyOf }: Props) {
           <Field label="Keep conversations for (days)" hint="30 to 3650. Older texts and their pictures are deleted.">
             <Input type="number" min={30} max={3650} value={days} onChange={(e) => setDays(e.target.value)} />
           </Field>
-          <Button type="submit" size="sm" disabled={save.isPending}>Save</Button>
+          <Button needs="PUT /api/texting/setup" type="submit" size="sm" disabled={save.isPending}>Save</Button>
           <ErrorNote error={save.error} />
         </form>
         <div className="space-y-2">
@@ -742,17 +744,17 @@ function Keeping({ data, q, keyOf }: Props) {
             <Field label="Somebody who asked another way" className="flex-1">
               <Input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="(415) 555-0123" />
             </Field>
-            <Button type="submit" size="sm" disabled={!number.trim() || add.isPending}>Add</Button>
+            <Button needs="POST /api/texting/opt-outs" type="submit" size="sm" disabled={!number.trim() || add.isPending}>Add</Button>
           </form>
           <ErrorNote error={add.error} />
-          <Button size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? 'Hide the list' : 'Show the list'}</Button>
+          <Button needs="GET /api/texting/opt-outs" size="sm" variant="ghost" onClick={() => setShow(!show)}>{show ? 'Hide the list' : 'Show the list'}</Button>
           {show && (
             <ul className="max-h-60 space-y-1 overflow-y-auto">
               {(optOuts.data ?? []).map((o) => (
                 <li key={o.number}>
                   {fmtPhone(o.number)} <span className="text-slate-500 dark:text-neutral-400">· {SOURCE[o.source] ?? o.source} · {dateTime(o.opted_out_at)}</span>
                   {data.is_platform && o.source === 'carrier' && (
-                    <Button
+                    <Button needs="POST /api/texting/platform/opt-outs/undo"
                       size="sm"
                       variant="ghost"
                       disabled={!data.telnyx_ready || undo.isPending}

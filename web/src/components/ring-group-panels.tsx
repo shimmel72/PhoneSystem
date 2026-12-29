@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
-import { dateTime, duration, number as fmtNumber, phone, relative } from '../lib/format';
+import { dateTime, duration, number as fmtNumber, relative } from '../lib/format';
 import { BarChart, StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, LoadingBlock, Select,
 } from './ui';
+import { PhoneNumber } from './PhoneNumber';
 import {
   GROUP_GREETING_LABEL, Greetings, MailboxSettingsFields, PlayerModal, useMailboxSettings,
   type Box, type Message,
@@ -197,8 +198,8 @@ export function RingGroupVoicemails({ groupId }: { groupId: number | null }) {
             header: 'From',
             render: (m) => (
               <span className={m.unheard ? 'font-semibold' : ''}>
-                {m.caller_id_name || phone(m.caller_id_num) || 'Unknown caller'}
-                {m.caller_id_name ? <span className="tnum ml-2 text-xs text-slate-400">{phone(m.caller_id_num)}</span> : null}
+                {m.caller_id_name || <PhoneNumber value={m.caller_id_num} />}
+                {m.caller_id_name ? <PhoneNumber value={m.caller_id_num} name={m.caller_id_name} className="ml-2 text-xs" /> : null}
               </span>
             ),
           },

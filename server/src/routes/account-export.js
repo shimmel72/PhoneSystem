@@ -8,6 +8,7 @@ import { zipFiles } from '../lib/zip.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { creditsFor } from '../services/account-billing.js';
+import { connectionsOf } from '../services/connectors/index.js';
 import { callCostFor } from '../lib/call-cost.js';
 import { LOG_ROWS_FOR_CUSTOMER, logRowForCustomer } from '../lib/own-lines.js';
 import { TOLLFREE_ANSWERS, tollFreeAnswers } from '../services/tollfree-verification.js';
@@ -67,6 +68,7 @@ const PICK = {
   invoiceItems: ['invoice_number', 'kind', 'description', 'quantity', 'unit_cents', 'amount_cents'],
   payments: ['id', 'invoice_number', 'amount_cents', 'method', 'reference', 'status', 'created_at'],
   credits: ['id', 'reason', 'amount_cents', 'used_cents', 'returned_cents', 'undone_cents', 'remaining_cents', 'created_at'],
+  connected: ['service', 'name', 'company', 'told_of', 'for', 'status', 'connected_by', 'created_at'],
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
@@ -186,6 +188,10 @@ async function sendExport(req, res, tenant) {
     [t],
   );
   const credits = { rows: creditsFor(t), cut: false };
+  const connected = {
+    rows: connectionsOf(t).map((c) => ({ ...c, told_of: c.events.join(' '), for: c.lines ? 'chosen numbers and lines' : 'every number and line' })),
+    cut: false,
+  };
   await breathe();
   const activity = capped(`SELECT * FROM audit_log a WHERE tenant_id = ? AND ${LOG_ROWS_FOR_CUSTOMER} ORDER BY id DESC`, [t]);
   for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
@@ -207,6 +213,7 @@ async function sendExport(req, res, tenant) {
     ['invoice-items.csv', PICK.invoiceItems, items, 'The lines on each invoice. Amounts are in cents.'],
     ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, credit is money or credit from there used on an invoice, and undone takes back a payment recorded by mistake.'],
     ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used, what was returned to you, what came from a payment since undone, and what is left. Amounts are in cents.'],
+    ['connected-services.csv', PICK.connected, connected, 'Services such as Slack that are told of calls, and what each is told of. What opens them is not here.'],
     ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
   ];
   const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);

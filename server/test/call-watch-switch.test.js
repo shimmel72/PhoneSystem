@@ -29,6 +29,7 @@ const { db, migrate } = await import('../src/db/index.js');
 const render = await import('../src/services/asterisk.js');
 const { renderQueuesConf } = await import('../src/services/queue-config.js');
 const { callWatch } = await import('../src/services/call-watch.js');
+const { endedCalls } = await import('../src/services/connectors/calls.js');
 const { pushDrivers } = await import('../src/services/push-provider.js');
 
 const [OURS, NEXT] = [1, 11];
@@ -320,6 +321,54 @@ describe('following calls, on a real switch', { skip: NO_SWITCH }, () => {
     pbx.cli('channel request hangup all');
     await over(1002);
     assert.equal(story(1002), 'C -');
+  });
+
+  test('a call out from a site is told with the number the site shows, and of 911 from there nothing is', async () => {
+    const plan = () => {
+      pbx.put('extensions.conf', [...[OURS, NEXT].map((t) => render.renderDialplan(t)), render.renderOutbound(), render.renderFromPstn()].join('\n').replaceAll('TrySystem(', 'NoOp('));
+      pbx.cli('dialplan reload');
+    };
+    const site = put('sites', { tenant_id: OURS, name: 'Akron', caller_id: NUMBERS.group });
+    db.prepare('UPDATE users SET site_id = ? WHERE id = ?').run(site, person(1002));
+    plan();
+    try {
+      endedCalls([OURS], () => {}, { now: Date.now() + 3 * 24 * 3_600_000 }); // the ones before this are not asked about
+      const from = db.prepare('SELECT max(id) AS id FROM cdrs').get().id ?? 0;
+      const filed = (dst) => until(`the record of ${dst}`, () => db.prepare('SELECT 1 FROM cdrs WHERE id > ? AND dst LIKE ?').get(from, `%${dst}`), 5_000);
+      carrierDoes = yes('127.0.0.71');
+      does.p1002 = yes();
+      const { call } = await phones.p1002.dial('+12125550177');
+      await wait(1_200);
+      await call.bye();
+      await quiet();
+      await filed('2125550177');
+      // The same line, by pressing a number in the portal.
+      await portal.originate({ tenantId: OURS, from: '1002', to: '+12125550178', device: 'same-1-p1002' });
+      await until('1002 to be on a call', () => callWatch.stateOf(person(1002)).onCall, 5_000);
+      await wait(1_200);
+      pbx.cli('channel request hangup all');
+      await quiet();
+      await filed('2125550178');
+      const { call: help } = await phones.p1002.dial('911');
+      await wait(300);
+      await help.bye();
+      pbx.cli('channel request hangup all');
+      await quiet();
+      await filed('911');
+      await wait(500);
+
+      const heard = [];
+      endedCalls([OURS], () => {});
+      endedCalls([OURS], (_tenant, c) => heard.push([c.direction, c.from, c.to.slice(-10), c.line, c.result, c.answered_by]), { now: Date.now() + 100_000 });
+      assert.deepEqual(heard, [
+        ['outbound', NUMBERS.group, '2125550177', '1002', 'answered', ''],
+        ['outbound', NUMBERS.group, '2125550178', '1002', 'answered', ''],
+      ]);
+    } finally {
+      db.prepare('UPDATE users SET site_id = NULL WHERE id = ?').run(person(1002));
+      db.prepare('DELETE FROM sites WHERE id = ?').run(site);
+      plan();
+    }
   });
 
   test('911: the caller is on a call, and the front desk being told of it is not a call for anybody', async () => {

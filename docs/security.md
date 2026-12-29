@@ -59,8 +59,9 @@ account, what was changed, and the address it came from.
 - **A session for everything but a reviewed few.** Every `/api` path needs a
   signed-in session (and the second factor, where required) except a short
   list: sign-in, the welcome link, short-lived media links, public quote
-  links, the carrier webhook (signed), the app's wake receipt and phone
-  provisioning. `test/api-security.test.js` lists the open routes from the
+  links, the carrier webhook (signed), the app's wake receipt, the way to and
+  from a service somebody is connecting (a one-use code, tied to their
+  browser) and phone provisioning. `test/api-security.test.js` lists the open routes from the
   routers themselves and fails if one appears that is not on the reviewed
   list.
 - **Tokens.** Signed HS256, and verified as HS256 only: a token naming any

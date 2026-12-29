@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { HttpError, unauthorised } from '../lib/http.js';
 import { startSession, touchSession, sessionById, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { personalGate } from '../lib/personal-portal.js';
+import { staffAsKept } from '../lib/platform-policy.js';
 import { carriesPhi } from '../lib/phi.js';
 import { closedAccountMessage } from '../services/account-closure.js';
 import { keyHolder, looksLikeKey } from '../services/api-keys.js';
@@ -73,7 +74,7 @@ export function signToken(user, audience = 'portal', { req = null, mfaOk = false
  * set here rather than inferred from the role so there is one place that
  * decides.
  */
-export const asActor = (row) => (row ? { ...row, tenant_id: null, is_staff: true } : row);
+export const asActor = (row) => (row ? { ...staffAsKept(row), tenant_id: null, is_staff: true } : row);
 
 /**
  * The account a media link was minted for, read from the table the link

@@ -337,7 +337,7 @@ export function Security() {
       // platform less safe. The address is in the prompt so somebody who
       // clicked the wrong row sees it before it happens rather than after.
       render: (b) => (
-        <Button
+        <Button needs="POST /api/system/security/unban"
           size="sm"
           disabled={lift.isPending}
           onClick={() =>

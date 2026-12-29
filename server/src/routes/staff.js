@@ -11,6 +11,8 @@ import { noticeOfChange } from '../services/account-notices.js';
 import { spendResetToken } from '../lib/setup-token.js';
 import { aboutReset, resetAuthenticator, resetThrottle } from '../services/authenticator-reset.js';
 import { assertNotLastOperator } from '../lib/last-admin.js';
+import { endAllSessions } from '../lib/sessions.js';
+import { PLATFORM_ROLES, isLimitedRole, staffAsKept, statusToKeep } from '../lib/platform-policy.js';
 
 /**
  * Platform and reseller logins.
@@ -29,14 +31,22 @@ export const router = Router();
 const RANK = {
   reseller_tech: 3,
   reseller_admin: 3,
+  // Support, Billing and Read-only are the platform's own people, so only the
+  // platform hands them out, however little they may do.
+  platform_support: 4,
+  platform_billing: 4,
+  platform_readonly: 4,
   super_admin: 4,
 };
+
+/** Staff of the platform itself, who are on no reseller's book. */
+const isPlatformRole = (role) => role === 'super_admin' || isLimitedRole(role);
 
 const staffSchema = z.object({
   email: z.string().email(),
   name: z.string().min(1),
   password: newPassword(),
-  role: z.enum(['super_admin', 'reseller_admin', 'reseller_tech']),
+  role: z.enum(['super_admin', ...Object.keys(PLATFORM_ROLES), 'reseller_admin', 'reseller_tech']),
   reseller_id: optionalId(),
   can_price: z.coerce.boolean().optional(),
   status: z.enum(['active', 'disabled']).optional(),
@@ -44,13 +54,13 @@ const staffSchema = z.object({
 
 /** Staff may only act on staff at or below their own rank. */
 function assertRank(req, role) {
-  if (RANK[role] > RANK[req.user.role]) {
+  if (!(RANK[role] <= RANK[req.user.role])) {
     throw new HttpError(403, 'You cannot grant more access than your own');
   }
 }
 
 function loadStaff(req) {
-  const row = db.prepare('SELECT * FROM staff WHERE id = ?').get(Number(req.params.id));
+  const row = staffAsKept(db.prepare('SELECT * FROM staff WHERE id = ?').get(Number(req.params.id)));
   if (!row) throw new HttpError(404, 'Staff account not found');
   // A reseller sees their own people and nobody else's. 404 rather than 403,
   // the same rule as every other tenancy boundary here: whether an account
@@ -72,10 +82,17 @@ const companyOf = (resellerId) =>
  * technician reads this list, and the hash of a backup code is short enough
  * to be worked out by somebody who has it.
  */
-const shown = ({ password_hash, mfa_secret, mfa_backup_codes, ...s }) => ({ ...s, two_step: s.mfa_enabled || s.mfa_sms_enabled ? 1 : 0 });
+const shown = (row) => {
+  const { password_hash, mfa_secret, mfa_backup_codes, ...s } = staffAsKept(row);
+  return { ...s, two_step: s.mfa_enabled || s.mfa_sms_enabled ? 1 : 0 };
+};
 
 const requireStaff = (req) => {
-  if (!req.user.is_staff) throw new HttpError(403, 'This is a platform and reseller area');
+  // By name: a role this page has never heard of is on no reseller's book, and
+  // so is a full administrator, which made each the other's to manage.
+  if (!req.user.is_staff || !['super_admin', 'reseller_admin', 'reseller_tech'].includes(req.user.role)) {
+    throw new HttpError(403, 'This is a platform and reseller area');
+  }
 };
 
 router.get(
@@ -115,9 +132,9 @@ router.post(
     // somebody on another reseller's book.
     const resellerId =
       req.user.role === 'super_admin'
-        ? (body.role === 'super_admin' ? null : body.reseller_id)
+        ? (isPlatformRole(body.role) ? null : body.reseller_id)
         : req.user.reseller_id;
-    if (body.role !== 'super_admin' && !resellerId) {
+    if (!isPlatformRole(body.role) && !resellerId) {
       throw new HttpError(400, 'A reseller login needs a reseller');
     }
     if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?)').get(body.email)) {
@@ -138,7 +155,7 @@ router.post(
         resellerId ?? null,
         // Only a technician carries this, and only when granted.
         body.role === 'reseller_tech' && body.can_price ? 1 : 0,
-        body.status ?? 'active',
+        statusToKeep(body.role, body.status ?? 'active'),
       );
 
     // Told they have an account, with a link to set their own password.
@@ -206,8 +223,12 @@ router.patch(
 
     const sets = [];
     const params = [];
-    for (const key of ['email', 'name', 'status']) {
+    for (const key of ['email', 'name']) {
       if (body[key] !== undefined) (sets.push(`${key} = ?`), params.push(body[key]));
+    }
+    // With the role as well, because how "on" is written down follows it.
+    if (body.status !== undefined || body.role !== undefined) {
+      (sets.push('status = ?'), params.push(statusToKeep(body.role ?? target.role, body.status ?? target.status)));
     }
     if (body.role !== undefined) {
       assertRank(req, body.role);
@@ -216,6 +237,15 @@ router.patch(
       // Pricing belongs to the technician role. Moving off it clears the
       // grant rather than leaving it to take effect if the role comes back.
       if (body.role !== 'reseller_tech') (sets.push('can_price = ?'), params.push(0));
+      // To one of the platform's limited roles, or back from one. A reseller's
+      // login needs its reseller and one of these must not have any.
+      if (isLimitedRole(body.role)) sets.push('reseller_id = NULL');
+      else if (isLimitedRole(target.role) && !isPlatformRole(body.role)) {
+        if (!body.reseller_id) throw new HttpError(400, 'A reseller login needs a reseller');
+        req.scope.assertReseller(body.reseller_id);
+        sets.push('reseller_id = ?');
+        params.push(body.reseller_id);
+      }
     }
     if (body.can_price !== undefined) {
       const role = body.role ?? target.role;
@@ -227,6 +257,11 @@ router.patch(
     }
     params.push(target.id);
     db.prepare(`UPDATE staff SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+
+    // A page left open would go on offering what the old role could do.
+    if (body.role !== undefined && body.role !== target.role && (isLimitedRole(body.role) || isLimitedRole(target.role))) {
+      endAllSessions({ actor: 'staff', actorId: target.id });
+    }
 
     audit(req, { action: 'staff.updated', entity: 'staff', entityId: target.id, detail: body });
     // Told to the old address and the new one, as on a customer login, and

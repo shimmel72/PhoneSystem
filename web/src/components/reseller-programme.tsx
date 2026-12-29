@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download } from '../lib/api';
+import { may } from '../lib/may';
 import { post, useAction } from '../lib/hooks';
 import { date } from '../lib/format';
 import { Button, Card, CardHeader, ErrorNote, Field, Input, Select } from './ui';
@@ -65,7 +66,7 @@ export function ProgrammeRecords({ resellerId, isSuper, wholesale }: { resellerI
               </li>
             ))}
           </ul>
-          {isSuper && (
+          {isSuper && may('POST /api/reseller-programme/:resellerId/agreements') && (
             <div className="space-y-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Agreement">
@@ -91,7 +92,7 @@ export function ProgrammeRecords({ resellerId, isSuper, wholesale }: { resellerI
                 </Field>
               </div>
               <ErrorNote error={record.error} />
-              <Button disabled={record.isPending} onClick={() => record.mutate(undefined)}>
+              <Button needs="POST /api/reseller-programme/:resellerId/agreements" disabled={record.isPending} onClick={() => record.mutate(undefined)}>
                 Record signed agreement
               </Button>
             </div>

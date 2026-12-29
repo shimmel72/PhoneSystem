@@ -593,12 +593,12 @@ export function Devices() {
                 itself as for one somebody types into. It just no longer hands
                 out a password for the ones that never needed it read. */}
             {canScan(d) && (
-              <Button size="sm" onClick={() => setScanning(d)}>
+              <Button needs="POST /api/devices/:id/setup-code" size="sm" onClick={() => setScanning(d)}>
                 Scan to set up
               </Button>
             )}
             {!isTestPhone(d) && (
-              <Button size="sm" onClick={() => setCredentials(d)}>
+              <Button needs="GET /api/devices/:id/credentials" size="sm" onClick={() => setCredentials(d)}>
                 {selfProvisions(d) ? 'SIP details' : 'SIP setup'}
               </Button>
             )}
@@ -622,7 +622,7 @@ export function Devices() {
               </Button>
             )}
             {canEdit && (
-              <Button
+              <Button needs="DELETE /api/devices/:id"
                 size="sm"
                 variant="ghost"
                 onClick={() =>

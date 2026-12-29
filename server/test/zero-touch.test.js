@@ -113,7 +113,12 @@ describe('Poly ZTP', () => {
   test('a wrong company ID and a wrong profile name each say which', async () => {
     const bad = new PolyZtp({ keyId: cloud.user, secret: cloud.password, companyId: 'ourcompany', baseUrl: cloud.base });
     await assert.rejects(bad.register(phone), /create-subscriber: Invalid ISP name/);
-    await assert.rejects(poly.register({ ...phone, profile: 'nope' }), /called exactly "nope"/);
+    await assert.rejects(poly.register({ ...phone, profile: 'nope' }), (err) => {
+      assert.match(err.message, /called in Poly's console exactly what Phone provisioning says/);
+      // It is kept on the phone and shown to whoever may see that one, and the name is the operator's own.
+      assert.doesNotMatch(err.message, /nope/);
+      return true;
+    });
     assert.equal(cloud.phones.size, 0);
   });
 

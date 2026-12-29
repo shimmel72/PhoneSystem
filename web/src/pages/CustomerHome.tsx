@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { number } from '../lib/format';
 import { LoadingBlock, PageHeader } from '../components/ui';
@@ -61,7 +62,7 @@ export function CustomerHome() {
   const vm = useQuery({
     queryKey: ['voicemail-summary', params],
     queryFn: () => api<{ data: any }>(`/voicemail/summary${qs(params)}`, { envelope: true }),
-    enabled: ready,
+    enabled: ready && may('GET /api/voicemail/summary'),
   });
 
   // Only a customer's dashboard is read here.

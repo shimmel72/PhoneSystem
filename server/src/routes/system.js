@@ -11,6 +11,7 @@ import { wrap, parse, optionalId, HttpError } from '../lib/http.js';
 import { placeCall, placedCall } from '../lib/click-call.js';
 import { audit, auditLogState } from '../lib/audit.js';
 import { csvRow } from '../lib/csv.js';
+import { HIDDEN_IN_LOG_ROWS, logRowForLimitedRole } from '../lib/platform-policy.js';
 import { TRIMMED_FOR_CUSTOMER, logRowForCustomer, logRowsFor } from '../lib/own-lines.js';
 import { throttle } from '../middleware/throttle.js';
 import {
@@ -543,11 +544,14 @@ function auditQuery(req) {
   }
   const text = (v) => String(v ?? '').trim().slice(0, 200);
   const like = (v) => `%${v.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  // Support, let through by middleware/platform-gate.js.
+  const limited = Boolean(req.user.platform_role);
+  const trimmed = s.isCustomer ? TRIMMED_FOR_CUSTOMER : limited ? HIDDEN_IN_LOG_ROWS : '';
   const q = text(req.query.q);
   if (q) {
     where.push(`(a.action LIKE ? ESCAPE '\\' OR a.actor_email LIKE ? ESCAPE '\\' OR a.entity LIKE ? ESCAPE '\\'
                  OR a.entity_id LIKE ? ESCAPE '\\' OR a.ip LIKE ? ESCAPE '\\'
-                 OR (a.detail LIKE ? ESCAPE '\\'${s.isCustomer ? ` AND NOT ${TRIMMED_FOR_CUSTOMER}` : ''}))`);
+                 OR (a.detail LIKE ? ESCAPE '\\'${trimmed ? ` AND NOT (${trimmed})` : ''}))`);
     params.push(...Array(6).fill(like(q)));
   }
   const action = text(req.query.action);
@@ -569,7 +573,7 @@ function auditQuery(req) {
     where.push('a.created_at <= ?');
     params.push(`${day(req.query.to)} 23:59:59`);
   }
-  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : (row) => row };
+  return { where: where.length ? where.join(' AND ') : '1=1', params, seen: s.isCustomer ? logRowForCustomer : limited ? logRowForLimitedRole : (row) => row };
 }
 
 router.get(

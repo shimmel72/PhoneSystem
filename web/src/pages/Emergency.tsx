@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { patch, post, put, useAction } from '../lib/hooks';
 import { relative } from '../lib/format';
@@ -13,7 +14,7 @@ import {
   Modal, PageHeader, Select, StatusDot, cx,
 } from '../components/ui';
 import { DEVICE_KINDS, LocationModal, type E911Row } from '../components/e911';
-import { SiteCheckList, type SiteCheck } from '../components/sites';
+import { SiteCheckList, mayAnswerForSites, type SiteCheck } from '../components/sites';
 
 /** One device and its 911 address, as GET /e911 gives it. */
 type Location = E911Row;
@@ -202,7 +203,7 @@ export function Emergency() {
   const { data: calls = [] } = useQuery({
     queryKey: ['e911-calls', params],
     queryFn: () => api<EmergencyCall[]>(`/e911/calls${qs(params)}`),
-    enabled: ready && !isPlainUser,
+    enabled: ready && !isPlainUser && may('GET /api/e911/calls'),
   });
 
   const callColumns: Column<EmergencyCall>[] = [
@@ -540,7 +541,7 @@ export function Emergency() {
       align: 'right',
       render: (l) =>
         (!isPlainUser || l.is_mine) && (
-          <Button size="sm" onClick={() => setEditing(l)}>
+          <Button needs="PUT /api/e911/:deviceId" size="sm" onClick={() => setEditing(l)}>
             {l.location_id ? 'Edit' : 'Register'}
           </Button>
         ),
@@ -663,7 +664,7 @@ export function Emergency() {
                     placeholder="frontdesk@yourcompany.com or 100"
                   />
                 </Field>
-                <Button
+                <Button needs="PATCH /api/tenants/:id#emergency_notify"
                   variant="primary"
                   disabled={saveNotify.isPending || notify === null || notify.trim() === (coverage.emergency_notify ?? '')}
                   onClick={() => saveNotify.mutate(undefined)}
@@ -790,7 +791,7 @@ export function Emergency() {
                             <span className="font-medium">{g.label}</span> — {g.reason}
                           </span>
                           {g.may_be_typed && locations.some((l) => l.device_id === g.device_id) && (
-                            <Button
+                            <Button needs="PUT /api/e911/:deviceId"
                               size="sm"
                               onClick={() => setEditing(locations.find((l) => l.device_id === g.device_id) ?? null)}
                             >
@@ -798,7 +799,7 @@ export function Emergency() {
                             </Button>
                           )}
                           {g.reregister && canRegister && (
-                            <Button
+                            <Button needs="POST /api/e911/:deviceId/register"
                               size="sm"
                               disabled={reregister.isPending || reregisterAll.isPending}
                               onClick={() => reregister.mutate(g.device_id)}
@@ -813,7 +814,7 @@ export function Emergency() {
                     </ul>
                     {canRegister && canReregister.length > 1 && (
                       <div className="mt-3">
-                        <Button
+                        <Button needs="POST /api/e911/reregister-flagged"
                           variant="primary"
                           disabled={reregister.isPending || reregisterAll.isPending}
                           onClick={() => reregisterAll.mutate(undefined)}
@@ -923,7 +924,7 @@ function SiteQuestions({ checks, onOther }: { checks: SiteCheck[]; onOther: (dev
         title="Phones on a site"
         subtitle={
           checks.length
-            ? 'Say for each one whether it is at its site’s address. Until then it keeps the 911 address it has, and responders go there.'
+            ? `${mayAnswerForSites() ? 'Say for each one' : 'Nobody has said for these'} whether it is at its site’s address. Until then it keeps the 911 address it has, and responders go there.`
             : 'Every phone on a site has been answered for.'
         }
       />
@@ -992,7 +993,7 @@ function LeftAtCarrier({ params, ready }: { params: Record<string, any>; ready: 
                   <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">The carrier has not been asked yet.</p>
                 )}
               </div>
-              <Button
+              <Button needs="POST /api/e911/leftovers/:id/remove"
                 size="sm"
                 disabled={remove.isPending}
                 onClick={() => remove.mutate(r.id)}
@@ -1072,7 +1073,7 @@ function DarkPhones({ params, ready }: { params: Record<string, any>; ready: boo
           ))}
         </ul>
         <div className="mt-4">
-          <Button
+          <Button needs="POST /api/e911/dark-phones/settle"
             variant="primary"
             disabled={settle.isPending}
             onClick={() => confirm(`This will ${does}. Continue?`) && settle.mutate(undefined)}
@@ -1231,7 +1232,7 @@ function TestsCard({
             header: '',
             align: 'right',
             render: (p: PhoneTest) => (
-              <Button size="sm" onClick={() => setRecording(p)}>
+              <Button needs="POST /api/e911/:deviceId/tests" size="sm" onClick={() => setRecording(p)}>
                 Record a test
               </Button>
             ),
@@ -1366,7 +1367,7 @@ function TextNotice({ params, ready }: { params: Record<string, any>; ready: boo
   const { data } = useQuery({
     queryKey: ['e911-text-recipients', params],
     queryFn: () => api<TextNoticeState>(`/e911/text-recipients${qs(params)}`),
-    enabled: ready,
+    enabled: ready && may('GET /api/e911/text-recipients'),
   });
   const [draft, setDraft] = useState<{ number: string; name: string }[] | null>(null);
   const save = useAction({

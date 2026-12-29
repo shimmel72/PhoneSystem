@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { useTenant, useTenantScope } from '../lib/tenant';
 import { del, post, useAction, usePaging } from '../lib/hooks';
 import { dateTime, duration, number, phone, relative } from '../lib/format';
@@ -10,6 +11,7 @@ import {
   Badge, Button, Card, CardHeader, Column, DataTable, ErrorNote, Field, Input, LoadingBlock,
   Modal, PageHeader, Select, useToast,
 } from '../components/ui';
+import { PhoneNumber } from '../components/PhoneNumber';
 // The player, the greeting recorder and the mailbox settings live in a module
 // of their own now, because a ring group's form needs the same three.
 import {
@@ -25,7 +27,9 @@ import {
  * reach what.
  */
 export function Voicemail() {
-  const { user, canEdit, isCustomer, isSuper } = useAuth();
+  const { user, canEdit, isCustomer, isPlatform } = useAuth();
+  // Support staff set a mailbox up, and are not shown what is in it.
+  const reads = may('GET /api/voicemail');
   const { current } = useTenant();
   const { params, ready } = useTenantScope();
   const [filters, setFilters] = useState({ q: '', boxId: '', unheard: '' });
@@ -50,13 +54,13 @@ export function Voicemail() {
   const { data: listed, isPending: isLoading } = useQuery({
     queryKey: key,
     queryFn: () => apiPage<Message>(`/voicemail${qs({ ...query, limit: paging.limit, offset: paging.offset })}`),
-    enabled: ready,
+    enabled: ready && reads,
   });
   const messages = listed?.data ?? [];
   const { data: summary } = useQuery({
     queryKey: ['voicemail-summary', query],
     queryFn: () => api<any>(`/voicemail/summary${qs(query)}`),
-    enabled: ready,
+    enabled: ready && reads,
   });
   const { data: boxes = [] } = useQuery({
     queryKey: ['voicemail-boxes', params],
@@ -80,10 +84,10 @@ export function Voicemail() {
           )}
           <div>
             <p className={m.unheard ? 'font-semibold text-slate-900 dark:text-neutral-50' : 'text-slate-800 dark:text-neutral-200'}>
-              {m.caller_id_name || phone(m.caller_id_num) || 'Unknown caller'}
+              {m.caller_id_name || <PhoneNumber value={m.caller_id_num} />}
             </p>
             <p className="tnum text-xs text-slate-500 dark:text-neutral-400">
-              {m.caller_id_name ? phone(m.caller_id_num) : ''}
+              {m.caller_id_name ? <PhoneNumber value={m.caller_id_num} name={m.caller_id_name} /> : ''}
             </p>
           </div>
         </div>
@@ -177,17 +181,17 @@ export function Voicemail() {
       />
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-        <StatTile
+        {reads && <StatTile
           label="New messages"
           value={number(summary?.unheard)}
           tone={summary?.unheard ? 'warning' : undefined}
           sub={summary?.unheard ? 'Waiting to be listened to' : 'Nothing new'}
-        />
-        <StatTile
+        />}
+        {reads && <StatTile
           label="Messages held"
           value={number(summary?.stored)}
           sub={`${duration(summary?.seconds)} of audio`}
-        />
+        />}
         <StatTile
           label="Mailboxes"
           value={number(boxes.length)}
@@ -200,7 +204,7 @@ export function Voicemail() {
         />
       </div>
 
-      <Card className="mb-6">
+      {reads && <Card className="mb-6">
         <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-3 dark:border-neutral-800">
           <Field label="Search caller">
             <Input
@@ -240,7 +244,7 @@ export function Voicemail() {
             paginate={{ ...paging, total: listed?.total ?? 0 }}
           />
         )}
-      </Card>
+      </Card>}
 
       {/* One's own mailbox, without the table of everybody's. */}
       {isPlainUser &&
@@ -341,8 +345,8 @@ export function Voicemail() {
                     {/* Who the server lets record it: the account, the
                         platform, or anybody building the phone system where
                         the mailbox is not a person's own. */}
-                    {(isCustomer || isSuper || b.extension_id === null) && (
-                      <Button size="sm" variant="ghost" onClick={() => setGreeting(b)}>
+                    {(isCustomer || isPlatform || b.extension_id === null) && (
+                      <Button needs="POST /api/voicemail/boxes/:id/greetings/:kind" size="sm" variant="ghost" onClick={() => setGreeting(b)}>
                         {b.greetings?.some((g) => g.present) ? 'Greeting' : 'Add greeting'}
                       </Button>
                     )}
@@ -352,7 +356,7 @@ export function Voicemail() {
                       </Button>
                     )}
                     {canEdit && (
-                      <Button size="sm" variant="ghost" onClick={() => setRemoving(b)}>
+                      <Button needs="DELETE /api/voicemail/boxes/:id" size="sm" variant="ghost" onClick={() => setRemoving(b)}>
                         Delete
                       </Button>
                     )}
@@ -405,7 +409,7 @@ function LockNote({ box }: { box: Box }) {
           until {dateTime(l.until)}.
         </p>
       ))}
-      <Button size="sm" disabled={unlock.isPending} onClick={() => unlock.mutate(undefined)}>
+      <Button needs="POST /api/voicemail/boxes/:id/unlock" size="sm" disabled={unlock.isPending} onClick={() => unlock.mutate(undefined)}>
         Let in again
       </Button>
     </div>

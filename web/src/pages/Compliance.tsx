@@ -235,7 +235,7 @@ export function Compliance() {
                 rather than as it is written. A backlog here is the sweep catching up.
               </p>
             )}
-            <Button className="mt-4" disabled={verify.isPending} onClick={() => verify.mutate(undefined)}>
+            <Button needs="POST /api/compliance/verify" className="mt-4" disabled={verify.isPending} onClick={() => verify.mutate(undefined)}>
               {verify.isPending ? 'Checking every file…' : 'Check every file against its hash'}
             </Button>
             {verify.data ? (

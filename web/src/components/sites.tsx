@@ -5,6 +5,7 @@ import { api, qs } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
 import { fieldError } from '../lib/errors';
 import { phone } from '../lib/format';
+import { may } from '../lib/may';
 import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, LoadingBlock, Modal, Select, cx } from './ui';
 
 /**
@@ -57,11 +58,13 @@ type Params = Record<string, any>;
 const TOUCHED = [['directory'], ['sites'], ['devices'], ['extensions'], ['caller-id'], ['e911'], ['e911-coverage'], ['platform-providers']];
 
 export const useSites = (params: Params, enabled = true) =>
-  useQuery({ queryKey: ['sites', params], queryFn: () => api<Site[]>(`/organisation/sites${qs(params)}`), enabled });
+  useQuery({ queryKey: ['sites', params], queryFn: () => api<Site[]>(`/organisation/sites${qs(params)}`), enabled: enabled && may('GET /api/organisation/sites') });
 
 // ------------------------------------------------------------ the 911 question ---
 
 type Answer = 'here' | 'keep';
+/** Read-only staff see which phones are waiting, and are not asked about them. */
+export const mayAnswerForSites = () => may('POST /api/e911/:deviceId/site-address');
 type Said = { check: SiteCheck; answer: Answer; error: unknown };
 
 /**
@@ -126,7 +129,7 @@ function CheckRow({ check: c, said, onSaid, onOther }: { check: SiteCheck; said?
       ) : (
         <>
           <p className="text-slate-600 dark:text-neutral-300">{c.reason}</p>
-          {c.offers && (
+          {c.offers && mayAnswerForSites() && (
             <p className="text-slate-800 dark:text-neutral-200">
               Is this phone at <span className="font-medium">{c.offers}</span>?
             </p>
@@ -134,17 +137,17 @@ function CheckRow({ check: c, said, onSaid, onOther }: { check: SiteCheck; said?
           {Boolean(said?.error) && <ErrorNote error={said?.error} />}
           <div className="flex flex-wrap gap-2">
             {c.offers && (
-              <Button size="sm" variant="primary" disabled={answer.isPending} onClick={() => answer.mutate('here')}>
+              <Button needs="POST /api/e911/:deviceId/site-address" size="sm" variant="primary" disabled={answer.isPending} onClick={() => answer.mutate('here')}>
                 {answer.isPending && answer.variables === 'here' ? 'Registering…' : 'Yes, register it there'}
               </Button>
             )}
             {c.may_keep && (
-              <Button size="sm" disabled={answer.isPending} onClick={() => answer.mutate('keep')}>
+              <Button needs="POST /api/e911/:deviceId/site-address" size="sm" disabled={answer.isPending} onClick={() => answer.mutate('keep')}>
                 Keep the address it has
               </Button>
             )}
             {onOther && (
-              <Button size="sm" variant="ghost" disabled={answer.isPending} onClick={() => onOther(c.device_id)}>
+              <Button needs="PUT /api/e911/:deviceId" size="sm" variant="ghost" disabled={answer.isPending} onClick={() => onOther(c.device_id)}>
                 Type another address
               </Button>
             )}
@@ -209,7 +212,7 @@ export function SitesCard({ sites, params }: { sites: Site[]; params: Params }) 
   const { data: shown } = useQuery({
     queryKey: ['caller-id', params],
     queryFn: () => api<{ lines: { extension_id: number; number: string; display_name: string; warning: string | null }[] }>(`/caller-id${qs(params)}`),
-    enabled: sites.some((s) => s.caller_id),
+    enabled: sites.some((s) => s.caller_id) && may('GET /api/caller-id'),
   });
   const wrong = (shown?.lines ?? []).filter((l) => l.warning);
   const remove = useAction({
@@ -223,7 +226,7 @@ export function SitesCard({ sites, params }: { sites: Site[]; params: Params }) 
         title="Sites"
         subtitle="Your offices: the number each shows when it calls out, and the address offered for the phones there. A phone’s 911 address stays its own."
         action={
-          <Button size="sm" variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => setEditing('new')}>
+          <Button needs="POST /api/organisation/sites" size="sm" variant="primary" className="shrink-0 whitespace-nowrap" onClick={() => setEditing('new')}>
             Add a site
           </Button>
         }
@@ -245,13 +248,14 @@ export function SitesCard({ sites, params }: { sites: Site[]; params: Params }) 
                 {s.caller_id ? <span className="tnum">calls show {phone(s.caller_id)}</span> : 'calls show the account’s number'}
               </p>
               <div className="flex flex-wrap gap-1.5 pt-1">
-                <Button size="sm" onClick={() => setPlacing(s)}>
+                <Button needs={['PUT /api/organisation/people', 'PUT /api/organisation/devices']} size="sm" onClick={() => setPlacing(s)}>
                   People and phones
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>
+                <Button needs="PUT /api/organisation/sites/:id" size="sm" variant="ghost" onClick={() => setEditing(s)}>
                   Edit
                 </Button>
                 <Button
+                  needs="DELETE /api/organisation/sites/:id"
                   size="sm"
                   variant="ghost"
                   disabled={remove.isPending}
@@ -319,6 +323,7 @@ function SiteModal({ site, params, onClose }: { site: Site | null; params: Param
   const { data: numbers = [] } = useQuery({
     queryKey: ['caller-id-numbers', params],
     queryFn: () => api<any[]>(`/caller-id/numbers${qs(params)}`),
+    enabled: may('GET /api/caller-id/numbers'),
   });
   const nameless = Boolean(form.caller_id) && numbers.some((n) => n.e164 === form.caller_id && !n.live);
   const gone = form.caller_id && !numbers.some((n) => n.e164 === form.caller_id);

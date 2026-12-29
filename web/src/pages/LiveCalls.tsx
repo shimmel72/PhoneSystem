@@ -1,19 +1,21 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { post, useAction } from '../lib/hooks';
 import { duration, phone } from '../lib/format';
 import { StatTile } from '../components/charts';
 import {
   Badge, Button, Card, CardHeader, DataTable, LoadingBlock, PageHeader, StatusDot, statusTone,
 } from '../components/ui';
+import { CallFrom, CallTo, PhoneNumber } from '../components/PhoneNumber';
 
 /**
  * Live switch view. Polls rather than streams -- a WebSocket/SSE feed is the
  * obvious upgrade, but polling keeps the demo dependency-free.
  */
 export function LiveCalls() {
-  const { isSuper, canEdit } = useAuth();
+  const { isPlatform, canEdit } = useAuth();
 
   const { data: status } = useQuery({
     queryKey: ['pbx-status'],
@@ -83,7 +85,7 @@ export function LiveCalls() {
         subtitle="Channels currently up on the switch, refreshed every few seconds"
         actions={
           canEdit && (
-            <Button
+            <Button needs="POST /api/system/reload"
               onClick={() => reload.mutate(undefined)}
               disabled={reload.isPending}
               title="Write the configuration to the switch and reload what changed. Calls in progress carry on."
@@ -123,11 +125,11 @@ export function LiveCalls() {
             paginate="live-channels"
             empty="The switch is quiet — no calls in progress"
             columns={[
-              ...(isSuper
+              ...(isPlatform
                 ? [{ key: 'tenant', header: 'Account', render: (c: any) => c.tenant ?? `#${c.tenant_id}` }]
                 : []),
-              { key: 'from', header: 'From', render: (c: any) => <span className="tnum">{phone(c.caller)}</span> },
-              { key: 'to', header: 'To', render: (c: any) => <span className="tnum">{phone(c.connected)}</span> },
+              { key: 'from', header: 'From', render: (c: any) => <CallFrom call={{ src: c.caller, dst: c.connected, direction: c.direction }} /> },
+              { key: 'to', header: 'To', render: (c: any) => <CallTo call={{ src: c.caller, dst: c.connected, direction: c.direction }} /> },
               {
                 key: 'dir', header: 'Direction',
                 render: (c: any) => <Badge tone={c.direction === 'inbound' ? 'info' : 'neutral'}>{c.direction}</Badge>,
@@ -171,7 +173,7 @@ export function LiveCalls() {
                         is known either way, whoever paused it. */}
                     {c.recording !== false && c.can_pause &&
                       [!c.recording_paused].map((p: boolean) => (
-                        <Button
+                        <Button needs="POST /api/system/channels/:uniqueid/record/pause"
                           key={String(p)}
                           size="sm"
                           variant="ghost"
@@ -183,7 +185,7 @@ export function LiveCalls() {
                         </Button>
                       ))}
                     {c.recording ? (
-                      <Button
+                      <Button needs="POST /api/system/channels/:uniqueid/record/stop"
                         size="sm"
                         variant="ghost"
                         disabled={stopRecording.isPending}
@@ -193,7 +195,7 @@ export function LiveCalls() {
                       </Button>
                     ) : (
                       c.can_record && (
-                        <Button
+                        <Button needs="POST /api/system/channels/:uniqueid/record"
                           size="sm"
                           variant="ghost"
                           disabled={record.isPending}
@@ -208,7 +210,7 @@ export function LiveCalls() {
                         not: a 911 call, or the dispatcher ringing back. */}
                     {canEdit &&
                       (c.can_end ? (
-                        <Button size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
+                        <Button needs="POST /api/system/channels/:uniqueid/hangup" size="sm" variant="ghost" onClick={() => hangup.mutate(c)}>
                           Hang up
                         </Button>
                       ) : (
@@ -224,7 +226,7 @@ export function LiveCalls() {
         )}
       </Card>
 
-      <ParkOrbits isSuper={isSuper} />
+      {may('GET /api/system/parked') && <ParkOrbits isSuper={isPlatform} />}
 
       <Card>
         <CardHeader title="Endpoint registrations" subtitle="Which phones are reachable" />
@@ -235,7 +237,7 @@ export function LiveCalls() {
           paginate="registrations"
           empty="No endpoints provisioned"
           columns={[
-            { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
+            { key: 'ext', header: 'Extension', render: (r: any) => <PhoneNumber value={r.extension} is="extension" name={r.display_name} className="font-medium" /> },
             { key: 'name', header: 'User', render: (r: any) => r.display_name },
             {
               key: 'state', header: 'State',

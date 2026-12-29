@@ -3,11 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { patch, post, useAction } from '../lib/hooks';
 import { dateTime } from '../lib/format';
 import { Markdown } from '../lib/markdown';
 import { CallTraceCard } from '../components/call-trace';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, Modal, PageHeader, Select } from '../components/ui';
+import { NumbersInText } from '../components/PhoneNumber';
 
 /**
  * Getting help, and giving it.
@@ -33,7 +35,7 @@ type Request = {
 const tone = (status: string) => (status === 'open' ? 'warning' : status === 'answered' ? 'info' : 'neutral');
 
 export function Support() {
-  const { isCustomer, isSuper } = useAuth();
+  const { isCustomer, isPlatform } = useAuth();
   const [search, setSearch] = useSearchParams();
   const from = search.get('from') ?? '';
   const [status, setStatus] = useState('');
@@ -102,7 +104,7 @@ export function Support() {
         )}
       </Card>
 
-      {isSuper && <CallTraceCard />}
+      {isPlatform && may('GET /api/platform/call-traces') && <CallTraceCard />}
 
       <Card>
         <CardHeader title="Help articles" />
@@ -195,10 +197,10 @@ function Thread({ id, onClose }: { id: number; onClose: () => void }) {
       footer={
         <>
           {!isCustomer && data && data.status !== 'closed' && (
-            <Button onClick={() => setStatus.mutate('closed')}>Close request</Button>
+            <Button needs="PATCH /api/support/requests/:id" onClick={() => setStatus.mutate('closed')}>Close request</Button>
           )}
           {!isCustomer && data && data.status === 'closed' && (
-            <Button onClick={() => setStatus.mutate('open')}>Reopen</Button>
+            <Button needs="PATCH /api/support/requests/:id" onClick={() => setStatus.mutate('open')}>Reopen</Button>
           )}
           <Button onClick={onClose}>Done</Button>
         </>
@@ -219,7 +221,7 @@ function Thread({ id, onClose }: { id: number; onClose: () => void }) {
             <p className="mb-1 text-xs text-slate-500 dark:text-neutral-400">
               {m.author_name || m.author_email} · {m.author === 'staff' ? 'support' : 'customer'} · {dateTime(m.created_at)}
             </p>
-            <p className="whitespace-pre-wrap">{m.body}</p>
+            <p className="whitespace-pre-wrap"><NumbersInText text={m.body} /></p>
           </div>
         ))}
         <Field label={isCustomer ? 'Add to it' : 'Reply (emailed to the customer)'}>

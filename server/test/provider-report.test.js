@@ -1164,7 +1164,9 @@ describe('the banner', () => {
   const layout = fs.readFileSync(path.join(REPO, 'web', 'src', 'components', 'Layout.tsx'), 'utf8');
 
   test('is drawn for platform staff and nobody else', () => {
-    assert.match(banner, /const isStaff = user\?\.role === 'super_admin';/);
+    // The platform's own staff who may read the report: a full administrator, and
+    // whichever of the narrower roles lib/platform-policy.js gives it to.
+    assert.match(banner, /const isStaff = isPlatform && may\('GET \/api\/platform\/providers'\);/);
     // Nobody else's browser even asks...
     assert.match(banner, /enabled: isStaff,/);
     // ...and nothing is drawn for them, or when there is nothing to say.

@@ -102,6 +102,8 @@ export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
     login,
     inDb,
     output: server.output,
+    kill: (signal) => server.proc.kill(signal),
+    exited: () => new Promise((resolve) => server.proc.once('exit', resolve)),
     stop: () => {
       server.stop();
       fs.rmSync(dir, { recursive: true, force: true });

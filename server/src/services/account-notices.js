@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { PLATFORM_BRAND } from '../lib/email-layout.js';
-import { accountChangeEmail, phonesKeptEmail } from './email-templates.js';
+import { accountChangeEmail, connectionStoppedEmail, phonesKeptEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
 
 /**
@@ -313,6 +313,25 @@ export function noticeOfPhonesOff({ tenantId, who, phones }) {
     deliver(
       recipientsOf(accountAdmins(row.id)).map((to) =>
         phonesKeptEmail({ to, account: row.name, who, phones, support: supportFor(brand), brand })),
+      label,
+    );
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+  }
+}
+
+/**
+ * A connected service that has stopped taking notices, to the account's
+ * administrators: whoever relied on the channel sees only that it is quiet.
+ */
+export function noticeOfConnectionStopped({ tenantId, service, name, link }) {
+  const label = `${service} stopped on tenant ${tenantId}`;
+  try {
+    const row = db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!row) return;
+    const { brand } = brandForTenant(row.id);
+    deliver(
+      recipientsOf(accountAdmins(row.id)).map((to) => connectionStoppedEmail({ to, account: row.name, service, name, link, support: supportFor(brand), brand })),
       label,
     );
   } catch (err) {

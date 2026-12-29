@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
+import { onlyWhatMay } from '../lib/may';
 import { useAuth } from '../lib/auth';
 import { useTenant, useTenantParam } from '../lib/tenant';
 import { del, patch, post, put, useAction } from '../lib/hooks';
@@ -575,7 +576,7 @@ export function SpamFilter({ params, canEdit }: { params: any; canEdit: boolean 
                   )}
                 </div>
                 {canEdit && (
-                  <Button size="sm" variant="ghost" onClick={() => unmark.mutate(n)}>
+                  <Button needs="DELETE /api/spam/numbers/:id" size="sm" variant="ghost" onClick={() => unmark.mutate(n)}>
                     Remove
                   </Button>
                 )}
@@ -598,7 +599,7 @@ function MarkNumberModal({
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
 
   const save = useAction({
-    request: (body: any) => post(`/spam/numbers${qs(params)}`, body),
+    request: (body: any) => post(`/spam/numbers${qs(params)}`, onlyWhatMay('POST /api/spam/numbers', body)),
     invalidate: [invalidate],
     success: 'Marked',
     onDone: onClose,

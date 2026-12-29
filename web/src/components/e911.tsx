@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { fieldError } from '../lib/errors';
 import { useAuth } from '../lib/auth';
+import { may } from '../lib/may';
 import { post, put, useAction } from '../lib/hooks';
 import { Badge, Button, ErrorNote, Field, Input, Modal, Select, StatusDot } from './ui';
 
@@ -171,7 +172,7 @@ export function E911Gaps({ params }: { params: Record<string, any> }) {
       api<{ gaps: { label: string; device_status?: string }[]; notify_problem?: string; account_cancelled?: boolean; site_checks?: { label: string; may_keep: boolean }[] }>(
         `/e911/coverage${qs(params)}`,
       ),
-    enabled: !plain,
+    enabled: !plain && may('GET /api/e911/coverage'),
   });
   if (plain || !data || data.account_cancelled) return null;
   // One kept for emergency calls is counted: calling 911 is all it is there for.

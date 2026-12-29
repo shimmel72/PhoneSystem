@@ -12,6 +12,7 @@ import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { offerDefaultOrbits } from './lib/parking.js';
 import { authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
+import { platformGate } from './middleware/platform-gate.js';
 import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
 import { providerReport } from './lib/provider-report.js';
@@ -104,10 +105,13 @@ import { router as signupRoutes } from './routes/signup.js';
 import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as integrationRoutes } from './routes/integrations.js';
+import { platformRouter as connectorAppRoutes, publicRouter as connectorPublicRoutes, router as connectorRoutes } from './routes/connectors.js';
 import { router as organisationRoutes } from './routes/organisation.js';
 import { router as conferenceRoutes } from './routes/conferences.js';
 import { router as softphoneRoutes } from './routes/softphone.js';
 import { router as myRoutes } from './routes/my.js';
+import { router as liveRoutes, nobodyIsThere } from './routes/live.js';
+import { closeStreams, watchForChanges } from './lib/live-stream.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
@@ -118,6 +122,7 @@ import { startPricingAsRung } from './services/rating.js';
 import { sweepTestPhones, unplugAll } from './services/test-phones.js';
 import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
+import { startConnectorWorker, sweepConnectors } from './services/connectors/jobs.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { manifestFor, shellFor } from './lib/brand-page.js';
@@ -164,7 +169,8 @@ reportPreflight();
   console.log(`[mail] ${mail.describe} -- ${mail.why}`);
 }
 
-const app = express();
+// Exported for test/platform-roles.test.js, as `secured` below is.
+export const app = express();
 // Only the proxies in front of the portal are believed about the visitor's
 // address -- see lib/trust-proxy.js. TRUST_PROXY overrides.
 applyTrustProxy(app);
@@ -239,6 +245,8 @@ app.use(express.json({ limit: '1mb' }));
 // whether or not its route recorded it -- see middleware/audit-all.js. Ahead
 // of every router so it sees them all; it writes once the response is sent.
 app.use('/api', auditEveryChange());
+// Whatever was changed may have ended somebody's right to be told things live.
+app.use('/api', watchForChanges());
 
 /**
  * Which carrier integrations are live, and whether they are configured.
@@ -452,6 +460,8 @@ app.use('/api/signup', signupRoutes);
 // through it is open (limited inside); setting it up needs a session.
 app.use('/api/sso/config', ssoConfigRoutes);
 app.use('/api/sso', ssoRoutes);
+// The way to a service somebody is connecting, and the way back.
+app.use('/api/connectors', connectorPublicRoutes);
 // The public status page: a 404 until the operator turns it on.
 app.use('/api/status', statusPublicRoutes);
 
@@ -486,12 +496,19 @@ app.use(
   provisioningPublicRoutes,
 );
 
+// The live connection of an open page asks as nobody: see routes/live.js.
+app.use('/api/live', nobodyIsThere);
+
 // Everything below requires a session and carries a tenancy scope.
-const secured = express.Router();
+// Exported for test/platform-roles.test.js, which walks the routes there are.
+export const secured = express.Router();
 // A session with the password behind it and not yet the second factor reaches
 // the /api/auth/mfa routes and nothing here. Without this line the "second"
 // factor is a suggestion: the token issued at step one would already work.
-secured.use(authenticate, requireMfaComplete, attachScope);
+// platformGate holds the platform's Support, Billing and Read-only staff to
+// lib/platform-policy.js, and is not there for anybody else. Before the scope,
+// which has no idea what those roles are.
+secured.use(authenticate, requireMfaComplete, platformGate(secured), attachScope);
 secured.use('/compliance', complianceRoutes);
 // The 911 notice and the service terms: what a person still has to read, and
 // the record of who accepted what. It records; it never refuses anything else
@@ -546,6 +563,7 @@ secured.use('/platform/carrier-comparisons', carrierComparisonRoutes);
 secured.use('/platform/filings', filingRoutes);
 secured.use('/platform/call-traces', callTraceRoutes);
 secured.use('/platform/log-shipping', logShippingRoutes);
+secured.use('/platform/connectors', connectorAppRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);
@@ -558,6 +576,7 @@ secured.use('/reseller-programme', resellerProgrammeRoutes);
 // Support requests from customers, the staff queue, and the help articles.
 secured.use('/support', supportRoutes);
 secured.use('/integrations', integrationRoutes);
+secured.use('/connectors', connectorRoutes);
 secured.use('/organisation', organisationRoutes);
 secured.use('/conferences', conferenceRoutes);
 // The browser phone: a person's own WebRTC device, for calling from the portal.
@@ -565,6 +584,8 @@ secured.use('/softphone', softphoneRoutes);
 // What an ordinary person's own web page shows about them. See
 // lib/personal-portal.js for everything else that page may reach.
 secured.use('/my', myRoutes);
+// What an open page is told without asking (lib/live-stream.js).
+secured.use('/live', liveRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);
@@ -706,6 +727,11 @@ function runRetentionSweep() {
     pruneRateLimits();
   } catch (err) {
     console.error(`[throttle] prune failed: ${err.message}`);
+  }
+  try {
+    sweepConnectors();
+  } catch (err) {
+    console.error(`[connectors] prune failed: ${err.message}`);
   }
   try {
     // The SMS outbox and the second-factor codes, on the same timer for the
@@ -917,6 +943,7 @@ const server = app.listen(PORT, () => {
   // Webhooks: finds new calls and voicemails and sends them to the accounts
   // that asked. Does nothing for an account with no webhook.
   startWebhookWorker();
+  startConnectorWorker();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);
@@ -1423,6 +1450,9 @@ function shutdown(signal) {
   }
   stopping = true;
   console.log(`[api] ${signal} -- shutting down`);
+
+  // First: each open page holds a connection that would otherwise be waited for.
+  closeStreams();
 
   clearInterval(retentionTimer);
   clearInterval(cnamTimer);

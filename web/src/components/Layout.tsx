@@ -10,8 +10,10 @@ import { useTheme } from '../lib/theme';
 import { SimulatedBanner } from './SimulatedBanner';
 import { MaintenanceBanner } from './maintenance';
 import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
+import { ClickToCallProvider } from './PhoneNumber';
 import { useQuery } from '@tanstack/react-query';
 import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
+import { mayOpen } from '../lib/may';
 import { Phone } from '../pages/Phone';
 
 /** Which shell a section belongs to: the staff console, a customer's PBX, or both. */
@@ -250,7 +252,7 @@ const Icon = ({ name }: { name: string }) => (
 );
 
 export function Layout() {
-  const { user, logout, canPrice, isPersonal } = useAuth();
+  const { user, logout, canPrice, isPersonal, isPlatform } = useAuth();
   const tenant = useTenant();
   const reseller = useReseller();
   const navigate = useNavigate();
@@ -293,17 +295,21 @@ export function Layout() {
       // being listed as a different role.
       items: s.items.filter(
         (i) =>
-          (!i.roles || i.roles.includes(user.role)) &&
+          // Support, Billing and Read-only see what a full administrator does,
+          // less the pages with nothing on them for their role.
+          (!i.roles || i.roles.includes(isPlatform ? 'super_admin' : user.role)) &&
+          mayOpen(i.to) &&
           (i.needs !== 'pricing' || canPrice) &&
           (i.needs !== 'softphone' || Boolean(softphone?.allowed || softphone?.device)) &&
           (i.needs !== 'texting' || user.is_staff || user.role === 'customer_admin' || Boolean(texting?.enabled && texting.numbers.length)) &&
-          (!i.insideReseller || user.role !== 'super_admin' || reseller.viewing),
+          (!i.insideReseller || !isPlatform || reseller.viewing),
       ),
     }))
     .filter((s) => s.items.length);
 
   return (
-    <>
+    // The numbers on every page are buttons that call them.
+    <ClickToCallProvider>
     <div className="flex min-h-screen">
       <a
         href="#main"
@@ -547,7 +553,7 @@ export function Layout() {
     </div>
     {/* A browser phone call in the corner of every page but its own. */}
     <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
-    </>
+    </ClickToCallProvider>
   );
 }
 

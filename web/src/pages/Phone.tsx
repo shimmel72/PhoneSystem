@@ -9,6 +9,7 @@ import {
   CallPanel, Keypad, LineBadge, NoticeModal, SessionOverNote, SilentNote, useSoftphone, useSoftphoneStatus,
 } from '../components/softphone';
 import { MyMessages } from '../components/voicemail-parts';
+import { CallWith } from '../components/PhoneNumber';
 
 /**
  * The browser phone's own page: set it up, read the 911 notice, connect, and
@@ -187,6 +188,7 @@ export function Phone() {
                   </div>
                   {!ready && !callGoesOn && <p className="text-xs text-slate-500 dark:text-neutral-400">Connect first to make or take calls.</p>}
                 </form>
+                <CallWith />
               </div>
             </Card>
             <Card>

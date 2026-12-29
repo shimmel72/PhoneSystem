@@ -400,6 +400,8 @@ export const ENCRYPTED_COLUMNS = [
   ['port_orders', 'account_pin'],
   ['reseller_payout_details', 'account_number'],
   ['reseller_tax_forms', 'tax_id'],
+  ['connections', 'credential'],
+  ['connector_apps', 'client_secret'],
 ];
 
 /**

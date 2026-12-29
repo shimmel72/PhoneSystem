@@ -100,6 +100,9 @@ server {
 }
 ```
 
+Everything the portal does works through that block, the
+[live connection](live-connection.md) included.
+
 Then let certbot get the certificate and turn that block into an HTTPS one
 (it adds the `listen 443 ssl` lines and the redirect to this file only):
 

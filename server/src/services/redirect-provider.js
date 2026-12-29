@@ -2021,7 +2021,7 @@ export class PolyZtp {
         throw new HttpError(
           502,
           `${again.message}. The reference "${reference}" ${made ? 'was made' : 'was already there'}, so check that `
-            + `the ZTP profile is called exactly "${profile}", and that this phone is not in somebody else's ZTP account.`,
+            + 'the ZTP profile is called in Poly\'s console exactly what Phone provisioning says, and that this phone is not in somebody else\'s ZTP account.',
           again.details,
         );
       }

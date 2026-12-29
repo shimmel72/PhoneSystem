@@ -3,18 +3,19 @@ import { useQuery } from '@tanstack/react-query';
 import { api, apiPage, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenant } from '../lib/tenant';
-import { dateTime, duration, money, number, percent, phone } from '../lib/format';
+import { dateTime, duration, money, number, percent } from '../lib/format';
 import { LineChart, StatTile } from '../components/charts';
 import { usePaging } from '../lib/hooks';
 import {
   Badge, Button, Card, CardHeader, DataTable, ErrorNote, Field, Input, LoadingBlock, PageHeader, Select, statusTone,
 } from '../components/ui';
 import { CallReports } from '../components/CallReports';
+import { CallFrom, CallTo, PhoneNumber } from '../components/PhoneNumber';
 
 const shortDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 export function CallHistory() {
-  const { isCustomer, isPersonal, isSuper, canEdit } = useAuth();
+  const { isCustomer, isPersonal, isPlatform: isSuper, canEdit } = useAuth();
   const [exportError, setExportError] = useState<unknown>(null);
   const { tenantId, switchable } = useTenant();
   const [filters, setFilters] = useState({ q: '', direction: '', disposition: '', from: '', to: '' });
@@ -68,7 +69,7 @@ export function CallHistory() {
               </Button>
             )}
             {/* The rows the filters below match, all of them, not just this page. */}
-            <Button
+            <Button needs="GET /api/cdrs/export"
               onClick={async () => {
                 setExportError(null);
                 try {
@@ -156,8 +157,8 @@ export function CallHistory() {
               ...(!isCustomer && (scopeAll || !tenantId)
                 ? [{ key: 'tenant', header: 'Account', render: (c: any) => <span className="text-xs">{c.tenant_name}</span> }]
                 : []),
-              { key: 'from', header: 'From', render: (c: any) => <span className="tnum">{phone(c.src)}</span> },
-              { key: 'to', header: 'To', render: (c: any) => <span className="tnum">{phone(c.dst)}</span> },
+              { key: 'from', header: 'From', render: (c: any) => <CallFrom call={c} /> },
+              { key: 'to', header: 'To', render: (c: any) => <CallTo call={c} /> },
               { key: 'dir', header: 'Direction', render: (c: any) => <span className="text-xs capitalize">{c.direction}</span> },
               {
                 key: 'disp', header: 'Result',
@@ -187,7 +188,7 @@ export function CallHistory() {
             dense
             empty="No outbound calls in this range"
             columns={[
-              { key: 'ext', header: 'Extension', render: (r: any) => <span className="tnum font-medium">{r.extension}</span> },
+              { key: 'ext', header: 'Extension', render: (r: any) => <PhoneNumber value={r.extension} is="extension" name={r.display_name} className="font-medium" /> },
               { key: 'name', header: 'User', render: (r: any) => r.display_name ?? '—' },
               { key: 'calls', header: 'Calls', align: 'right', render: (r: any) => <span className="tnum">{number(r.calls)}</span> },
               { key: 'min', header: 'Minutes', align: 'right', render: (r: any) => <span className="tnum">{number(r.minutes)}</span> },

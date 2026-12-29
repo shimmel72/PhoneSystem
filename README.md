@@ -1975,7 +1975,9 @@ It is a device of the person — it rings with their other phones and shows on
 **Devices** — with its own 911 address; without one, 911 still connects but
 without a location, and the page says so plainly. It transfers with or without
 speaking to the colleague first, shows the person's voicemail beside it, and
-connects again by itself after a reload. It uses the mobile app's
+connects again by itself after a reload. Pressing a phone number anywhere in
+the portal calls it, from the browser phone or by ringing the person's desk
+phone first; never 911 or another short number. It uses the mobile app's
 secure WebSocket on port 8089. Server steps: `docs/deploy-centos10.md` §9.11;
 everything else: [docs/browser-phone.md](docs/browser-phone.md).
 
@@ -2012,6 +2014,14 @@ phone: it must have its own registered 911 address before anybody can sign
 in, and its address and callback number never change. Repeated wrong PINs
 lock the extension for 30 minutes. Steps: `docs/deploy-centos10.md` §9.13;
 everything else: [docs/hot-desking.md](docs/hot-desking.md).
+
+### Slack
+
+A customer can have a Slack channel told of missed calls, voicemail, texts and
+faxes: who and when, never what was said or written, and nothing of 911, 933,
+988 or 711. No page mentions it until you have registered an app at Slack and
+put its client ID and secret under **Settings → System**.
+[docs/integrations.md](docs/integrations.md).
 
 ### Hold music and prompts
 
@@ -2343,6 +2353,9 @@ left off, is billed exactly as before.
   **Reset two-step** beside somebody else on **Users** and **Staff logins**: it
   takes your own password and code, ends their sessions and emails them and the
   other administrators. [docs/break-glass.md](docs/break-glass.md).
+- **Narrower staff logins** — on **Staff logins**: Support, Billing or Read-only
+  for people of your own who do not need to be able to do everything. Nobody has
+  one until you give it. [docs/platform-roles.md](docs/platform-roles.md).
 - **The activity log on your own log system** — on **Activity log**, for the
   platform: every entry sent on by syslog over TLS or HTTPS. Off until you set
   it. [docs/security.md](docs/security.md). And a **staging copy** that cannot
@@ -3198,6 +3211,11 @@ twice what one does; that is a documented limit rather than an oversight, and
 it is stated in the source. It exists for the ordinary case — a looping client,
 a scanner, a slow password list — not to stop a determined attacker, who is
 already stopped by bcrypt and by 256-bit link tokens.
+
+An open page can be told something at once instead of asking for it, over one
+long answer to an ordinary request: no port and no proxy setting, 300 at a time
+unless `LIVE_STREAMS_MAX` says otherwise, and every page works without it.
+What it needs of nginx when there are more: [docs/live-connection.md](docs/live-connection.md).
 
 Every response carries `X-Content-Type-Options`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer` (full URLs would otherwise leak media and quote

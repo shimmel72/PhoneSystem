@@ -1102,7 +1102,10 @@ const mayRead = (req, box, message, settings) =>
  * it") is the operator locked out of their own switch. The rule is that
  * the platform admin can do anything for any customer or reseller.
  */
-const actsAsAccount = (req) => req.scope.isCustomer || req.scope.isSuper;
+//
+// Nor somebody in Support, who has the platform's standing to run the account
+// and not to speak for a person on it.
+const actsAsAccount = (req) => req.scope.isCustomer || (req.scope.isSuper && !req.user.platform_role);
 
 /**
  * Why this caller may not remove this mailbox, or null if they may.

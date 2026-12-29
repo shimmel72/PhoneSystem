@@ -541,7 +541,7 @@ export function InvoiceDetail({
     onDone: onClose,
   });
 
-  const { isSuper } = useAuth();
+  const { isPlatform: isSuper } = useAuth();
   const { data: cardPayments } = useQuery({
     queryKey: ['card-payments', adminView ? invoice?.tenant_id : 'own'],
     queryFn: () => api<CardPayments>(`/billing/card-payments${adminView ? `?tenantId=${invoice.tenant_id}` : ''}`),
@@ -628,7 +628,7 @@ export function InvoiceDetail({
             </Button>
           )}
           {manage && deletable && (
-            <Button
+            <Button needs="DELETE /api/billing/invoices/:id"
               variant="danger"
               disabled={remove.isPending}
               onClick={() =>
@@ -642,12 +642,12 @@ export function InvoiceDetail({
             </Button>
           )}
           {manage && invoice?.status === 'draft' && (
-            <Button variant="primary" disabled={issue.isPending} onClick={() => issue.mutate(undefined)}>
+            <Button needs="POST /api/billing/invoices/issue" variant="primary" disabled={issue.isPending} onClick={() => issue.mutate(undefined)}>
               {issue.isPending ? 'Issuing…' : 'Issue'}
             </Button>
           )}
           {manage && (payable || paidByCredit) && (
-            <Button
+            <Button needs="POST /api/billing/invoices/:id/void"
               onClick={() =>
                 (paid <= 0 || confirm(`Void ${invoice.number}? The ${money(paid)} on it goes back to the account as credit, and pays whatever it owes next.`)) &&
                 voidIt.mutate(undefined)
@@ -666,7 +666,7 @@ export function InvoiceDetail({
             conversation with their provider.
           */}
           {payable && manage && invoice.credit_cents > 0 && (
-            <Button
+            <Button needs="POST /api/billing/invoices/:id/apply-credit"
               disabled={applyCredit.isPending}
               onClick={() =>
                 confirm(`Use ${money(Math.min(invoice.credit_cents, invoice.total_cents - paid))} of the account's credit to pay this invoice?`) &&
@@ -677,7 +677,7 @@ export function InvoiceDetail({
             </Button>
           )}
           {payable && manage && !recording && (
-            <Button
+            <Button needs="POST /api/billing/invoices/:id/pay"
               variant={taking ? 'secondary' : 'primary'}
               onClick={() => {
                 setPayment((p) => ({ ...p, amount: ((invoice.total_cents - paid) / 100).toFixed(2) }));
@@ -688,14 +688,14 @@ export function InvoiceDetail({
             </Button>
           )}
           {manage && invoice && invoice.status !== 'draft' && invoice.status !== 'void' && (
-            <Button disabled={emailIt.isPending} onClick={() => emailIt.mutate(undefined)}>
+            <Button needs="POST /api/billing/invoices/:id/send" disabled={emailIt.isPending} onClick={() => emailIt.mutate(undefined)}>
               {emailIt.isPending ? 'Sending…' : 'Email invoice'}
             </Button>
           )}
           {/* Money actually moves here, so it is offered to the account as
               well as to whoever bills it -- unlike recording a payment. */}
           {payable && manage && taking && cardPayments?.card && (
-            <Button
+            <Button needs="POST /api/billing/invoices/:id/charge"
               variant="primary"
               disabled={chargeCard.isPending}
               onClick={() =>
@@ -796,7 +796,7 @@ export function InvoiceDetail({
                 The usage on this invoice is {number(invoice.usage_records)} call{invoice.usage_records === 1 ? '' : 's'} and
                 minute record{invoice.usage_records === 1 ? '' : 's'}.
               </span>
-              <Button size="sm" disabled={downloading} onClick={downloadUsage}>
+              <Button needs="GET /api/billing/invoices/:id/usage.csv" size="sm" disabled={downloading} onClick={downloadUsage}>
                 {downloading ? 'Downloading…' : 'Download the detail (CSV)'}
               </Button>
             </div>
@@ -849,12 +849,12 @@ export function InvoiceDetail({
                       {/* The platform's alone: the money comes out of its
                           account at the processor. */}
                       {adminView && isSuper && taking && p.method === 'card' && p.processor_id && (!p.processor || p.processor === cardPayments?.provider) && p.amount_cents - refundedOf(p) > 0 && (
-                        <Button size="sm" variant="ghost" disabled={refund.isPending} onClick={() => askRefund(p)}>
+                        <Button needs="POST /api/billing/payments/:id/refund" size="sm" variant="ghost" disabled={refund.isPending} onClick={() => askRefund(p)}>
                           Refund
                         </Button>
                       )}
                       {manage && undoable(p) && (
-                        <Button size="sm" variant="ghost" onClick={() => setUndoing(p)}>
+                        <Button needs="POST /api/billing/payments/:id/undo" size="sm" variant="ghost" onClick={() => setUndoing(p)}>
                           Undo
                         </Button>
                       )}
@@ -894,7 +894,7 @@ export function InvoiceDetail({
                 {money(invoice.stranded_cents)} was recorded here that this invoice {invoice.status === 'void' ? 'no longer needs' : 'did not need'}, and
                 nothing else has used it. If it has not been returned or credited some other way, keep it as the account's credit.
               </span>
-              <Button
+              <Button needs="POST /api/billing/invoices/:id/keep-as-credit"
                 size="sm"
                 disabled={keepStranded.isPending}
                 onClick={() => confirm(`Keep ${money(invoice.stranded_cents)} as the account's credit?`) && keepStranded.mutate(undefined)}

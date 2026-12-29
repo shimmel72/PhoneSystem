@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, download } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { may, onlyWhatMay } from '../lib/may';
 import { useTenant } from '../lib/tenant';
 import { useReseller } from '../lib/reseller';
 import { del, patch, post, useAction } from '../lib/hooks';
@@ -104,7 +105,7 @@ function AcceptedCell({ accepted, earlier }: { accepted: Accepted; earlier?: Acc
 }
 
 export function Customers() {
-  const { isSuper, user } = useAuth();
+  const { isPlatform: isSuper, user } = useAuth();
   // The acceptance record is for reseller administrators and platform staff;
   // the server refuses a reseller technician, so do not ask or offer it.
   const canSeeAcks = user?.role !== 'reseller_tech';
@@ -286,17 +287,17 @@ export function Customers() {
           >
             Open phone system
           </Button>
-          <Button size="sm" onClick={() => setEditing(t)}>
+          <Button needs="PATCH /api/tenants/:id" size="sm" onClick={() => setEditing(t)}>
             Edit
           </Button>
           {/* Cancelling is how a customer leaves: service stops and the
               records stay. Reactivating undoes it. */}
           {t.status === 'cancelled' ? (
-            <Button size="sm" onClick={() => setReactivating(t)}>
+            <Button needs="POST /api/tenants/:id/reactivate" size="sm" onClick={() => setReactivating(t)}>
               Reactivate
             </Button>
           ) : (
-            <Button size="sm" variant="ghost" onClick={() => setCancelling(t)}>
+            <Button needs="POST /api/tenants/:id/cancel" size="sm" variant="ghost" onClick={() => setCancelling(t)}>
               Cancel account
             </Button>
           )}
@@ -304,7 +305,7 @@ export function Customers() {
               one with invoices, payments or call records is refused and
               cancelled instead, and the dialog behind this says which it is
               before anybody types a name. */}
-          <Button size="sm" variant="ghost" onClick={() => setClosing(t)}>
+          <Button needs="DELETE /api/tenants/:id" size="sm" variant="ghost" onClick={() => setClosing(t)}>
             Delete
           </Button>
         </div>
@@ -359,7 +360,7 @@ export function Customers() {
                 every acceptance one per line. */}
 {canSeeAcks && (
               <>
-            <Button
+            <Button needs="GET /api/legal/accounts.csv"
               title="Whether each account accepted the current 911 notice and the service terms, and who did"
               onClick={() =>
                 download('/legal/accounts.csv', '911-acknowledgements.csv').catch((err) =>
@@ -369,7 +370,7 @@ export function Customers() {
             >
               911 acknowledgements (CSV)
             </Button>
-            <Button
+            <Button needs="GET /api/legal/acceptances.csv"
               variant="ghost"
               title="Every acceptance ever recorded, one per line, including accounts since closed"
               onClick={() =>
@@ -382,7 +383,7 @@ export function Customers() {
             </Button>
               </>
             )}
-            <Button variant="primary" onClick={() => setCreating(true)}>
+            <Button needs="POST /api/tenants" variant="primary" onClick={() => setCreating(true)}>
               New customer
             </Button>
           </>
@@ -643,7 +644,7 @@ function TaxUnchecked({ rate, canFix }: { rate?: { name: string; checked?: boole
 }
 
 function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: () => void }) {
-  const { user, isSuper, canPrice } = useAuth();
+  const { user, isSuper, isPlatform, canPrice } = useAuth();
   const viewing = useReseller();
   const [form, setForm] = useState<any>(
     tenant ?? {
@@ -673,6 +674,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
   const { data: states = [] } = useQuery({
     queryKey: ['tax-rates-brief'],
     queryFn: () => api<any[]>('/platform/tax-rates'),
+    enabled: may('GET /api/platform/tax-rates'),
   });
 
   // Generating is safe to press twice: the server returns the existing
@@ -708,13 +710,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
   const { data: resellers = [] } = useQuery({
     queryKey: ['resellers'],
     queryFn: () => api<any[]>('/resellers'),
-    enabled: isSuper,
+    enabled: isPlatform,
   });
 
   const save = useAction({
     request: (body: any) =>
       tenant
-        ? patch(`/tenants/${tenant.id}`, body)
+        ? patch(`/tenants/${tenant.id}`, onlyWhatMay('PATCH /api/tenants/:id', body))
         : // envelope, because what happened to the trunk sits beside the
           // account rather than inside it -- and api() unwraps `data` by
           // default, which threw the trunk away and made every one of the
@@ -759,7 +761,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
         <ErrorNote error={save.error} />
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Company name">
+          <Field needs="PATCH /api/tenants/:id#name" label="Company name">
             <Input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Acme Manufacturing" />
           </Field>
           {isSuper && !tenant && (
@@ -774,7 +776,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               </Select>
             </Field>
           )}
-          <Field label="Default plan" hint="What a newly added user is subscribed to. Each user is billed individually.">
+          <Field needs="PATCH /api/tenants/:id#plan_id" label="Default plan" hint="What a newly added user is subscribed to. Each user is billed individually.">
             <Select value={form.plan_id ?? ''} onChange={(e) => set({ plan_id: e.target.value ? Number(e.target.value) : null })}>
               <option value="">No default</option>
               {plans.map((p: any) => (
@@ -787,13 +789,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           {/* Cancelled comes and goes by its own buttons, which record the
               date and the reason -- so it is shown here, not chosen. */}
           {tenant?.status === 'cancelled' ? (
-            <Field label="Status" hint="Use Reactivate on the list to put it back in service">
+            <Field needs="PATCH /api/tenants/:id#status" label="Status" hint="Use Reactivate on the list to put it back in service">
               <Select value="cancelled" disabled>
                 <option value="cancelled">Cancelled</option>
               </Select>
             </Field>
           ) : (
-            <Field label="Status">
+            <Field needs="PATCH /api/tenants/:id#status" label="Status">
               <Select value={form.status} onChange={(e) => set({ status: e.target.value })}>
                 <option value="active">Active</option>
                 <option value="trial">Trial</option>
@@ -801,12 +803,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               </Select>
             </Field>
           )}
-          <Field label="Concurrent call limit">
+          <Field needs="PATCH /api/tenants/:id#max_channels" label="Concurrent call limit">
             <Input type="number" value={form.max_channels} onChange={(e) => set({ max_channels: Number(e.target.value) })} />
           </Field>
           {/* What the customer bought: so many seats. Theirs to fill, not to
               raise -- the field is not on the account's own settings page. */}
           <Field
+            needs="PATCH /api/tenants/:id#max_subscriptions"
             label="Subscription limit"
             hint={
               tenant?.subscriptions_held != null
@@ -822,10 +825,10 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               placeholder="No limit"
             />
           </Field>
-          <Field label="Billing email">
+          <Field needs="PATCH /api/tenants/:id#billing_email" label="Billing email">
             <Input type="email" value={form.billing_email} onChange={(e) => set({ billing_email: e.target.value })} />
           </Field>
-          <div className="sm:col-span-2 rounded-lg border border-slate-200 p-3">
+          {may('PATCH /api/tenants/:id#phi_mode') && <div className="sm:col-span-2 rounded-lg border border-slate-200 p-3">
             <label className="flex items-start gap-3">
               <input
                 type="checkbox"
@@ -845,14 +848,14 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
                 </span>
               </span>
             </label>
-          </div>
-          <Field label="Phone">
+          </div>}
+          <Field needs="PATCH /api/tenants/:id#phone" label="Phone">
             <Input value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
           </Field>
           {/* Only on an existing account: it is what a bought number is
               attached to, and there are no numbers before the account
               exists. */}
-          {tenant && (
+          {tenant && may('POST /api/tenants/:id/telnyx-connection') && (
             <div className="sm:col-span-2">
               <div className="flex items-end gap-2">
                 <Field
@@ -869,7 +872,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
                 {/* Deliberately outside the Field: it renders a <label>, and a
                     button inside one takes the label's text as its accessible
                     name, so the word on it is never read aloud. */}
-                <Button
+                <Button needs="POST /api/tenants/:id/telnyx-connection"
                   className="mb-[1.375rem]"
                   disabled={makeConnection.isPending || !!form.telnyx_connection_id}
                   onClick={() => makeConnection.mutate(undefined)}
@@ -889,7 +892,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               New accounts get one when they are created. Accounts that predate
               that have none, and there is nowhere else for their owner to find
               that out -- the trunk list is the platform operator's alone. */}
-          {tenant && (
+          {tenant && may('POST /api/tenants/:id/trunk') && (
             <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
               <div>
                 <p className="text-sm font-medium text-slate-900 dark:text-neutral-100">Carrier trunk</p>
@@ -898,7 +901,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
                   press this for one made earlier. Pressing it twice is safe.
                 </p>
               </div>
-              <Button
+              <Button needs="POST /api/tenants/:id/trunk"
                 disabled={makeTrunk.isPending}
                 onClick={() => makeTrunk.mutate(undefined)}
               >
@@ -909,7 +912,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
         </div>
 
         <div className="grid gap-4 sm:grid-cols-[1fr_240px]">
-          <Field label="Address">
+          <Field needs="PATCH /api/tenants/:id#address" label="Address">
             <Input value={form.address} onChange={(e) => set({ address: e.target.value })} />
           </Field>
           {/* Not a duplicate of the address. This one number decides the tax on
@@ -918,7 +921,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
               parsed out of free text, where "Springfield, MO" and "Springfield,
               MA" are one typo apart. Left unset it is costed at no tax at all,
               which is understated and looks exactly like a correct number. */}
-          <Field label="Billed in" hint="Decides the tax on the invoice and on calls">
+          <Field needs="PATCH /api/tenants/:id#billing_state" label="Billed in" hint="Decides the tax on the invoice and on calls">
             <Select
               value={form.billing_state ?? ''}
               // A county belongs to a state: moving the account to another
@@ -934,6 +937,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             </Select>
           </Field>
         </div>
+        {may('PATCH /api/tenants/:id#billing_state') && <>
         <TaxUnchecked rate={states.find((st: any) => st.state === form.billing_state)} canFix={isSuper} />
 
         {/* Where in the state, for a state billed line by line: the county
@@ -947,16 +951,18 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           city={form.billing_city ?? ''}
           onChange={(p) => set(p)}
         />
+        </>}
 
         {/* The account's tax exemption, saved on its own button: it changes
             what the account is charged, so it is never swept along by a
             save of the address. Only once the account exists. */}
-        {tenant && <TaxExemptionPanel tenantId={tenant.id} states={states} canChange={canPrice} />}
+        {tenant && may('GET /api/tenants/:id/tax-exemption') && <TaxExemptionPanel tenantId={tenant.id} states={states} canChange={canPrice} />}
 
         {/* The billing day. An account is billed each month on the day its
             service began; the date sets itself the first time somebody is
             put on a plan, and is here to be corrected or moved. */}
         <Field
+          needs="PATCH /api/tenants/:id#service_start"
           label="Service began"
           hint={
             form.service_start
@@ -978,6 +984,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             a screen, so every account was on the default and every phone
             outside it showed the wrong hour. */}
         <Field
+          needs="PATCH /api/tenants/:id#timezone"
           label="Time zone"
           hint="The time this account’s desk phones show, and the zone its business hours run in. Phones pick up a change the next time they fetch their settings."
         >
@@ -996,7 +1003,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
 
         {/* Saved on its own button: it is a record about the account, not a
             setting of it, and platform staff verify it separately. */}
-        {tenant && <KycSection tenantId={tenant.id} />}
+        {tenant && may('GET /api/trust/kyc/:tenantId') && <KycSection tenantId={tenant.id} />}
         {/* Saved with the form, unlike the limit below it. The switch enforces
             both, so an account that calls Toronto needs the first one on. */}
         {tenant && (user?.role === 'super_admin' || user?.role === 'reseller_admin') && (
@@ -1021,7 +1028,7 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
             </p>
           </div>
         )}
-        {tenant && <TollGuardSection tenantId={tenant.id} />}
+        {tenant && may('GET /api/tenants/:id/toll-guard') && <TollGuardSection tenantId={tenant.id} />}
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

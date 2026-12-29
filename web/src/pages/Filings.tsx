@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
+import { may } from '../lib/may';
 import { del, fieldErrors, patch, post, useAction } from '../lib/hooks';
 import { currentZone, date, dateTime, fromLocalInput, localInput, number } from '../lib/format';
 import {
@@ -104,13 +105,13 @@ function Dates({ filings }: { filings: Filing[] }) {
       key: 'do', header: '',
       render: (f) => (
         <div className="flex flex-wrap justify-end gap-1.5">
-          {f.status === 'confirmed' && <Button size="sm" variant="primary" onClick={() => setFiled(f)}>Mark filed</Button>}
+          {f.status === 'confirmed' && <Button needs="POST /api/platform/filings/dates/:id/filed" size="sm" variant="primary" onClick={() => setFiled(f)}>Mark filed</Button>}
           {f.status !== 'not_ours' && f.status !== 'done' && (
-            <Button size="sm" onClick={() => setEditing(f)}>{f.status === 'confirmed' ? 'Edit' : 'Confirm date'}</Button>
+            <Button needs="PATCH /api/platform/filings/dates/:id" size="sm" onClick={() => setEditing(f)}>{f.status === 'confirmed' ? 'Edit' : 'Confirm date'}</Button>
           )}
           {f.status === 'not_ours'
-            ? <Button size="sm" onClick={() => (f.ours ? set.mutate({ f, status: 'suggested' }) : setEditing(f))}>Put back</Button>
-            : f.status !== 'done' && <Button size="sm" variant="ghost" onClick={() => set.mutate({ f, status: 'not_ours' })}>Not ours</Button>}
+            ? <Button needs="PATCH /api/platform/filings/dates/:id" size="sm" onClick={() => (f.ours ? set.mutate({ f, status: 'suggested' }) : setEditing(f))}>Put back</Button>
+            : f.status !== 'done' && <Button needs="PATCH /api/platform/filings/dates/:id" size="sm" variant="ghost" onClick={() => set.mutate({ f, status: 'not_ours' })}>Not ours</Button>}
         </div>
       ),
     },
@@ -121,7 +122,7 @@ function Dates({ filings }: { filings: Filing[] }) {
       <CardHeader
         title="Filing dates"
         subtitle="You are emailed 30 and 7 days before a date you confirmed, and once if it passes"
-        action={<Button size="sm" className="shrink-0" onClick={() => setEditing('new')}>Add a date</Button>}
+        action={<Button needs="POST /api/platform/filings/dates" size="sm" className="shrink-0" onClick={() => setEditing('new')}>Add a date</Button>}
       />
       <DataTable rows={rows} rowKey={(f) => f.id} columns={columns} paginate="filings" />
       {aside.length > 0 && (
@@ -247,7 +248,7 @@ function Outages({ data }: { data: Data }) {
     { key: 'um', header: 'User-minutes', align: 'right', render: (o) => <span className="tnum">{number(o.user_minutes)}</span> },
     { key: '911', header: '911', render: (o) => (o.affected_911 === 'yes' ? <Badge tone="critical">Affected</Badge> : o.affected_911 === 'no' ? 'Not affected' : 'Not known') },
     { key: 'told', header: 'Told', render: (o) => <span className="break-words">{o.told || 'Nobody yet'}</span> },
-    { key: 'do', header: '', render: (o) => <Button size="sm" onClick={() => setEditing(o)}>Edit</Button> },
+    { key: 'do', header: '', render: (o) => <Button needs="PATCH /api/platform/filings/outages/:id" size="sm" onClick={() => setEditing(o)}>Edit</Button> },
   ];
   return (
     <Card>
@@ -257,7 +258,7 @@ function Outages({ data }: { data: Data }) {
         action={
           <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row">
             {data.outages.length > 0 && <Csv path="/platform/filings/outages.csv" name="outages.csv" />}
-            <Button size="sm" onClick={() => setEditing('new')}>Log an outage</Button>
+            <Button needs="POST /api/platform/filings/outages" size="sm" onClick={() => setEditing('new')}>Log an outage</Button>
           </div>
         }
       />
@@ -375,7 +376,7 @@ function Subscribers({ data }: { data: Data }) {
               </Select>
             </Field>
           </div>
-          <Csv path={`/platform/filings/subscribers.csv${qs({ as_of: asOf || undefined })}`} name="subscribers-by-state.csv" />
+          {may('GET /api/platform/filings/subscribers.csv') && <Csv path={`/platform/filings/subscribers.csv${qs({ as_of: asOf || undefined })}`} name="subscribers-by-state.csv" />}
         </div>
         <p className={small}>
           The count is kept on June 30 and December 31, the days the FCC asks about. The file has no census tract: the FCC wants one for each address, and

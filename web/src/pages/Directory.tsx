@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction } from '../lib/hooks';
+import { phone } from '../lib/format';
+import { PhoneNumber } from '../components/PhoneNumber';
 import { SharedContactsCard, type SharedContact } from '../components/shared-contacts';
 import { SitesCard, type Site } from '../components/sites';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select } from '../components/ui';
@@ -36,8 +38,7 @@ type Directory = { people: Person[]; contacts?: SharedContact[]; sites: Site[]; 
 
 export function DirectoryPage() {
   const { params, ready } = useTenantScope();
-  const { user } = useAuth();
-  const canEdit = user?.role !== 'customer_user';
+  const { canEdit } = useAuth();
   const key = ['directory', params];
   const { data, error, isPending } = useQuery({ queryKey: key, queryFn: () => api<Directory>(`/organisation/directory${qs(params)}`), enabled: ready });
   const [search, setSearch] = useState('');
@@ -61,7 +62,7 @@ export function DirectoryPage() {
         title="Directory"
         subtitle="Everybody on the account and how to reach them"
         actions={
-          <Button as="a" href={`/api/organisation/directory.csv${qs(params)}`} onClick={(e) => downloadCsv(e, params)}>
+          <Button needs="GET /api/organisation/directory.csv" as="a" href={`/api/organisation/directory.csv${qs(params)}`} onClick={(e) => downloadCsv(e, params)}>
             Download spreadsheet
           </Button>
         }
@@ -105,8 +106,8 @@ export function DirectoryPage() {
                       <div className="font-medium text-slate-800 dark:text-neutral-100">{p.name}</div>
                       <div className="text-xs text-slate-500 dark:text-neutral-400">{[p.job_title, p.department, p.site].filter(Boolean).join(' · ') || ' '}</div>
                     </div>
-                    <div className="text-slate-700 dark:text-neutral-300">{p.extensions.length ? `Ext ${p.extensions.join(', ')}` : ''}</div>
-                    <div className="text-slate-700 dark:text-neutral-300">{p.direct_numbers.join(', ')}</div>
+                    <div className="text-slate-700 dark:text-neutral-300">{p.extensions.length ? <>Ext <Numbers of={p} each={p.extensions} is="extension" /></> : ''}</div>
+                    <div className="text-slate-700 dark:text-neutral-300"><Numbers of={p} each={p.direct_numbers} is="outside" /></div>
                     <a className="text-brand-600 dark:text-brand-400" href={`mailto:${p.email}`}>
                       {p.email}
                     </a>
@@ -133,6 +134,22 @@ export function DirectoryPage() {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** Somebody's numbers, each to press; on their own row they are only read. */
+function Numbers({ of, each, is }: { of: Person; each: string[]; is: 'outside' | 'extension' }) {
+  const { user, isCustomer } = useAuth();
+  const own = isCustomer && user?.id === of.id;
+  return (
+    <>
+      {each.map((n, i) => (
+        <Fragment key={n}>
+          {i > 0 && ', '}
+          {own ? <span className="tnum">{phone(n)}</span> : <PhoneNumber value={n} is={is} name={of.name} />}
+        </Fragment>
+      ))}
+    </>
   );
 }
 
@@ -219,7 +236,7 @@ function DepartmentsCard({ rows, params, queryKey }: { rows: Dept[]; params: Rec
             <Badge>
               {r.people} {r.people === 1 ? 'person' : 'people'}
             </Badge>
-            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => remove.mutate(r.id)}>
+            <Button needs="DELETE /api/organisation/departments/:id" size="sm" variant="ghost" className="ml-auto" onClick={() => remove.mutate(r.id)}>
               Remove
             </Button>
           </div>

@@ -565,7 +565,10 @@ CREATE TABLE IF NOT EXISTS cluster_leases (
 -- desk phone on a customer account. An administrator *of a customer* still
 -- can -- that is a customer_admin, and they stay in `users`.
 --
--- role: super_admin | reseller_admin | reseller_tech
+-- role: super_admin | reseller_admin | reseller_tech, and three of the
+-- platform's own who may do part of what a super_admin may:
+-- platform_support | platform_billing | platform_readonly. Those are kept as
+-- status 'limited' while on, never 'active' -- lib/platform-policy.js says why.
 CREATE TABLE IF NOT EXISTS staff (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   email          TEXT    NOT NULL UNIQUE,
@@ -3866,6 +3869,92 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints (
   updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
+
+-- Call records gathering into one call, for whoever is told of each call once
+-- (services/connectors/calls.js). A row is a call, by the number the switch
+-- gives everything that belongs together, and is written only for an account
+-- that asked. Times are in milliseconds. Kept two days after it was told.
+CREATE TABLE IF NOT EXISTS connector_calls (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  call_key    TEXT    NOT NULL,
+  first_id    INTEGER NOT NULL,              -- the first of its rows in cdrs
+  last_row_at INTEGER NOT NULL,              -- when the latest of them was found
+  done        INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (tenant_id, call_key)
+);
+
+-- Connected services (G34): Slack, and whatever comes to stand beside it.
+-- services/connectors/ and docs/integrations.md.
+--
+-- What the platform's owner was given on registering this portal at a service.
+-- With no tenant_id it is for every account, which is the only kind so far.
+CREATE TABLE IF NOT EXISTS connector_apps (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  provider      TEXT    NOT NULL,                -- slack
+  tenant_id     INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  client_id     TEXT    NOT NULL DEFAULT '',
+  client_secret TEXT    NOT NULL DEFAULT '',     -- enc:v1:
+  enabled       INTEGER NOT NULL DEFAULT 0,
+  updated_by    TEXT    NOT NULL DEFAULT '',
+  updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_apps ON connector_apps (provider, COALESCE(tenant_id, 0));
+
+-- An account's own place at a service: of Slack, one channel.
+CREATE TABLE IF NOT EXISTS connections (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  provider      TEXT    NOT NULL,
+  external_id   TEXT    NOT NULL DEFAULT '',     -- the same place connected again is the same row
+  external_name TEXT    NOT NULL DEFAULT '',     -- the company's name there
+  name          TEXT    NOT NULL DEFAULT '',     -- '#support'
+  credential    TEXT    NOT NULL,                -- enc:v1:, what opens it. Never shown.
+  settings      TEXT    NOT NULL DEFAULT '{}',   -- what it is told of, and for which lines
+  status        TEXT    NOT NULL DEFAULT 'ok',   -- ok | stopped
+  status_reason TEXT    NOT NULL DEFAULT '',     -- a word of ours, never the service's own
+  status_at     TEXT,
+  told_since    TEXT    NOT NULL DEFAULT (datetime('now')), -- nothing from before is told
+  failures      INTEGER NOT NULL DEFAULT 0,      -- in a row
+  blocked_until INTEGER NOT NULL DEFAULT 0,      -- milliseconds: it asked for a pause, or is not answering
+  dropped       INTEGER NOT NULL DEFAULT 0,      -- not kept, because too much was waiting
+  last_ok_at    TEXT,
+  connected_by  TEXT    NOT NULL DEFAULT '',
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_connections_tenant ON connections (tenant_id, provider);
+
+-- What is to be sent, and what became of it. Kept 14 days, the facts of the
+-- call only until they are sent.
+CREATE TABLE IF NOT EXISTS connector_jobs (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+  tenant_id     INTEGER NOT NULL,
+  kind          TEXT    NOT NULL,                -- missed | voicemail | text | fax | test
+  dedupe        TEXT    NOT NULL,                -- the event, so that it is told once
+  data          TEXT    NOT NULL DEFAULT '',     -- enc:v1:, emptied when finished
+  status        TEXT    NOT NULL DEFAULT 'pending', -- pending | sending | done | failed | skipped
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  started_at    INTEGER,                         -- milliseconds
+  reason        TEXT    NOT NULL DEFAULT '',     -- a word of ours
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  finished_at   TEXT,
+  UNIQUE (connection_id, dedupe)
+);
+CREATE INDEX IF NOT EXISTS idx_connector_jobs ON connector_jobs (connection_id, status, id);
+
+-- One attempt to connect, from the button to the way back. Only hashes, ten
+-- minutes, once.
+CREATE TABLE IF NOT EXISTS connector_logins (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  key_hash    TEXT    NOT NULL UNIQUE,           -- of the ticket, then of the state
+  bind_hash   TEXT    NOT NULL DEFAULT '',       -- of the cookie the browser was given
+  provider    TEXT    NOT NULL,
+  tenant_id   INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  back_to     TEXT    NOT NULL DEFAULT '',       -- the address the person was on
+  expires_at  INTEGER NOT NULL                   -- milliseconds
+);
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

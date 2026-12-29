@@ -101,7 +101,7 @@ function Settings({ data, q, keyOf }: Props) {
         action={<Badge tone={data.enabled ? 'good' : 'neutral'}>{data.enabled ? 'On' : 'Off'}</Badge>}
       />
       <div className="space-y-4 p-5 text-sm text-slate-700 dark:text-neutral-300">
-        <Toggle
+        <Toggle needs="PUT /api/hotdesk/settings"
           checked={data.enabled}
           label={data.enabled ? 'Hot desking is on' : 'Hot desking is off'}
           disabled={save.isPending}
@@ -131,7 +131,7 @@ function Settings({ data, q, keyOf }: Props) {
           <Field label={`Sign everybody out at (${data.timezone})`} hint="Leave empty to keep people signed in until they sign out" className="w-64">
             <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
           </Field>
-          <Button type="submit" size="sm" disabled={save.isPending}>Save time</Button>
+          <Button needs="PUT /api/hotdesk/settings" type="submit" size="sm" disabled={save.isPending}>Save time</Button>
         </form>
         {data.signout_time && data.last_signout && (
           <p className="text-slate-500 dark:text-neutral-400">Last automatic sign-out: {dateTime(data.last_signout)}.</p>
@@ -186,7 +186,7 @@ function Phones({ data, q, keyOf }: Props) {
                 </span>
               )}
               {p.brand && <Badge>{p.brand}</Badge>}
-              <Toggle
+              <Toggle needs="PUT /api/hotdesk/phones/:id"
                 checked={p.hotdesk}
                 label={p.hotdesk ? 'Hot desk' : 'Not a hot desk'}
                 disabled={change.isPending}
@@ -211,7 +211,7 @@ function Phones({ data, q, keyOf }: Props) {
                 {p.signed_in && (
                   <p className="flex flex-wrap items-center gap-2">
                     Since {dateTime(p.signed_in.since)}
-                    <Button size="sm" variant="secondary" disabled={out.isPending} onClick={() => out.mutate(p.id)}>
+                    <Button needs="POST /api/hotdesk/phones/:id/sign-out" size="sm" variant="secondary" disabled={out.isPending} onClick={() => out.mutate(p.id)}>
                       Sign out
                     </Button>
                   </p>
@@ -260,7 +260,7 @@ function Locks({ data, q, keyOf }: Props) {
           <li key={l.number} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm">
             <span className="font-medium text-slate-900 dark:text-neutral-100">Extension {l.number}</span>
             <span className="text-slate-500 dark:text-neutral-400">until {dateTime(l.locked_until)}</span>
-            <Button size="sm" variant="secondary" disabled={lift.isPending} onClick={() => lift.mutate(l.number)}>
+            <Button needs="DELETE /api/hotdesk/locks/:number" size="sm" variant="secondary" disabled={lift.isPending} onClick={() => lift.mutate(l.number)}>
               Unlock now
             </Button>
           </li>
