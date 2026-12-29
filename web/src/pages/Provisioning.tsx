@@ -1525,7 +1525,8 @@ function ServerCard({ server, params }: { server: Server | null; params: any }) 
             <code className="tnum block flex-1 overflow-x-auto rounded-lg bg-slate-900 px-3 py-2 font-mono text-[11px] text-slate-100">
               {server.url || "The portal's public address is not configured (PUBLIC_BASE_URL)"}
             </code>
-            {server.url && (
+            {/* Part of it is hidden from a limited staff login: a phone given that address would find nothing. */}
+            {server.url && !server.url.includes('(hidden)') && (
               <Button
                 size="sm"
                 onClick={() => {

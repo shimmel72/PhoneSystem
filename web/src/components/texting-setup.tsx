@@ -165,7 +165,7 @@ function Overview({ data, q, keyOf }: Props) {
         <p>
           {data.sent_today} of {data.daily_limit} texts sent in the last 24 hours. The limit is set by your provider.
         </p>
-        {data.is_platform && (
+        {data.is_platform && may('PUT /api/texting/platform') && (
           <div className="flex flex-wrap items-end gap-3 border-t border-slate-200 pt-3 dark:border-neutral-800">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">Platform</span>
             <Button needs="PUT /api/texting/platform" variant={data.enabled ? 'secondary' : 'primary'} size="sm" disabled={save.isPending} onClick={() => save.mutate({ enabled: !data.enabled })}>
@@ -195,7 +195,7 @@ function RegistrationActions({
     invalidate: [keyOf],
     success: (_d, action) => (action === 'submit' ? `${what} submitted to Telnyx` : `${what} status checked`),
   });
-  if (!data.is_platform) return null;
+  if (!data.is_platform || !may('POST /api/texting/platform/campaigns/:id/:action')) return null;
   const submitted = row.mode === 'telnyx' && row.provider_id;
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-neutral-800">
@@ -294,7 +294,7 @@ function BrandCode({ data, q, keyOf }: Props) {
         <Button needs="POST /api/texting/brand/code" type="button" size="sm" disabled={!data.telnyx_ready || send.isPending} onClick={() => send.mutate(undefined)}>
           {data.brand.code_sent_at ? 'Send another code' : 'Send the code'}
         </Button>
-        <Field label="Code from the text">
+        <Field needs="POST /api/texting/brand/code/confirm" label="Code from the text">
           <Input value={code} inputMode="numeric" autoComplete="one-time-code" onChange={(e) => setCode(e.target.value)} />
         </Field>
         <Button needs="POST /api/texting/brand/code/confirm" type="submit" size="sm" variant="primary" disabled={!code.trim() || confirm.isPending}>Confirm</Button>
@@ -309,7 +309,9 @@ function BrandCard({ data, q, keyOf }: Props) {
   useEffect(() => {
     setForm({ ...data.brand });
   }, [data.brand]);
-  const locked = data.brand_locked;
+  // Read by Support and Read-only, whose form has no button to save it.
+  const mayEdit = may('PUT /api/texting/brand');
+  const locked = data.brand_locked || !mayEdit;
   const save = useAction({
     request: () => {
       const body: Record<string, string> = {};
@@ -341,7 +343,7 @@ function BrandCard({ data, q, keyOf }: Props) {
           <p className="text-xs text-slate-500 dark:text-neutral-400">Telnyx says: {data.brand.provider_status}{data.brand.provider_id ? ` (id ${data.brand.provider_id})` : ''}</p>
         )}
         {data.brand_awaiting_code && <BrandCode data={data} q={q} keyOf={keyOf} />}
-        {locked && <p className="text-slate-600 dark:text-neutral-400">These details are with the registry, so they cannot be changed here.</p>}
+        {data.brand_locked && <p className="text-slate-600 dark:text-neutral-400">These details are with the registry, so they cannot be changed here.</p>}
         <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
           <Field label="Kind of organisation">
             <Select value={type} disabled={locked} onChange={(e) => setForm({ ...form, entity_type: e.target.value })}>
@@ -359,7 +361,7 @@ function BrandCard({ data, q, keyOf }: Props) {
               <Input value={form[k] ?? ''} placeholder={placeholder} disabled={locked} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
             </Field>
           ))}
-          {!locked && (
+          {!data.brand_locked && (
             <div className="sm:col-span-2 flex items-center gap-3">
               <Button needs="PUT /api/texting/brand" type="submit" variant="primary" size="sm" disabled={save.isPending}>Save details</Button>
               {data.brand_gaps.length > 0 && (
@@ -730,7 +732,7 @@ function Keeping({ data, q, keyOf }: Props) {
       <div className="grid gap-6 p-5 text-sm md:grid-cols-2">
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
           <Field label="Keep conversations for (days)" hint="30 to 3650. Older texts and their pictures are deleted.">
-            <Input type="number" min={30} max={3650} value={days} onChange={(e) => setDays(e.target.value)} />
+            <Input type="number" min={30} max={3650} value={days} disabled={!may('PUT /api/texting/setup')} onChange={(e) => setDays(e.target.value)} />
           </Field>
           <Button needs="PUT /api/texting/setup" type="submit" size="sm" disabled={save.isPending}>Save</Button>
           <ErrorNote error={save.error} />
@@ -741,7 +743,7 @@ function Keeping({ data, q, keyOf }: Props) {
             texted again until they text START.
           </p>
           <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); add.mutate(undefined); }}>
-            <Field label="Somebody who asked another way" className="flex-1">
+            <Field needs="POST /api/texting/opt-outs" label="Somebody who asked another way" className="flex-1">
               <Input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="(415) 555-0123" />
             </Field>
             <Button needs="POST /api/texting/opt-outs" type="submit" size="sm" disabled={!number.trim() || add.isPending}>Add</Button>

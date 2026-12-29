@@ -660,6 +660,7 @@ export function Emergency() {
                 >
                   <Input
                     value={notifyValue}
+                    disabled={!may('PATCH /api/tenants/:id#emergency_notify')}
                     onChange={(e) => setNotify(e.target.value)}
                     placeholder="frontdesk@yourcompany.com or 100"
                   />
