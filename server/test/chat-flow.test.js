@@ -226,7 +226,15 @@ describe('an open page', () => {
     assert.deepEqual(got.events.map((e) => [e.kind, e.message_id]), [['message', missed[0].id], ['message', missed[1].id], ['edited', missed[0].id]]);
     assert.equal(got.reset, false);
     assert.ok(got.unread_total >= 2);
-    assert.deepEqual((await chat.ok('pat', 'GET', `/sync?after=${got.last}`)).events, []);
+    // And which of it would have been said aloud, had the page been there.
+    const dm = await chat.ok('ann', 'POST', '/conversations', { kind: 'dm', user_ids: [ids.pat] });
+    await chat.ok('pat', 'PATCH', `/conversations/${dm.id}/me`, { notify: 'all' });
+    const now = (await chat.ok('pat', 'GET', '/sync')).last;
+    const said = [await chat.send('ann', c.id, 'quiet'), await chat.send('ann', c.id, '@Pat Page', { mentions: [ids.pat] }), await chat.send('ann', dm.id, 'you'), await chat.send('pat', dm.id, 'me')];
+    const { events } = await chat.ok('pat', 'GET', `/sync?after=${now}`);
+    assert.deepEqual(said.map((m) => events.find((e) => e.kind === 'message' && e.message_id === m.id).alert), [false, true, true, false]);
+    const { last: end } = await chat.ok('pat', 'GET', '/sync');
+    assert.deepEqual((await chat.ok('pat', 'GET', `/sync?after=${end}`)).events, []);
   });
 
   test('that was away too long is told to begin again', async () => {

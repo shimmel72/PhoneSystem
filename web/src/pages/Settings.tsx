@@ -23,6 +23,7 @@ import { MediaLibrary } from '../components/media-picker';
 import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
 import { PersonalPortalCard } from '../components/personal-portal';
+import { ChatSettingsCard } from '../components/chat/settings';
 
 /**
  * Settings, in tabs.
@@ -197,6 +198,8 @@ export function Settings() {
               />
               <SoftphoneSettingsCard tenant={tenant} canEdit={canEdit} />
             </Card>
+            {/* Draws nothing for a customer until it is available to them. */}
+            {may('GET /api/chat/settings') && <ChatSettingsCard key={`chat-${tenant.id}`} tenantId={tenant.id} className="lg:col-span-2" />}
             <Card className="lg:col-span-2">
               <CardHeader
                 title="Phone codes"

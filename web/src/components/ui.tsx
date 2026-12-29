@@ -4,6 +4,7 @@ import {
   type RefObject,
   type KeyboardEvent as ReactKeyboardEvent, type SelectHTMLAttributes,
 } from 'react';
+import { useLocation } from 'react-router-dom';
 import { headlineFor, problemsIn } from '../lib/errors';
 import { may } from '../lib/may';
 import { setPageTitle } from '../lib/title';
@@ -803,23 +804,27 @@ export function ErrorNote({ error }: { error: unknown }) {
 
 // ------------------------------------------------------------------ toasts ---
 
-type Toast = { id: number; message: string; tone: Tone };
-const ToastContext = createContext<(message: string, tone?: Tone) => void>(() => {});
+type ToastAction = { label: string; onClick: () => void };
+type Toast = { id: number; message: string; tone: Tone; action?: ToastAction };
+const ToastContext = createContext<(message: string, tone?: Tone, action?: ToastAction) => void>(() => {});
 export const useToast = () => useContext(ToastContext);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const onChat = useLocation().pathname.startsWith('/chat');
 
-  const push = (message: string, tone: Tone = 'good') => {
+  const push = (message: string, tone: Tone = 'good', action?: ToastAction) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, message, tone }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+    setToasts((t) => [...t, { id, message, tone, action }]);
+    // Longer where there is something to press.
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 8000 : 4000);
   };
 
   return (
     <ToastContext.Provider value={push}>
       {children}
-      <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-100 flex flex-col gap-2">
+      {/* Chat has its Send button in the bottom corner, and what it says about 911. */}
+      <div role="status" className={cx('pointer-events-none fixed right-4 z-100 flex flex-col gap-2', onChat ? 'top-16' : 'bottom-4')}>
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -830,6 +835,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           >
             <StatusDot tone={t.tone} />
             {t.message}
+            {t.action && (
+              <button
+                type="button"
+                className="ml-1 rounded font-medium text-brand-700 underline focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:text-brand-300"
+                onClick={() => {
+                  setToasts((all) => all.filter((x) => x.id !== t.id));
+                  t.action!.onClick();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

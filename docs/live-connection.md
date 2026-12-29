@@ -1,10 +1,10 @@
 # The live connection
 
 An open page of the portal can be told something at once, instead of asking for
-it every second or two. For now one thing uses it: after you press a phone
-number, the card that says "Pick up your phone" changes the moment the phone is
-picked up, is busy or is left to ring. It is there for whatever comes next that
-should not wait for the page to ask.
+it every second or two. Two things use it. After you press a phone number, the
+card that says "Pick up your phone" changes the moment the phone is picked up, is
+busy or is left to ring. And where an account has [team chat](team-chat.md), a
+message is there when it is sent.
 
 There is nothing to switch on. After an update the portal does it by itself.
 
@@ -20,7 +20,9 @@ there was one, and says nothing about it.
 
 - **Only while it is needed.** A page opens it when you press a number and lets
   it go half a minute after there is nothing left to wait for. All the tabs of
-  one browser share a single connection.
+  one browser share a single connection. On an account with team chat turned on it
+  is needed all the time: one connection for each browser that has the portal
+  open.
 - **Not somebody using the portal.** Neither opening it nor holding it puts off
   the automatic sign-out.
 - **Gone with the login.** Everything a request is checked for is checked again
@@ -46,6 +48,9 @@ there was one, and says nothing about it.
 
 One more than that is answered "not now", and that page goes on asking. Nobody
 sees a difference beyond the second or two.
+
+Count the people on accounts with team chat who have the portal open at the same
+time. Above the number the rest still have chat, up to 15 seconds later.
 
 The number is what a freshly installed nginx has room for. It is set to 1,024
 connections for each worker (`worker_connections` in `/etc/nginx/nginx.conf`),

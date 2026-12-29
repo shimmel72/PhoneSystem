@@ -531,15 +531,22 @@ export function syncFor(user, after) {
   if (!db.prepare('SELECT 1 FROM chat_events WHERE id = ? AND tenant_id = ?').get(after, user.tenant_id)) return { ...base, reset: true };
   const rows = db
     .prepare(
-      `SELECT e.id, e.kind, e.conversation_id, e.ref_id AS message_id FROM chat_events e
+      `SELECT e.id, e.kind, e.conversation_id, e.ref_id AS message_id,
+              -- The same question tell() answers for a page that was there.
+              (e.kind = 'message' AND x.kind = 'text' AND x.user_id IS NOT m.user_id AND m.notify != 'none'
+                AND ((m.notify = 'all' AND c.kind != 'channel')
+                     OR EXISTS (SELECT 1 FROM chat_mentions n WHERE n.message_id = x.id AND n.user_id IN (m.user_id, 0)))) AS alert
+         FROM chat_events e
          LEFT JOIN chat_members m ON m.conversation_id = e.conversation_id AND m.user_id = ? AND m.left_at IS NULL
+         LEFT JOIN chat_conversations c ON c.id = e.conversation_id
+         LEFT JOIN chat_messages x ON x.id = e.ref_id AND e.kind = 'message'
         WHERE e.tenant_id = ? AND e.id > ?
           AND (e.user_id = ? OR (e.user_id IS NULL AND m.id IS NOT NULL
                AND (e.kind NOT IN ('message', 'edited', 'deleted', 'reaction') OR e.ref_id > m.from_message_id)))
         ORDER BY e.id LIMIT ?`,
     )
     .all(user.id, user.tenant_id, after, user.id, LIMITS.sync + 1);
-  return rows.length > LIMITS.sync ? { ...base, reset: true } : { ...base, events: rows };
+  return rows.length > LIMITS.sync ? { ...base, reset: true } : { ...base, events: rows.map((e) => ({ ...e, alert: Boolean(e.alert) })) };
 }
 
 /** Takes away what no page will ask for any more. */

@@ -33,17 +33,19 @@ the recommendation, and why those two matter more than the recommendation.
 
 ## Say what it is
 
-**This is a telephone system. Team chat and video meetings are not included.**
+**This is a telephone system. A quote says that team chat and video meetings are not included.**
 "UCaaS" and "cloud communications" are sold elsewhere with both in them, and
 somebody comparing your price per seat with one of those is not comparing the
 same thing. What there is: calls, voicemail, menus and queues, conference rooms
 for sound, recording, fax, texting with customers once it is registered, a
-browser phone and a mobile app.
+browser phone and a mobile app. There is also a plain [team chat](team-chat.md) you
+can make available to an account. It adds nothing to the bill, and it is text only:
+no files, no search, and nothing on the mobile app.
 
 Every quote a prospect reads says so in a sentence under the prices, on the page,
 in the email and in the printed version. The wording is `SCOPE_NOTE` in
-`server/src/services/quotes.js`. If you sell chat or video from somebody else,
-put it on the quote as a line of its own: the sentence allows for that.
+`server/src/services/quotes.js`. If you offer team chat to an account, or
+sell chat or video from somebody else, put it on the quote as a line of its own: the sentence allows for that.
 
 ---
 

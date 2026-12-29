@@ -1497,8 +1497,8 @@ export function SessionOverNote() {
   );
 }
 
-/** The call, in the corner of every page that is not the Phone page. */
-export function SoftphoneDock({ hidden }: { hidden?: boolean }) {
+/** The call, in the corner of every page that is not the Phone page: the upper one where the lower is where one types. */
+export function SoftphoneDock({ hidden, above }: { hidden?: boolean; above?: boolean }) {
   const phone = useSoftphone();
   if (!phone || hidden) return null;
   if (!phone.call) return phone.silent ? <SilentNote corner /> : null;
@@ -1506,7 +1506,7 @@ export function SoftphoneDock({ hidden }: { hidden?: boolean }) {
     <div
       role="dialog"
       aria-label="Browser phone call"
-      className="fixed bottom-4 right-4 z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-4 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+      className={cx('fixed right-4 z-50 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white p-4 shadow-lg dark:border-neutral-700 dark:bg-neutral-900', above ? 'top-16' : 'bottom-4')}
     >
       <CallPanel compact />
     </div>

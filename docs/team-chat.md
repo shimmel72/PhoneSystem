@@ -5,15 +5,21 @@ groups, and in channels. It is **off for every account**, and an update changes
 that for nobody.
 
 > **It cannot reach 911.** A message is read when somebody looks. In an
-> emergency, call 911 from a phone. The page says so above the place to type.
+> emergency, call 911 from a phone. The page says so under the place to type,
+> at all times.
 
 ## Turning it on
 
 Two switches, and both start off.
 
 1. **The platform** makes it available to an account. Until then the account is
-   not offered it and nothing in the account mentions it.
-2. **An administrator of that account** turns it on.
+   not offered it and nothing in the account mentions it. **Edit** beside the
+   account on the Accounts page, at the end of the form; or, with the account
+   open, **Settings → Calls → Team chat**.
+2. **An administrator of that account** turns it on: **Chat** in their menu, which
+   appears for them when it is available, or **Settings → Calls → Team chat**.
+   Everybody else sees **Chat** the next time they open the portal or load the
+   page again.
 
 Turning either off closes it at once for everybody on the account. What was
 written is kept, and is there again when it is turned back on.
@@ -31,6 +37,35 @@ people who have been given a web page of their own
 ([personal-web-page.md](personal-web-page.md)). Somebody who has the phone app
 and nothing else is listed as "Uses the phone app only" and cannot be written
 to, because the app has no chat and they would not see it.
+
+## Using it
+
+- **New message** with one person begins a conversation between two, with several a
+  group. **New channel** makes a channel, and **Open channels to join** lists the
+  ones anybody may join.
+- Enter sends, and Shift and Enter begins a new line. On a phone or tablet Enter
+  begins a line and **Send** sends.
+- `@` offers the people in the conversation. Whoever is named is told, in a channel
+  as well. `@everyone` tells all of them.
+- The three dots on a message: react, reply, copy it or a link to it, and change or
+  delete one's own. They show when the mouse or the Tab key is on the message, and
+  always on a touch screen.
+- A message that could not be sent stays where it is with **Try again** beside it.
+  Pressing that never sends it twice. What is typed and not sent yet is kept
+  while the page is open, and gone when the page is closed or the person signs out.
+- **Details** in a conversation: who is in it, what to be told of, leaving it, and
+  for whoever runs it the name, the topic and the people.
+- A number in a message can be pressed to call it, as everywhere in the portal; 911
+  never can.
+
+**Being told.** The menu and the browser tab carry the number of unread messages. A
+new message between two people or in a group, and in a channel one that names you,
+is announced in the corner of whatever page is open, except on the browser phone's
+page and during a call there. **Notify me on this computer** adds a notice from the
+computer while the portal is behind another window. It says who wrote, and what they
+wrote only if *Show message text* is ticked as well. **All of it works only while the
+portal is open in a tab.** Nothing is sent to a phone or by email, so chat is not the
+place for something somebody must see at once.
 
 ## Conversations
 
@@ -97,7 +132,8 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
 
 ## How it is built
 
-- Off is off: with it off there is no request, no timer and nothing on the page.
+- Off is off: with it off a portal page asks once whether it is on
+  (`/api/chat/me`), and there is no timer, no connection and nothing on the page.
   Nothing about it is written to the switch configuration, and a message does
   not make the portal set the switch up again.
 - `chat_conversations`, `chat_members`, `chat_messages`, `chat_mentions`,
@@ -108,9 +144,14 @@ one message; `@everyone` in a channel of more than 50 only by whoever runs it.
 - An open page is told of something over the live connection
   ([live-connection.md](live-connection.md)), by number only, and asks for the
   message itself. A page that was away asks `/api/chat/sync` what it missed.
+  Every page asks that once a minute in any case, and every 15 seconds where there
+  is no live connection, so chat works without one, more slowly.
+- What people wrote is on the page and nowhere else in the browser: not in its
+  storage, and gone when somebody else signs in on the same computer.
 - With more than one server, each looks in `chat_events` once a second while it
   has a page open, and tells its own pages. On a single server nothing looks.
-- Code: `server/src/services/chat.js` (the rules), `server/src/routes/chat.js`.
+- Code: `server/src/services/chat.js` (the rules), `server/src/routes/chat.js`,
+  `web/src/pages/Chat.tsx`, `web/src/components/chat/`, `web/src/lib/chat.ts`.
   Every route that answers with somebody's words goes through
   `conversationFor()` or `messageFor()`, which begin with being in the
   conversation. A new one must too.
