@@ -23,8 +23,10 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Voicemail** | 90 days after it is listened to, by default; unheard messages are never swept | Per mailbox / account |
 | **Faxes** | Kept until the account sets a fax retention | Account's fax settings |
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
-| **Notices to a connected Slack channel** | The names and numbers until it is sent, encrypted, and up to 14 days for one that could not be, so that it can be tried again; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here | — |
-| **Calls written into a connected HubSpot, Zoho CRM or Zendesk** | The same: the numbers and the caller's name until it is written, and up to 14 days for one that could not be; that it was, 14 days. A contact's name looked up there is kept ten minutes, in memory only. The words of a text are read when it is written and not kept with what waits. What is in one of them is the customer's own | — |
+| **[Team chat](team-chat.md) messages and files**, where an account has it | Until somebody deletes them or the account is purged, or for the days an administrator of the account chose; what a legal hold covers stays. Encrypted, and you cannot open them | Settings → Calls → Team chat, by the account |
+| **[Who is available](presence.md)**: what somebody chose to show about themselves | Until the time they gave, until they change it, or until their login is deleted. Who was available when is not kept | — |
+| **Notices to a connected Slack channel** | The names and numbers until it is sent, encrypted, and up to 14 days for one that could not be, so that it can be tried again; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here. A chat message is never sent there | — |
+| **Calls written into a connected HubSpot, Zoho CRM or Zendesk** | The same: the numbers and the caller's name until it is written, and up to 14 days for one that could not be; that it was, 14 days. A contact's name looked up there is kept ten minutes, in memory only. The words of a text are read when it is written and not kept with what waits. What is in one of them is the customer's own. A chat message is never written there | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
 | **911 calls, 933 tests, acceptances of the 911 notice and terms** | Never deleted, even by a purge: evidence the rules ask the provider to keep | — |
 | **Backups** | The newest of each of the last 14 days (then weekly copies where a second place is set up) | [backup-restore.md](backup-restore.md) |
@@ -89,6 +91,11 @@ Do these from the portal, inside the customer's account:
 4. **Recordings of their calls**: **Call recordings → filter by their
    extension → delete**, unless the account must keep them (a regulated
    business, a legal hold). Deletion is recorded.
+   **Team chat**, where the account has it: **Settings → Calls → Team chat →
+   Erase what one person wrote**. It empties their messages, deletes their files
+   and takes their name off, also after their login is removed. What others wrote about
+   them stays, and so does what a legal hold covers; it says how much. If they asked for
+   a copy first, an administrator of the account makes one there under **Copies**: you cannot.
 5. **Their devices**: **Devices → revoke** any phone or app that was theirs.
 
 What stays, and what to tell them: the **call records** of calls on the line
@@ -111,8 +118,9 @@ edited). Both age out on the schedule in section 1.
 4. **After the retention period** (the account's record carries the first
    day it may be purged, `purge_after`), the platform's super administrator can purge the account:
    **Accounts → the account → Delete**, typing its name to confirm. That
-   deletes its invoices, payments and call records. 911 records and notice
-   acceptances stay.
+   deletes its invoices, payments and call records, and its team chat with the files. 911 records and notice
+   acceptances stay. An account with a recording or team chat under legal hold is
+   refused until the hold is released.
 5. **Backups** still hold what was in them until they age out (two weeks
    locally, longer at a second place if you set one up). Say so in your reply.
 

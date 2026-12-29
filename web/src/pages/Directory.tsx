@@ -6,6 +6,8 @@ import { useTenantScope } from '../lib/tenant';
 import { del, post, put, useAction } from '../lib/hooks';
 import { phone } from '../lib/format';
 import { PhoneNumber } from '../components/PhoneNumber';
+import { PresenceOf } from '../components/presence';
+import { usePresence } from '../lib/presence';
 import { SharedContactsCard, type SharedContact } from '../components/shared-contacts';
 import { SitesCard, type Site } from '../components/sites';
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorNote, Field, Input, LoadingBlock, Modal, PageHeader, Select } from '../components/ui';
@@ -41,6 +43,7 @@ export function DirectoryPage() {
   const { canEdit } = useAuth();
   const key = ['directory', params];
   const { data, error, isPending } = useQuery({ queryKey: key, queryFn: () => api<Directory>(`/organisation/directory${qs(params)}`), enabled: ready });
+  const calls = usePresence()?.calls_known;
   const [search, setSearch] = useState('');
   const [site, setSite] = useState('');
   const [dept, setDept] = useState('');
@@ -98,6 +101,7 @@ export function DirectoryPage() {
                 </Select>
               </Field>
             </div>
+            {calls === false && <p className="px-4 pb-3 text-xs text-slate-600 dark:text-neutral-300">The portal cannot hear the phone system at the moment, so nobody is shown on a call.</p>}
             {shown.length ? (
               <ul className="divide-y divide-slate-100 border-t border-slate-100 dark:divide-neutral-800 dark:border-neutral-800">
                 {shown.map((p) => (
@@ -105,6 +109,7 @@ export function DirectoryPage() {
                     <div className="min-w-[12rem]">
                       <div className="font-medium text-slate-800 dark:text-neutral-100">{p.name}</div>
                       <div className="text-xs text-slate-500 dark:text-neutral-400">{[p.job_title, p.department, p.site].filter(Boolean).join(' · ') || ' '}</div>
+                      <PresenceOf id={p.id} className="max-w-56" />
                     </div>
                     <div className="text-slate-700 dark:text-neutral-300">{p.extensions.length ? <>Ext <Numbers of={p} each={p.extensions} is="extension" /></> : ''}</div>
                     <div className="text-slate-700 dark:text-neutral-300"><Numbers of={p} each={p.direct_numbers} is="outside" /></div>

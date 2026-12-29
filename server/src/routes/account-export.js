@@ -9,9 +9,11 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { creditsFor } from '../services/account-billing.js';
 import { connectionsOf } from '../services/connectors/index.js';
+import { browsersOn } from '../lib/calling-browsers.js';
 import { callCostFor } from '../lib/call-cost.js';
 import { LOG_ROWS_FOR_CUSTOMER, logRowForCustomer } from '../lib/own-lines.js';
 import { TOLLFREE_ANSWERS, tollFreeAnswers } from '../services/tollfree-verification.js';
+import { chatKept } from '../services/chat-retention.js';
 
 export const router = Router();
 
@@ -22,7 +24,7 @@ export const router = Router();
  * to another provider, to answer a request from one of their own people --
  * and gets a zip of plain files: the account, its people, lines, devices,
  * numbers, sites, shared contacts, toll-free forms, call records, invoices,
- * payments and activity log, as CSV a spreadsheet opens and JSON for the account itself. Platform staff and the
+ * payments, browsers that place calls and activity log, as CSV a spreadsheet opens and JSON for the account itself. Platform staff and the
  * reseller administrator who looks after the account can produce the same
  * for it.
  *
@@ -56,7 +58,7 @@ function csvOf(columns, rows) {
 }
 
 const PICK = {
-  users: ['id', 'email', 'name', 'role', 'account_kind', 'status', 'job_title', 'timezone', 'created_at', 'last_login_at', 'password_changed_at', 'mfa_enabled', 'site'],
+  users: ['id', 'email', 'name', 'role', 'account_kind', 'status', 'job_title', 'timezone', 'created_at', 'last_login_at', 'password_changed_at', 'mfa_enabled', 'site', 'ring_notice'],
   extensions: ['id', 'number', 'display_name', 'kind', 'status', 'holder_email', 'email', 'outbound_cid', 'voicemail_enabled', 'call_forward', 'dnd', 'call_recording', 'timezone', 'created_at'],
   devices: ['id', 'label', 'kind', 'vendor', 'model', 'mac_address', 'serial_number', 'sip_username', 'transport', 'status', 'extension_number', 'holder_email', 'last_seen_at', 'created_at', 'site'],
   numbers: ['id', 'e164', 'label', 'status', 'destination_type', 'destination_id', 'monthly_price_cents', 'cnam', 'sms_enabled', 'created_at'],
@@ -69,6 +71,7 @@ const PICK = {
   payments: ['id', 'invoice_number', 'amount_cents', 'method', 'reference', 'status', 'created_at'],
   credits: ['id', 'reason', 'amount_cents', 'used_cents', 'returned_cents', 'undone_cents', 'remaining_cents', 'created_at'],
   connected: ['service', 'name', 'company', 'told_of', 'for', 'status', 'connected_by', 'created_at'],
+  browsers: ['id', 'person', 'name', 'made_by', 'last_seen_at', 'last_seen_ip', 'created_at'],
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
@@ -82,6 +85,10 @@ const ACCOUNT_FIELDS = [
   'emergency_notify', 'default_outbound_cid', 'international_enabled', 'premium_enabled', 'max_channels',
   'phi_mode', 'fax_retention_days', 'voicemail_retention_days', 'billing_state', 'billing_county', 'billing_city',
   'service_start', 'autopay', 'cancelled_on', 'contract_start', 'contract_term_months', 'contract_renew_months', 'trial_ends',
+  // How the account set team chat, who is available and calling from web
+  // pages. The switches and the days, never anything written.
+  'chat_enabled', 'chat_edit_minutes', 'chat_user_delete', 'chat_who_creates', 'chat_send_files', 'chat_phone_notices',
+  'chat_retention_days', 'presence_enabled', 'browser_calling',
 ];
 
 /**
@@ -152,6 +159,10 @@ async function sendExport(req, res, tenant) {
   const now = new Date();
 
   const account = Object.fromEntries(ACCOUNT_FIELDS.filter((k) => k in tenant).map((k) => [k, tenant[k]]));
+  // How much there is of it, and not a word: what was written is an
+  // administrator's to ask for, with a reason (services/chat-export.js).
+  const { messages, files: sentFiles } = chatKept(t);
+  account.team_chat = { messages, files: sentFiles };
   const users = capped(
     `SELECT u.*, s.name AS site FROM users u LEFT JOIN sites s ON s.id = u.site_id AND s.tenant_id = u.tenant_id
       WHERE u.tenant_id = ? ORDER BY u.id`,
@@ -192,6 +203,8 @@ async function sendExport(req, res, tenant) {
     rows: connectionsOf(t).map((c) => ({ ...c, told_of: c.events.join(' '), for: c.lines ? 'chosen numbers and lines' : 'every number and line' })),
     cut: false,
   };
+  // Only those that still open something; the fingerprint of the key is not here.
+  const browsers = { rows: browsersOn(t), cut: false };
   await breathe();
   const activity = capped(`SELECT * FROM audit_log a WHERE tenant_id = ? AND ${LOG_ROWS_FOR_CUSTOMER} ORDER BY id DESC`, [t]);
   for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
@@ -214,6 +227,7 @@ async function sendExport(req, res, tenant) {
     ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, credit is money or credit from there used on an invoice, and undone takes back a payment recorded by mistake.'],
     ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used, what was returned to you, what came from a payment since undone, and what is left. Amounts are in cents.'],
     ['connected-services.csv', PICK.connected, connected, 'Services such as Slack that are told of calls, and what each is told of. What opens them is not here.'],
+    ['calling-browsers.csv', PICK.browsers, browsers, 'Browsers connected to place somebody’s calls from any web page, and whose. What opens them is not here.'],
     ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
   ];
   const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);
@@ -230,6 +244,7 @@ async function sendExport(req, res, tenant) {
     'Not included: passwords, sign-in secrets, phone and provisioning credentials, voicemail PINs,',
     'card details, and the content of calls (recordings, voicemail and faxes are downloaded from',
     'their own pages in the portal).',
+    ...(messages ? [`Nor what people wrote to each other in Team chat (${messages} messages, ${sentFiles} files): an administrator of`, 'the account makes a copy of that under Settings, Calls, Team chat.'] : []),
     '',
   ].join('\r\n');
 

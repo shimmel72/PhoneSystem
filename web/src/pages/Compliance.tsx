@@ -48,6 +48,7 @@ const KIND_LABEL: Record<string, string> = {
   recording: 'Call recordings',
   voicemail: 'Voicemail',
   fax: 'Faxes',
+  chat: 'Files in team chat',
 };
 
 const gb = (bytes: number) =>
@@ -257,12 +258,21 @@ export function Compliance() {
             {r.retention.archive_enabled && (
               <Row label="Archived recordings" value={r.retention.archive_days ? `${r.retention.archive_days} days` : 'kept for ever'} />
             )}
-            <Row label="Under legal hold" value={r.retention.on_hold} />
+            <Row
+              label="Team chat"
+              value={`${r.retention.chat.on ? 'on' : 'off'}${
+                r.retention.chat.on || r.retention.chat.messages ? `, ${r.retention.chat.messages} messages ${r.retention.chat.days ? `kept ${r.retention.chat.days} days` : 'kept until deleted'}` : ''
+              }`}
+            />
+            <Row
+              label="Under legal hold"
+              value={`${r.retention.on_hold}${r.retention.chat.holds ? `, and ${r.retention.chat.holds} ${r.retention.chat.holds === 1 ? 'hold' : 'holds'} on team chat` : ''}`}
+            />
             <Row
               label="Past its date and still here"
-              value={r.retention.overdue.recordings + r.retention.overdue.voicemail + r.retention.overdue.fax}
+              value={r.retention.overdue.recordings + r.retention.overdue.voicemail + r.retention.overdue.fax + r.retention.chat.overdue}
               tone={
-                r.retention.overdue.recordings + r.retention.overdue.voicemail + r.retention.overdue.fax
+                r.retention.overdue.recordings + r.retention.overdue.voicemail + r.retention.overdue.fax + r.retention.chat.overdue
                   ? 'bad'
                   : undefined
               }
@@ -272,7 +282,8 @@ export function Compliance() {
               value={
                 r.retention.disposed_90d.recordings +
                 r.retention.disposed_90d.voicemail +
-                r.retention.disposed_90d.fax
+                r.retention.disposed_90d.fax +
+                r.retention.chat.disposed_90d
               }
             />
           </div>

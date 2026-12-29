@@ -2,6 +2,7 @@
 // below this line may read process.env at evaluation time.
 import './lib/env.js';
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import cors from 'cors';
 import { autoApplyMiddleware } from './services/auto-apply.js';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { db, migrate, isEmpty, DB_PATH } from './db/index.js';
 import { offerDefaultOrbits } from './lib/parking.js';
-import { authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
+import { JWT_SECRET, authenticate, requireCapability, requireMfaComplete } from './middleware/auth.js';
 import { attachScope } from './middleware/scope.js';
 import { platformGate } from './middleware/platform-gate.js';
 import { errorHandler, HttpError } from './lib/http.js';
@@ -116,6 +117,13 @@ import { router as liveRoutes, nobodyIsThere } from './routes/live.js';
 import { closeStreams, watchForChanges } from './lib/live-stream.js';
 import { router as textingRoutes, mediaRouter as textingMediaRouter } from './routes/texting.js';
 import { pruneTexting } from './services/texting.js';
+import { router as chatRoutes } from './routes/chat.js';
+import { pruneChatEvents, watchOthers } from './services/chat.js';
+import { router as presenceRoutes } from './routes/presence.js';
+import { followPresence } from './services/presence.js';
+import { sweepChatFiles } from './services/chat-files.js';
+import { pruneChat } from './services/chat-retention.js';
+import { sweepExports } from './services/chat-export.js';
 import { router as hotdeskRoutes } from './routes/hotdesk.js';
 import { router as scheduleRoutes } from './routes/schedules.js';
 import { sweepHotDesks } from './services/hotdesk.js';
@@ -131,7 +139,7 @@ import { router as brandRoutes, publicRouter as brandPublicRoutes } from './rout
 import { manifestFor, shellFor } from './lib/brand-page.js';
 import { router as systemRoutes } from './routes/system.js';
 import { router as appRoutes } from './routes/app.js';
-import { startLeadership, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
+import { startLeadership, clusterEnabled, clusterState, leaderOnly, isLeader, release } from './lib/cluster.js';
 import { pruneRateLimits } from './middleware/throttle.js';
 import { auditEveryChange } from './middleware/audit-all.js';
 import { applyTrustProxy } from './lib/trust-proxy.js';
@@ -238,6 +246,10 @@ app.use('/api/tenants/:id/tax-exemption/certificate', express.json({ limit: '12m
 app.use('/api/porting/:id/documents', express.json({ limit: '20mb' }));
 // A reseller's W-9, the same.
 app.use('/api/reseller-programme/:id/tax-form', express.json({ limit: '20mb' }));
+
+// One part of a file sent in team chat, as it is: a page sends 900 KB at a
+// time, so that it also passes a web server in front that takes no more than 1 MB.
+app.use('/api/chat/files/:id/parts/:n', express.raw({ type: 'application/octet-stream', limit: '1mb' }));
 
 // Everything else. Deliberately small: no other endpoint has a reason to
 // accept a large body, and a limit is only useful where it is the smallest
@@ -404,12 +416,31 @@ app.get('/api/health', (_req, res) =>
 // address does (pages poll, dashboards refresh). API_RATE_LIMIT per minute.
 // Not applied from the server itself or a private network: on-box tooling,
 // a load balancer, and the test suite.
-const apiThrottle = throttle({
-  name: 'api',
-  limit: Math.max(60, Number(process.env.API_RATE_LIMIT || 1200)),
-  windowMs: 60_000,
+const apiLimit = Math.max(60, Number(process.env.API_RATE_LIMIT || 1200));
+const apiThrottle = throttle({ name: 'api', limit: apiLimit, windowMs: 60_000 });
+// Team chat and who is available are counted per person and not per address.
+// Every open page asks after every message, so an office behind one address
+// with a busy channel would otherwise use up the budget that signing in, the
+// browser phone and the phone app share, and nobody there could open the
+// portal for the rest of the minute. Only with a token this server signed:
+// one that is made up is counted by its address like anything else.
+const TALK = /^\/(chat|presence)(\/|$)/i;
+const talkThrottle = throttle({ name: 'api-talk', limit: apiLimit, windowMs: 60_000, keyBy: (req) => req.talker });
+function talker(req) {
+  const header = req.headers.authorization || '';
+  if (!TALK.test(req.path) || !header.startsWith('Bearer ')) return '';
+  try {
+    const { actor, sub } = jwt.verify(header.slice(7), JWT_SECRET, { algorithms: ['HS256'] });
+    return actor && sub ? `${actor}-${sub}` : '';
+  } catch {
+    return '';
+  }
+}
+app.use('/api', (req, res, next) => {
+  if (fromInside(req)) return next();
+  req.talker = talker(req);
+  return (req.talker ? talkThrottle : apiThrottle)(req, res, next);
 });
-app.use('/api', (req, res, next) => (fromInside(req) ? next() : apiThrottle(req, res, next)));
 
 // Sign-in is the one authenticated route a stranger can reach, and the only
 // one where guessing is the whole attack. Counted per address rather than per
@@ -597,6 +628,11 @@ secured.use('/live', liveRoutes);
 // Business texting and its 10DLC registration. Off until the platform turns
 // it on for an account.
 secured.use('/texting', textingRoutes);
+// Messages between the people on an account. Off until the platform makes it
+// available and the account's administrator turns it on.
+secured.use('/chat', chatRoutes);
+// Who is available, for the people on an account.
+secured.use('/presence', presenceRoutes);
 secured.use('/hotdesk', hotdeskRoutes);
 secured.use('/schedules', scheduleRoutes);
 secured.use('/system', systemRoutes);
@@ -763,6 +799,21 @@ function runRetentionSweep() {
   } catch (err) {
     console.error(`[texting] prune failed: ${err.message}`);
   }
+  try {
+    // What happened in chat, by number, for a page that was away. Not the messages.
+    pruneChatEvents();
+    // Files uploaded and never sent, and any that could not be deleted at the time.
+    const files = sweepChatFiles();
+    if (files.gone || files.stuck) console.log(`[chat] files: deleted ${files.gone}, could not delete ${files.stuck}`);
+    sweepExports();
+  } catch (err) {
+    console.error(`[chat] prune failed: ${err.message}`);
+  }
+  // Messages past the days their account keeps them, where it chose any, and
+  // never one a legal hold covers.
+  pruneChat()
+    .then(({ messages, files }) => messages && console.log(`[chat] retention: deleted ${messages} message(s) and ${files} file(s)`))
+    .catch((err) => console.error(`[chat] retention failed: ${err.message}`));
   // 10DLC registrations still waiting, in case Telnyx's notice was missed.
   // Only does anything with a Telnyx key and a pending registration.
   sweepRegistrations().catch((err) => console.error(`[10dlc] sweep failed: ${err.message}`));
@@ -1329,6 +1380,22 @@ async function runOperatorReports() {
 }
 setInterval(leaderOnly('runOperatorReports', runOperatorReports), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runOperatorReports', runOperatorReports), 150_000).unref?.();
+
+// Chat, where there is more than one server: each tells its own open pages
+// what was written on another. Not started otherwise, and not the leader's
+// alone, because the pages are on all of them.
+if (clusterEnabled()) {
+  setInterval(() => {
+    try {
+      watchOthers();
+    } catch (err) {
+      console.error(`[chat] could not look for what another server was told: ${err.message}`);
+    }
+  }, 1000).unref?.();
+}
+
+// Who is on a call, at a page, or away. Read only, for the pages open here.
+followPresence();
 
 // Call traces are kept a week (services/call-trace.js). At start, whatever a
 // restart cut short is marked so, or the next one could not begin.

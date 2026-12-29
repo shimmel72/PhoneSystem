@@ -148,7 +148,7 @@ describe('an account’s data', () => {
     assert.match(res.headers.get('content-disposition'), /attachment; filename="acme-data-\d{4}-\d{2}-\d{2}\.zip"/);
     const files = unzip(res.buf);
     assert.deepEqual(Object.keys(files).sort(), [
-      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'connected-services.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
+      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'calling-browsers.csv', 'connected-services.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
       'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'sites.csv',
       'toll-free-forms.csv', 'users.csv',
     ]);
@@ -182,6 +182,30 @@ describe('an account’s data', () => {
     assert.match(files['toll-free-forms.csv'], /18885550123",pending,.*Acme Ltd.*https:\/\/a\.example https:\/\/b\.example/);
     assert.doesNotMatch(Object.values(files).join('\n'), /Not theirs|PLATFORM-WORDS/);
     inDb('db.prepare("UPDATE users SET site_id = NULL").run();');
+  });
+
+  test('how it set chat and who is available, and the browsers that place its calls, are in it, and no key', async () => {
+    inDb(`
+      const crypto = await import('node:crypto');
+      const mark = (id) => crypto.createHash('sha256').update('calling-browser ' + db.prepare('SELECT password_hash FROM users WHERE id = ?').get(id).password_hash).digest('hex');
+      db.prepare("UPDATE tenants SET chat_enabled = 1, chat_retention_days = 30, presence_enabled = 1, browser_calling = 1 WHERE id = 1").run();
+      db.prepare('UPDATE users SET ring_notice = 1 WHERE id = 10').run();
+      const b = db.prepare("INSERT INTO calling_browsers (tenant_id,user_id,name,token_hash,password_mark,made_by) VALUES (?,?,?,?,?,'Ada Admin')");
+      b.run(1, 10, 'Chrome on Windows', 'BROWSER-KEY-HASH', mark(10));
+      b.run(2, 20, 'Not theirs either', 'OTHER-KEY-HASH', mark(20));
+    `);
+    try {
+      const files = unzip((await api('/tenants/1/export.zip', { token: tokens.admin, raw: true })).buf);
+      const account = JSON.parse(files['account.json']);
+      assert.deepEqual([account.chat_enabled, account.chat_retention_days, account.presence_enabled, account.browser_calling], [1, 30, 1, 1]);
+      assert.ok(!('chat_allowed' in account) && !('chat_storage_mb' in account), 'what the platform set for it is its own');
+      assert.match(files['users.csv'], /admin@acme\.example,Ada Admin,.*,1\r\n/);
+      assert.match(files['calling-browsers.csv'], /Ada Admin,Chrome on Windows,Ada Admin,/);
+      const all = Object.values(files).join('\n');
+      assert.doesNotMatch(all, /BROWSER-KEY-HASH|OTHER-KEY-HASH|Not theirs either|password_mark/);
+    } finally {
+      inDb("db.prepare('DELETE FROM calling_browsers').run(); db.prepare('UPDATE users SET ring_notice = 0').run();");
+    }
   });
 
   test('it carries no passwords, secrets, credentials or wholesale cost', async () => {

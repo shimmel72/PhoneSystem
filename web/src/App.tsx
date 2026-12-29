@@ -63,6 +63,7 @@ import { AuditLog } from './pages/AuditLog';
 import { Settings } from './pages/Settings';
 import { Phone } from './pages/Phone';
 import { Texting } from './pages/Texting';
+import { Chat } from './pages/Chat';
 import { HotDesks } from './pages/HotDesks';
 import { OpeningHours } from './pages/OpeningHours';
 
@@ -130,6 +131,8 @@ export function App() {
             <Route path="calls" element={<CallHistory />} />
             <Route path="recordings" element={<Recordings />} />
             <Route path="texting" element={<Texting />} />
+            <Route path="chat" element={<Chat />} />
+            <Route path="chat/:conversationId" element={<Chat />} />
             <Route path="directory" element={<DirectoryPage />} />
             <Route path="settings" element={<MySettings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
@@ -212,6 +215,8 @@ export function App() {
         {/* The browser phone; the page itself says when it is not switched on. */}
         <Route path="phone" element={<Phone />} />
         <Route path="texting" element={<Texting />} />
+        <Route path="chat" element={<Chat />} />
+        <Route path="chat/:conversationId" element={<Chat />} />
         <Route path="hot-desks" element={<HotDesks />} />
         <Route path="opening-hours" element={<OpeningHours />} />
         <Route path="provisioning" element={<Provisioning />} />

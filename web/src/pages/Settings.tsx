@@ -25,6 +25,8 @@ import { SoftphoneSettingsCard } from '../components/softphone';
 import { PersonalPortalCard } from '../components/personal-portal';
 import { RingNoticeCard } from '../components/RingNotice';
 import { CallingBrowsersCard, CallingBrowsersSettings } from '../components/calling-browsers';
+import { ChatSettingsCard } from '../components/chat/settings';
+import { PresenceSettingsCard } from '../components/presence';
 
 /**
  * Settings, in tabs.
@@ -208,6 +210,9 @@ export function Settings() {
               />
               <CallingBrowsersSettings key={tenant.id} tenant={tenant} canEdit={canEdit} />
             </Card>}
+            {/* Draws nothing for a customer until it is available to them. */}
+            {may('GET /api/chat/settings') && <ChatSettingsCard key={`chat-${tenant.id}`} tenantId={tenant.id} className="lg:col-span-2" />}
+            {may('GET /api/presence/settings') && <PresenceSettingsCard key={`presence-${tenant.id}`} tenantId={tenant.id} className="lg:col-span-2" />}
             <Card className="lg:col-span-2">
               <CardHeader
                 title="Phone codes"

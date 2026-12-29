@@ -12,6 +12,11 @@ import { MaintenanceBanner } from './maintenance';
 import { SoftphoneDock, useSoftphone, useSoftphoneStatus } from './softphone';
 import { ClickToCallProvider } from './PhoneNumber';
 import { RingNotice } from './RingNotice';
+import { ChatWatcher } from './chat/watcher';
+import { MyPresence, PresenceWatcher } from './presence';
+import { useChatMe } from '../lib/chat';
+import { usePresence } from '../lib/presence';
+import { shownCount } from '../lib/chat-text';
 import { useQuery } from '@tanstack/react-query';
 import { api, onSessionOver, phoneBusy, sessionOver } from '../lib/api';
 import { mayOpen } from '../lib/may';
@@ -27,7 +32,7 @@ type NavItem = {
   /** Who may see it at all. */
   roles?: string[];
   /** A capability it needs beyond the role -- see auth.tsx. */
-  needs?: 'pricing' | 'softphone' | 'texting';
+  needs?: 'pricing' | 'softphone' | 'texting' | 'chat';
   /**
    * Only once the platform operator is inside a reseller. The operator has
    * no customers of their own, so "Accounts" means nothing to them until
@@ -144,6 +149,9 @@ export const NAV: { section: string; mode: Mode; items: NavItem[] }[] = [
       // Business texting: administrators and staff always (to set it up),
       // everybody else once it is on and they have a number to text from.
       { to: '/texting', label: 'Texting', icon: 'message', needs: 'texting' },
+      // The account's own people to each other. Nothing of it anywhere until the
+      // platform has made it available, and never for staff, who cannot read it.
+      { to: '/chat', label: 'Chat', icon: 'chat', needs: 'chat' },
       // Separate hours for offices, teams and lines, and who is open now; everyone may read it.
       { to: '/opening-hours', label: 'Opening hours', icon: 'clock' },
       // Shared desk phones people sign in to; the account's administrators set them up.
@@ -206,6 +214,7 @@ const PERSONAL_NAV: typeof NAV = [
       { to: '/calls', label: 'Call history', icon: 'clock' },
       { to: '/recordings', label: 'Call recordings', icon: 'mic' },
       { to: '/texting', label: 'Texting', icon: 'message', needs: 'texting' },
+      { to: '/chat', label: 'Chat', icon: 'chat', needs: 'chat' },
       { to: '/directory', label: 'Directory', icon: 'users' },
       { to: '/settings', label: 'Password and sign-in', icon: 'cog' },
     ],
@@ -219,6 +228,7 @@ const ICONS: Record<string, ReactNode> = {
   users: <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" />,
   user: <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z" />,
   message: <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" />,
+  chat: <path d="M14 9a2 2 0 01-2 2H6l-4 4V4a2 2 0 012-2h8a2 2 0 012 2zM18 9h2a2 2 0 012 2v11l-4-4h-6a2 2 0 01-2-2v-1" />,
   phone: <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6A19.79 19.79 0 012.12 4.18 2 2 0 014.11 2h3a2 2 0 012 1.72c.13.96.36 1.9.7 2.81a2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0122 16.92z" />,
   hash: <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18" />,
   queue: <path d="M3 6h18M3 12h12M3 18h6M17 14l4 4-4 4" />,
@@ -288,6 +298,8 @@ export function Layout() {
     enabled: Boolean(user && !user.is_staff && user.tenant_id && user.role !== 'customer_admin'),
     staleTime: 60_000,
   });
+  const { me: chat } = useChatMe();
+  const presence = usePresence();
   const sections = (isPersonal ? PERSONAL_NAV : NAV).filter((s) => s.mode === 'both' || s.mode === (inPbx ? 'pbx' : 'staff'))
     .map((s) => ({
       ...s,
@@ -303,6 +315,8 @@ export function Layout() {
           (i.needs !== 'pricing' || canPrice) &&
           (i.needs !== 'softphone' || Boolean(softphone?.allowed || softphone?.device)) &&
           (i.needs !== 'texting' || user.is_staff || user.role === 'customer_admin' || Boolean(texting?.enabled && texting.numbers.length)) &&
+          // Whoever can turn it on sees it while it is off.
+          (i.needs !== 'chat' || Boolean(chat?.enabled || (chat?.allowed && chat.can_set_up))) &&
           (!i.insideReseller || !isPlatform || reseller.viewing),
       ),
     }))
@@ -311,6 +325,8 @@ export function Layout() {
   return (
     // The numbers on every page are buttons that call them.
     <ClickToCallProvider>
+    {chat?.enabled && <ChatWatcher userId={chat.user_id} unread={chat.unread_total} from={chat.last_event} />}
+    {(chat?.enabled || presence) && <PresenceWatcher />}
     <div className="flex min-h-screen">
       <a
         href="#main"
@@ -400,6 +416,11 @@ export function Layout() {
                 >
                   <Icon name={item.icon} />
                   {item.label}
+                  {item.needs === 'chat' && Boolean(chat?.unread_total) && (
+                    <span className="ml-auto rounded-full bg-red-600 px-1.5 py-0.5 text-xs leading-none font-semibold text-white">
+                      {shownCount(chat!.unread_total)}<span className="sr-only"> to read</span>
+                    </span>
+                  )}
                 </NavLink>
               ))}
             </div>
@@ -494,14 +515,19 @@ export function Layout() {
           {!tenant.switchable && user.tenant && (
             <div className="flex items-center gap-2 text-sm">
               <span className="font-medium text-slate-800 dark:text-neutral-100">{user.tenant.name}</span>
-              <Badge tone={user.tenant.status === 'active' ? 'good' : 'warning'}>
-                <StatusDot tone={user.tenant.status === 'active' ? 'good' : 'warning'} />
-                {user.tenant.status}
-              </Badge>
+              {/* On a phone the person's own sign needs the room more than an
+                  account that is as it should be. */}
+              <span className={cx('inline-flex', presence?.me && user.tenant.status === 'active' && 'max-sm:hidden')}>
+                <Badge tone={user.tenant.status === 'active' ? 'good' : 'warning'}>
+                  <StatusDot tone={user.tenant.status === 'active' ? 'good' : 'warning'} />
+                  {user.tenant.status}
+                </Badge>
+              </span>
             </div>
           )}
 
           <div className="ml-auto flex items-center gap-2">
+            <MyPresence />
             <Button variant="ghost" size="sm" onClick={() => setDark(!dark)}
               aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}>
               {dark ? '☀' : '☾'}
@@ -553,9 +579,9 @@ export function Layout() {
       </div>
     </div>
     {/* Who is calling, for whoever switched it on. Never beside the dial pad. */}
-    <RingNotice hidden={location.pathname === '/phone' || onlyPhone} />
+    <RingNotice hidden={location.pathname === '/phone' || onlyPhone} underCall={location.pathname.startsWith('/chat')} />
     {/* A browser phone call in the corner of every page but its own. */}
-    <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} />
+    <SoftphoneDock hidden={location.pathname === '/phone' || onlyPhone} above={location.pathname.startsWith('/chat')} />
     </ClickToCallProvider>
   );
 }

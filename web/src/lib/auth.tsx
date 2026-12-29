@@ -197,7 +197,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         })
         .catch((err) => {
           if (cancelled) return;
-          if (!isTransient(err)) {
+          // Too many requests from this address is not an answer about the
+          // session either: an office behind one address can be there for the
+          // rest of a minute, and the browser phone goes with the token.
+          if (!isTransient(err) && !(err instanceof ApiError && err.status === 429)) {
             setToken(null);
             setLoading(false);
             return;

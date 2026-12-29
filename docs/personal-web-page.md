@@ -40,8 +40,10 @@ they hold), voicemail, call history, recordings, the directory, the browser
 phone with its 911 address, calling a number from a phone of their own
 (`/api/my/phones` and `/api/system/originate`), who is calling while their own
 phone rings (`/api/my/ring-notice`), connecting a browser that places their calls
-(`/api/calling-browsers`), texting from a number they were given, and their own
-password, second factor and sessions. Every other route answers 403, including
+(`/api/calling-browsers`), texting from a number they were given,
+[team chat](team-chat.md) and [who is available](presence.md) where the account has
+them, and their own password, second factor and sessions. Every other route answers
+403, including
 one added tomorrow. The routes' own rules, whose mailbox and which account, apply
 after that.
 

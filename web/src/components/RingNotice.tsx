@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, phoneBusy } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -16,7 +16,9 @@ import { Card, CardHeader, ErrorNote, Toggle } from './ui';
  * call, takes no focus and makes no sound. It sits under the header, at the
  * other end from the browser phone's own panel and beneath it, and is gone
  * altogether while that phone is on a call with 911 or may be rung back by it,
- * and on the page with the dial pad.
+ * and on the page with the dial pad. On the chat page that panel moves up to
+ * the header, out of the way of where one types, so the notice goes under it
+ * there instead of being hidden behind it.
  */
 
 type Contact = { name: string; company: string; link: string; service: string };
@@ -46,7 +48,30 @@ const useRinging = (user: { id: number; is_staff?: boolean } | null | undefined)
     refetchIntervalInBackground: true,
   });
 
-export function RingNotice({ hidden }: { hidden?: boolean }) {
+/** How far down the page the browser phone's panel reaches while it sits at the top, or 0 while it does not. */
+function useDockBottom(on: boolean) {
+  const [bottom, setBottom] = useState(0);
+  useEffect(() => {
+    if (!on) return void setBottom(0);
+    const measure = () => {
+      const dock = document.querySelector('[role="dialog"][aria-label="Browser phone call"]');
+      setBottom(dock ? Math.ceil(dock.getBoundingClientRect().bottom) : 0);
+    };
+    measure();
+    const seen = new ResizeObserver(measure);
+    const watch = new MutationObserver(() => {
+      measure();
+      const dock = document.querySelector('[role="dialog"][aria-label="Browser phone call"]');
+      if (dock) seen.observe(dock);
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', measure);
+    return () => { seen.disconnect(); watch.disconnect(); window.removeEventListener('resize', measure); };
+  }, [on]);
+  return bottom;
+}
+
+export function RingNotice({ hidden, underCall }: { hidden?: boolean; underCall?: boolean }) {
   const { user } = useAuth();
   const softphone = useSoftphone();
   const queries = useQueryClient();
@@ -76,8 +101,10 @@ export function RingNotice({ hidden }: { hidden?: boolean }) {
   const emergency = Boolean(softphone?.onEmergency || (softphone && softphone.ringBackUntil > Date.now()) || phoneBusy('911') || phoneBusy('callback'));
   // An answer that did not come: better nothing than a call that has long been over.
   const ringing = on && !error && late !== dataUpdatedAt && !emergency && !hidden ? (data?.ringing ?? []).filter((r) => !closed.includes(idOf(r))) : [];
+  const dockBottom = useDockBottom(Boolean(underCall && softphone?.call && ringing.length));
+  const below: CSSProperties | undefined = dockBottom ? { top: dockBottom + 8 } : undefined;
   return (
-    <div aria-live="polite" className="pointer-events-none fixed top-16 right-4 z-30 flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2">
+    <div aria-live="polite" style={below} className="pointer-events-none fixed top-16 right-4 z-30 flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2">
       {ringing.slice(0, 3).map((r) => <Notice key={idOf(r)} ring={r} onClose={() => setClosed([...closed.slice(-20), idOf(r)])} />)}
     </div>
   );

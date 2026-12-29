@@ -72,12 +72,16 @@ before(async () => {
       }
       const did = db.prepare("INSERT INTO dids (reseller_id,tenant_id,e164,label,status,sms_enabled,destination_type,destination_id) VALUES (1,?,?,?,'active',1,'extension',?)").run(tenant, key === 'mine' ? '+13035550911' : key === 'colleague' ? '+13035550912' : '+13035550913', key === 'mine' ? 'Pat direct' : 'x', ext).lastInsertRowid;
       db.prepare("INSERT INTO sms_messages (tenant_id,purpose,to_number,body,direction,did_id,peer_number) VALUES (?,'texting','+12125550001',?,'out',?,'+12125550001')").run(tenant, mark, did);
-      out[key] = { ext, box, message, recording, desk, web, did };
+      const chat = db.prepare("INSERT INTO chat_conversations (tenant_id,kind,name,created_by) VALUES (?,'channel',?,?)").run(tenant, mark, user).lastInsertRowid;
+      db.prepare('INSERT INTO chat_members (tenant_id,conversation_id,user_id) VALUES (?,?,?)').run(tenant, chat, user);
+      const said = db.prepare("INSERT INTO chat_messages (tenant_id,conversation_id,user_id,author_name,body) VALUES (?,?,?,?,'')").run(tenant, chat, user, mark).lastInsertRowid;
+      const file = db.prepare("INSERT INTO chat_files (tenant_id,conversation_id,message_id,user_id,bytes,path,status) VALUES (?,?,?,?,1,?,'stored')").run(tenant, chat, said, user, tenant + '/none-' + key).lastInsertRowid;
+      out[key] = { ext, box, message, recording, desk, web, did, chat, said, file };
     };
     make('mine', 1, pat.id, patLine.number, '');
     make('colleague', 1, cole, '2877', 'Cole League');
     make('elsewhere', 2, other.id, '2878', '${SECRET}');
-    db.prepare('UPDATE tenants SET texting_enabled = 1').run();
+    db.prepare('UPDATE tenants SET texting_enabled = 1, chat_allowed = 1, chat_enabled = 1').run();
     return out;`);
 });
 after(() => portal?.stop());
@@ -316,6 +320,9 @@ describe('what the page may reach', () => {
       [/\/texting\/media\/:id/, 'did'],
       [/\/system\/originate\/:call/, 'call'],
       [/\/calling-browsers\/:id/, 'browser'],
+      [/\/chat\/conversations\/:id/, 'chat'],
+      [/\/chat\/messages\/:id/, 'said'],
+      [/\/chat\/files\/:id/, 'file'],
     ];
     const BODY = {
       'PATCH /api/extensions/:id': { dnd: true },
@@ -323,6 +330,11 @@ describe('what the page may reach', () => {
       'PUT /api/e911/:id': { caller_name: 'Pat', street: '1 Main St', city: 'Denver', state: 'CO', postal_code: '80202' },
       'POST /api/voicemail/:id/forward': { to: [ids.mine.box], box_id: ids.mine.box },
       'POST /api/texting/numbers/:id/messages': { to: '+12125550001', body: 'hello', text: 'hello' },
+      'POST /api/chat/conversations/:id/members': { user_ids: [ids.pat] },
+      'POST /api/chat/conversations/:id/messages': { text: 'hello' },
+      'POST /api/chat/conversations/:id/read': { message_id: 1 },
+      'POST /api/chat/conversations/:id/files': { name: 'a.txt', bytes: 1 },
+      'PATCH /api/chat/messages/:id': { text: 'hello' },
     };
     // A call is asked after by a number nobody can guess, and by whoever placed it.
     const lines = (await as(ADMIN, '/system/registrations')).body.data.filter((r) => r.registered && r.extension);
@@ -343,7 +355,7 @@ describe('what the page may reach', () => {
       // For the browser phone's address, a colleague's desk phone too.
       if (kind[1] === 'web') targets.push(ids.colleague.desk, ids.elsewhere.desk);
       for (const id of targets) {
-        const url = pattern.replace(':id', id).replace(':call', id).replace(':kind', 'unavail').replace(':folder', 'old').replace(':peer', '%2B12125550001').replace('/api', '');
+        const url = pattern.replaceAll(':id', id).replace(':call', id).replace(':kind', 'unavail').replace(':folder', 'old').replace(':peer', '%2B12125550001').replace('/api', '');
         const res = await call(url, token, { method, ...(method === 'GET' ? {} : { body: BODY[line] ?? {} }) });
         assert.ok([403, 404].includes(res.status), `${method} ${url} answered ${res.status} ${res.text.slice(0, 160)}`);
         assert.ok(!res.text.includes(SECRET), `${method} ${url}`);
@@ -364,6 +376,7 @@ describe('what the page may reach', () => {
       '/my', '/my/phones', '/my/ring-notice', '/calling-browsers', '/voicemail', '/voicemail/summary', '/voicemail/boxes', '/cdrs', '/cdrs/summary', '/cdrs/timeseries', '/cdrs/export',
       '/recordings', '/recordings/summary', '/e911', '/softphone', '/texting', '/organisation/directory', '/organisation/directory.csv',
       '/auth/me', '/auth/sessions', '/auth/devices', '/legal/pending', '/legal/notice',
+      '/chat/me', '/chat/people', '/chat/sync', '/chat/channels', '/chat/conversations',
     ];
     const filters = ['', '?tenantId=2', '?tenant_id=2', `?user_id=${ids.cole}`, `?extension=2877`, `?extension_id=${ids.colleague.ext}`, `?box_id=${ids.colleague.box}`, `?box=${ids.colleague.box}`, '?mine=0', `?search=${SECRET}`, `?q=${SECRET}`];
     for (const p of lists) {

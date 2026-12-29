@@ -67,6 +67,34 @@ let forBrowsers = 0;
 let pulse = null;
 let closing = false;
 
+const listeners = new Set();
+
+/**
+ * fn(userId, tenantId, here) when somebody's first page opens, and when their
+ * last one is gone. For showing who is about (services/presence.js). A browser
+ * that places calls for them is not a page: it is connected all day, with
+ * nobody looking at it, and counting it would have them available at a desk
+ * they left hours ago.
+ */
+export const onPeople = (fn) => void listeners.add(fn);
+
+const pages = (userId) => [...(people.get(userId) ?? [])].filter((s) => s.to === 'pages');
+
+function say(stream, here) {
+  for (const fn of listeners) {
+    try {
+      fn(stream.userId, stream.tenantId, here);
+    } catch (err) {
+      console.error(`[live] somebody listening for open pages failed: ${err.message}`);
+    }
+  }
+}
+
+/** Whether this person has a page open that is told things. */
+export const hasStream = (userId) => pages(userId).length > 0;
+/** Everybody on this account who has one. */
+export const peopleOn = (tenantId) => [...people].filter(([, theirs]) => [...theirs].some((s) => s.to === 'pages' && s.tenantId === tenantId)).map(([id]) => id);
+
 const all = () => [...people.values()].flatMap((set) => [...set]);
 
 /** Whether this login may have one, as the refusal where it may not. */
@@ -108,6 +136,7 @@ function forget(stream) {
   const theirs = people.get(stream.userId);
   if (!theirs?.delete(stream)) return;
   if (!theirs.size) people.delete(stream.userId);
+  if (stream.to === 'pages' && !closing && !pages(stream.userId).length) say(stream, false);
   count -= 1;
   if (stream.to === 'browsers') forBrowsers -= 1;
   if (!count) {
@@ -190,7 +219,9 @@ function open(res, { to, user, first = [], ...how }) {
   });
   const stream = { res, to, userId: user.id, tenantId: user.tenant_id, ...how, saidAt: Date.now() };
   // end() above may have emptied the set and taken it out.
+  const arrived = to === 'pages' && !pages(stream.userId).length;
   people.set(stream.userId, (people.get(stream.userId) ?? new Set()).add(stream));
+  if (arrived) say(stream, true);
   count += 1;
   if (to === 'browsers') forBrowsers += 1;
   pulse ??= setInterval(beat, 1000).unref();
@@ -242,6 +273,8 @@ function lookAtAll() {
 }
 
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** What people write to each other, and that they are there. It changes nobody's right to anything, and there can be a great deal of it. */
+const TALK = /^\/api\/(chat\/(conversations|messages|files|search)|presence\/(active|me))(\/|$|\?)/i;
 
 /**
  * After anything in the portal was changed, everybody's right to their
@@ -251,7 +284,7 @@ const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
  */
 export function watchForChanges() {
   return (req, res, next) => {
-    if (count && !READS.has(req.method)) res.on('finish', () => { if (count && !looking) lookAtAll(); });
+    if (count && !READS.has(req.method) && !TALK.test(req.originalUrl)) res.on('finish', () => { if (count && !looking) lookAtAll(); });
     next();
   };
 }

@@ -405,6 +405,29 @@ A call nobody took is followed by a `missed_call` notice with `from_number`,
 when the caller has gone: not when the person answered on another of their
 phones, and not when a colleague in the same ring group or queue did.
 
+Where the account has [team chat](team-chat.md), a message to somebody who is not at
+the portal comes as
+
+```json
+{
+  "type": "chat_message",
+  "title": "Ann Ames",             // or "#dispatch"
+  "body": "New message",           // or "Ann Ames mentioned you"
+  "conversation_id": "12",
+  "message_id": "3456",
+  "account_id": "1",
+  "sent_at": "2026-08-24T00:47:09.000Z"
+}
+```
+
+Show `title` and `body` as they are, one notice for each `conversation_id`. They never
+hold a word of the message, and the app cannot fetch it: chat is read in the
+portal. It goes to the person it is for, on every install they are signed in on, and
+to none that is on Do Not Disturb. Whatever the type, **an app must
+ignore one it does not know**, and must never ring for anything but `incoming_call`.
+An iPhone install whose token was registered with `voip: true` is not sent it: Apple
+takes calls and nothing else there.
+
 ---
 
 ## The rest of the routes

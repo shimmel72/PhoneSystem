@@ -10,8 +10,9 @@ where you can add to it.
 ## What this service is
 
 It is a telephone service: calls, voicemail, call menus and queues, fax and,
-where it is switched on, texting with customers. **Team chat and video meetings
-are not part of it.** Conference rooms are for sound only.
+where they are switched on, texting with customers and chat between the people on
+your account, with a sign that says who is available. **Video meetings are not part of it.** Conference rooms are for sound
+only. Chat does not reach 911: in an emergency, call 911 from a phone.
 
 ## If the portal is hard for you to use
 

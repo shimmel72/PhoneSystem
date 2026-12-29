@@ -16,6 +16,7 @@ import {
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { KycSection } from '../components/kyc';
 import { TollGuardSection } from '../components/toll-guard';
+import { ChatAllowed } from '../components/chat/settings';
 import {
   Badge, Button, Card, Column, cx, DataTable, ErrorNote, Field, Input, LoadingBlock, Modal,
   PageHeader, Select, useToast,
@@ -1029,6 +1030,13 @@ function CustomerModal({ tenant, onClose }: { tenant: Tenant | null; onClose: ()
           </div>
         )}
         {tenant && may('GET /api/tenants/:id/toll-guard') && <TollGuardSection tenantId={tenant.id} />}
+        {tenant && isPlatform && may('PUT /api/chat/platform') && (
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-neutral-800">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-neutral-400">Team chat</p>
+            {/* Saved when it is pressed, unlike the form above it. */}
+            <ChatAllowed tenantId={tenant.id} />
+          </div>
+        )}
 
         {!tenant && (
           <div className="space-y-4 border-t border-slate-200 pt-4 dark:border-neutral-800">

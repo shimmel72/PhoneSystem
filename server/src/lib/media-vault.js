@@ -121,7 +121,17 @@ export function sealFile(absolute) {
   if (!absolute || !fs.existsSync(absolute)) {
     throw new MediaError(`Nothing to seal at ${absolute}`, { code: 'missing' });
   }
-  const plain = fs.readFileSync(absolute);
+  const stored = sealBuffer(absolute, fs.readFileSync(absolute));
+  fs.unlinkSync(absolute);
+  return stored;
+}
+
+/**
+ * Stores bytes sealed that were never a file: what `absolute` would hold in
+ * the clear is written as its sealed form alone. For what the portal is handed
+ * itself, where there is no switch to write it first.
+ */
+export function sealBuffer(absolute, plain) {
   if (plain.length > MAX_BYTES) {
     throw new MediaError(`${absolute} is ${plain.length} bytes, past MEDIA_MAX_BYTES`, { code: 'too_big' });
   }
@@ -147,7 +157,6 @@ export function sealFile(absolute) {
     fs.closeSync(fd);
   }
   fs.renameSync(temp, target);
-  fs.unlinkSync(absolute);
 
   return {
     sha256: crypto.createHash('sha256').update(plain).digest('hex'),

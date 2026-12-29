@@ -418,6 +418,15 @@ while its portal still answers, stop that portal by hand
   by the watchdog, so by the active server of a pair and not by the standby. A
   test call from another machine (docs/outside-probe.md) should be given the
   shared address, like a phone: then it also says whether a failover worked.
+- **[Team chat](team-chat.md)**: a message arrives at one node and may be wanted
+  by a page open on another, so with `CLUSTER_ENABLED` every node looks once a
+  second for what is new and tells its own pages. That somebody is typing is told
+  only to pages on the same node. Files sent in it are in `CHAT_MEDIA_DIR` (a `chat` folder
+  beside the database), which has to be on the shared storage with the recordings.
+- **[Who is available](presence.md)**: which pages are open is known only to the node
+  they are open on, so somebody using a page on one node is "Phone on" or "Offline" to people on
+  another, and may get a chat notice on their phone while they read the message. What
+  somebody chose to show is in the database and the same everywhere.
 - **API keys, single sign-on, the directory and conference rooms** keep all
   their state in the database and work on any node. Conference rooms live on
   the switch: everybody in one room has to reach the same Asterisk.

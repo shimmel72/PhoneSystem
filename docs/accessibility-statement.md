@@ -40,7 +40,14 @@ not run with one (NVDA, JAWS, VoiceOver). It was checked in Chromium only.
   phone are read out as they come.
 - Text has a contrast of at least 4.5 to 1 in light and dark. The exception is
   the orange half of the Skyway name, which is a logo.
-- A status is always a word as well as a colour.
+- A status is always a word as well as a colour. Where there is room for a sign
+  alone (who is available, in the list of conversations in Team chat and at the top
+  of a page on a phone), each state has a shape of its own, and the words are read
+  out and shown on pointing at it.
+- **Team chat.** The messages are a log that a screen reader reads out as they
+  come, each with who wrote it. Every message has one button for what can be done
+  with it, reached with the Tab key and used with the arrow keys. A conversation
+  open on a phone, where the page's heading is not shown, has one that is read out.
 - Pages fit a screen 320 pixels wide, which is also what a page magnified four
   times on a 1280 pixel screen has. Three administrator pages do not quite.
 - 711 reaches the relay service from every phone, and voicemail and
@@ -60,6 +67,8 @@ not run with one (NVDA, JAWS, VoiceOver). It was checked in Chromium only.
 | Recordings have no captions while they play. A transcript is made on request, where it is switched on | Deaf | 1.2.1 |
 | Escape inside a sound player belongs to the player. **Close** and the Tab key work | Keyboard | none |
 | Real-time text (RTT) and TTY tones are not supported on calls. Use 711, or texting | Deaf, speech | none |
+| Team chat on a screen 320 by 600 pixels: the block about notices leaves room for about one conversation in the list, which scrolls | Magnification | 1.4.10 |
+| During a browser phone call on a wide screen, the call in the corner covers the Details button of a conversation. It is there again when the call ends | Keyboard, mouse | none |
 
 Desk phones are made by others. Yealink, Poly and the rest publish their own
 statements: ask for the one for the model.

@@ -328,4 +328,44 @@ describe('a page that has stopped reading', () => {
     for (const res of opened) res.over?.();
     assert.equal(openStreams('browsers'), 0);
   });
+
+  test('a browser that places calls is not somebody at a page, and hears nothing of chat or who is about', async () => {
+    const { hasStream, onPeople, openBrowserStream, openStream, openStreams, peopleOn, publish } = await import('../src/lib/live-stream.js');
+    const { db } = await import('../src/db/index.js');
+    const { signToken } = await import('../src/middleware/auth.js');
+    const id = db.prepare("INSERT INTO users (tenant_id, email, name, role, account_kind, password_hash) VALUES (1, 'both@example.com', 'Both', 'customer_admin', 'portal', 'x')").run().lastInsertRowid;
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const heard = [];
+    onPeople((who, tenantId, here) => who === id && heard.push(here));
+    const res = () => {
+      const r = { written: [], writableLength: 0, destroyed: false, on(what, f) { if (what === 'close') r.over = f; }, writeHead() {}, write(t) { r.written.push(t); return true; }, end() {}, destroy() {}, status() { return r; }, set: () => r, json: () => r };
+      return r;
+    };
+    const before = openStreams();
+    const extension = res();
+    openBrowserStream(extension, { user, check: () => {} });
+    assert.equal(hasStream(id), false, 'the extension alone has them at their desk');
+    assert.ok(!peopleOn(1).includes(id));
+    assert.deepEqual(heard, []);
+    const page = res();
+    openStream({ user, tokenAudience: 'portal', headers: { authorization: `Bearer ${signToken(user, 'portal', { mfaOk: true })}` } }, page);
+    assert.equal(hasStream(id), true);
+    assert.deepEqual(heard, [true]);
+    // Counted once each, against the one number for the server.
+    assert.equal(openStreams(), before + 2);
+    // Chat and who is about go to the page; the ring notice to whichever it is published for.
+    publish({ tenantId: 1, userIds: [id], event: 'chat', data: { id: 1, kind: 'message', conversation_id: 1, message_id: 1 } });
+    publish({ tenantId: 1, userIds: [id], event: 'presence', data: { again: true } });
+    publish({ tenantId: 1, userIds: [id], event: 'ring', data: { ringing: [] } });
+    publish({ tenantId: 1, userIds: [id], event: 'ring', data: { ringing: [] }, to: 'browsers' });
+    assert.deepEqual(page.written.slice(1).map((t) => t.split('\n')[0]), ['event: chat', 'event: presence', 'event: ring']);
+    assert.deepEqual(extension.written.slice(1).map((t) => t.split('\n')[0]), ['event: ring']);
+    // The page goes: they are gone, though the extension is still connected.
+    page.over();
+    assert.deepEqual(heard, [true, false]);
+    assert.equal(hasStream(id), false);
+    extension.over();
+    assert.deepEqual(heard, [true, false], 'the extension going says nothing of them');
+    assert.equal(openStreams(), before);
+  });
 });

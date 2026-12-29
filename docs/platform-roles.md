@@ -7,7 +7,7 @@ anybody who does not.
 
 | | For somebody who | Cannot |
 |---|---|---|
-| **Support** | runs customers' phone systems: people, phones, sites, call routing, opening hours, 911 addresses, number transfers, support requests | change money, hear a recording or a voicemail, read a fax or a text, see a password or a PIN, delete an account, a person, a line, a phone or a number |
+| **Support** | runs customers' phone systems: people, phones, sites, call routing, opening hours, 911 addresses, number transfers, support requests | change money, hear a recording or a voicemail, read a fax, a text or a team chat message, see a password or a PIN, delete an account, a person, a line, a phone or a number |
 | **Billing** | does invoices, payments, refunds, credits, charges, quotes, payouts to resellers and tax reports | change phone settings, prices or tax rates |
 | **Read-only** | needs to look: settings, system health and money | change anything, or see a customer's calls or contacts |
 

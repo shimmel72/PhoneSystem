@@ -1,3 +1,4 @@
+import { chatKept } from './chat-retention.js';
 import { db } from '../db/index.js';
 import { custodyFor, verifyEstate } from './media-custody.js';
 import { carriesPhi, baaProviders } from '../lib/phi.js';
@@ -118,6 +119,8 @@ export function retentionFor(tenantId) {
     on_hold: db
       .prepare("SELECT count(*) AS n FROM recordings WHERE tenant_id = ? AND legal_hold = 1").get(tenantId).n,
     overdue,
+    // Team chat, in numbers of its own: a hold there is on people and not on one message.
+    chat: chatKept(tenantId),
     // Deletions that happened, which is the disposal record itself.
     disposed_90d: {
       recordings: db

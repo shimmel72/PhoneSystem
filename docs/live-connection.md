@@ -1,13 +1,16 @@
 # The live connection
 
 An open page of the portal can be told something at once, instead of asking for
-it every second or two. Three things use it. After you press a phone
+it every second or two. Four things use it. After you press a phone
 number, the card that says "Pick up your phone" changes the moment the phone is
-picked up, is busy or is left to ring. And whoever switched on [Who is
-calling](integrations.md#who-is-calling) sees who it is while their phone rings. The
-third is the same notice in the [browser extension](browser-extension.md), which has
-a connection of its own, at `/api/click/stream`, and is told of ringing calls and of
-nothing else.
+picked up, is busy or is left to ring. Whoever switched on [Who is
+calling](integrations.md#who-is-calling) sees who it is while their phone rings. Where
+an account has [team chat](team-chat.md), a message is there when it is sent, and
+where it shows [who is available](presence.md), a colleague who picks up the phone is
+on a call at once. The fourth is the ring notice in the [browser
+extension](browser-extension.md), which has a connection of its own, at
+`/api/click/stream`, and is told of ringing calls and of nothing else: never of chat or
+of who is available.
 
 There is nothing to switch on. After an update the portal does it by itself.
 
@@ -23,17 +26,24 @@ there was one, and says nothing about it.
 
 - **Only while it is needed.** A page opens it when you press a number and lets
   it go half a minute after there is nothing left to wait for. For somebody with
-  *Who is calling* switched on it stays open as long as the portal does. All the
-  tabs of one browser share a single connection.
+  *Who is calling* switched on, on an account with team chat turned on, or on one
+  that shows who is available, it stays open as long as the portal does. All the
+  tabs of one browser share a single connection, which carries the ring notice,
+  chat and who is available together: one connection for each browser that has
+  the portal open, however many of these it is used for.
 - **Not somebody using the portal.** Neither opening it nor holding it puts off
   the automatic sign-out.
 - **Gone with the login.** Everything a request is checked for is checked again
-  before each thing that is sent, after any change made in the portal, and every
-  20 seconds. Signing out, being signed out by an administrator, a switched-off
+  before each thing that is sent, after any change made in the portal (a chat
+  message is not one: it changes nobody's rights), and every 20 seconds. Signing out, being signed out by an administrator, a switched-off
   login, a new password, a suspended or closed account: the connection ends
   within about a second, and the page asks why and goes to the sign-in page.
+- **By number, for what people write.** For [team chat](team-chat.md) it says
+  that there is a message and in which conversation, never what is in it. The
+  page asks for that, and is answered only if it may read it.
 - **Only what is yours.** What is sent names the people it is for and their
-  account. An administrator is not told of a colleague's call, and nothing goes
+  account. An administrator is not told of a colleague's call, beyond that they are on one
+  where the account shows who is available, and nothing goes
   to another account.
 - **Only for people on an account, in the portal.** Staff logins, resellers'
   own logins, the phone apps and API keys are refused.
@@ -54,6 +64,10 @@ as described below.
 One more than that is answered "not now", and that page goes on asking. For a
 pressed number nobody sees a difference beyond the second or two; *Who is calling*
 is not shown on that page.
+
+Count the people on accounts with team chat, or that show who is available, who have the
+portal open at the same time. Above the number the rest still have chat, up to 15 seconds later, and who is
+available, up to a minute later.
 
 The number is what a freshly installed nginx has room for. It is set to 1,024
 connections for each worker (`worker_connections` in `/etc/nginx/nginx.conf`),

@@ -145,6 +145,10 @@ export const SKIP_PATHS = [
   // Whose web browser may ask for a call. The call itself is an ordinary one.
   '/calling-browsers',
   '/platform/connectors',
+  // What people on an account write to each other. The switch has no part in it.
+  '/chat',
+  // Who is available. It only looks at the switch, and writes nothing for it.
+  '/presence',
 ];
 
 /** For tests and the doctor: what has happened so far. */

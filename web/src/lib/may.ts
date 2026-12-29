@@ -86,6 +86,7 @@ const PAGES: Record<string, string> = {
   '/devices': 'GET /api/devices',
   '/phone': 'GET /api/softphone',
   '/texting': 'GET /api/texting/setup',
+  '/chat': 'GET /api/chat/me',
   '/opening-hours': 'GET /api/schedules',
   '/hot-desks': 'GET /api/hotdesk',
   '/numbers': 'GET /api/dids',

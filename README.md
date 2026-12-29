@@ -5,8 +5,8 @@ service as a **wholesale platform**: you operate the switch, resellers sell it
 under their own brand, and their customers administer their own PBX and pay
 their own bills.
 
-**It is a telephone system.** Team chat, presence and video meetings are not in
-it. How far the portal can be used with a keyboard or a screen reader is in
+**It is a telephone system.** Video meetings are not in it; team chat, with who is
+available, is, and is off until you make it available to an account. How far the portal can be used with a keyboard or a screen reader is in
 [docs/accessibility-statement.md](docs/accessibility-statement.md).
 
 Three consoles, one codebase, one API — each role sees a different slice of the
@@ -1992,6 +1992,25 @@ conversations are kept as long as the account chooses. Registration is
 submitted to Telnyx from the portal, toll-free verification forms included, or
 recorded by hand. Steps:
 `docs/deploy-centos10.md` §9.12; everything else: [docs/texting.md](docs/texting.md).
+
+### Team chat
+
+The people on an account write to each other in the portal, one to one, in groups
+and in channels (**Chat** in the menu). Off until the platform makes it available
+to an account and an administrator there turns it on. Messages can carry files, which
+are encrypted and not checked for viruses, and can be searched. Only the people in a
+conversation can read it: not the account's administrator, a reseller or you, unless
+somebody signs in as them: with a new password, which they are told of by email, or
+through single sign-on that whoever looks after the account set up, which they are
+not told of.
+It does not reach 911, and says so. The account's administrator chooses how long it is
+kept (for ever until they do), places legal holds, erases what one person wrote, and
+can have a copy made with a reason that is recorded. [docs/team-chat.md](docs/team-chat.md).
+
+With it comes who is available, away or on a call, beside each name; an account can also have
+that without chat (Settings → Calls). It never changes how a call goes and never says with whom somebody is
+talking. [docs/presence.md](docs/presence.md). Somebody away from the portal is told on the phone app
+that there is a message, never what it says.
 
 ### Opening-hours schedules
 

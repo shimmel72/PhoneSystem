@@ -8,9 +8,20 @@
  */
 let site = document.title;
 let page = '';
+let unread = 0;
 const show = () => {
-  document.title = page ? `${page} — ${site}` : site;
+  document.title = `${unread ? `(${unread > 99 ? '99+' : unread}) ` : ''}${page ? `${page} — ${site}` : site}`;
 };
+
+/** How many chat messages there are to read, before the name. Returns what takes it away again. */
+export function setUnreadTitle(n: number) {
+  unread = n;
+  show();
+  return () => {
+    unread = 0;
+    show();
+  };
+}
 
 export function setSiteTitle(name: string) {
   site = name;

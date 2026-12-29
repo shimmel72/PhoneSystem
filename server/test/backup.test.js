@@ -164,6 +164,8 @@ function deployment(name, { keyIn = 'file' } = {}) {
   fs.writeFileSync(p('spool/voicemail/default/1001/INBOX/msg0000.wav'), 'RIFF a message');
   fs.writeFileSync(p('spool/voicemail/default/1001/secret.conf'), `${CLEAR_PIN}\n`);
   fs.writeFileSync(p('spool/fax/fax-1.tif'), 'II* a fax');
+  fs.mkdirSync(p('data/chat/1'), { recursive: true });
+  fs.writeFileSync(p('data/chat/1/0a1b.enc'), 'PSMV1 a file sent in chat');
 
   // systemd, as this deployment's: what `is-active` answers is in a file a
   // test can change, and every call is written down.
@@ -651,12 +653,12 @@ describe('recordings, voicemail and faxes', () => {
     assert.equal(first.status, 0, first.out);
     let status = d.status().media;
     assert.equal(status.state, 'copied');
-    assert.equal(status.files, 4);
-    assert.equal(status.copied, 4);
+    assert.equal(status.files, 5);
+    assert.equal(status.copied, 5);
     assert.equal(status.linked, 0);
 
     const [copy] = fs.readdirSync(media);
-    for (const rel of ['recordings/2026/12/call-1.wav', 'recordings/2026/12/call-2.wav', 'voicemail/default/1001/INBOX/msg0000.wav', 'fax/fax-1.tif']) {
+    for (const rel of ['recordings/2026/12/call-1.wav', 'recordings/2026/12/call-2.wav', 'voicemail/default/1001/INBOX/msg0000.wav', 'fax/fax-1.tif', 'chat/1/0a1b.enc']) {
       assert.ok(fs.existsSync(path.join(media, copy, rel)), rel);
     }
     assert.ok(!fs.existsSync(path.join(media, copy, 'voicemail/default/1001/secret.conf')), 'a mailbox PIN in clear is not copied');
@@ -673,10 +675,10 @@ describe('recordings, voicemail and faxes', () => {
     const second = d.backup({ BACKUP_MEDIA_DIR: media });
     assert.equal(second.status, 0, second.out);
     status = d.status().media;
-    assert.equal(status.files, 4);
+    assert.equal(status.files, 5);
     assert.equal(status.copied, 2, 'the new recording and the changed message');
-    assert.equal(status.linked, 2, 'the rest cost nothing');
-    assert.match(second.out, /2 new or changed .* 2 unchanged and not copied again/);
+    assert.equal(status.linked, 3, 'the rest cost nothing');
+    assert.match(second.out, /2 new or changed .* 3 unchanged and not copied again/);
 
     const tonight = fs.readdirSync(media).filter((n) => n !== lastNight)[0];
     const ino = (copyName, rel) => fs.statSync(path.join(media, copyName, rel)).ino;
@@ -704,7 +706,7 @@ describe('recordings, voicemail and faxes', () => {
     const r = d.backup({ BACKUP_MEDIA_DIR: media });
     assert.equal(r.status, 0, r.out);
     assert.equal(d.status().media.copied, 1, 'only what the stopped run had not reached');
-    assert.equal(d.status().media.linked, 3);
+    assert.equal(d.status().media.linked, 4);
     assert.equal(fs.readdirSync(media).length, 1, 'the unfinished one is gone');
   });
 
