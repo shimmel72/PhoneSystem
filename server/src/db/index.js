@@ -653,6 +653,8 @@ export const ADDED_COLUMNS = [
   ['connector_logins', 'place', "TEXT NOT NULL DEFAULT ''"],
   ['connector_logins', 'answer', "TEXT NOT NULL DEFAULT ''"],
   ['connector_logins', 'window_hash', "TEXT NOT NULL DEFAULT ''"],
+  // The proof key a service such as Salesforce is given with the code, encrypted.
+  ['connector_logins', 'verifier', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must

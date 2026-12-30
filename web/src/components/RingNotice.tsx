@@ -172,7 +172,7 @@ export function RingNoticeCard() {
       <div className="space-y-3 p-5">
         <Toggle checked={data.on} label="Show who is calling" disabled={save.isPending} onChange={(on) => save.mutate(on)} />
         <p className="text-xs text-slate-500 dark:text-neutral-400">
-          The number, and the name from your Directory or from HubSpot, Zoho CRM or Zendesk if your company connected one. It is a notice: you answer on your phone. It shows on every computer and browser you are signed in to, and nobody else sees it. Nothing is shown of calls with 911, or while 911 may be ringing back.
+          The number, and the name from your Directory or from HubSpot, Zoho CRM, Salesforce or Zendesk if your company connected one. It is a notice: you answer on your phone. It shows on every computer and browser you are signed in to, and nobody else sees it. Nothing is shown of calls with 911, or while 911 may be ringing back.
         </p>
         <ErrorNote error={save.error} />
       </div>

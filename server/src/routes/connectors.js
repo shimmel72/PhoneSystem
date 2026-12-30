@@ -8,7 +8,7 @@ import { brandColor, portalName } from '../lib/brand.js';
 import { whyNotHere } from '../lib/calling-browsers.js';
 import { HttpError, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
-import { randomToken } from '../lib/oidc.js';
+import { challengeFor, randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { tabFilesHere, teamsApp, teamsAppZip } from '../lib/teams-app.js';
@@ -69,7 +69,7 @@ router.get(
         available,
         checked: !unchecked(tenant),
         can_connect: own,
-        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }), ...(p.presence && { presence: true }) })),
+        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }), ...(p.placeChoices && { place_choices: p.placeChoices }), ...(p.presence && { presence: true }) })),
         connections,
         notices: NOTICES,
         // To choose from. Only for somebody who can.
@@ -178,7 +178,8 @@ router.post(
     assertOffered(tenant, login.provider);
     let place;
     try {
-      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query });
+      const verifier = login.verifier ? decrypt(login.verifier) : '';
+      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query, verifier });
     } catch (err) {
       console.error(`[connectors] ${login.provider} could not be connected for account ${tenant.id}: ${String(err.message).slice(0, 120)}`);
       return fail('failed');
@@ -447,11 +448,14 @@ publicRouter.get(
     if (!offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
     const state = randomToken();
     const bind = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, window_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(state), sha(bind), login.window_hash, login.provider, login.tenant_id, login.user_id, login.back_to, login.place, Date.now() + LOGIN_MS);
+    // A service that takes a proof key is given its hash now and the key with
+    // the code, so that a code read anywhere on the way back is of no use.
+    const verifier = PROVIDERS[login.provider].pkce ? randomToken(48) : '';
+    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, window_hash, provider, tenant_id, user_id, back_to, place, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(state), sha(bind), login.window_hash, login.provider, login.tenant_id, login.user_id, login.back_to, login.place, verifier && encrypt(verifier), Date.now() + LOGIN_MS);
     res.cookie(COOKIE, bind, { httpOnly: true, sameSite: 'lax', secure: portalAddress().startsWith('https://'), path: COOKIE_PATH, maxAge: LOGIN_MS });
     const { clientId } = appFor(login.provider);
-    res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place }));
+    res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place, ...(verifier && { challenge: challengeFor(verifier) }) }));
   }),
 );
 
@@ -472,8 +476,8 @@ publicRouter.get(
     if (!offered(login.provider)) return fail('off');
     const finish = randomToken();
     // Under a name of its own, so that nothing in an address can pass for what the service gave.
-    db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(finish), encrypt(JSON.stringify({ query: req.query })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
+    db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(finish), encrypt(JSON.stringify({ query: req.query })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.verifier, login.expires_at);
     return back(res, login.back_to, { connect_finish: finish });
   }),
 );

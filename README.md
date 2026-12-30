@@ -2059,6 +2059,13 @@ who has that number, under the same rules, and not mentioned until you have
 registered the portal at Zoho. That takes ten minutes and nobody has to approve it.
 [docs/integrations.md](docs/integrations.md#zoho-crm).
 
+### Salesforce
+
+The same for a customer who has Salesforce: each call a completed task beside the
+contact or the lead who has that number, under the same rules, and not mentioned
+until you have registered the portal there as an external client app. Not tried
+against Salesforce itself yet. [docs/integrations.md](docs/integrations.md#salesforce).
+
 ### Zendesk
 
 A customer can have missed calls and voicemail made into tickets in their own
@@ -2072,7 +2079,7 @@ customers Zendesk has to approve that registration, so ask early.
 
 While a phone on somebody's line rings, the portal they have open can show who it
 is: the number, the name from the account's Directory, and the contact in the
-company's HubSpot, Zoho CRM or Zendesk if one is connected. Each person switches it on for themselves
+company's HubSpot, Zoho CRM, Salesforce or Zendesk if one is connected. Each person switches it on for themselves
 (**Settings → You**, or **Password and sign-in** on the page of somebody who only
 has a phone). It is a notice and answers nothing; nothing is shown of calls with
 911. [docs/integrations.md](docs/integrations.md#who-is-calling).

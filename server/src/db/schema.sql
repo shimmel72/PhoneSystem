@@ -3999,6 +3999,7 @@ CREATE TABLE IF NOT EXISTS connector_logins (
   expires_at  INTEGER NOT NULL,                  -- milliseconds
   place       TEXT    NOT NULL DEFAULT '',       -- as connections.place
   window_hash TEXT    NOT NULL DEFAULT '',       -- of what the page that pressed Connect keeps to itself
+  verifier    TEXT    NOT NULL DEFAULT '',       -- enc:v1:, the proof key for a service that takes one, until the code is redeemed
   answer      TEXT    NOT NULL DEFAULT ''        -- what the service said on the way back, then the key it gave, encrypted, until the person who began says yes to it
 );
 

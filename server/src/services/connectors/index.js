@@ -7,6 +7,7 @@ import { noticeOfConnectionStopped } from '../account-notices.js';
 import { CRM_NOTICES, UNKNOWN } from './crm.js';
 import hubspot from './providers/hubspot.js';
 import microsoft from './providers/microsoft.js';
+import salesforce from './providers/salesforce.js';
 import slack from './providers/slack.js';
 import zendesk from './providers/zendesk.js';
 import zoho from './providers/zoho.js';
@@ -21,7 +22,7 @@ import zoho from './providers/zoho.js';
  * account is sent to it from a queue (jobs.js, notices.js).
  */
 
-export const PROVIDERS = { slack, hubspot, zoho, zendesk, microsoft };
+export const PROVIDERS = { slack, hubspot, zoho, zendesk, salesforce, microsoft };
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [

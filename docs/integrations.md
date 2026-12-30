@@ -1,20 +1,22 @@
-# Connected services: Slack, HubSpot, Zoho CRM and Zendesk
+# Connected services: Slack, HubSpot, Zoho CRM, Salesforce and Zendesk
 
-Four services a customer can connect to their account:
+Five services a customer can connect to their account:
 
 - **[Slack](#slack)**: a channel is told when somebody rang and nobody was
   there, left a voicemail, sent a text or sent a fax.
 - **[HubSpot](#hubspot)**: each call is written down there, beside the contact
   it was with.
 - **[Zoho CRM](#zoho-crm)**: the same, beside the contact or the lead.
+- **[Salesforce](#salesforce)**: the same, as a completed task beside the contact
+  or the lead.
 - **[Zendesk](#zendesk)**: a missed call or a voicemail is a ticket there, for the
   customer it was from.
 - **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
-  rings, with the contact in HubSpot, Zoho CRM or Zendesk if there is one. This one
+  rings, with the contact in HubSpot, Zoho CRM, Salesforce or Zendesk if there is one. This one
   needs no setting up. With the [browser extension](browser-extension.md) it is there
   while the portal is closed, too.
 
-**Nobody sees any of the four until you set it up**, each on its own. Without it no
+**Nobody sees any of them until you set it up**, each on its own. Without it no
 customer page mentions the service, and nothing has to be set on the server.
 
 The keys of all are kept encrypted, never shown again and never logged.
@@ -448,6 +450,155 @@ the name of the organization. Not to change or delete anything.
   customer is in. The portal takes only its short name, and has the addresses
   itself, so nothing that is written there can send it anywhere but to Zoho.
 - **Disconnecting** gives the approval back, and Zoho forgets it.
+
+# Salesforce
+
+Each call with somebody outside is written into the customer's Salesforce once
+it is over, as a completed task of the kind *Call*, beside the contact or the
+lead who has that number:
+
+```
+Call from (310) 555-0100     Call · Inbound · 65 s · Answered     Name: Dana Reeves
+  Tue, Dec 29, 3:05 PM EST, 1 min 5 s.
+  To (216) 555-0100, Main line.
+  Answered by 1002 Sales.
+  Ref PS-12-1798489.114
+```
+
+It goes one way, and nothing of Salesforce's is copied into the portal, as with
+HubSpot. **Not tried against Salesforce itself yet**: everything was built from
+Salesforce's own documentation and tried against a stand-in on the test machine
+that behaves as it describes. Connect your own organization first (step 4).
+
+## 1. Setting it up, once (you)
+
+Salesforce no longer lets new *connected apps* be made: what you make is an
+**external client app**.
+
+1. In a Salesforce organization of your own (a free Developer Edition will do),
+   **Setup → External Client App Manager → New External Client App**. Give it the
+   name customers see when they approve it and a contact email. Under **API
+   (Enable OAuth Settings)**:
+
+   | Setting | What |
+   |---|---|
+   | Callback URL | `https://YOUR-PORTAL/api/connectors/callback`, as the portal shows it in step 3 |
+   | OAuth scopes | **Manage user data via APIs (api)** and **Perform requests at any time (refresh_token, offline_access)**. Nothing else |
+   | Flow enablement | the authorization code (web server) flow |
+   | Security | **Require secret for Web Server Flow** and **Require Proof Key for Code Exchange (PKCE)** on |
+
+2. **For your customers' organizations** the app has to be *packaged*: a local
+   external client app works only in the organization it was made in. Salesforce
+   describes packaging and distributing it under External Client Apps in its
+   help pages; do that before you offer it to anybody. Until then only your own
+   organization can be connected, which is what step 4 needs.
+3. In the portal, **Settings → System → Services customers can connect**: paste
+   the app's **consumer key** as the client ID and its **consumer secret**, and
+   press **Save and switch on**.
+4. Connect your own organization, ring yourself, and look at the task, its
+   status and its length there before you tell customers.
+
+The portal has to know its own address (`PUBLIC_BASE_URL` in `server/.env`), and
+it has to be an `https` one.
+
+**Switch off for everybody** works as for Slack.
+
+## 2. Connecting it (your customer)
+
+**Settings → Integrations → Connected services → Connect Salesforce**, for the
+account's own administrators. They choose where they sign in: **Production**
+(also a Developer Edition), **Sandbox**, or their company's **My Domain**, as
+`yourcompany.my.salesforce.com` or the address of any page they have open there.
+An organization that does not let its people sign in at login.salesforce.com
+needs the last one.
+
+The portal then asks *Connect Salesforce Acme Manufacturing (Organization
+00D…) to Acme Dental?*, with what Salesforce says the organization is.
+
+**Let an administrator there connect it**, or somebody who sees every contact
+and lead: the portal can only find and write what that person is allowed to,
+and a call that is nobody's here belongs to whoever connected it.
+
+- **What is written**: calls you answered, calls you made, missed calls and
+  voicemail at first; texts, as tasks, if they tick them.
+- **When nobody in Salesforce has the number**: write nothing (at first), write
+  the call beside nobody, or make a contact of the number (its last name is the
+  caller's name, or the number). A text is written only beside somebody.
+- **Who is who**: a task belongs to the person who answered or made the call, or
+  to the one person whose line rang, by email address or as they choose; only
+  active, full Salesforce users are offered.
+- The link to the recording, the words of texts and **Send a test** are as for
+  HubSpot. **Send a test** asks Salesforce for one of its users and writes nothing.
+- **Their own rules** in Salesforce for new tasks and contacts (flows, validation
+  rules, required fields) run for these as for any other.
+
+One Salesforce organization at a time. HubSpot, Zoho CRM or Zendesk can be
+connected beside it.
+
+## 3. What is copied out, and what never is
+
+As for HubSpot: both numbers, when, how long they talked, which lines rang, who
+answered or made it, whether a voicemail was left and a reference; and for a
+number nobody has, the caller's name as the telephone network sent it. **Never**
+the recording, the voicemail, a transcript or a fax, **never 911, 933, 988 or
+711** or a call that may be the dispatcher ringing back, and never a call between
+colleagues.
+
+| Task field | What is in it |
+|---|---|
+| Subject | *Call from (310) 555-0100*, *Missed call from…*, *Call to…, no answer*, *Text from…* |
+| Type (subtype) | *Call*, or *Task* for a text |
+| Status | the first status the organization counts as closed (*Completed* unless they renamed it) |
+| Due date | the day of the call, where the account is |
+| Call type, duration, result | Inbound or Outbound, the seconds they talked, *Answered*, *Missed*, *Voicemail left* or *No answer* |
+| Call object identifier | the reference, `PS-<account>-<call>`, by which the portal finds a task it wrote before |
+| Comments | the time, the lines, who answered, and the reference again |
+| Name, Assigned to | the contact or lead, and the person |
+
+Salesforce describes the call object identifier as the name of a call center.
+Nothing else on a task can be searched by a value of ours, so the reference is
+written there; say so to a customer who uses Salesforce's own call center.
+
+It is the customer's own record under their own agreement with Salesforce
+([cpni.md](cpni.md)), and cannot be deleted from here. What the portal is allowed
+there: what the person who approved it may do through the API. It reads contacts
+and leads by number, the users, the task statuses and the organization's name,
+and makes tasks and, if chosen, contacts. It changes and deletes nothing.
+
+## 4. When something is wrong
+
+| What it says | What happened | What to do |
+|---|---|---|
+| Salesforce shows an error in place of the page to approve | The callback URL is not on the app, the app is not packaged for their organization, or they chose the wrong place to sign in | Steps 1 and 2 above; for a sandbox choose **Sandbox** or its My Domain |
+| **"Salesforce did not complete it"** back in the portal | The consumer secret is wrong, the app does not give a refresh token, or Salesforce named an address for the organization that is not one of its own | The server's log says what Salesforce answered |
+| **Connect again** | Somebody took the approval away in Salesforce, its refresh token ran out by the organization's own rule, or whoever gave it was switched off there | Press **Connect again** within three days and what waited is written |
+| **Not answering** | Salesforce does not answer, or the organization's requests for the last 24 hours are used up | Everything waits, up to three days; a used-up allowance is asked again each hour |
+| **Stopped**, not given a permission | The person who approved it may not use the API, or may not make tasks | Connect it again as somebody who may |
+| A call *Salesforce would not take* | Usually a field the customer made required on tasks or contacts, or a validation rule | They change it there, and press **Try again** under **Recently sent** |
+
+- **Which numbers are found**: the phone, mobile, home and other phone of a
+  contact, and the phone and mobile of a lead that has not been converted. Not an
+  assistant's or a fax. A US or Canadian number in any of its usual forms, any
+  other in full.
+- **A contact and a lead, or several, with one number**: a task has one of them.
+  It is the first contact, or the first lead where there is no contact, and the
+  task names the others.
+- **An organization without Salesforce's call center fields**: the task is
+  written without them, and its comments have it all. A call that went out without
+  an answer may then be written twice.
+- **The keys**: Salesforce does not say how long one works (it is the
+  organization's own setting), so the portal takes a new one each half hour, or at
+  once when Salesforce turns one down. An organization that hands out a new
+  refresh token each time is followed. A connection with no calls is renewed every
+  few days, so that a rule that ends unused approvals does not end it.
+- **Where the portal connects to**: only login.salesforce.com, test.salesforce.com
+  and `*.my.salesforce.com` for signing in, and the organization's own address that
+  Salesforce names on the way back, which must be `https://` and a
+  `*.my.salesforce.com` name (or one of the old `na12.salesforce.com` kind) and
+  nothing else. Anything else and the connection is not made, and the approval is
+  given back at once. Government Cloud and Salesforce in China are not among them.
+- **Disconnecting** gives the approval back, and Salesforce forgets it. The app
+  stays installed in their organization until they remove it there.
 
 # Zendesk
 

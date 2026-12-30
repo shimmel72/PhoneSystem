@@ -67,7 +67,7 @@ number, which has the customer's tax number in it.
 - Can look at call history and trace a carrier's complaint. Each look is written
   in the activity log (`private.viewed`) with the page.
 - Whether calls are recorded is the customer's to say. Support can see it.
-- Can see which services are connected (Slack, HubSpot, Zoho CRM, Zendesk) and
+- Can see which services are connected (Slack, HubSpot, Zoho CRM, Salesforce, Zendesk) and
   which browsers may place calls from web pages, and can **disconnect** one of
   them: for a customer who asks, a laptop that was lost, or a service that
   should not be told any more. Each is in the activity log. Cannot connect one,

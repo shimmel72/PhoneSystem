@@ -9,8 +9,9 @@ import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggl
 
 /**
  * Connected services (Settings → Integrations): a Slack channel that is told
- * when somebody could not reach the account, HubSpot and Zoho CRM, where each call
- * is written down beside the contact, and Zendesk, where a missed one is a ticket.
+ * when somebody could not reach the account, HubSpot, Zoho CRM and Salesforce,
+ * where each call is written down beside the contact, and Zendesk, where a
+ * missed one is a ticket.
  * And, under System, where the platform's owner registers this portal at each
  * service.
  */
@@ -27,7 +28,11 @@ type Connection = {
   status: 'ok' | 'off' | 'stopped' | 'reconnect'; status_reason: string; status_at: string | null; waiting: number; not_answering: boolean; dropped: number;
   last_ok_at: string | null; connected_by: string; created_at: string;
 };
-type Service = { id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean; by_place?: boolean; presence?: boolean };
+type Service = {
+  id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean; by_place?: boolean; presence?: boolean;
+  /** Where one signs in, to choose from before anything is typed (Salesforce). */
+  place_choices?: { value: string; label: string }[];
+};
 type Choice = { id: number; number: string; name: string };
 type Data = {
   available: boolean; checked: boolean; can_connect: boolean; services: Service[]; connections: Connection[];
@@ -43,8 +48,13 @@ const link = 'text-brand-600 hover:underline dark:text-brand-400';
 
 /** What a service is told becomes there. An entry beside a contact, unless it is said here. */
 const makesTickets = (provider: string) => provider === 'zendesk';
+/** Where somebody may be a contact or a lead. */
+const hasLeads = (provider: string) => provider === 'zoho' || provider === 'salesforce';
 /** Whom an entry stands beside there. */
-const somebody = (provider: string) => (provider === 'zoho' ? 'a contact or lead' : 'a contact');
+const somebody = (provider: string) => (hasLeads(provider) ? 'a contact or lead' : 'a contact');
+
+/** The choice of a place of one's own to sign in, beside the ones a service offers. */
+const OWN = 'own';
 
 /** Which service the person was sent to, for the words on the way back. */
 const SENT_TO = 'connecting';
@@ -248,9 +258,9 @@ function CrmTerms({ id, name }: { id: string; name: string }) {
         From then on each call with somebody who is {somebody(id)} in {name} is written there: both numbers, which lines rang, who answered, when, how long you talked, and whether a voicemail was left. Not the recording, the voicemail or its words. You choose which calls once it is connected.
       </p>
       <p>
-        Everybody who can see {id === 'zoho' ? 'them' : 'that contact'} in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
+        Everybody who can see {hasLeads(id) ? 'them' : 'that contact'} in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
       </p>
-      {id === 'zoho'
+      {hasLeads(id)
         ? <p>Let an administrator there connect it: we can only find and write what that person is allowed to. {name} also shows us your contacts and leads, which are only searched for the number of a call.</p>
         : <p>{name} asks whoever connects it to be an administrator there. It also shows us your contacts, which are only searched for the number of a call.</p>}
     </div>
@@ -259,10 +269,11 @@ function CrmTerms({ id, name }: { id: string; name: string }) {
 
 function Connect({ service, count, params, queryKey }: { service: Service; count: number; params: Record<string, any>; queryKey: any[] }) {
   const [paste, setPaste] = useState(false);
-  const [place, setPlace] = useState('');
+  const [place, setPlace] = useState(service.place_choices?.[0]?.value ?? '');
+  const [own, setOwn] = useState(''); // a My Domain, where that was chosen
   const [form, setForm] = useState({ name: '', webhook_secret: '' });
   const start = useAction({
-    request: () => goTo(service.name, `/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place } : undefined),
+    request: () => goTo(service.name, `/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place: place === OWN ? own : place } : undefined),
   });
   const save = useAction({
     request: () => post(`/connectors/${service.id}/address${qs(params)}`, form),
@@ -287,7 +298,23 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
         </p>
       )}
       {!service.by_approval && !canPaste && <p className={quiet}>It cannot be connected yet: your provider has to tell this portal its own address first.</p>}
-      {service.by_approval && service.by_place && (
+      {service.by_approval && service.place_choices && (
+        <form className="flex flex-wrap items-start gap-3" onSubmit={(e) => { e.preventDefault(); start.mutate(undefined); }}>
+          <Field label={`Where you sign in to ${service.name}`} error={place !== OWN ? fieldErrors(start.error).place : undefined}>
+            <Select value={place} onChange={(e) => setPlace(e.target.value)}>
+              {service.place_choices.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <option value={OWN}>Our company’s My Domain</option>
+            </Select>
+          </Field>
+          {place === OWN && (
+            <Field label="My Domain" error={fieldErrors(start.error).place} hint="As in the address bar when you are signed in there">
+              <Input value={own} placeholder="yourcompany.my.salesforce.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setOwn(e.target.value)} />
+            </Field>
+          )}
+          <Button type="submit" className="sm:mt-6" variant="primary" disabled={(place === OWN && !own.trim()) || start.isPending || start.isSuccess}>Connect {service.name}</Button>
+        </form>
+      )}
+      {service.by_approval && service.by_place && !service.place_choices && (
         <form className="flex flex-wrap items-start gap-3" onSubmit={(e) => { e.preventDefault(); start.mutate(undefined); }}>
           <Field label={`Your ${service.name} address`} error={fieldErrors(start.error).place} hint="As in the address bar when you are signed in there">
             <span className="flex items-center gap-1.5">
@@ -466,7 +493,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
       </fieldset>
       {crm && (
         <div className="space-y-3">
-          <Field label={`When nobody in ${c.service} has the number`} hint={c.provider === 'zoho' && crm.unknown === 'log' && events.includes('text') ? 'A text is written only beside somebody' : undefined}>
+          <Field label={`When nobody in ${c.service} has the number`} hint={hasLeads(c.provider) && crm.unknown === 'log' && events.includes('text') ? 'A text is written only beside somebody' : undefined}>
             <Select value={crm.unknown} onChange={(e) => setCrm({ ...crm, unknown: e.target.value as Crm['unknown'] })}>
               <option value="skip">Write nothing</option>
               <option value="log">{makesTickets(c.provider) ? 'Make the ticket anyway, in the name of whoever connected it' : 'Write the call, beside nobody'}</option>
@@ -480,7 +507,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           {events.includes('text') && (
             <div>
               <Toggle checked={crm.words} label="Include the words of texts" onChange={(v) => setCrm({ ...crm, words: v })} />
-              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : c.provider === 'zoho' ? 'contact or lead' : 'contact'} in {c.service} can then read them.</p>
+              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : hasLeads(c.provider) ? 'contact or lead' : 'contact'} in {c.service} can then read them.</p>
             </div>
           )}
         </div>
@@ -508,7 +535,7 @@ function People({ c, params, onDone }: { c: Connection; params: Record<string, a
   const called = (id: string) => { const o = data.owners.find((x) => x.id === id); return o?.name || o?.email || ''; };
   return (
     <form className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
-      <p className={quiet}>{c.presence !== undefined ? `“In a call” is shown in ${c.service} for whoever has the same email address there, unless you choose somebody else or Nobody.` : <>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</>}{c.provider === 'zoho' && ` In ${c.service} everything belongs to somebody: a call that is nobody's here belongs to whoever connected it.`}</p>
+      <p className={quiet}>{c.presence !== undefined ? `“In a call” is shown in ${c.service} for whoever has the same email address there, unless you choose somebody else or Nobody.` : <>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</>}{hasLeads(c.provider) && ` In ${c.service} everything belongs to somebody: a call that is nobody's here belongs to whoever connected it.`}</p>
       <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
         {data.people.map((p) => (
           <li key={p.id} className="grid gap-1 py-2 sm:grid-cols-2 sm:items-center sm:gap-4">
@@ -599,6 +626,15 @@ function stepsOf(app: App) {
       known: nobody,
       more: 'On its Settings page switch on every data center and the same credentials for all of them, or only customers in your own can connect.',
       copy: 'Copy the client ID and secret from its Client Secret page to here.',
+    };
+  }
+  if (app.provider === 'salesforce') {
+    return {
+      make: <>In your own Salesforce, Setup, External Client App Manager, make a new external client app with OAuth and the scopes api and refresh_token, as {there('their guide')} and docs/integrations.md say.</>,
+      where: 'As its callback URL enter',
+      known: nobody,
+      more: 'Require the secret and a proof key (PKCE) for the web server flow. For your customers’ organizations the app has to be packaged and distributed as Salesforce describes; a local one works for your own organization only.',
+      copy: 'Copy its consumer key, which is the client ID here, and its consumer secret.',
     };
   }
   if (app.provider === 'zendesk') {
