@@ -679,6 +679,9 @@ export const POLICY = {
   // API key, for a customer who asks or a service that should not have it
   // (docs/platform-roles.md). Nobody here sees what opens one.
   'GET /api/connectors': 'SR',
+  // The Teams app: whether there is one, and the file itself. Nothing secret in either.
+  'GET /api/connectors/teams': 'SR',
+  'GET /api/connectors/teams-app.zip': 'SR',
   'POST /api/connectors/:provider/start': 'F',
   'POST /api/connectors/finish': 'F',
   'POST /api/connectors/confirm': 'F',
@@ -1051,6 +1054,8 @@ export const OUTSIDE_THE_GATE = new Set([
   'POST /api/click/call',
   'GET /api/click/call/:call',
   'GET /api/click/stream',
+  'GET /teams',
+  'GET /teams/numbers.js',
   'GET /api/status',
   'GET /prov/_check',
   'GET /prov/:token/:file',

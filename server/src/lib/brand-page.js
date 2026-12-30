@@ -21,6 +21,19 @@ export function pageBrand(req) {
   return { platform: true, name: portalName(), color: brandColor(), logo_url: null };
 }
 
+/**
+ * Where this portal is, for something handed out to be filled in with: the
+ * browser extension, the Teams app. A provider's own address where it was asked
+ * for there; otherwise the one the server was told, and without that the one it
+ * was asked at.
+ */
+export function addressOf(req) {
+  const asked = `${req.protocol}://${req.headers.host}`;
+  const told = String(process.env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
+  if (told && !resellerAt(req.headers.host)) return told;
+  return /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(asked) ? asked : '';
+}
+
 /** How big a PNG says it is, or 0. A browser will not install an app whose picture is too small. */
 function pngSide(name, type) {
   if (type !== 'image/png') return 0;

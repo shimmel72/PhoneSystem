@@ -6,6 +6,7 @@ import { decrypt, encrypt } from '../../lib/secrets.js';
 import { noticeOfConnectionStopped } from '../account-notices.js';
 import { CRM_NOTICES, UNKNOWN } from './crm.js';
 import hubspot from './providers/hubspot.js';
+import microsoft from './providers/microsoft.js';
 import slack from './providers/slack.js';
 import zendesk from './providers/zendesk.js';
 import zoho from './providers/zoho.js';
@@ -20,7 +21,7 @@ import zoho from './providers/zoho.js';
  * account is sent to it from a queue (jobs.js, notices.js).
  */
 
-export const PROVIDERS = { slack, hubspot, zoho, zendesk };
+export const PROVIDERS = { slack, hubspot, zoho, zendesk, microsoft };
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [
@@ -30,8 +31,8 @@ export const NOTICES = [
   { key: 'fax', label: 'Faxes', hint: 'Who sent it and how many pages. Not the fax.' },
 ];
 export const KINDS = NOTICES.map((n) => n.key);
-/** The same for a CRM, which is told of whole calls. */
-export const noticesOf = (provider) => (PROVIDERS[provider]?.crm ? CRM_NOTICES : NOTICES);
+/** The same for a CRM, which is told of whole calls; and none for a service that is told of nothing. */
+export const noticesOf = (provider) => PROVIDERS[provider]?.notices ?? (PROVIDERS[provider]?.crm ? CRM_NOTICES : NOTICES);
 export const kindsOf = (provider) => noticesOf(provider).map((n) => n.key);
 
 export function providerNamed(id) {
@@ -85,6 +86,8 @@ export function saveApp(id, { enabled, client_id: clientId, client_secret: secre
   const same = was && was.client_id === clientId;
   const kept = secret ? encrypt(secret) : same ? was.client_secret : '';
   if (enabled && !clientId) throw new HttpError(422, 'Validation failed', { client_id: 'The client ID, from the page of your app' });
+  const wrongId = clientId && PROVIDERS[id].clientIdProblem?.(clientId);
+  if (wrongId) throw new HttpError(422, 'Validation failed', { client_id: wrongId });
   if (enabled && !kept) {
     throw new HttpError(422, 'Validation failed', { client_secret: was?.client_secret ? 'The secret of this other app' : 'The client secret, from the page of your app' });
   }

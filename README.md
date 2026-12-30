@@ -2087,6 +2087,16 @@ portal hands the extension out itself, with your name and address in it; putting
 a browser's store is up to you. It never dials 911.
 [docs/browser-extension.md](docs/browser-extension.md).
 
+### Microsoft Teams
+
+A **Calls** tab in Microsoft Teams does the same from inside Teams: a person types a
+number and their own phone calls it, with the extension's key, limits and refusals.
+Hidden until the platform's owner registers the portal at Microsoft (**Settings →
+System → Services customers can connect → Microsoft Teams**); an account's
+administrators then download the app under **Settings → Integrations** and upload it
+in the Teams admin center. `/teams` is the one page Teams' hosts may frame; every
+other page still refuses to be framed. [docs/teams.md](docs/teams.md).
+
 ### Hold music and prompts
 
 An account administrator uploads its own recordings under **Settings → Calls →

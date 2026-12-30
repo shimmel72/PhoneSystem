@@ -8,6 +8,10 @@ show who is calling while their phone rings, also when the portal is not open.
 It is for **Chrome, Edge and other browsers made from Chromium**, version 120 or
 newer. There is none for Firefox or Safari.
 
+Where a company works in Microsoft Teams, its tab in Teams connects with the same
+code and calls the same way, in any browser and in the Teams app itself
+([teams.md](teams.md)).
+
 It is off for every account until one of its administrators switches it on, and
 nothing has to be set on the server.
 

@@ -586,6 +586,15 @@ function stepsOf(app: App) {
       copy: 'Copy its identifier, which is the client ID here, and its secret, which Zendesk shows once.',
     };
   }
+  if (app.provider === 'microsoft') {
+    return {
+      make: <>In {there('Microsoft Entra')}, under App registrations, make a New registration for accounts in any organizational directory.</>,
+      where: null,
+      known: '',
+      more: 'Under Certificates and secrets add a client secret. Its ID is the Teams app’s own as well, so keep this registration for as long as customers use the app.',
+      copy: 'Copy the Application (client) ID from its Overview, and the Value of the secret, which Microsoft shows once, to here. Customers can then download the Teams app under Settings → Integrations.',
+    };
+  }
   return {
     make: <>Make an app at {there(app.help.replace('https://', ''))} and switch on Incoming Webhooks.</>,
     where: 'Under OAuth and Permissions add this redirect address',
@@ -602,7 +611,7 @@ function AppForm({ app }: { app: App }) {
   const save = useAction({
     request: (enabled: boolean) => put(`/platform/connectors/${app.provider}`, { enabled, client_id: form.client_id, ...(form.client_secret ? { client_secret: form.client_secret } : {}) }),
     invalidate: [['connector-apps'], ['connectors']],
-    success: (d: App) => (d.offered ? `Saved. Customers can connect ${app.name}.` : 'Saved'),
+    success: (d: App) => (d.offered ? (app.provider === 'microsoft' ? 'Saved. Customers can download the Teams app.' : `Saved. Customers can connect ${app.name}.`) : 'Saved'),
   });
   const wrong = fieldErrors(save.error);
   return (
@@ -616,7 +625,7 @@ function AppForm({ app }: { app: App }) {
       </div>
       <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-neutral-300">
         <li>{make}</li>
-        <li>
+        {where && <li>
           {where}:{' '}
           {app.redirect_address ? (
             <>
@@ -626,7 +635,7 @@ function AppForm({ app }: { app: App }) {
           ) : (
             <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. {known}</span>
           )}
-        </li>
+        </li>}
         <li>{more}</li>
         <li>{copy}</li>
       </ol>

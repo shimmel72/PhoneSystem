@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Calls</title>
+  <link rel="stylesheet" href="/teams/tab.css">
+</head>
+<body>
+  <!--
+    The tab of the Teams app (server/src/lib/teams-app.js, docs/teams.md).
+    Nothing on it is built: these files are served as they are. Microsoft's
+    library is the one Microsoft publishes; it is what Teams talks to.
+  -->
+  <main>
+    <header>
+      <h1 id="title">Calls</h1>
+      <p id="who" class="quiet"></p>
+    </header>
+    <p id="status" role="status" aria-live="polite"></p>
+
+    <form id="connect" hidden>
+      <h2>Connect this tab to your phone</h2>
+      <p class="quiet">In the portal, under your own settings, press <strong>Connect a browser</strong> and then <strong>Make a code</strong>. If you have no page of your own there, ask your administrator for a code.</p>
+      <label for="code">Code</label>
+      <div class="row">
+        <input id="code" class="grow" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-2345" required>
+        <button class="main" type="submit">Connect</button>
+      </div>
+    </form>
+
+    <div id="connected" hidden>
+      <section id="ringing" aria-live="assertive" hidden>
+        <h2>Calling you now</h2>
+        <ul id="rings"></ul>
+      </section>
+
+      <section>
+        <form id="call">
+          <label for="number">Call a number</label>
+          <div class="row">
+            <input id="number" class="grow" type="tel" inputmode="tel" autocomplete="off" placeholder="(216) 555-0143">
+            <button class="main" type="submit">Call</button>
+          </div>
+        </form>
+        <label id="with" hidden>From <select id="phone"></select></label>
+        <p class="quiet">Your own phone rings first. Pick it up, and the number is called. Dial 911 and other short numbers on the phone itself.</p>
+        <div id="ask" class="ask" role="alertdialog" aria-labelledby="ask-text" hidden>
+          <p id="ask-text"></p>
+          <div class="row start">
+            <button id="ask-yes" class="main" type="button">Call it</button>
+            <button id="ask-no" type="button">Do not call</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="recent" hidden>
+        <div class="row"><h2>Called from this tab</h2><button id="clear" class="plain" type="button">Clear</button></div>
+        <ul id="calls"></ul>
+      </section>
+
+      <section>
+        <p class="quiet">There is no sound in this tab: you talk on your own phone. If you sign in to the portal, its browser phone opens <a id="phone-page" href="/phone" target="_blank" rel="noopener">in a window of its own</a>.</p>
+        <button id="disconnect" class="plain" type="button">Disconnect this tab</button>
+      </section>
+    </div>
+  </main>
+  <script src="/teams/MicrosoftTeams.min.js"></script>
+  <script src="/teams/numbers.js"></script>
+  <script src="/teams/tab.js"></script>
+</body>
+</html>

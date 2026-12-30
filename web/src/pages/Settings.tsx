@@ -19,6 +19,7 @@ import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { ConnectedServicesCard, ConnectorAppsCard } from '../components/connected-services';
+import { TeamsAppCard } from '../components/teams-app';
 import { MediaLibrary } from '../components/media-picker';
 import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
@@ -234,6 +235,7 @@ export function Settings() {
         {active === 'integrations' && tenant && (
           <>
             {may('GET /api/connectors') && <ConnectedServicesCard key={`${tenant.id}`} params={params} />}
+            {may('GET /api/connectors/teams') && <TeamsAppCard key={`teams-${tenant.id}`} params={params} />}
             <IntegrationsCard params={params} />
           </>
         )}

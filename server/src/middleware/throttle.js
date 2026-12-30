@@ -219,28 +219,7 @@ export function securityHeaders(req, res, next) {
   //   object-src 'none' and base-uri 'self' are the two that actually stop
   //   things: no plugins, and no <base> tag rewriting where every relative
   //   URL on the page points.
-  res.setHeader(
-    'Content-Security-Policy',
-    [
-      "default-src 'self'",
-      "script-src 'self' blob:",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob:",
-      "media-src 'self' blob:",
-      "font-src 'self' data:",
-      // The browser phone speaks SIP to the switch over its secure
-      // WebSocket (lib/softphone.js), which is another host and port from
-      // the portal's. Only that one address is added, and only when one is
-      // configured; nothing else may be connected to.
-      `connect-src 'self'${switchSocket()}`,
-      "object-src 'none'",
-      "base-uri 'self'",
-      "form-action 'self'",
-      // The same statement as X-Frame-Options, for browsers that read this one
-      // instead. Both are sent because neither covers every browser in use.
-      "frame-ancestors 'none'",
-    ].join('; '),
-  );
+  res.setHeader('Content-Security-Policy', contentPolicy("'none'"));
 
   // API answers are about one account and one person -- call history, users,
   // SIP details -- and nothing between here and the browser, nor the
@@ -254,4 +233,47 @@ export function securityHeaders(req, res, next) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   next();
+}
+
+/**
+ * What a page is allowed to load and run, as securityHeaders explains, with
+ * who may show it inside a page of their own. Nobody, but for one page.
+ */
+function contentPolicy(frameAncestors) {
+  return [
+    "default-src 'self'",
+    "script-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self' data:",
+    // The browser phone speaks SIP to the switch over its secure
+    // WebSocket (lib/softphone.js), which is another host and port from
+    // the portal's. Only that one address is added, and only when one is
+    // configured; nothing else may be connected to.
+    `connect-src 'self'${switchSocket()}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    // The same statement as X-Frame-Options, for browsers that read this one
+    // instead. Both are sent because neither covers every browser in use.
+    `frame-ancestors ${frameAncestors}`,
+  ].join('; ');
+}
+
+/** An https origin, or one level of names below one: what may be written after frame-ancestors. */
+const FRAMER = /^https:\/\/(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+
+/**
+ * For the one page that hosts named here may show inside their own window: the
+ * tab of the Teams app (lib/teams-app.js). Everything else securityHeaders
+ * said stays, and X-Frame-Options goes, because it can only say DENY or
+ * SAMEORIGIN and a browser that reads both would obey the stricter. Called by
+ * the handler of that page alone, after securityHeaders, so that no other
+ * address can be framed by mistake.
+ */
+export function framedOnlyBy(res, hosts) {
+  if (!hosts.length || !hosts.every((h) => FRAMER.test(h))) throw new Error('Only https hosts may frame a page');
+  res.removeHeader('X-Frame-Options');
+  res.setHeader('Content-Security-Policy', contentPolicy(hosts.join(' ')));
 }

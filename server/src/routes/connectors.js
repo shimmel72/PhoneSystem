@@ -3,11 +3,15 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
+import { addressOf, pageBrand } from '../lib/brand-page.js';
+import { brandColor, portalName } from '../lib/brand.js';
+import { whyNotHere } from '../lib/calling-browsers.js';
 import { HttpError, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
 import { randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
+import { tabFilesHere, teamsApp, teamsAppZip } from '../lib/teams-app.js';
 import { requireRole } from '../middleware/auth.js';
 import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
@@ -56,7 +60,8 @@ router.get(
     const tenant = account(req);
     const own = isOwnAdministrator(req, tenant);
     const available = !carriesPhi(tenant.id);
-    const services = Object.values(PROVIDERS).filter((p) => offered(p.id));
+    // Only what an account connects here: the Teams app is downloaded (below).
+    const services = Object.values(PROVIDERS).filter((p) => offered(p.id) && (p.authorizeUrl || p.addressProblem));
     const connections = connectionsOf(tenant.id);
     res.json({
       data: {
@@ -75,6 +80,34 @@ router.get(
           : { dids: [], extensions: [] },
       },
     });
+  }),
+);
+
+// ------------------------------------------------------- the Teams app ---
+
+/**
+ * The app for Microsoft Teams (lib/teams-app.js): whether there is one, and
+ * whether the people on the account can use its tab, which is a browser that
+ * places their calls like the extension and is switched on with it.
+ */
+router.get(
+  '/teams',
+  wrap(async (req, res) => {
+    const tenant = account(req);
+    if (!teamsApp() || !tabFilesHere()) return res.json({ data: { offered: false } });
+    return res.json({ data: { offered: true, calling_on: Boolean(tenant.browser_calling), problem: whyNotHere(tenant), download: '/api/connectors/teams-app.zip' } });
+  }),
+);
+
+/** The app itself, with this portal's name and address in it. It holds nothing secret. */
+router.get(
+  '/teams-app.zip',
+  wrap(async (req, res) => {
+    account(req);
+    if (!tabFilesHere()) throw new HttpError(404, 'There is no app for Microsoft Teams on this portal.');
+    const brand = pageBrand(req);
+    const file = teamsAppZip({ name: brand?.name || portalName(), address: addressOf(req), color: brand?.color || brandColor() });
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${file.name}"` }).send(file.data);
   }),
 );
 
