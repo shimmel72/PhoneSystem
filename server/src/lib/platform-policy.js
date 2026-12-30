@@ -1070,6 +1070,25 @@ export const OUTSIDE_THE_GATE = new Set([
   'GET /api/sso/config',
   'PUT /api/sso/config',
   'DELETE /api/sso/config',
+  // An account's staff directory, with a directory token and nothing else
+  // (routes/scim.js). No staff session opens them.
+  'GET /scim/v2/ServiceProviderConfig',
+  'GET /scim/v2/ResourceTypes',
+  'GET /scim/v2/ResourceTypes/:id',
+  'GET /scim/v2/Schemas',
+  'GET /scim/v2/Schemas/:id',
+  'GET /scim/v2/Users',
+  'GET /scim/v2/Users/:id',
+  'POST /scim/v2/Users',
+  'PUT /scim/v2/Users/:id',
+  'PATCH /scim/v2/Users/:id',
+  'DELETE /scim/v2/Users/:id',
+  'GET /scim/v2/Groups',
+  'GET /scim/v2/Groups/:id',
+  'POST /scim/v2/Groups',
+  'PUT /scim/v2/Groups/:id',
+  'PATCH /scim/v2/Groups/:id',
+  'DELETE /scim/v2/Groups/:id',
 ]);
 
 /** `/api/tenants/` and `/api/tenants` are one route. */

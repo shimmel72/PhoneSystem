@@ -17,6 +17,7 @@ import {
   spendAlertEmail,
   callsStoppedEmail,
   connectionStoppedEmail,
+  directoryWaitingEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -194,6 +195,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Connected service stopped',
     audience: 'The account’s administrators',
     when: 'Slack answers that a channel somebody connected is gone, or that the app may not post there any more. Once, until it works again.',
+  },
+  {
+    slug: 'directory-waiting',
+    title: 'Staff directory waits for you',
+    audience: 'The account’s administrators',
+    when: 'The account’s staff directory asks to switch off its only administrator (once a day at most), or more people within an hour than it may by itself.',
   },
   {
     slug: 'connection-again',
@@ -585,6 +592,8 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
     case 'connection-stopped':
       return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'Slack', name: '#front-desk', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
+    case 'directory-waiting':
+      return directoryWaitingEmail({ to: 'dana@acme.example', account: tenant.name, kind: 'many_leaving', people: ['Sam Ortiz', 'Priya Natarajan', 'Lee Chen'], support: seller.email, brand: customerBrand });
     case 'connection-again':
       return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'HubSpot', name: 'acme.example', crm: 'again', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
     case 'call-report':

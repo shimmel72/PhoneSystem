@@ -72,6 +72,13 @@ export const PLATFORM_DEFAULTS = Object.freeze({
   probe_outside_asked: '',
   probe_remote_from: '',
   probe_remote_word: '',
+  // Which accounts may connect a staff directory (routes/scim.js): 'all', the
+  // ones the operator ticked on their page ('chosen', tenants.directory_allowed),
+  // or none ('off'). Switching it off stops the tokens and switches nobody off.
+  directory_access: 'all',
+  // What a staff directory costs an account each month, in cents, from the
+  // moment its administrator agrees to it; '' is nothing.
+  directory_monthly_cents: '',
 });
 
 export function platformSetting(key) {
@@ -90,4 +97,12 @@ export function setPlatformSetting(key, value, by = '') {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
                                     updated_by = excluded.updated_by`,
   ).run(key, String(value ?? ''), String(by ?? ''));
+}
+
+/** Whether this account may use a staff directory at all, by the operator's setting. */
+export function directoryOpenFor(tenant) {
+  const access = platformSetting('directory_access');
+  if (access === 'off') return false;
+  if (access === 'chosen') return Boolean(tenant?.directory_allowed);
+  return true;
 }

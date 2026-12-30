@@ -97,6 +97,8 @@ import { pruneBrowsers } from './lib/calling-browsers.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as testPhoneRoutes } from './routes/test-phones.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
+import { router as scimRoutes, scimErrors } from './routes/scim.js';
+import { runDirectorySweep } from './services/directory.js';
 import { router as recordingRoutes, audioRouter as recordingAudioRouter } from './routes/recordings.js';
 import { router as voicemailRoutes, audioRouter as voicemailAudioRouter } from './routes/voicemail.js';
 import { router as webhookRoutes } from './routes/webhooks.js';
@@ -501,6 +503,12 @@ app.use('/api/connectors', connectorPublicRoutes);
 app.use('/api/click', clickRouter);
 // The public status page: a 404 until the operator turns it on.
 app.use('/api/status', statusPublicRoutes);
+
+// Where an account's own staff directory (Entra ID, Okta) adds and switches
+// off its people: SCIM 2.0, with a directory token and nothing else. Ahead of
+// the page fallback, which would otherwise answer it with the portal. See
+// routes/scim.js and services/directory.js.
+app.use('/scim/v2', scimRoutes, scimErrors);
 
 // Where handsets fetch their own configuration.
 //
@@ -1409,6 +1417,11 @@ function runTraceSweep() {
 }
 setInterval(leaderOnly('runTraceSweep', runTraceSweep), 60 * 60_000).unref?.();
 setTimeout(leaderOnly('runTraceSweep', runTraceSweep), 30_000).unref?.();
+
+// The staff directory's log trimmed, and an administrator the directory asked
+// to switch off switched off once the account has another (services/directory.js).
+const directorySweep = () => runDirectorySweep().catch((err) => console.error(`[directory] ${err.message}`));
+setInterval(leaderOnly('runDirectorySweep', directorySweep), Number(process.env.DIRECTORY_SWEEP_MS) || 60 * 60_000).unref?.();
 
 // The activity log to the operator's own log system, where one is set
 // (services/log-shipping.js). One read of a setting where none is.

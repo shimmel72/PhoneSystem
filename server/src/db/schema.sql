@@ -3483,6 +3483,111 @@ CREATE TABLE IF NOT EXISTS sso_exchanges (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- -------------------------------------------------------- staff directory
+-- An account's own Microsoft Entra ID or Okta adding, changing and switching
+-- off its people over SCIM 2.0 (routes/scim.js, services/directory.js). Off
+-- until the account's administrator sets it up; nothing here deletes a
+-- login. A row in scim_settings exists only once somebody has set it up.
+CREATE TABLE IF NOT EXISTS scim_settings (
+  tenant_id            INTEGER PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  enabled              INTEGER NOT NULL DEFAULT 0,
+  protected_user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,  -- never switched off by the directory
+  auto_service         INTEGER NOT NULL DEFAULT 0,   -- 0: a login only, which costs nothing
+  service_plan_id      INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  service_max_seats    INTEGER NOT NULL DEFAULT 0,   -- seats the directory may start, at most
+  service_price_cents  INTEGER NOT NULL DEFAULT 0,   -- the plan's price the administrator agreed to
+  ext_from             TEXT NOT NULL DEFAULT '',
+  ext_to               TEXT NOT NULL DEFAULT '',
+  service_allowed_by   TEXT NOT NULL DEFAULT '',
+  service_allowed_at   TEXT,
+  send_welcome         INTEGER NOT NULL DEFAULT 1,
+  monthly_price_cents  INTEGER NOT NULL DEFAULT 0,   -- the operator's price, as agreed
+  last_contact_at      TEXT,
+  updated_by           TEXT NOT NULL DEFAULT '',
+  updated_at           TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- What the directory signs in with. Only a hash is kept: it is never needed back.
+CREATE TABLE IF NOT EXISTS scim_tokens (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  prefix        TEXT NOT NULL UNIQUE,
+  token_hash    TEXT NOT NULL,
+  expires_at    TEXT,
+  last_used_at  TEXT,
+  last_used_ip  TEXT NOT NULL DEFAULT '',
+  revoked_at    TEXT,
+  revoked_by    TEXT NOT NULL DEFAULT '',
+  created_by    TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_scim_tokens_tenant ON scim_tokens (tenant_id);
+-- A person as the directory knows them. `listed` is a login that existed
+-- before, shown so the directory can match it rather than make a second;
+-- `managed` once the directory has changed it; `removed` after its DELETE.
+CREATE TABLE IF NOT EXISTS scim_people (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  public_id      TEXT NOT NULL UNIQUE,              -- random; the SCIM id
+  external_id    TEXT NOT NULL DEFAULT '',
+  user_name      TEXT NOT NULL,
+  attributes     TEXT NOT NULL DEFAULT '',          -- encrypted JSON: what is only read back
+  state          TEXT NOT NULL DEFAULT 'listed',    -- listed | managed | removed
+  wanted_active  INTEGER NOT NULL DEFAULT 1,        -- what the directory last asked for
+  pending        TEXT NOT NULL DEFAULT '',          -- why it waits for an administrator
+  pending_at     TEXT,
+  held           TEXT NOT NULL DEFAULT '',          -- encrypted JSON: the plan and lines put aside
+  serviced       INTEGER NOT NULL DEFAULT 0,        -- phone service was started by the directory
+  gave_monitor   INTEGER NOT NULL DEFAULT 0,        -- supervisor came from one of its groups
+  off_at         TEXT,                              -- when the directory last switched the login off
+  version        INTEGER NOT NULL DEFAULT 1,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  removed_at     TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scim_people_name ON scim_people (tenant_id, lower(user_name)) WHERE state != 'removed';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scim_people_user ON scim_people (user_id) WHERE user_id IS NOT NULL AND state != 'removed';
+CREATE INDEX IF NOT EXISTS idx_scim_people_tenant ON scim_people (tenant_id, id);
+CREATE TABLE IF NOT EXISTS scim_groups (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id      INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  public_id      TEXT NOT NULL UNIQUE,
+  external_id    TEXT NOT NULL DEFAULT '',
+  display_name   TEXT NOT NULL,
+  gives_monitor  INTEGER NOT NULL DEFAULT 0,        -- users.can_monitor, set on the portal's page only
+  gives_service  INTEGER NOT NULL DEFAULT 0,        -- set on the portal's page only
+  version        INTEGER NOT NULL DEFAULT 1,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scim_groups_name ON scim_groups (tenant_id, lower(display_name));
+CREATE TABLE IF NOT EXISTS scim_group_members (
+  group_id   INTEGER NOT NULL REFERENCES scim_groups(id) ON DELETE CASCADE,
+  person_id  INTEGER NOT NULL REFERENCES scim_people(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, person_id)
+);
+-- What the directory asked and what it was told, as a sentence. Never a body.
+CREATE TABLE IF NOT EXISTS scim_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id  INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  at         TEXT NOT NULL DEFAULT (datetime('now')),
+  method     TEXT NOT NULL,
+  target     TEXT NOT NULL,
+  status     INTEGER NOT NULL,
+  note       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_scim_log ON scim_log (tenant_id, id);
+-- A login deleted in the portal is no longer one the directory can see: its
+-- row is marked removed, or the next sync would show a person who is not there.
+CREATE TRIGGER IF NOT EXISTS scim_people_login_deleted BEFORE DELETE ON users
+BEGIN
+  DELETE FROM scim_group_members WHERE person_id IN (SELECT id FROM scim_people WHERE user_id = OLD.id AND state != 'removed');
+  UPDATE scim_people SET state = 'removed', external_id = '', attributes = '', held = '', pending = '',
+         removed_at = datetime('now'), updated_at = datetime('now')
+   WHERE user_id = OLD.id AND state != 'removed';
+END;
+
 -- ----------------------------------------------------------------- support
 -- A customer asking for help from inside the portal, and the conversation
 -- that follows. The account and the page they were on are kept with it, so

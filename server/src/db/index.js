@@ -1110,6 +1110,9 @@ export const ADDED_COLUMNS = [
   ['tenants', 'personal_portal', 'INTEGER NOT NULL DEFAULT 0'],
   ['users', 'personal_portal', 'INTEGER'],
   ['users', 'portal_password_at', 'TEXT'],
+  // Whether the operator lets this account connect a staff directory while
+  // directory_access is 'chosen' (lib/platform-settings.js). Ignored otherwise.
+  ['tenants', 'directory_allowed', 'INTEGER NOT NULL DEFAULT 0'],
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],

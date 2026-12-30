@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { PLATFORM_BRAND } from '../lib/email-layout.js';
-import { accountChangeEmail, connectionStoppedEmail, phonesKeptEmail } from './email-templates.js';
+import { accountChangeEmail, connectionStoppedEmail, directoryWaitingEmail, phonesKeptEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
 import { PLATFORM_ROLES } from '../lib/platform-policy.js';
 
@@ -316,6 +316,7 @@ export const isOwnAdministrator = (actor, tenantId) =>
 /** In which role somebody acted, in the words the notice uses. */
 function roleOf(actor, apiKey, tenantId) {
   if (apiKey) return 'with an API key of this account';
+  if (actor?.role === 'directory') return 'the account’s staff directory, with one of its tokens';
   if (isOwnAdministrator(actor, tenantId)) return 'an administrator of this account';
   if (!actor?.is_staff) return actor?.role === 'customer_admin' ? 'an administrator of another account' : 'a person on this account who is not one of its administrators';
   if (actor.role === 'super_admin') return 'a full administrator of the platform';
@@ -462,6 +463,28 @@ export function noticeOfPhonesOff({ tenantId, who, phones }) {
     );
   } catch (err) {
     console.error(`[notice] ${label} not emailed: ${err.message}`);
+  }
+}
+
+/**
+ * The account's staff directory asked for something only an administrator
+ * may let happen (services/directory.js): `kind` is 'last_admin' or
+ * 'many_leaving'. To the account's administrators, and for the last
+ * administrator to the billing address as well: the one administrator there
+ * is may be the person who is leaving.
+ */
+export function noticeOfDirectoryWaiting({ tenantId, kind, people }) {
+  const label = `directory ${kind} on tenant ${tenantId}`;
+  try {
+    const row = db.prepare('SELECT id, name, billing_email FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!row) return 0;
+    const { brand } = brandForTenant(row.id);
+    const to = recipientsOf([...accountAdmins(row.id), ...(kind === 'last_admin' ? [row.billing_email] : [])]);
+    deliver(to.map((address) => directoryWaitingEmail({ to: address, account: row.name, kind, people, support: supportFor(brand), brand })), label);
+    return to.length;
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+    return 0;
   }
 }
 

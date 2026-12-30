@@ -1376,6 +1376,49 @@ export function phonesKeptEmail({ to, account = '', who, phones = [], support = 
   };
 }
 
+/**
+ * The account's staff directory asked for something that waits for an
+ * administrator (services/directory.js): to switch off the only one there is,
+ * or to switch off more people at once than it may by itself. `kind` is
+ * 'last_admin' or 'many_leaving'; `people` the names, at most twenty shown.
+ */
+export function directoryWaitingEmail({ to, account = '', kind, people = [], support = '', brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const named = people.slice(0, 20);
+  if (people.length > 20) named.push(`and ${people.length - 20} more`);
+  const last = kind === 'last_admin';
+  const subject = last ? 'Your staff directory asked to switch off your only administrator' : 'Your staff directory asked to switch off many people at once';
+  const why = last
+    ? `Your staff directory asked to switch off ${people[0] ?? 'an administrator'}, who is the only administrator of the account or the one it may never switch off. Their login is still on, so that somebody can still run the account; their phones now make emergency calls only.`
+    : `Your staff directory asked to switch off more people within an hour than it may by itself. These people are still on, and wait for an administrator:`;
+  const act = last
+    ? 'Make somebody else an administrator on the Users page; the directory’s request is then carried out by itself within the hour. If the login should stay, change the person in your directory instead.'
+    : 'Open Settings, then Account, then Staff directory, and under Waiting for you choose whether to switch them off. If your directory sent this by mistake, fix it there first: until you choose, nobody listed here is switched off.';
+  const where = base ? `${base}/settings?tab=account` : '';
+  const lines = ['Hello,', '', why, '', ...(last ? [] : [...named.map((n) => `  - ${n}`), '']), act, ...(where ? ['', where] : []), ...(support ? ['', `Questions: ${support}`] : [])];
+  return {
+    to,
+    subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject,
+      preheader: subject,
+      eyebrow: 'Staff directory',
+      tone: 'warning',
+      title: subject,
+      context: account,
+      body: [
+        p(escapeHtml(why)),
+        last ? '' : `<ul>${named.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`,
+        p(escapeHtml(act)),
+        where ? button(where, 'Open Staff directory', { color: brand.color }) : '',
+      ].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
 // ------------------------------------------------------------ call report ---
 
 /** Seconds as "3 h 12 min", "4 min", "0 min": talk time in a summary, not a stopwatch. */

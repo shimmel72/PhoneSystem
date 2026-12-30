@@ -72,6 +72,8 @@ const PICK = {
   credits: ['id', 'reason', 'amount_cents', 'used_cents', 'returned_cents', 'undone_cents', 'remaining_cents', 'created_at'],
   connected: ['service', 'name', 'company', 'told_of', 'for', 'status', 'connected_by', 'created_at'],
   browsers: ['id', 'person', 'name', 'made_by', 'last_seen_at', 'last_seen_ip', 'created_at'],
+  directoryPeople: ['email', 'name', 'user_name', 'external_id', 'state', 'directory_says', 'waiting_for', 'created_at', 'updated_at', 'removed_at'],
+  directoryGroups: ['display_name', 'external_id', 'members', 'gives_supervisor', 'gives_service', 'created_at', 'updated_at'],
   activity: ['created_at', 'actor_email', 'actor_role', 'action', 'entity', 'entity_id', 'ip', 'detail'],
 };
 
@@ -205,6 +207,21 @@ async function sendExport(req, res, tenant) {
   };
   // Only those that still open something; the fingerprint of the key is not here.
   const browsers = { rows: browsersOn(t), cut: false };
+  // Who the staff directory manages, and its groups. Never a token, its hash,
+  // or what was put aside for somebody's return.
+  const directoryPeople = capped(
+    `SELECT u.email, u.name, p.user_name, p.external_id, p.state, CASE p.wanted_active WHEN 1 THEN 'on' ELSE 'off' END AS directory_says,
+            p.pending AS waiting_for, p.created_at, p.updated_at, p.removed_at
+       FROM scim_people p JOIN users u ON u.id = p.user_id AND u.tenant_id = p.tenant_id
+      WHERE p.tenant_id = ? AND p.state != 'listed' ORDER BY p.id`,
+    [t],
+  );
+  const directoryGroups = capped(
+    `SELECT g.display_name, g.external_id, (SELECT count(*) FROM scim_group_members m WHERE m.group_id = g.id) AS members,
+            g.gives_monitor AS gives_supervisor, g.gives_service, g.created_at, g.updated_at
+       FROM scim_groups g WHERE g.tenant_id = ? ORDER BY g.id`,
+    [t],
+  );
   await breathe();
   const activity = capped(`SELECT * FROM audit_log a WHERE tenant_id = ? AND ${LOG_ROWS_FOR_CUSTOMER} ORDER BY id DESC`, [t]);
   for (const r of activity.rows) r.detail = scrubDetail(logRowForCustomer(r).detail);
@@ -228,6 +245,8 @@ async function sendExport(req, res, tenant) {
     ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used, what was returned to you, what came from a payment since undone, and what is left. Amounts are in cents.'],
     ['connected-services.csv', PICK.connected, connected, 'Services such as Slack that are told of calls, and what each is told of. What opens them is not here.'],
     ['calling-browsers.csv', PICK.browsers, browsers, 'Browsers connected to place somebody’s calls from any web page, and whose. What opens them is not here.'],
+    ['directory-people.csv', PICK.directoryPeople, directoryPeople, 'The people the account’s staff directory added or changed, and what it last said about each.'],
+    ['directory-groups.csv', PICK.directoryGroups, directoryGroups, 'The groups the staff directory sent, and what each gives.'],
     ['activity-log.csv', PICK.activity, activity, 'Every change made to the account in the portal, who made it and when (UTC).'],
   ];
   const cut = files.filter(([, , set]) => set.cut).map(([name]) => name);
