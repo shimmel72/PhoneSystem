@@ -138,6 +138,8 @@ describe('what answers without a session', () => {
     'GET /api/sso/start': "whether an email domain signs in through its account's own identity provider, and where to; nothing about any person",
     'GET /api/sso/callback': "the identity provider's answer: a one-use state made by /start, then a signed token checked against the provider's keys",
     'POST /api/sso/exchange': 'the one-time code the callback gave the browser, good for a minute',
+    'POST /api/sso/saml/:publicId/acs': "the identity provider's SAML answer: a one-use RelayState made by /start, then an assertion signed by a certificate the account gave, checked by saml.test.js",
+    'GET /api/sso/saml/:publicId/metadata': "this portal's own SAML addresses for one account's set-up, which the account gives its identity provider anyway; 404 for any other id",
     'POST /api/signup/confirm': 'the link from the sign-up email: the random token is the credential',
     'POST /api/signup/': 'self-service sign-up: 404 unless the operator opened it, limited per address, and the account it makes cannot call out until staff verify it',
   };

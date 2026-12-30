@@ -1293,6 +1293,9 @@ router.delete(
         for (const e164 of released) drop.run(e164);
       }
       db.prepare("DELETE FROM trunks WHERE owner_type='tenant' AND owner_id=?").run(tenant.id);
+      // Single sign-on in flight and assertions already used have no foreign
+      // key to the account, so they would outlive it.
+      for (const table of ['sso_logins', 'sso_exchanges', 'saml_used']) db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenant.id);
       db.prepare('DELETE FROM tenants WHERE id = ?').run(tenant.id);
     })();
     // The customer's bill and signature. Its port orders stay as the

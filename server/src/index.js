@@ -107,7 +107,7 @@ import { router as platformRoutes } from './routes/platform.js';
 import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
-import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
+import { router as ssoRoutes, configRouter as ssoConfigRoutes, runSsoSweep } from './routes/sso.js';
 import { router as staffDirectoryRoutes, platformRouter as platformDirectoryRoutes } from './routes/staff-directory.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as integrationRoutes } from './routes/integrations.js';
@@ -1427,6 +1427,11 @@ setTimeout(leaderOnly('runTraceSweep', runTraceSweep), 30_000).unref?.();
 // to switch off switched off once the account has another (services/directory.js).
 const directorySweep = () => runDirectorySweep().catch((err) => console.error(`[directory] ${err.message}`));
 setInterval(leaderOnly('runDirectorySweep', directorySweep), Number(process.env.DIRECTORY_SWEEP_MS) || 60 * 60_000).unref?.();
+
+// SAML sign-on: used assertions forgotten, providers' metadata fetched once a
+// day, and administrators told before a certificate runs out (routes/sso.js).
+const ssoSweep = () => runSsoSweep().catch((err) => console.error(`[sso] ${err.message}`));
+setInterval(leaderOnly('runSsoSweep', ssoSweep), Number(process.env.SSO_SWEEP_MS) || 60 * 60_000).unref?.();
 
 // The activity log to the operator's own log system, where one is set
 // (services/log-shipping.js). One read of a setting where none is.

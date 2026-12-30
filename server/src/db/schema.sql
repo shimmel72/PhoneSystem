@@ -3482,6 +3482,15 @@ CREATE TABLE IF NOT EXISTS sso_exchanges (
   binding     TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- SAML assertions already used to sign in, until they would have expired
+-- anyway: the same assertion is never taken twice. The hash is of the
+-- provider and the assertion's ID; nothing of the assertion itself is kept.
+CREATE TABLE IF NOT EXISTS saml_used (
+  tenant_id       INTEGER NOT NULL,
+  assertion_hash  TEXT NOT NULL,
+  expires_at      TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, assertion_hash)
+);
 
 -- -------------------------------------------------------- staff directory
 -- An account's own Microsoft Entra ID or Okta adding, changing and switching

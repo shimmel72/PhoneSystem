@@ -1113,6 +1113,25 @@ export const ADDED_COLUMNS = [
   // Whether the operator lets this account connect a staff directory while
   // directory_access is 'chosen' (lib/platform-settings.js). Ignored otherwise.
   ['tenants', 'directory_allowed', 'INTEGER NOT NULL DEFAULT 0'],
+  // SAML sign-on beside OpenID (routes/sso.js, lib/saml.js). public_id is
+  // random and is what the provider's addresses carry; idp_certs is a JSON
+  // list of the provider's public certificates, at most four. issuer stays
+  // empty on a SAML row, so that an older version reads it as not set up and
+  // people sign in with their passwords.
+  ['tenant_sso', 'public_id', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'idp_entity_id', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'idp_sso_url', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'idp_certs', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'idp_metadata_url', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'idp_metadata_at', 'TEXT'],
+  ['tenant_sso', 'email_attribute', "TEXT NOT NULL DEFAULT ''"],
+  // The last test sign-in's result, and what the daily check last told the
+  // administrators (expiring certificates, changed metadata), as JSON.
+  ['tenant_sso', 'saml_test', "TEXT NOT NULL DEFAULT ''"],
+  ['tenant_sso', 'saml_notice', "TEXT NOT NULL DEFAULT ''"],
+  ['sso_logins', 'kind', "TEXT NOT NULL DEFAULT 'oidc'"],
+  ['sso_logins', 'request_id', "TEXT NOT NULL DEFAULT ''"],
+  ['sso_logins', 'is_test', 'INTEGER NOT NULL DEFAULT 0'],
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],

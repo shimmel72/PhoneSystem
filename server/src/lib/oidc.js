@@ -39,13 +39,15 @@ export function issuerFor({ provider, issuer = '', directory = '' }) {
  * open the checks below.
  */
 const testing = () => Boolean(process.env.OIDC_ALLOW_HTTP_FOR_TESTS) && process.env.NODE_ENV !== 'production';
+/** The same, for SAML (lib/saml.js), whose metadata and sign-in addresses follow the same rule. */
+export const httpAllowedForTests = () => testing();
 
 /**
  * Refuses to fetch anything that is not a public https address. An account
  * administrator chooses the issuer, and without this the portal could be
  * pointed at its own internal services and made to read them back.
  */
-async function assertPublic(url) {
+export async function assertPublic(url) {
   if (testing()) return;
   let u;
   try {

@@ -1,7 +1,7 @@
 import { db } from '../db/index.js';
 import { mailer } from './mailer.js';
 import { PLATFORM_BRAND } from '../lib/email-layout.js';
-import { accountChangeEmail, connectionStoppedEmail, directoryWaitingEmail, phonesKeptEmail } from './email-templates.js';
+import { accountChangeEmail, connectionStoppedEmail, directoryWaitingEmail, phonesKeptEmail, ssoAttentionEmail } from './email-templates.js';
 import { brandForTenant, brandForReseller } from './branding.js';
 import { PLATFORM_ROLES } from '../lib/platform-policy.js';
 
@@ -396,8 +396,28 @@ function noticeToAdministrators({ tenantId, actor, apiKey = null, change, except
  * whether the portal's own second step is left to the identity provider.
  * Answers how many administrators it is sent to.
  */
-export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, signsInAt = '', offered = null, secondStep = null }) {
-  return noticeToAdministrators({ tenantId, actor, apiKey, change, signsInAt, offered, secondStep });
+export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, signsInAt = '', offered = null, secondStep = null, more = [] }) {
+  return noticeToAdministrators({ tenantId, actor, apiKey, change, signsInAt, offered, secondStep, more });
+}
+
+/**
+ * SAML sign-on of an account needs looking at (ssoAttentionEmail in
+ * email-templates.js): to every active administrator of the account. Nobody
+ * did it, so nobody is left out. Answers how many.
+ */
+export function noticeOfSsoAttention({ tenantId, kind, rows = [] }) {
+  const label = `sso ${kind} on tenant ${tenantId}`;
+  try {
+    const row = db.prepare('SELECT id, name FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!row) return 0;
+    const { brand } = brandForTenant(row.id);
+    const to = recipientsOf(accountAdmins(row.id));
+    deliver(to.map((address) => ssoAttentionEmail({ to: address, account: row.name, kind, rows, support: supportFor(brand), brand })), label);
+    return to.length;
+  } catch (err) {
+    console.error(`[notice] ${label} not emailed: ${err.message}`);
+    return 0;
+  }
 }
 
 /**

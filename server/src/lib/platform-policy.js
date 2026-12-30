@@ -1060,6 +1060,8 @@ export const OUTSIDE_THE_GATE = new Set([
   'GET /api/sso/start',
   'GET /api/sso/callback',
   'POST /api/sso/exchange',
+  'POST /api/sso/saml/:publicId/acs',
+  'GET /api/sso/saml/:publicId/metadata',
   'GET /api/connectors/go',
   'GET /api/connectors/callback',
   'POST /api/click/connect',
@@ -1086,6 +1088,7 @@ export const OUTSIDE_THE_GATE = new Set([
   'GET /^(?!\\/api).*',
   'GET /site.webmanifest',
   'GET /api/sso/config',
+  'POST /api/sso/config/test',
   'PUT /api/sso/config',
   'DELETE /api/sso/config',
   // An account's staff directory, with a directory token and nothing else

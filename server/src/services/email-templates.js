@@ -1441,6 +1441,63 @@ export function directoryWaitingEmail({ to, account = '', kind, people = [], sup
   };
 }
 
+/**
+ * SAML sign-on of an account needs an administrator (routes/sso.js, the daily
+ * check): the provider's certificate is about to run out, its metadata gave a
+ * new certificate that was added, or its metadata now names another Entity ID
+ * or sign-in address, which is not taken without them. `rows` are [label,
+ * value] pairs: a date, a fingerprint, an address the provider published.
+ */
+export function ssoAttentionEmail({ to, account = '', kind, rows = [], support = '', brand = PLATFORM_BRAND }) {
+  const base = baseUrl();
+  const words = {
+    cert_expiring: {
+      subject: 'The certificate for single sign-on is about to expire',
+      what: 'The certificate your identity provider signs sign-ins with is about to expire. Once your provider stops using it, people cannot sign in through single sign-on until the new one is added here. Passwords keep working.',
+      act: 'In your identity provider, make a new signing certificate. Then open Settings, then Account, then Single sign-on, and add it beside the old one (or press Fetch metadata if the card has your provider’s metadata address). Keep the old one until your provider has changed over.',
+    },
+    cert_added: {
+      subject: 'A new certificate was added to single sign-on',
+      what: 'Your identity provider’s metadata published a new signing certificate, and it was added beside the ones already there. Whoever holds its key can sign in to the portal as the people on the account whose email is in its domains.',
+      act: 'If your provider did not just change its certificate, remove this one now under Settings, Account, Single sign-on, and tell your provider’s support team.',
+    },
+    metadata_changed: {
+      subject: 'Your identity provider’s metadata changed',
+      what: 'Your identity provider’s metadata now gives a different Entity ID or sign-in address from the one set up here. It was not taken: single sign-on goes on as it was set up.',
+      act: 'If your provider changed it, open Settings, then Account, then Single sign-on, and press Fetch metadata to take it. If not, ask your provider who changed it.',
+    },
+  }[kind];
+  if (!words) throw new Error(`unknown single sign-on notice ${kind}`);
+  const where = base ? `${base}/settings?tab=account` : '';
+  const lines = [
+    'Hello,',
+    '',
+    words.what,
+    '',
+    ...rows.map(([k, v]) => `${`${k}:`.padEnd(Math.max(13, k.length + 2))}${v}`),
+    '',
+    words.act,
+    ...(where ? ['', where] : []),
+    ...(support ? ['', `Questions: ${support}`] : []),
+  ];
+  return {
+    to,
+    subject: words.subject,
+    text: nl(lines),
+    html: renderEmail({
+      brand,
+      subject: words.subject,
+      preheader: words.subject,
+      eyebrow: 'Single sign-on',
+      tone: 'warning',
+      title: words.subject,
+      context: account,
+      body: [p(escapeHtml(words.what)), facts(rows), p(escapeHtml(words.act)), where ? button(where, 'Open Single sign-on', { color: brand.color }) : ''].join(''),
+      footer: `Sent to the administrators of ${escapeHtml(account || 'your account')}.`,
+    }),
+  };
+}
+
 // ------------------------------------------------------------ call report ---
 
 /** Seconds as "3 h 12 min", "4 min", "0 min": talk time in a summary, not a stopwatch. */

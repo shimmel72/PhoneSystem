@@ -18,6 +18,7 @@ import {
   callsStoppedEmail,
   connectionStoppedEmail,
   directoryWaitingEmail,
+  ssoAttentionEmail,
   emergencyNoticeEmail,
   emergencyNoticeGapEmail,
   emergencyCallFailedEmail,
@@ -201,6 +202,12 @@ export const SAMPLE_TEMPLATES = [
     title: 'Staff directory waits for you',
     audience: 'The account’s administrators',
     when: 'The account’s staff directory asks to switch off its only administrator (once a day at most), or more people within an hour than it may by itself.',
+  },
+  {
+    slug: 'sso-attention',
+    title: 'Single sign-on needs an administrator',
+    audience: 'Every administrator of the account',
+    when: 'SAML sign-on of the account needs looking at: its certificate runs out in 30, 7 or 1 days, the provider’s metadata published a new certificate that was added, or the metadata names another Entity ID or sign-in address, which is not taken without an administrator.',
   },
   {
     slug: 'connection-again',
@@ -592,6 +599,15 @@ export function renderSample(slug, { brand = PLATFORM_BRAND, reseller = null } =
       return callsStoppedEmail({ to: 'dana@acme.example', name: 'Dana Reeves', account: tenant.name, support: seller.email, brand: customerBrand });
     case 'connection-stopped':
       return connectionStoppedEmail({ to: 'dana@acme.example', account: tenant.name, service: 'Slack', name: '#front-desk', link: `${base()}/settings?tab=integrations`, support: seller.email, brand: customerBrand });
+    case 'sso-attention':
+      return ssoAttentionEmail({
+        to: 'dana@acme.example',
+        account: tenant.name,
+        kind: 'cert_expiring',
+        rows: [['Expires', 'Mon, Oct 12, 2026'], ['Certificate', 'Microsoft Azure Federated SSO Certificate'], ['Fingerprint', '3A:1F:…:9C']],
+        support: seller.email,
+        brand: customerBrand,
+      });
     case 'directory-waiting':
       return directoryWaitingEmail({ to: 'dana@acme.example', account: tenant.name, kind: 'many_leaving', people: ['Sam Ortiz', 'Priya Natarajan', 'Lee Chen'], support: seller.email, brand: customerBrand });
     case 'connection-again':
