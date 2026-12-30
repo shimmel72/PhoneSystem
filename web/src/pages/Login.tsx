@@ -81,6 +81,12 @@ export function Login() {
    * moment the password changes or the authenticator is removed.
    */
   const [remember, setRemember] = useState(true);
+  /**
+   * A phone account made at this person's first company sign-in, on an
+   * account where people have no portal of their own: the one-minute code
+   * for a link to choose the password their phone app signs in with.
+   */
+  const [phoneCode, setPhoneCode] = useState('');
 
   // Self-service sign-up, offered only where the operator has opened it.
   const signupOpen = useQuery({
@@ -152,10 +158,15 @@ export function Login() {
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const code = hash.get('sso');
     const problem = hash.get('sso_error');
-    if (!code && !problem) return;
+    const phone = hash.get('sso_phone');
+    if (!code && !problem && !phone) return;
     // Out of the address bar and the history at once: the code is good for
     // one use and a minute, and is nobody's business after that.
     window.history.replaceState(null, '', window.location.pathname);
+    if (phone) {
+      setPhoneCode(phone);
+      return;
+    }
     if (problem) {
       // Only fixed sentences: the link's text is anybody's to write.
       setError(new Error(Object.hasOwn(SSO_ERRORS, problem) ? SSO_ERRORS[problem] : SSO_ERRORS.failed));
@@ -175,6 +186,20 @@ export function Login() {
     // Once, on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const setAppPassword = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ link: string }>('/sso/app-password', { method: 'POST', body: { code: phoneCode } });
+      window.location.assign(res.link);
+      return;
+    } catch (err) {
+      setError(err);
+      setPhoneCode('');
+    }
+    setBusy(false);
+  };
 
   const submit = async (e: React.FormEvent, creds?: { email: string; password: string }) => {
     e.preventDefault();
@@ -369,6 +394,18 @@ export function Login() {
                 </button>
               </form>
             )
+          ) : phoneCode ? (
+            <div className="space-y-4">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-neutral-50">Your login is ready</h2>
+              <p className="text-sm text-slate-600 dark:text-neutral-300">
+                Set a password to use the phone app. This portal is for administrators; the app is where your
+                calls are.
+              </p>
+              <ErrorNote error={error} />
+              <Button type="button" variant="primary" className="w-full" disabled={busy} onClick={setAppPassword}>
+                {busy ? 'Opening…' : 'Set a password'}
+              </Button>
+            </div>
           ) : (
           <form onSubmit={submit} className="space-y-4">
             {ended && !error && (

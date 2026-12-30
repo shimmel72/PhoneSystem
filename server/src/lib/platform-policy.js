@@ -1060,6 +1060,7 @@ export const OUTSIDE_THE_GATE = new Set([
   'GET /api/sso/start',
   'GET /api/sso/callback',
   'POST /api/sso/exchange',
+  'POST /api/sso/app-password',
   'POST /api/sso/saml/:publicId/acs',
   'GET /api/sso/saml/:publicId/metadata',
   'GET /api/connectors/go',

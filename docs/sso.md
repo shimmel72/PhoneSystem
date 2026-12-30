@@ -27,8 +27,9 @@ identity provider sends people back to `PUBLIC_BASE_URL/api/sso/callback`.
 
 People then type their work email on the sign-in page and choose **Sign in
 with your company account**. They are matched by email to the login they
-already have on this account; nobody is created this way, and a login on
-another account is never reached.
+already have on this account, and a login on another account is never
+reached. Nobody is created this way unless the account's administrator
+switches that on (see [Creating a login at first sign-in](#creating-a-login-at-first-sign-in)).
 
 Which domains can be listed: only a domain that at least one of this
 account's own logins already uses, that no other account (and no platform
@@ -216,5 +217,58 @@ An older version of the portal reads a SAML set-up as not set up (its issuer
 is empty): its people sign in with their passwords until the newer version is
 back.
 
-Not done: provisioning people automatically from the identity provider is the
+## Creating a login at first sign-in
+
+Off unless the account's own administrator ticks **Create a login for
+anybody your provider vouches for** on the card. It works with both kinds,
+OpenID Connect and SAML. Below the tick box is the most it makes in a day
+(25 to start with, 1 to 500).
+
+When it is on and the provider vouches for an address that has no login on
+this account, a login is made then and there, if all of these hold:
+
+- the address is in the account's email domains;
+- no login on any account and no platform staff login uses it;
+- the account's [staff directory](staff-directory.md) has never had it, in
+  any state: somebody the directory removed does not come back this way;
+- the account is active (or on trial), not suspended or cancelled, and not a
+  self-service sign-up still waiting to be checked;
+- fewer than the day's most were made in the last 24 hours.
+
+What is made is an ordinary person's phone login, named after the start of
+their address: no line, no number, no plan, nothing on the bill, and never an
+administrator. No email is sent. An administrator gives them a line on the
+Users page as for anybody else.
+
+Otherwise the person sees what they saw before: there is no portal login for
+them. Why is in Recent activity (`auth.sso_no_login`, with `not_created`:
+`address_in_use`, `directory`, `daily_limit`, `account_closed`,
+`account_unchecked` or `domain`), never on the sign-in page, so it cannot be
+used to find out where an address is used. A login that already exists and is
+switched off stays switched off.
+
+Where they land:
+
+- If people on the account have a web page of their own (Settings, Calls,
+  *A web page for people who only have a phone*), they land in it.
+- If not, the sign-in page says "Your login is ready. Set a password to use
+  the phone app." Its **Set a password** button (`POST /api/sso/app-password`
+  with the code the sign-in gave, good for a minute, once, in that browser)
+  opens the usual set-password page. It is offered only to a login made at
+  first sign-in that has not chosen a password yet.
+
+The administrators get one email a day at most listing the logins made since
+the last one.
+
+Only the account's own administrator may switch it on or raise the day's
+most; its reseller or the platform may lower it or switch it off. When
+somebody from outside the account changes which provider is trusted (the
+provider, its client, its Entity ID, sign-in address or certificates), it is
+switched off until the account's administrator switches it on again.
+
+Rolling back: an older version ignores the setting and makes nobody. The
+logins already made stay, as ordinary phone logins.
+
+Provisioning people from the identity provider ahead of their first sign-in,
+and switching them off when they leave, is the
 [staff directory](staff-directory.md) (SCIM), set up on its own card.

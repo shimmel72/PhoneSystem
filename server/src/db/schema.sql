@@ -3491,6 +3491,16 @@ CREATE TABLE IF NOT EXISTS saml_used (
   expires_at      TEXT NOT NULL,
   PRIMARY KEY (tenant_id, assertion_hash)
 );
+-- Logins made at somebody's first single sign-on (routes/sso.js), for the
+-- daily limit, the administrators' daily list, and the set-password link such
+-- a person may ask for until they have chosen a password.
+CREATE TABLE IF NOT EXISTS sso_people (
+  user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  tenant_id    INTEGER NOT NULL,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  reported_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sso_people_tenant ON sso_people(tenant_id, created_at);
 
 -- -------------------------------------------------------- staff directory
 -- An account's own Microsoft Entra ID or Okta adding, changing and switching

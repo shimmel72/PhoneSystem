@@ -1466,6 +1466,11 @@ export function ssoAttentionEmail({ to, account = '', kind, rows = [], support =
       what: 'Your identity provider’s metadata now gives a different Entity ID or sign-in address from the one set up here. It was not taken: single sign-on goes on as it was set up.',
       act: 'If your provider changed it, open Settings, then Account, then Single sign-on, and press Fetch metadata to take it. If not, ask your provider who changed it.',
     },
+    people_created: {
+      subject: 'New logins were made at first sign-in',
+      what: 'Single sign-on made a login for these people the first time they signed in, because your identity provider vouched for them. Each is an ordinary person on the account: no line, no number, no plan, nothing on the bill, and never an administrator.',
+      act: 'To stop one of them, switch their login off on the Users page. To stop new ones being made, open Settings, then Account, then Single sign-on, and untick “Create a login for anybody your provider vouches for”.',
+    },
   }[kind];
   if (!words) throw new Error(`unknown single sign-on notice ${kind}`);
   const where = base ? `${base}/settings?tab=account` : '';

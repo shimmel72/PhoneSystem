@@ -1132,6 +1132,14 @@ export const ADDED_COLUMNS = [
   ['sso_logins', 'kind', "TEXT NOT NULL DEFAULT 'oidc'"],
   ['sso_logins', 'request_id', "TEXT NOT NULL DEFAULT ''"],
   ['sso_logins', 'is_test', 'INTEGER NOT NULL DEFAULT 0'],
+  // A login made for somebody at their first single sign-on, where the
+  // account's administrator switched that on, at most so many a day; and when
+  // the administrators were last sent the day's list. An exchange code is
+  // either for signing in or, for such a person, for their set-password link.
+  ['tenant_sso', 'create_people', 'INTEGER NOT NULL DEFAULT 0'],
+  ['tenant_sso', 'create_limit', 'INTEGER NOT NULL DEFAULT 25'],
+  ['tenant_sso', 'people_summary_at', 'TEXT'],
+  ['sso_exchanges', 'kind', "TEXT NOT NULL DEFAULT 'signin'"],
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],

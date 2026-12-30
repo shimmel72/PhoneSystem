@@ -572,6 +572,64 @@ export async function createPerson(ctx, body) {
   return personRow(personId);
 }
 
+/**
+ * A login for somebody the account's own identity provider vouched for at
+ * their first single sign-on (routes/sso.js), where the account's
+ * administrator switched that on. Narrower than anything else that makes a
+ * login: an ordinary person's phone account, with no line, no number, no plan
+ * and nothing on a bill; never an administrator; no email sent.
+ *
+ * Answers the new login, or { refused } with a word for the activity log --
+ * never for the person, who is told only that there is no login for them, so
+ * the sign-in page cannot be used to learn where an address is used. Every
+ * check is made again inside one transaction with the insert, so two sign-ins
+ * at once cannot pass the daily limit together.
+ */
+export async function createAtSignIn({ tenantId, email, limit }) {
+  const address = String(email ?? '').trim().toLowerCase();
+  if (!EMAIL.test(address) || address.length > 254) return { refused: 'address' };
+  const local = address.split('@')[0];
+  const name = (local.length >= 2 ? local : `${local}${local}`).slice(0, 100);
+  // A password nobody knows. They choose their own through the link the
+  // sign-in page offers, or never need one where their own portal is on.
+  const hash = await bcrypt.hash(crypto.randomBytes(24).toString('base64url'), 10);
+  return db.transaction(() => {
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(Number(tenantId));
+    if (!tenant || !['active', 'trial'].includes(tenant.status)) return { refused: 'account_closed' };
+    // A self-service sign-up nobody has checked yet makes no logins by any door.
+    if (tenant.calling_restricted && tenant.restricted_by === 'signup') return { refused: 'account_unchecked' };
+    if (db.prepare('SELECT 1 FROM users WHERE lower(email) = ?').get(address)) return { refused: 'address_in_use' };
+    if (db.prepare('SELECT 1 FROM staff WHERE lower(email) = ?').get(address)) return { refused: 'address_in_use' };
+    // Somebody the staff directory knows, or knew, is the directory's to add:
+    // a person it removed must not come back through this door.
+    if (db.prepare('SELECT 1 FROM scim_people WHERE tenant_id = ? AND lower(user_name) = ?').get(tenant.id, address)) {
+      return { refused: 'directory' };
+    }
+    const made = db
+      .prepare("SELECT count(*) AS n FROM sso_people WHERE tenant_id = ? AND created_at > datetime('now', '-1 day')")
+      .get(tenant.id).n;
+    if (made >= Math.max(1, Number(limit) || 0)) return { refused: 'daily_limit' };
+    let userId;
+    try {
+      userId = db
+        .prepare(
+          `INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id, plan_id, status, can_price, account_kind,
+                              welcome_status, welcome_error, welcome_at)
+           VALUES (?, ?, ?, 'customer_user', ?, ?, NULL, 'active', 0, 'phone', 'skipped', ?, datetime('now'))`,
+        )
+        .run(address, name, hash, tenant.reseller_id, tenant.id, 'Made at first sign-in through single sign-on, so not emailed.').lastInsertRowid;
+    } catch (err) {
+      if (/UNIQUE/i.test(err.message)) return { refused: 'address_in_use' };
+      throw err;
+    }
+    // Listed under the company, as anybody added on the Users page as an
+    // ordinary person is, so an administrator can give them a line.
+    ensureEndpointUser(userId, tenant.id);
+    db.prepare('INSERT INTO sso_people (user_id, tenant_id) VALUES (?, ?)').run(userId, tenant.id);
+    return { user: db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(userId, tenant.id) };
+  })();
+}
+
 /** Only what is read back and nowhere else kept. Never a password. */
 function keptAttributes(d) {
   const a = {

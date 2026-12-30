@@ -14,6 +14,8 @@ import { isPersonal, personalPortalOn } from '../lib/personal-portal.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { isOwnAdministrator, noticeOfSsoAttention, noticeOfSsoChange } from '../services/account-notices.js';
 import { directoryOpenFor } from '../lib/platform-settings.js';
+import { createAtSignIn } from '../services/directory.js';
+import { setupLink } from '../lib/setup-token.js';
 import {
   LIMITS as SAML_LIMITS,
   SamlRefusal,
@@ -192,18 +194,42 @@ function back(res, params, status = 302) {
  * one-time code the sign-in page trades for a session in the browser that
  * started it. The same for OpenID and SAML.
  */
-function vouched(req, res, config, login, email, status = 302) {
+async function vouched(req, res, config, login, email, status = 302) {
   // On this account only. The same address on another account is a
   // different login, and this provider does not speak for it.
-  const user = db.prepare('SELECT * FROM users WHERE lower(email) = ? AND tenant_id = ?').get(email, config.tenant_id);
+  let user = db.prepare('SELECT * FROM users WHERE lower(email) = ? AND tenant_id = ?').get(email, config.tenant_id);
   if (!user) {
-    audit(req, { action: 'auth.sso_no_login', entity: 'tenant', entityId: config.tenant_id, tenantId: config.tenant_id, detail: { email } });
-    return back(res, { sso_error: 'no_login' }, status);
+    // Made now only where the account's administrator switched that on, and
+    // only for an address in the account's own domains; every other check is
+    // createAtSignIn's. Refused, the person hears what they would have heard
+    // anyway, never why.
+    const made = config.create_people && domainsOf(config).includes(domainOf(email))
+      ? await createAtSignIn({ tenantId: config.tenant_id, email, limit: config.create_limit })
+      : { refused: config.create_people ? 'domain' : '' };
+    if (!made.user) {
+      audit(req, {
+        action: 'auth.sso_no_login', entity: 'tenant', entityId: config.tenant_id, tenantId: config.tenant_id,
+        detail: { email, ...(made.refused ? { not_created: made.refused } : {}) },
+      });
+      return back(res, { sso_error: 'no_login' }, status);
+    }
+    user = made.user;
+    audit(req, {
+      action: 'auth.sso_person_created', entity: 'user', entityId: user.id, tenantId: config.tenant_id,
+      detail: { email, by: 'first single sign-on', kind: config.provider === 'saml' ? 'saml' : 'oidc' },
+    });
   }
   const exchange = randomToken();
   db.prepare("DELETE FROM sso_exchanges WHERE created_at < datetime('now', '-2 minutes')").run();
-  db.prepare('INSERT INTO sso_exchanges (code_hash, user_id, tenant_id, binding) VALUES (?, ?, ?, ?)').run(sha(exchange), user.id, config.tenant_id, login.binding);
-  return back(res, { sso: exchange }, status);
+  // A phone account made at first sign-in, with no portal of their own and no
+  // password yet, is offered a set-password link for the phone app instead of
+  // the portal's refusal. Everybody else signs in as before.
+  const phoneOnly = isPersonal(user) && !personalPortalOn(user) && user.status === 'active' && !user.password_changed_at &&
+    db.prepare('SELECT 1 FROM sso_people WHERE user_id = ? AND tenant_id = ?').get(user.id, config.tenant_id);
+  db.prepare('INSERT INTO sso_exchanges (code_hash, user_id, tenant_id, binding, kind) VALUES (?, ?, ?, ?, ?)').run(
+    sha(exchange), user.id, config.tenant_id, login.binding, phoneOnly ? 'app_password' : 'signin',
+  );
+  return back(res, phoneOnly ? { sso_phone: exchange } : { sso: exchange }, status);
 }
 
 router.get(
@@ -240,7 +266,7 @@ router.get(
       if (!email || !domainsOf(config).includes(domainOf(email))) {
         return back(res, { sso_error: 'no_email' });
       }
-      return vouched(req, res, config, login, email);
+      return await vouched(req, res, config, login, email);
     } catch (err) {
       console.error(`[sso] sign-in for account ${login.tenant_id} failed: ${err.message}`);
       return back(res, { sso_error: err.status === 401 ? 'refused' : 'failed' });
@@ -312,7 +338,7 @@ router.post(
       audit(req, { action: 'sso.tested', entity: 'tenant', entityId: config.tenant_id, tenantId: config.tenant_id, detail: { ok: true } });
       return res.status(200).type('html').send(testPage(true));
     }
-    return vouched(req, res, config, login, checked.email, 303);
+    return await vouched(req, res, config, login, checked.email, 303);
   }),
 );
 
@@ -333,7 +359,7 @@ router.post(
   limit,
   wrap(async (req, res) => {
     const { code } = parse(z.object({ code: z.string().min(10).max(200) }), req.body ?? {});
-    const row = db.prepare('SELECT * FROM sso_exchanges WHERE code_hash = ?').get(sha(code));
+    const row = db.prepare("SELECT * FROM sso_exchanges WHERE code_hash = ? AND kind = 'signin'").get(sha(code));
     if (row) db.prepare('DELETE FROM sso_exchanges WHERE code_hash = ?').run(sha(code));
     if (!row || Date.parse(`${row.created_at}Z`) < Date.now() - 60_000) {
       throw new HttpError(401, 'That sign-in had expired. Try again.');
@@ -363,6 +389,39 @@ router.post(
   }),
 );
 
+/**
+ * For a phone account made at first sign-in, on an account where people have
+ * no portal of their own: the code the sign-in gave (a minute, once, in the
+ * browser that started it) for a link to choose the password the phone app
+ * signs in with. Only while they have not chosen one yet.
+ */
+router.post(
+  '/app-password',
+  limit,
+  wrap(async (req, res) => {
+    const { code } = parse(z.object({ code: z.string().min(10).max(200) }), req.body ?? {});
+    const row = db.prepare("SELECT * FROM sso_exchanges WHERE code_hash = ? AND kind = 'app_password'").get(sha(code));
+    if (row) db.prepare('DELETE FROM sso_exchanges WHERE code_hash = ?').run(sha(code));
+    if (!row || Date.parse(`${row.created_at}Z`) < Date.now() - 60_000) {
+      throw new HttpError(401, 'That sign-in had expired. Sign in with your company account again.');
+    }
+    if (!row.binding || bindingOf(req) !== row.binding) {
+      throw new HttpError(401, 'That sign-in was started in another browser. Start it again here.');
+    }
+    res.clearCookie(COOKIE, { path: '/api/sso' });
+    const user = db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(row.user_id, row.tenant_id);
+    const madeHere = user && db.prepare('SELECT 1 FROM sso_people WHERE user_id = ? AND tenant_id = ?').get(user.id, row.tenant_id);
+    if (!user || !madeHere || user.status !== 'active' || user.password_changed_at) {
+      throw new HttpError(403, 'Your login already has a password. Use it in the phone app, or ask your administrator.');
+    }
+    assertAccountOpen(user);
+    const link = setupLink('user', user.id);
+    if (!link) throw new HttpError(503, 'This server cannot make the link right now. Ask your administrator.');
+    audit({ user, ip: req.ip }, { action: 'auth.sso_app_password', entity: 'user', entityId: user.id, tenantId: row.tenant_id, detail: {} });
+    res.json({ data: { link } });
+  }),
+);
+
 // --------------------------------------------------------------- set-up ---
 
 /** Mailbox providers whose domains belong to no company. */
@@ -371,6 +430,12 @@ const PUBLIC_MAIL = new Set([
   'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net', 'mail.com',
   'yandex.com', 'zoho.com', 'fastmail.com', 'hey.com', 'comcast.net', 'verizon.net', 'att.net',
 ]);
+
+/** Making a login at somebody's first sign-in, of either kind. Left out, as it was. */
+const peopleFields = {
+  create_people: z.boolean().optional(),
+  create_limit: z.number().int().min(1, 'At least 1 a day').max(500, 'At most 500 a day').optional(),
+};
 
 const configSchema = z.object({
   provider: z.enum(['microsoft', 'google', 'oidc']),
@@ -382,6 +447,7 @@ const configSchema = z.object({
   domains: z.string().trim().min(3, 'At least one email domain, like example.com').max(500),
   enabled: z.boolean().optional(),
   skip_mfa: z.boolean().optional(),
+  ...peopleFields,
 });
 
 /** What a SAML set-up takes. Every field but the domains may wait until it is switched on. */
@@ -399,6 +465,7 @@ const samlSchema = z.object({
   remove_certs: z.array(z.string().max(200)).max(8).optional(),
   email_attribute: z.string().trim().max(300).optional(),
   enabled: z.boolean().optional(),
+  ...peopleFields,
 });
 
 /** What the set-up page needs to show about SAML: the addresses to give the provider, and what it gave back. */
@@ -440,12 +507,14 @@ const shown = (c) =>
         domains: c.domains,
         enabled: Boolean(c.enabled),
         skip_mfa: Boolean(c.skip_mfa),
+        create_people: Boolean(c.create_people),
+        create_limit: c.create_limit ?? 25,
         updated_by: c.updated_by,
         updated_at: c.updated_at,
         redirect_uri: redirectUri(),
         ...shownSaml(c),
       }
-    : { redirect_uri: redirectUri(), enabled: false, ...shownSaml(null) };
+    : { redirect_uri: redirectUri(), enabled: false, create_people: false, create_limit: 25, ...shownSaml(null) };
 
 /** Whether a configuration leaves the second step to its provider: only ever for the two large ones (see the callback above). */
 const leavesSecondStep = (config) => Boolean(config?.skip_mfa) && ['microsoft', 'google'].includes(config.provider);
@@ -465,7 +534,39 @@ function hostOf(config) {
 const SAYS = [
   'provider', 'issuer', 'directory', 'client_id', 'client_secret', 'domains', 'enabled', 'skip_mfa',
   'idp_entity_id', 'idp_sso_url', 'idp_certs', 'idp_metadata_url', 'email_attribute',
+  'create_people', 'create_limit',
 ];
+
+/** What decides whose word is taken: changed by somebody from outside the account, logins are no longer made on it. */
+const VOUCHER = ['provider', 'issuer', 'directory', 'client_id', 'client_secret', 'idp_entity_id', 'idp_sso_url', 'idp_certs'];
+
+/**
+ * Whether logins are made at first sign-in, and how many a day. Only the
+ * account's own administrator may switch it on or raise the limit: it lets
+ * the identity provider add people to the account, and that is the account's
+ * decision, not its reseller's or the platform's. Anybody who may change the
+ * set-up may switch it off.
+ */
+function peopleSetting(req, tenant, body, before) {
+  const own = isOwnAdministrator(req.user, tenant.id) && !req.apiKey;
+  const wasOn = Boolean(before?.create_people);
+  const wasLimit = before?.create_limit ?? 25;
+  const on = body.create_people ?? wasOn;
+  const limit = body.create_limit ?? wasLimit;
+  if (!own && ((on && !wasOn) || limit > wasLimit)) {
+    throw new HttpError(403, "Only the account's own administrator can let single sign-on make logins, or raise how many a day.");
+  }
+  return { own, create_people: on ? 1 : 0, create_limit: limit };
+}
+
+/** After a change from outside the account to whose word is taken, nobody new is made until the account's administrator says so again. */
+function peopleAfterChange(people, tenantId, before) {
+  if (people.own || !people.create_people) return;
+  const after = configFor(tenantId);
+  if (VOUCHER.some((k) => String(before?.[k] ?? '') !== String(after?.[k] ?? ''))) {
+    db.prepare('UPDATE tenant_sso SET create_people = 0 WHERE tenant_id = ?').run(tenantId);
+  }
+}
 
 /** For SAML, the certificates it trusts, by fingerprint: whoever holds one of their keys signs people in. */
 function samlRows(config) {
@@ -475,6 +576,12 @@ function samlRows(config) {
     ['Kind', 'SAML'],
     ...(certs.length ? [['Certificates', certs.map((c) => `${c.subject || 'certificate'} (SHA-256 ${c.fingerprint.slice(0, 23)}…)`).join('; ')]] : []),
   ];
+}
+/** Whether the provider may add people to the account, in the change notice. */
+function peopleRows(before, after) {
+  if (after?.create_people) return [['New logins', `Made for anybody the provider vouches for at first sign-in, at most ${after.create_limit ?? 25} a day`]];
+  if (before?.create_people) return [['New logins', 'No longer made at first sign-in']];
+  return [];
 }
 const differs = (before, after) => !before || SAYS.some((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
 
@@ -499,7 +606,7 @@ function tellAccount(req, tenantId, before, after) {
   const told = noticeOfSsoChange({
     tenantId, actor: req.user, apiKey: req.apiKey, change, signsInAt: host, offered: isOn,
     secondStep: after ? leavesSecondStep(after) : null,
-    more: samlRows(after ?? before),
+    more: [...samlRows(after ?? before), ...peopleRows(before, after)],
   });
   return {
     ...logged,
@@ -606,19 +713,22 @@ async function putSaml(req, res, tenant) {
     if (!ssoUrl) throw new HttpError(422, 'Validation failed', { idp_sso_url: 'The identity provider\'s sign-in (SSO) address' });
     if (!certs.length) throw new HttpError(422, 'Validation failed', { idp_cert: 'The certificate the identity provider signs with' });
   }
+  const people = peopleSetting(req, tenant, body, before);
   const keptCerts = was && JSON.stringify(certs) === JSON.stringify(storedCertificates(was)) ? was.idp_certs : certs.length ? JSON.stringify(certs) : '';
   const publicId = before?.public_id || crypto.randomBytes(16).toString('hex');
   // An OpenID set-up this replaces is gone with it; issuer stays empty, which
   // an older version reads as not set up (people then use their passwords).
   db.prepare(
     `INSERT INTO tenant_sso (tenant_id, provider, issuer, directory, client_id, client_secret, domains, enabled, skip_mfa, updated_by, updated_at,
-                             public_id, idp_entity_id, idp_sso_url, idp_certs, idp_metadata_url, idp_metadata_at, email_attribute)
+                             public_id, idp_entity_id, idp_sso_url, idp_certs, idp_metadata_url, idp_metadata_at, email_attribute,
+                             create_people, create_limit)
      VALUES (@tenant_id, 'saml', '', '', '', '', @domains, @enabled, 0, @by, datetime('now'),
-             @public_id, @entity, @sso, @certs, @metadata_url, @metadata_at, @email_attribute)
+             @public_id, @entity, @sso, @certs, @metadata_url, @metadata_at, @email_attribute, @create_people, @create_limit)
      ON CONFLICT(tenant_id) DO UPDATE SET provider = 'saml', issuer = '', directory = '', client_id = '', client_secret = '',
        domains = excluded.domains, enabled = excluded.enabled, skip_mfa = 0, updated_by = excluded.updated_by, updated_at = excluded.updated_at,
        public_id = excluded.public_id, idp_entity_id = excluded.idp_entity_id, idp_sso_url = excluded.idp_sso_url, idp_certs = excluded.idp_certs,
-       idp_metadata_url = excluded.idp_metadata_url, idp_metadata_at = excluded.idp_metadata_at, email_attribute = excluded.email_attribute`,
+       idp_metadata_url = excluded.idp_metadata_url, idp_metadata_at = excluded.idp_metadata_at, email_attribute = excluded.email_attribute,
+       create_people = excluded.create_people, create_limit = excluded.create_limit`,
   ).run({
     tenant_id: tenant.id,
     domains: domains.join(','),
@@ -631,7 +741,10 @@ async function putSaml(req, res, tenant) {
     metadata_url: metadataUrl,
     metadata_at: metadataAt,
     email_attribute: body.email_attribute ?? was?.email_attribute ?? '',
+    create_people: people.create_people,
+    create_limit: people.create_limit,
   });
+  peopleAfterChange(people, tenant.id, before);
   // A fetch is the administrator taking what the metadata says: any note
   // that it differed is answered.
   if (fetched) db.prepare("UPDATE tenant_sso SET saml_notice = '' WHERE tenant_id = ?").run(tenant.id);
@@ -711,13 +824,17 @@ configRouter.put(
     const before = configFor(tenant.id);
     const secret = body.client_secret ? encrypt(body.client_secret) : before?.client_secret ?? '';
     if (body.enabled && !secret) throw new HttpError(422, 'Validation failed', { client_secret: 'The client secret the provider gave you' });
+    const people = peopleSetting(req, tenant, body, before);
     if (body.enabled) await discover(issuer); // the provider must be reachable before people are sent to it
     db.prepare(
-      `INSERT INTO tenant_sso (tenant_id, provider, issuer, directory, client_id, client_secret, domains, enabled, skip_mfa, updated_by, updated_at)
-       VALUES (@tenant_id, @provider, @issuer, @directory, @client_id, @client_secret, @domains, @enabled, @skip_mfa, @by, datetime('now'))
+      `INSERT INTO tenant_sso (tenant_id, provider, issuer, directory, client_id, client_secret, domains, enabled, skip_mfa, updated_by, updated_at,
+                               create_people, create_limit)
+       VALUES (@tenant_id, @provider, @issuer, @directory, @client_id, @client_secret, @domains, @enabled, @skip_mfa, @by, datetime('now'),
+               @create_people, @create_limit)
        ON CONFLICT(tenant_id) DO UPDATE SET provider = excluded.provider, issuer = excluded.issuer, directory = excluded.directory,
          client_id = excluded.client_id, client_secret = excluded.client_secret, domains = excluded.domains,
-         enabled = excluded.enabled, skip_mfa = excluded.skip_mfa, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+         enabled = excluded.enabled, skip_mfa = excluded.skip_mfa, updated_by = excluded.updated_by, updated_at = excluded.updated_at,
+         create_people = excluded.create_people, create_limit = excluded.create_limit`,
     ).run({
       tenant_id: tenant.id,
       provider: body.provider,
@@ -729,7 +846,10 @@ configRouter.put(
       enabled: body.enabled ? 1 : 0,
       skip_mfa: body.skip_mfa ? 1 : 0,
       by: req.user.email,
+      create_people: people.create_people,
+      create_limit: people.create_limit,
     });
+    peopleAfterChange(people, tenant.id, before);
     const after = configFor(tenant.id);
     const told = tellAccount(req, tenant.id, before, after);
     const { client_secret, ...logged } = body;
@@ -869,13 +989,51 @@ function warnOfExpiry(c, now) {
 }
 
 /**
+ * The logins made at first sign-in since the administrators were last told,
+ * once a day at most for each account: who, and that each is an ordinary
+ * person with nothing on the bill. A login deleted since is left out.
+ */
+function summarisePeople(now) {
+  const since = new Date(now - DAY + 60 * 60_000).toISOString();
+  const waiting = db
+    .prepare(
+      `SELECT p.tenant_id, s.people_summary_at FROM sso_people p LEFT JOIN tenant_sso s ON s.tenant_id = p.tenant_id
+        WHERE p.reported_at IS NULL GROUP BY p.tenant_id`,
+    )
+    .all();
+  for (const t of waiting) {
+    if (t.people_summary_at && t.people_summary_at > since) continue;
+    const people = db
+      .prepare(
+        `SELECT u.email, u.status FROM sso_people p JOIN users u ON u.id = p.user_id AND u.tenant_id = p.tenant_id
+          WHERE p.tenant_id = ? AND p.reported_at IS NULL ORDER BY p.created_at, u.id`,
+      )
+      .all(t.tenant_id);
+    const at = new Date(now).toISOString();
+    if (people.length) {
+      const shown = people.slice(0, 50).map((u) => ['Login', u.status === 'active' ? u.email : `${u.email} (switched off since)`]);
+      if (people.length > 50) shown.push(['And', `${people.length - 50} more, on the Users page`]);
+      noticeOfSsoAttention({ tenantId: t.tenant_id, kind: 'people_created', rows: [['Made', String(people.length)], ...shown] });
+    }
+    db.prepare('UPDATE sso_people SET reported_at = ? WHERE tenant_id = ? AND reported_at IS NULL').run(at, t.tenant_id);
+    db.prepare('UPDATE tenant_sso SET people_summary_at = ? WHERE tenant_id = ?').run(at, t.tenant_id);
+  }
+}
+
+/**
  * Hourly, cheap: assertions past their time forgotten, sign-ins never
- * finished cleared, and for each SAML set-up its metadata fetched once a day
- * and its certificate's expiry told.
+ * finished cleared, the day's new logins listed for the administrators, and
+ * for each SAML set-up its metadata fetched once a day and its certificate's
+ * expiry told.
  */
 export async function runSsoSweep({ now = Date.now() } = {}) {
   db.prepare('DELETE FROM saml_used WHERE expires_at < ?').run(new Date(now).toISOString());
   db.prepare("DELETE FROM sso_logins WHERE created_at < datetime('now', '-10 minutes')").run();
+  try {
+    summarisePeople(now);
+  } catch (err) {
+    console.error(`[sso] the daily list of logins made at first sign-in failed: ${err.message}`);
+  }
   for (const row of db.prepare("SELECT * FROM tenant_sso WHERE provider = 'saml'").all()) {
     try {
       await refreshMetadata(row, now);

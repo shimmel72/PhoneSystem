@@ -28,6 +28,8 @@ type Config = {
   domains?: string;
   enabled: boolean;
   skip_mfa?: boolean;
+  create_people?: boolean;
+  create_limit?: number;
   redirect_uri: string;
   base_url_set?: boolean;
   saml_available?: boolean;
@@ -62,6 +64,8 @@ const formOf = (data: Config) => ({
   idp_metadata_name: '',
   email_attribute: data.email_attribute ?? '',
   remove_certs: [] as string[],
+  create_people: Boolean(data.create_people),
+  create_limit: String(data.create_limit ?? 25),
 });
 
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
@@ -96,6 +100,8 @@ export function SsoCard({ params }: { params: Record<string, any> }) {
   useEffect(() => {
     if (fresh) setTesting(0);
   }, [fresh]);
+  // Sent as it is shown; a limit that is not a number is the server's to refuse.
+  const people = () => ({ create_people: form.create_people, create_limit: Number(form.create_limit) });
   const body = (extra: Record<string, unknown> = {}) =>
     form.provider === 'saml'
       ? {
@@ -109,6 +115,7 @@ export function SsoCard({ params }: { params: Record<string, any> }) {
           idp_metadata: form.idp_metadata || undefined,
           remove_certs: form.remove_certs.length ? form.remove_certs : undefined,
           email_attribute: form.email_attribute,
+          ...people(),
           ...extra,
         }
       : {
@@ -120,6 +127,7 @@ export function SsoCard({ params }: { params: Record<string, any> }) {
           domains: form.domains,
           enabled: form.enabled,
           skip_mfa: form.skip_mfa,
+          ...people(),
         };
   const save = useAction({
     request: (extra?: Record<string, unknown>) => put(`/sso/config${qs(params)}`, body(extra)),
@@ -338,6 +346,23 @@ export function SsoCard({ params }: { params: Record<string, any> }) {
           />
         )}
         {saml && <p className="text-xs text-slate-500 dark:text-neutral-400">People who have an authenticator here are still asked for its code after a SAML sign-in.</p>}
+        <div className="space-y-2 rounded-lg border border-slate-200 p-3 dark:border-neutral-800">
+          <Toggle
+            checked={form.create_people}
+            onChange={(v) => set({ create_people: v })}
+            label="Create a login for anybody your provider vouches for"
+          />
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
+            Somebody with an address in your domains and no login here gets one at their first sign-in: an ordinary
+            person, never an administrator, with no line, no number and nothing on the bill until you give them one.
+            Not for an address used anywhere else, or one your staff directory removed. You get a list each day.
+          </p>
+          {form.create_people && (
+            <Field label="At most this many a day" error={wrong.create_limit} className="max-w-48">
+              <Input type="number" min={1} max={500} inputMode="numeric" value={form.create_limit} onChange={(e) => set({ create_limit: e.target.value })} />
+            </Field>
+          )}
+        </div>
         <ErrorNote error={save.error || remove.error || test.error} />
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate(undefined)}>
