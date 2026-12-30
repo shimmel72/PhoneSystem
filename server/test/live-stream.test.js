@@ -193,27 +193,38 @@ describe('through the portal', () => {
       portal.inDb(`db.prepare("UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE id = ${ids.user}), password_changed_at = NULL WHERE id = ${ids.admin}").run()`);
       admin = await signIn(ADMIN);
     };
-    for (const [what, who, end, back] of [
-      ['signed out', ADMIN, (token) => portal.call('/auth/logout', { method: 'POST', token })],
-      ['signed out everywhere else', ADMIN, () => portal.call('/auth/sessions/end-others', { method: 'POST', token: admin })],
-      ['the login switched off', USER, () => portal.call(`${user}?tenantId=${ids.tenant}`, { method: 'PATCH', token: admin, body: { status: 'disabled' } }), () => portal.call(`${user}?tenantId=${ids.tenant}`, { method: 'PATCH', token: admin, body: { status: 'active' } })],
-      ['a new password', ADMIN, (token) => portal.call('/auth/change-password', { method: 'POST', token, body: { current_password: 'demo1234', new_password: 'plum tractor window' } }), again],
-      ['the web page switched off', USER, () => web('off'), () => web('on')],
-      ['the account suspended', ADMIN, () => portal.call(tenant, { method: 'PATCH', token: staff, body: { status: 'suspended' } })],
-    ]) {
-      const token = await signIn(who);
-      assert.ok(token, `${what}: signs in first`);
-      const s = await live(token);
-      const began = Date.now();
-      const done = await end(token);
-      assert.ok(done.status < 300, `${what}: ${done.text}`);
-      await s.over;
-      assert.ok(Date.now() - began < 2500, `${what}: took ${Date.now() - began} ms`);
-      assert.deepEqual(events(s), ['hello', 'end'], what);
-      if (back) assert.ok(((await back())?.status ?? 200) < 300, `${what}: put back`);
+    // Whatever fails below, the account is put back in service at the end, so
+    // that one failure here is not reported again by every test after it.
+    let restored;
+    try {
+      for (const [what, who, end, back] of [
+        ['signed out', ADMIN, (token) => portal.call('/auth/logout', { method: 'POST', token })],
+        ['signed out everywhere else', ADMIN, () => portal.call('/auth/sessions/end-others', { method: 'POST', token: admin })],
+        ['the login switched off', USER, () => portal.call(`${user}?tenantId=${ids.tenant}`, { method: 'PATCH', token: admin, body: { status: 'disabled' } }), () => portal.call(`${user}?tenantId=${ids.tenant}`, { method: 'PATCH', token: admin, body: { status: 'active' } })],
+        ['a new password', ADMIN, (token) => portal.call('/auth/change-password', { method: 'POST', token, body: { current_password: 'demo1234', new_password: 'plum tractor window' } }), again],
+        ['the web page switched off', USER, () => web('off'), () => web('on')],
+        ['the account suspended', ADMIN, () => portal.call(tenant, { method: 'PATCH', token: staff, body: { status: 'suspended' } })],
+      ]) {
+        const token = await signIn(who);
+        assert.ok(token, `${what}: signs in first`);
+        const s = await live(token);
+        const began = Date.now();
+        const done = await end(token);
+        // Timed apart from the close, so that a slow run says which of the two
+        // was slow: the change itself being answered, or the connection ending.
+        const answered = Date.now() - began;
+        assert.ok(done.status < 300, `${what}: ${done.text}`);
+        await s.over;
+        const took = Date.now() - began;
+        assert.ok(took < 2500, `${what}: took ${took} ms (answered in ${answered} ms, closed ${took - answered} ms after that)`);
+        assert.deepEqual(events(s), ['hello', 'end'], what);
+        if (back) assert.ok(((await back())?.status ?? 200) < 300, `${what}: put back`);
+      }
+      assert.equal((await listenTo(portal, await signIn(ADMIN))).status, 403, 'nor is another one had while it is suspended');
+    } finally {
+      restored = await portal.call(tenant, { method: 'PATCH', token: staff, body: { status: 'active' } });
     }
-    assert.equal((await listenTo(portal, await signIn(ADMIN))).status, 403, 'nor is another one had while it is suspended');
-    assert.equal((await portal.call(tenant, { method: 'PATCH', token: staff, body: { status: 'active' } })).status, 200);
+    assert.equal(restored.status, 200);
   });
 
   test('tells nothing to a session that ended without anybody here ending it', async () => {
