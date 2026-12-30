@@ -20,6 +20,7 @@ import { assertNotLastAdmin } from '../lib/last-admin.js';
 import { endPersonalSessions, personalPortalOn, personalPortalSql } from '../lib/personal-portal.js';
 import { requireCustomerAdmin } from './extensions.js';
 import { phonesAnswer, restorePerson, suspendPerson } from '../lib/leaver.js';
+import { forgetCalendarsOf } from '../services/calendars.js';
 
 export const router = Router();
 
@@ -730,6 +731,8 @@ router.delete(
      * which is the point of disabling rather than deleting.
      */
     const removed = deleteLinesHeldBy(target.id);
+    // Their calendar would go with the row; the service is told as well, so that it forgets the key.
+    await forgetCalendarsOf(target.id);
 
     db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
     audit(req, {

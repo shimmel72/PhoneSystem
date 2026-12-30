@@ -404,6 +404,7 @@ export const ENCRYPTED_COLUMNS = [
   ['connections', 'credential'],
   ['connector_apps', 'client_secret'],
   ['connector_logins', 'answer'],
+  ['calendar_connections', 'credential'],
 ];
 
 /**

@@ -4003,6 +4003,35 @@ CREATE TABLE IF NOT EXISTS connector_logins (
   answer      TEXT    NOT NULL DEFAULT ''        -- what the service said on the way back, then the key it gave, encrypted, until the person who began says yes to it
 );
 
+-- A person's own calendar, read for whether they are in a meeting now
+-- (services/calendars.js). One of each service per person, and theirs alone:
+-- nobody else connects it or sees what it says beyond "In a meeting".
+CREATE TABLE IF NOT EXISTS calendar_connections (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id     INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider      TEXT    NOT NULL,                -- google_calendar | microsoft_calendar
+  name          TEXT    NOT NULL DEFAULT '',     -- the address there, where the service says it
+  credential    TEXT    NOT NULL,                -- enc:v1:, the keys. Never shown.
+  status        TEXT    NOT NULL DEFAULT 'ok',   -- ok | reconnect
+  status_reason TEXT    NOT NULL DEFAULT '',     -- a word of ours, never the service's own
+  failures      INTEGER NOT NULL DEFAULT 0,      -- in a row, of the kind that may pass
+  last_ok_at    TEXT,
+  created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, provider)
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_connections_tenant ON calendar_connections (tenant_id);
+
+-- When they are busy in the next 24 hours, and nothing else: no subject, no
+-- place, nobody else who is there. Milliseconds. Replaced whole at each look.
+CREATE TABLE IF NOT EXISTS calendar_busy (
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  connection_id INTEGER NOT NULL REFERENCES calendar_connections(id) ON DELETE CASCADE,
+  starts_at     INTEGER NOT NULL,
+  ends_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_busy ON calendar_busy (user_id, ends_at);
+
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint_id   INTEGER NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,

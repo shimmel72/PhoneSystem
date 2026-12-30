@@ -2075,6 +2075,15 @@ and likewise not mentioned until you have registered the portal there. For your
 customers Zendesk has to approve that registration, so ask early.
 [docs/integrations.md](docs/integrations.md#zendesk).
 
+### Calendars
+
+"In a meeting" beside somebody's name while their own Google or Outlook calendar
+says they are busy, where the account shows who is available. Each person connects
+their own; only start and end are kept, never what a meeting is. It changes nothing
+about how a phone rings. Not mentioned until you have registered an app at Google or
+Microsoft, and an account on Google Workspace can use its own.
+[docs/integrations.md](docs/integrations.md#calendars).
+
 ### Who is calling
 
 While a phone on somebody's line rings, the portal they have open can show who it

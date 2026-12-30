@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -10,8 +11,13 @@ import { boxForExtension } from '../services/voicemail.js';
 import { presentableNumbers, presentedBy } from '../services/caller-id.js';
 import { deviceEmergency } from '../services/e911.js';
 import { ringNotices } from '../services/ring-notice.js';
-import { offered } from '../services/connectors/index.js';
+import { CALENDARS, offered, portalAddress, redirectAddress } from '../services/connectors/index.js';
 import { lookAgain } from '../services/connectors/microsoft.js';
+import { randomToken } from '../lib/oidc.js';
+import { decrypt } from '../lib/secrets.js';
+import { calendarApp, calendarOf, calendarsFor, keepCalendar, letCalendarGo, lookAtCalendar, shownCalendars, whyNoCalendars } from '../services/calendars.js';
+import { isLeader } from '../lib/cluster.js';
+import { resellerAt } from '../services/branding.js';
 
 export const router = Router();
 
@@ -101,6 +107,92 @@ router.put(
     // Taken away in Teams now, not at the next look.
     lookAgain();
     res.json({ data: teamsPresence(req.user) });
+  }),
+);
+
+// ------------------------------------------------------------ calendars ---
+
+/**
+ * Their own calendar, for "In a meeting" beside their name and nothing else
+ * (services/calendars.js). Only ever their own: there is no id of anybody
+ * else's to ask with, and no administrator connects or sees one for them.
+ */
+const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const TICKET_MS = 60_000;
+
+function onAccount(req) {
+  if (req.user.is_staff || !req.user.tenant_id) throw new HttpError(403, 'Only for somebody with a login on an account');
+  return req.user;
+}
+
+const calendarsAnswer = (me) => {
+  const why = whyNoCalendars(me.tenant_id);
+  return { available: !why, why, services: calendarsFor(me.tenant_id), connections: shownCalendars(me) };
+};
+
+router.get('/calendars', wrap((req, res) => res.json({ data: calendarsAnswer(onAccount(req)) })));
+
+router.post(
+  '/calendars',
+  wrap((req, res) => {
+    const me = onAccount(req);
+    const { provider } = parse(z.object({ provider: z.enum(Object.keys(CALENDARS)) }), req.body ?? {});
+    const why = whyNoCalendars(me.tenant_id);
+    if (why) throw new HttpError(409, why);
+    if (!calendarApp(provider, me.tenant_id)) throw new HttpError(404, 'There is no such service');
+    if (!redirectAddress()) throw new HttpError(409, 'Your calendar cannot send you back here, because this portal has not been told its own address. Ask your administrator.');
+    const ticket = randomToken();
+    // Kept by the window that asked, so that whoever is sent the address of the way back cannot finish it.
+    const windowSecret = randomToken();
+    const host = String(req.get('host') ?? '').toLowerCase();
+    const backTo = resellerAt(host) ? `https://${host.replace(/:\d+$/, '')}` : portalAddress();
+    db.prepare('INSERT INTO connector_logins (key_hash, window_hash, provider, tenant_id, user_id, back_to, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(ticket), sha(windowSecret), provider, me.tenant_id, me.id, backTo, Date.now() + TICKET_MS);
+    audit(req, { action: 'calendar.started', entity: 'calendar', tenantId: me.tenant_id, detail: { service: provider } });
+    res.json({ data: { url: `${portalAddress()}/api/connectors/go?ticket=${ticket}`, back_to: backTo, window_secret: windowSecret } });
+  }),
+);
+
+/** The end of it, from the page the browser came back to, by the window that began it. */
+router.post(
+  '/calendars/finish',
+  wrap(async (req, res) => {
+    const me = onAccount(req);
+    const { finish, window_secret: windowSecret } = parse(z.object({ finish: z.string().max(100), window_secret: z.string().max(100).optional().default('') }), req.body ?? {});
+    const login = db.prepare("DELETE FROM connector_logins WHERE key_hash = ? AND answer != '' AND user_id = ? AND tenant_id = ? AND expires_at >= ? RETURNING *")
+      .get(sha(finish), me.id, me.tenant_id, Date.now());
+    const fail = (why) => {
+      audit(req, { action: 'calendar.not_connected', entity: 'calendar', tenantId: me.tenant_id, detail: { service: login?.provider ?? '', why } });
+      return res.json({ data: { calendar_error: why } });
+    };
+    if (!login || !Object.hasOwn(CALENDARS, login.provider)) return fail('expired');
+    if (sha(windowSecret) !== login.window_hash) return fail('other_browser');
+    const app = calendarApp(login.provider, me.tenant_id);
+    if (!app || whyNoCalendars(me.tenant_id)) return fail('off');
+    const { query } = JSON.parse(decrypt(login.answer));
+    let made;
+    try {
+      made = await CALENDARS[login.provider].redeem({ ...app, redirectUri: redirectAddress(), code: String(query?.code ?? ''), verifier: login.verifier ? decrypt(login.verifier) : '' });
+    } catch (err) {
+      console.error(`[calendars] ${login.provider} could not be connected for user ${me.id}: ${String(err.message).slice(0, 120)}`);
+      return fail('failed');
+    }
+    const c = keepCalendar({ user: me, provider: login.provider, app, made });
+    audit(req, { action: 'calendar.connected', entity: 'calendar', entityId: c.id, tenantId: me.tenant_id, detail: { service: login.provider, app: app.own ? 'account' : 'platform' } });
+    // Read now, so that it shows at once; on the leader only, as every later look.
+    if (isLeader()) await lookAtCalendar(c);
+    res.json({ data: { connected: login.provider, ...calendarsAnswer(me) } });
+  }),
+);
+
+router.delete(
+  '/calendars/:id',
+  wrap(async (req, res) => {
+    const me = onAccount(req);
+    const c = calendarOf(me, req.params.id);
+    await letCalendarGo(c);
+    audit(req, { action: 'calendar.disconnected', entity: 'calendar', entityId: c.id, tenantId: me.tenant_id, detail: { service: c.provider } });
+    res.json({ data: calendarsAnswer(me) });
   }),
 );
 

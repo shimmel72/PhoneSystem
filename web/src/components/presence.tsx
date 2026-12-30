@@ -17,13 +17,14 @@ import { Button, Card, CardHeader, cx, ErrorNote, Field, Input, Modal, Select, T
 
 /**
  * A shape of its own for each, and not a colour alone, for where the sign is
- * all there is room for: a dot, half a dot, a square, a dot with a bar across,
- * and rings. The words are beside it or in its title, and read out.
+ * all there is room for: a dot, half a dot, a square, a hollow square with a
+ * dot in it, a dot with a bar across, and rings. The words are beside it or in its title, and read out.
  */
 const SIGN: Record<PersonPresence['state'], ReactNode> = {
   available: <circle cx="5" cy="5" r="4" className="fill-emerald-500" />,
   away: <><circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-amber-500" /><path d="M5 1.5a3.5 3.5 0 0 0 0 7z" className="fill-amber-500" /></>,
   on_call: <rect x="1" y="1" width="8" height="8" rx="1.5" className="fill-red-500" />,
+  meeting: <><rect x="1.5" y="1.5" width="7" height="7" rx="1.5" fill="none" strokeWidth="1.2" className="stroke-violet-600 dark:stroke-violet-400" /><circle cx="5" cy="5" r="1.6" className="fill-violet-600 dark:fill-violet-400" /></>,
   dnd: <><circle cx="5" cy="5" r="4" className="fill-red-500" /><rect x="2.5" y="4.25" width="5" height="1.5" className="fill-white" /></>,
   phone: <circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-emerald-600 dark:stroke-emerald-400" />,
   offline: <circle cx="5" cy="5" r="3.5" fill="none" strokeWidth="1" className="stroke-slate-400 dark:stroke-neutral-500" />,

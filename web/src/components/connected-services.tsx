@@ -589,6 +589,8 @@ function Activity({ c, params, queryKey }: { c: Connection; params: Record<strin
 
 type App = {
   provider: string; name: string; enabled: boolean; client_id: string; has_secret: boolean; offered: boolean; redirect_address: string; help: string; accounts: number; stopped: number;
+  /** A person's own calendar: connected by each person, and counted by account. */
+  calendar?: boolean;
 };
 
 /** Where this portal is registered at each service customers can connect. For the platform's administrators. */
@@ -646,6 +648,24 @@ function stepsOf(app: App) {
       copy: 'Copy its identifier, which is the client ID here, and its secret, which Zendesk shows once.',
     };
   }
+  if (app.provider === 'google_calendar') {
+    return {
+      make: <>In {there('Google Cloud')}, in a project with the Google Calendar API, make an OAuth client of type Web application. Its consent screen asks for the one scope calendar.freebusy.</>,
+      where: 'As an authorized redirect URI enter',
+      known: nobody,
+      more: 'Each person connects their own calendar under Settings → You, for “In a meeting” beside their name. Until Google has checked the app it warns the people who connect it, stops at 100 of them, and while it is “Testing” lets go of each every seven days: ask Google to verify it early. An account on Google Workspace can use its own app instead, with none of that.',
+      copy: 'Copy the client ID and the client secret of the OAuth client to here.',
+    };
+  }
+  if (app.provider === 'microsoft_calendar') {
+    return {
+      make: <>In {there('Microsoft Entra')}, under App registrations, use the one for Teams or make a New registration for accounts in any organizational directory.</>,
+      where: 'Under Authentication add the Web platform, with this redirect URI',
+      known: nobody,
+      more: 'Under API permissions add the Microsoft Graph delegated permissions Calendars.ReadBasic, User.Read and offline_access. Each person connects their own work calendar under Settings → You, for “In a meeting” beside their name. Their organization may ask an administrator there to allow it first.',
+      copy: 'Copy the Application (client) ID and the Value of a client secret to here: the same as for Teams, if it is the same registration.',
+    };
+  }
   if (app.provider === 'microsoft') {
     return {
       make: <>In {there('Microsoft Entra')}, under App registrations, make a New registration for accounts in any organizational directory.</>,
@@ -671,7 +691,7 @@ function AppForm({ app }: { app: App }) {
   const save = useAction({
     request: (enabled: boolean) => put(`/platform/connectors/${app.provider}`, { enabled, client_id: form.client_id, ...(form.client_secret ? { client_secret: form.client_secret } : {}) }),
     invalidate: [['connector-apps'], ['connectors']],
-    success: (d: App) => (d.offered ? (app.provider === 'microsoft' ? 'Saved. Customers can download the Teams app.' : `Saved. Customers can connect ${app.name}.`) : 'Saved'),
+    success: (d: App) => (d.offered ? (app.provider === 'microsoft' ? 'Saved. Customers can download the Teams app.' : app.calendar ? `Saved. People can connect their ${app.name}.` : `Saved. Customers can connect ${app.name}.`) : 'Saved'),
   });
   const wrong = fieldErrors(save.error);
   return (

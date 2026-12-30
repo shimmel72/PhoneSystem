@@ -135,6 +135,7 @@ import { startWebhookWorker } from './services/webhooks.js';
 import { ringNotices } from './services/ring-notice.js';
 import { startConnectorWorker, sweepConnectors } from './services/connectors/jobs.js';
 import { startTeamsPresence } from './services/connectors/microsoft.js';
+import { startCalendars } from './services/calendars.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { manifestFor, shellFor } from './lib/brand-page.js';
@@ -1032,6 +1033,8 @@ const server = app.listen(PORT, () => {
   startConnectorWorker();
   // "In a call" in Microsoft Teams. Heard on every node; written by the leader only.
   startTeamsPresence();
+  // People's own calendars, for "In a meeting". Read by the leader only, every ten minutes.
+  startCalendars();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

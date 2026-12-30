@@ -20,6 +20,7 @@ import { SsoCard } from '../components/sso';
 import { IntegrationsCard } from '../components/integrations';
 import { ConnectedServicesCard, ConnectorAppsCard } from '../components/connected-services';
 import { TeamsAppCard, TeamsPresenceCard } from '../components/teams-app';
+import { CalendarsCard, OwnCalendarAppCard } from '../components/calendars';
 import { MediaLibrary } from '../components/media-picker';
 import { MaintenanceCard } from '../components/maintenance';
 import { SoftphoneSettingsCard } from '../components/softphone';
@@ -128,6 +129,7 @@ export function Settings() {
             <TimeZoneCard />
             <RingNoticeCard />
             <TeamsPresenceCard />
+            <CalendarsCard />
             <CallingBrowsersCard />
             <PasswordCard />
             <SecondFactorCard />
@@ -237,6 +239,7 @@ export function Settings() {
           <>
             {may('GET /api/connectors') && <ConnectedServicesCard key={`${tenant.id}`} params={params} />}
             {may('GET /api/connectors/teams') && <TeamsAppCard key={`teams-${tenant.id}`} params={params} />}
+            {may('GET /api/connectors/calendar-apps') && <OwnCalendarAppCard key={`calendars-${tenant.id}`} params={params} />}
             <IntegrationsCard params={params} />
           </>
         )}

@@ -5,6 +5,8 @@ import { carriesPhi } from '../../lib/phi.js';
 import { decrypt, encrypt } from '../../lib/secrets.js';
 import { noticeOfConnectionStopped } from '../account-notices.js';
 import { CRM_NOTICES, UNKNOWN } from './crm.js';
+import google from './google.js';
+import microsoftCalendar from './microsoft-calendar.js';
 import hubspot from './providers/hubspot.js';
 import microsoft from './providers/microsoft.js';
 import salesforce from './providers/salesforce.js';
@@ -23,6 +25,20 @@ import zoho from './providers/zoho.js';
  */
 
 export const PROVIDERS = { slack, hubspot, zoho, zendesk, salesforce, microsoft };
+
+/**
+ * A person's own calendar (../calendars.js). Registered by the owner like the
+ * others, but connected by each person for themselves, so in none of the lists
+ * above: nothing that goes through an account's connections ever meets one.
+ */
+export const CALENDARS = { google_calendar: google, microsoft_calendar: microsoftCalendar };
+const serviceOf = (id) => PROVIDERS[id] ?? CALENDARS[id];
+
+/** One the owner can register: a connected service or a calendar. */
+export function appNamed(id) {
+  if (!Object.hasOwn(PROVIDERS, id) && !Object.hasOwn(CALENDARS, id)) throw new HttpError(404, 'There is no such service');
+  return serviceOf(id);
+}
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [
@@ -57,7 +73,7 @@ export function offered(id) {
 
 /** What signs this portal in at the service. For the moment it is needed, and never for an answer. */
 export function appFor(id) {
-  if (!offered(id)) throw new HttpError(409, `${PROVIDERS[id].name} is not available here at the moment.`);
+  if (!offered(id)) throw new HttpError(409, `${serviceOf(id).name} is not available here at the moment.`);
   const app = appRow(id);
   return { clientId: app.client_id, clientSecret: decrypt(app.client_secret) };
 }
@@ -66,17 +82,18 @@ export function appFor(id) {
 export function shownApp(id) {
   const app = appRow(id);
   const count = db
-    .prepare("SELECT COUNT(DISTINCT tenant_id) AS accounts, COUNT(DISTINCT CASE WHEN status != 'ok' THEN tenant_id END) AS stopped FROM connections WHERE provider = ?")
+    .prepare(`SELECT COUNT(DISTINCT tenant_id) AS accounts, COUNT(DISTINCT CASE WHEN status != 'ok' THEN tenant_id END) AS stopped FROM ${CALENDARS[id] ? 'calendar_connections' : 'connections'} WHERE provider = ?`)
     .get(id);
   return {
     provider: id,
-    name: PROVIDERS[id].name,
+    name: serviceOf(id).name,
     enabled: Boolean(app?.enabled),
     client_id: app?.client_id ?? '',
     has_secret: Boolean(app?.client_secret),
     offered: offered(id),
     redirect_address: redirectAddress(),
-    help: PROVIDERS[id].help,
+    help: serviceOf(id).help,
+    ...(CALENDARS[id] && { calendar: true }),
     ...count,
   };
 }
@@ -87,7 +104,7 @@ export function saveApp(id, { enabled, client_id: clientId, client_secret: secre
   const same = was && was.client_id === clientId;
   const kept = secret ? encrypt(secret) : same ? was.client_secret : '';
   if (enabled && !clientId) throw new HttpError(422, 'Validation failed', { client_id: 'The client ID, from the page of your app' });
-  const wrongId = clientId && PROVIDERS[id].clientIdProblem?.(clientId);
+  const wrongId = clientId && serviceOf(id).clientIdProblem?.(clientId);
   if (wrongId) throw new HttpError(422, 'Validation failed', { client_id: wrongId });
   if (enabled && !kept) {
     throw new HttpError(422, 'Validation failed', { client_secret: was?.client_secret ? 'The secret of this other app' : 'The client secret, from the page of your app' });

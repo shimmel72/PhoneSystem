@@ -11,8 +11,9 @@ import { callWatch } from './call-watch.js';
  * What has to hold:
  *
  *   It only looks. It reads who is on a call (services/call-watch.js), which
- *   phones are on, which pages are open and whether a line is on do not
- *   disturb, and changes none of them. Nothing the switch reads is written
+ *   phones are on, which pages are open, whether a line is on do not
+ *   disturb, and whether somebody's own calendar says they are busy now
+ *   (services/calendars.js), and changes none of them. Nothing the switch reads is written
  *   here, so no call goes anywhere else for it, and 911 least of all.
  *
  *   "On a call" is all that is ever said of a call. Not with whom, not which
@@ -117,7 +118,25 @@ export function onDnd(tenantId) {
 
 // ------------------------------------------------------------ what is shown ---
 
-const SAID = { available: 'Available', away: 'Away', on_call: 'On a call', dnd: 'Do not disturb', phone: 'Phone on', offline: 'Offline' };
+const SAID = { available: 'Available', away: 'Away', on_call: 'On a call', meeting: 'In a meeting', dnd: 'Do not disturb', phone: 'Phone on', offline: 'Offline' };
+
+/**
+ * Whether a calendar of theirs says they are busy at this moment. Of an
+ * account, everybody at once; `userId` for one. Only start and end are ever
+ * known: what the meeting is is not, and is not said.
+ */
+function inMeetings(tenantId, at = Date.now()) {
+  return new Set(
+    db.prepare(
+      `SELECT DISTINCT b.user_id FROM calendar_busy b JOIN calendar_connections c ON c.id = b.connection_id AND c.status = 'ok'
+        WHERE c.tenant_id = ? AND b.starts_at <= ? AND b.ends_at > ?`,
+    ).all(tenantId, at, at).map((r) => r.user_id),
+  );
+}
+export function busyNow(userId, at = Date.now()) {
+  const u = db.prepare('SELECT tenant_id FROM users WHERE id = ?').get(Number(userId));
+  return Boolean(u?.tenant_id && presenceOn(tenantRow(u.tenant_id)) && inMeetings(u.tenant_id, at).has(Number(userId)));
+}
 
 /** Everybody on the account as they are at this moment, by id. */
 function everybody(tenant) {
@@ -125,6 +144,7 @@ function everybody(tenant) {
   // Not where this process has no link to the switch: asking must not make one.
   const phonesOn = switchLink() === null ? new Set() : asterisk().registeredExtensions(tenant.id);
   const quiet = onDnd(tenant.id);
+  const meeting = inMeetings(tenant.id, at);
   const withPhone = new Set(
     db.prepare("SELECT user_id, number FROM extensions WHERE tenant_id = ? AND status = 'active' AND user_id IS NOT NULL").all(tenant.id)
       .filter((l) => phonesOn.has(String(l.number))).map((l) => l.user_id),
@@ -145,6 +165,7 @@ function everybody(tenant) {
       let state = 'offline';
       if (quiet.has(p.id)) state = 'dnd';
       else if (onCall) state = 'on_call';
+      else if (meeting.has(p.id)) state = 'meeting';
       else if (p.manual === 'away' || (page && at - used >= AWAY_MS)) state = 'away';
       else if (page) state = 'available';
       else if (withPhone.has(p.id)) state = 'phone';

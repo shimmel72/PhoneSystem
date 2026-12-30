@@ -11,6 +11,8 @@ Five services a customer can connect to their account:
   or the lead.
 - **[Zendesk](#zendesk)**: a missed call or a voicemail is a ticket there, for the
   customer it was from.
+- **[Calendars](#calendars)**: "In a meeting" beside somebody's name while their
+  own Google or Outlook calendar says they are busy. Each person connects their own.
 - **[Who is calling](#who-is-calling)**: a notice on the open portal while a phone
   rings, with the contact in HubSpot, Zoho CRM, Salesforce or Zendesk if there is one. This one
   needs no setting up. With the [browser extension](browser-extension.md) it is there
@@ -724,6 +726,98 @@ list of agents.
 - **Where the portal connects to** is made from the name alone and is always
   `<name>.zendesk.com`. Nothing somebody types can send it anywhere else.
 - **Disconnecting** gives the approval back, and Zendesk forgets it.
+
+# Calendars
+
+"In a meeting" beside somebody's name, in the Directory, in Chat and on the
+browser phone, while their own calendar says they are busy. Google Calendar and
+the Outlook calendar of Microsoft 365. It is part of [who is available](presence.md),
+and only for an account that shows that.
+
+**Not tried against Google or Microsoft themselves yet**: built from their own
+pages (Google's *Freebusy: query* and its OAuth guide for web server apps;
+Microsoft's *calendar: getSchedule* and its authorization code flow) and tried
+against a stand-in on the test machine.
+
+What has to hold, and does:
+
+- **It changes what colleagues see, and nothing else.** A phone rings in a meeting
+  as it rings out of one. Nothing of it reaches the switch, so 911, 988 and a
+  dispatcher calling back are as they were. Do not disturb, and being on a call,
+  show before it; *Away* after it.
+- **Each person connects their own**, and nobody else can, see it, or take it
+  away: not an administrator, not you.
+- **Only when they are busy**, for the next 24 hours, as start and end. Not what a
+  meeting is called, where, or who else is in it. Tentative, free, out-of-office and
+  working-elsewhere entries are left out, and so is anything of a whole day or more.
+
+## 1. Setting it up, once (you)
+
+**Settings → System → Services customers can connect**, as for the others. Each is
+off until you save it.
+
+**Google Calendar.** In Google Cloud, in a project with the Google Calendar API
+switched on, make an OAuth client of type *Web application*, with the portal's
+redirect address (`https://YOUR-PORTAL/api/connectors/callback`) as an authorized
+redirect URI. Its consent screen asks for one scope:
+`https://www.googleapis.com/auth/calendar.freebusy`. That scope cannot read what a
+meeting is called. Paste the client ID and secret.
+
+An app of type *External* that Google has not checked warns everybody who connects
+it, stops at **100 people** for good, and while it is in *Testing* lets go of each
+of them every **seven days** (they see **Connect again**). Ask Google to verify it
+before you offer it widely: that takes weeks. Meanwhile an account on Google
+Workspace can use its own app (step 2).
+
+**Outlook calendar (Microsoft 365).** The registration in Microsoft Entra that Teams
+uses will do, or a new one for accounts in any organizational directory, with the
+same redirect URI under *Web*. Under *API permissions* add the Microsoft Graph
+**delegated** permissions `Calendars.ReadBasic`, `User.Read` and `offline_access`.
+`User.Read` is there because Microsoft's free and busy has to be asked for the
+person's own address, and nothing smaller reads it. Paste the Application (client)
+ID and a client secret. Work and school accounts only: Microsoft does not give free
+and busy for a personal one.
+
+## 2. An account's own Google app (your customer)
+
+**Settings → Integrations → Your own Google app for calendars**, for the account's
+own administrators. In their Google Workspace they make a project whose consent
+screen is *Internal*, with the same API, scope and redirect URI, and paste the
+client ID and secret here. Their people then connect Google Calendar with it,
+instead of yours, without Google's warning or its limits. Switching it off, or
+changing it, means each of them connects again.
+
+## 3. Connecting one's own (each person)
+
+**Settings → You → Your calendar**, or **Password and sign-in** on the page of
+somebody who only has a phone. **Connect Google Calendar** or **Connect Outlook
+calendar**, sign in there and allow it, and they are back where they began. It
+is read at once, then every ten minutes. **Disconnect** forgets it here and, for
+Google, gives the key back there too. Microsoft has no way to give one back: they
+remove the app under their Microsoft account's apps if they want.
+
+## 4. What is kept
+
+| | |
+|---|---|
+| The keys | One encrypted value per calendar. Never shown, never logged |
+| When they are busy | Start and end of each, for the next 24 hours, replaced whole at each look and gone once it ends. Not the name, the place, the people or the calendar's own words |
+| That it is connected | Until they disconnect it or their login is deleted. Deleting the login gives Google's key back as well |
+
+A calendar that does not answer keeps what it said last, which runs out by itself.
+One whose key was taken away there shows nothing and says **Connect again** on the
+person's own page. Somebody whose login is switched off shows nothing, and keeps it
+for when they are back. An account that stops showing who is available reads nothing.
+Only the leading server reads, every ten minutes.
+
+## 5. When something is wrong
+
+| What it says | What happened | What to do |
+|---|---|---|
+| **Connect again** | The person took it away there, Google let go of it (an app still in *Testing* does after seven days), or the account changed its own app | Press **Connect again** |
+| *"Google did not complete it"* | Usually the client secret, or the scope was not ticked on Google's page | The server's log says what Google answered |
+| Microsoft says an administrator has to approve it | Their organization does not let people allow apps themselves | An administrator there allows it, once, in Microsoft Entra |
+| Not shown at all | Nothing is busy now, the entry is tentative or a whole day, or the account does not show who is available | |
 
 # Who is calling
 

@@ -682,6 +682,8 @@ export const POLICY = {
   // The Teams app: whether there is one, and the file itself. Nothing secret in either.
   'GET /api/connectors/teams': 'SR',
   'GET /api/connectors/teams-app.zip': 'SR',
+  'GET /api/connectors/calendar-apps': 'F',
+  'PUT /api/connectors/calendar-apps/:provider': 'F',
   'POST /api/connectors/:provider/start': 'F',
   'POST /api/connectors/finish': 'F',
   'POST /api/connectors/confirm': 'F',
@@ -751,6 +753,11 @@ export const POLICY = {
   'PUT /api/my/ring-notice': 'F',
   'GET /api/my/teams-presence': 'F',
   'PUT /api/my/teams-presence': 'F',
+  // A person's own calendar: theirs to connect, and nobody of the platform's.
+  'GET /api/my/calendars': 'F',
+  'POST /api/my/calendars': 'F',
+  'POST /api/my/calendars/finish': 'F',
+  'DELETE /api/my/calendars/:id': 'F',
 
   // live
   'GET /api/live/stream': 'F',
