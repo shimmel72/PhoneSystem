@@ -355,8 +355,11 @@ describe('setting a password from a welcome link', () => {
    * hit, and the one a unit test of the token cannot see.
    */
   const linkFrom = (email) => {
-    const body = [...smtp.received].reverse().find((m) => m.includes(email));
-    assert.ok(body, `no message was sent to ${email}`);
+    // The newest message naming them that carries a link: a new administrator
+    // is also named in the notice the account's other administrators get.
+    const named = [...smtp.received].reverse().filter((m) => m.includes(email));
+    assert.ok(named.length, `no message was sent to ${email}`);
+    const body = named.find((m) => /set-password/.test(m.replace(/=\r?\n/g, ''))) ?? named[0];
     // Decoded, not just unwrapped. A URL with a query string goes out
     // quoted-printable: the '=' in "?token=" is itself encoded as "=3D", and
     // an '=' at the end of a line is a soft wrap rather than a character. Read
