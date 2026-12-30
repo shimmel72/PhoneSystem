@@ -12,6 +12,7 @@ import { randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
 import { tabFilesHere, teamsApp, teamsAppZip } from '../lib/teams-app.js';
+import { lookAgain } from '../services/connectors/microsoft.js';
 import { requireRole } from '../middleware/auth.js';
 import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
@@ -68,7 +69,7 @@ router.get(
         available,
         checked: !unchecked(tenant),
         can_connect: own,
-        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }) })),
+        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }), ...(p.presence && { presence: true }) })),
         connections,
         notices: NOTICES,
         // To choose from. Only for somebody who can.
@@ -214,7 +215,7 @@ router.post(
       if (err.status !== 409) throw err;
       // Approved for nothing: not left lying there.
       notConnected(login);
-      return fail('full');
+      return fail(err.taken ? 'taken' : 'full');
     }
     ensureCursors();
     log(req, tenant, made.again ? 'reconnected' : 'made', made.connection, { how: 'approval', company: place.externalName });
@@ -264,7 +265,12 @@ const ids = z.array(z.number().int().positive()).max(1000);
 const lineSchema = z.object({ dids: ids, extensions: ids }).nullable();
 const crmSchema = z.object({ unknown: z.enum(UNKNOWN), recording_link: z.boolean(), words: z.boolean() });
 const settingsSchema = (c) =>
-  z.object({ events: z.array(z.enum(kindsOf(c.provider))), lines: lineSchema, ...(PROVIDERS[c.provider].crm && { crm: crmSchema }) });
+  z.object({
+    events: z.array(z.enum(kindsOf(c.provider))),
+    lines: lineSchema,
+    ...(PROVIDERS[c.provider].crm && { crm: crmSchema }),
+    ...(PROVIDERS[c.provider].presence && { presence: z.boolean().optional() }),
+  });
 
 router.put(
   '/:id',
@@ -282,9 +288,17 @@ router.put(
       lines = { dids: own('dids', body.lines.dids), extensions: own('extensions', body.lines.extensions) };
       if (!lines.dids.length && !lines.extensions.length) throw new HttpError(422, 'Validation failed', { lines: 'Choose at least one number or line, or all of them' });
     }
-    const settings = { events: kindsOf(c.provider).filter((k) => body.events.includes(k)), lines, ...(body.crm && { crm: body.crm }) };
+    const settings = {
+      events: kindsOf(c.provider).filter((k) => body.events.includes(k)),
+      lines,
+      ...(body.crm && { crm: body.crm }),
+      // Kept as it was where it was not sent.
+      ...(PROVIDERS[c.provider].presence && { presence: body.presence ?? settingsOf(c).presence }),
+    };
     db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify(settings), c.id);
     log(req, tenant, 'updated', c, { before: settingsOf(c), after: settings });
+    // Shown or taken away now, not at the next look.
+    if (PROVIDERS[c.provider].presence) lookAgain();
     res.json({ data: shownConnection(connectionOf(tenant.id, c.id)) });
   }),
 );
@@ -294,7 +308,7 @@ router.delete(
   wrap(async (req, res) => {
     const tenant = account(req);
     const c = connectionOf(tenant.id, req.params.id);
-    // What was waiting goes with it.
+    // What was waiting goes with it, and what was shown in Teams.
     disconnect(c);
     log(req, tenant, 'removed', c);
     res.json({ data: connectionsOf(tenant.id) });
@@ -362,7 +376,7 @@ async function whoIsWhom(tenant, c, fresh) {
 function crmOf(req) {
   const tenant = ownAccount(req);
   const c = connectionOf(tenant.id, req.params.id);
-  if (!PROVIDERS[c.provider].crm) throw new HttpError(404, 'This service has no people to choose from');
+  if (!PROVIDERS[c.provider].owners) throw new HttpError(404, 'This service has no people to choose from');
   assertOffered(tenant, c.provider);
   if (c.status !== 'ok') throw new HttpError(409, `${PROVIDERS[c.provider].name} has to be connected again first.`);
   return { tenant, c };
@@ -396,6 +410,7 @@ router.put(
       }
     })();
     log(req, tenant, 'people', c, { people });
+    if (PROVIDERS[c.provider].presence) lookAgain();
     res.json({ data: await whoIsWhom(tenant, c, false) });
   }),
 );

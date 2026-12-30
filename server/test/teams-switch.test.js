@@ -7,20 +7,26 @@ import express from 'express';
 import { sameNumbers, slugOf } from './helpers/same-numbers.js';
 import { AMI_SECRET, NO_SWITCH, startSwitch, until } from './helpers/real-switch.js';
 import { sdp, sipHandset } from './helpers/sip-handset.js';
+import { microsoftStandIn } from './helpers/microsoft-stand-in.js';
 
 /**
  * Microsoft Teams with a real switch (docs/teams.md): the tab's key places a
- * call through the click to call every browser uses, and nothing else. What the
- * switch reads is the same letter for letter with Teams set up as without.
+ * call through the click to call every browser uses, and nothing else; and
+ * "In a call" is shown in Teams for an ordinary call and never for one with
+ * 911, 988 or 711, or a dispatcher calling back. What the switch reads is the
+ * same letter for letter with Teams set up as without.
  *
- * Every call that leaves goes to a pretend carrier on this machine, and nothing
- * is sent to Microsoft.
+ * Every call that leaves goes to a pretend carrier on this machine, and every
+ * request for Microsoft to a stand-in for it on this machine.
  */
+
+const ms = await microsoftStandIn();
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teams-switch-'));
 Object.assign(process.env, {
   DB_PATH: path.join(dir, 'test.db'), RECORDINGS_DIR: path.join(dir, 'recordings'), VOICEMAIL_DIR: path.join(dir, 'spool', 'voicemail'), FAX_DIR: path.join(dir, 'fax'),
   CDR_BACKFILL_FILE: 'off', MAIL_DRIVER: 'file', MAIL_OUTBOX: path.join(dir, 'outbox'), AUTO_APPLY: 'off', PUSH_PROVIDER: 'simulated', SWITCH_TIMEZONE: '',
+  PUBLIC_BASE_URL: 'https://portal.example.com', ...ms.env,
 });
 for (const name of ['OUTBOUND_DIAL_FORMAT', 'DIAL_988_AS', 'DIAL_711_AS']) delete process.env[name];
 
@@ -30,18 +36,31 @@ const { renderQueuesConf } = await import('../src/services/queue-config.js');
 const { clickRouter } = await import('../src/routes/click.js');
 const { errorHandler } = await import('../src/lib/http.js');
 const { makeCode } = await import('../src/lib/calling-browsers.js');
-const { saveApp } = await import('../src/services/connectors/index.js');
+const services = await import('../src/services/connectors/index.js');
+const { saveApp } = services;
+const { startTeamsPresence } = await import('../src/services/connectors/microsoft.js');
 
 const T = 1;
 const CARRIER = '127.0.0.71';
 migrate();
-sameNumbers(db, { accounts: [T], trunkHost: () => CARRIER });
+const made = sameNumbers(db, { accounts: [T], trunkHost: () => CARRIER })[T];
 for (const table of ['business_hours', 'holidays', 'spam_settings', 'call_blocks']) db.prepare(`DELETE FROM ${table}`).run();
 db.prepare("UPDATE recording_settings SET mode = 'off'").run();
 const holder = (n) => db.prepare('SELECT user_id FROM extensions WHERE number = ?').get(String(n)).user_id;
 const files = () => [render.renderPjsipConf(T), render.renderDialplan(T), render.renderOutbound(), render.renderFromPstn(), render.renderTrunks(), renderQueuesConf()].join('\n').replace(/^;.*\d{4}-\d\d-\d\dT.*$/gm, '');
 
-after(() => fs.rmSync(dir, { recursive: true, force: true }));
+// The desk phone, which has an address of its own for 911, is Dana's.
+const dana = Number(db.prepare("INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id) VALUES ('dana@same-1.example.com', 'Dana', 'x', 'customer_user', 1, ?)").run(T).lastInsertRowid);
+db.prepare("UPDATE extensions SET user_id = ? WHERE number = '1004'").run(dana);
+const DIRECT = '+12125552004';
+db.prepare("INSERT INTO dids (reseller_id, tenant_id, e164, destination_type, destination_id) VALUES (1, ?, ?, 'extension', ?)").run(T, DIRECT, made.line[1004]);
+const DANA_THERE = '77777777-7777-4777-8777-777777777777';
+ms.people(ms.tenant, [{ id: DANA_THERE, displayName: 'Dana', mail: 'dana@same-1.example.com' }]);
+
+after(() => {
+  ms.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
 
 describe('the Teams tab, on a real switch', { skip: NO_SWITCH }, () => {
   let pbx;
@@ -68,7 +87,7 @@ describe('the Teams tab, on a real switch', { skip: NO_SWITCH }, () => {
     without = files();
     // The owner registers the portal at Microsoft.
     const owner = db.prepare("INSERT INTO users (email, name, password_hash, role) VALUES ('owner@platform.example.com', 'Owner', 'x', 'super_admin')").run().lastInsertRowid;
-    saveApp('microsoft', { enabled: true, client_id: '6b1d4e7a-3c2f-4a51-9e0b-2f7c8d9a1b3e', client_secret: 'stand-in' }, owner);
+    saveApp('microsoft', { enabled: true, client_id: ms.clientId, client_secret: ms.clientSecret }, owner);
     pbx = await startSwitch({
       dir,
       write: (put, { transport }) => {
@@ -122,6 +141,82 @@ describe('the Teams tab, on a real switch', { skip: NO_SWITCH }, () => {
     assert.match(left[0], /12125550143@/);
     assert.equal(desk.rung.length, 1);
     await quiet();
+  });
+
+  describe('"In a call" in Teams', () => {
+    let stop;
+    let desk;
+    const shown = () => ms.shownFor(ms.tenant, DANA_THERE);
+    const sets = () => ms.asks(/setPresence$/).length;
+    const onCall = () => until('the switch to say Dana is on a call', () => callWatch.stateOf(dana).onCall);
+    const settle = () => new Promise((done) => { setTimeout(done, 2500); });
+    let callWatch;
+    before(async () => {
+      ({ callWatch } = await import('../src/services/call-watch.js'));
+      const p = services.PROVIDERS.microsoft;
+      const url = new URL(p.authorizeUrl({ clientId: ms.clientId, redirectUri: 'https://portal.example.com/api/connectors/callback', state: 's' }));
+      const query = Object.fromEntries(new URL((await fetch(url, { redirect: 'manual' })).headers.get('location')).searchParams);
+      const place = await p.redeem({ ...services.appFor('microsoft'), query });
+      const { connection } = services.connect({ tenantId: T, provider: 'microsoft', ...place, by: 'boss' });
+      db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify({ events: [], lines: null, presence: true }), connection.id);
+      stop = startTeamsPresence({ every: 1000 });
+      desk = await pbx.phone({ user: `${slugOf(T)}-desk`, password: 'scratch-Secret-1', domain: `${slugOf(T)}.example.com`, reply: () => yes() });
+    });
+    after(() => stop?.());
+    afterEach(async () => {
+      await quiet();
+      await until('it to be cleared', () => !shown());
+      db.prepare('DELETE FROM emergency_calls').run();
+      ms.got.length = 0;
+    });
+
+    test('what the switch reads is still the same, with it connected and on', () => {
+      assert.equal(files(), without);
+    });
+
+    test('an ordinary call is shown, and hanging up clears it', async () => {
+      const { status, call } = await desk.dial('+12165550123');
+      assert.equal(status, 200);
+      await until('Teams to be told', () => shown());
+      assert.deepEqual([shown().availability, shown().activity], ['Busy', 'InACall']);
+      await call.bye();
+      await until('it to be cleared', () => !shown());
+      assert.equal(ms.asks(/clearPresence$/).length, 1);
+    });
+
+    for (const number of ['911', '988', '711']) {
+      test(`a call to ${number} is never shown`, async () => {
+        const { status, call } = await desk.dial(number);
+        assert.equal(status, 200, number);
+        await onCall();
+        await settle();
+        assert.equal(sets(), 0, number);
+        assert.equal(shown(), null);
+        await call.bye();
+      });
+    }
+
+    test('a call from 711 relay is never shown', async () => {
+      const relay = await pbx.sip({ address: CARRIER, user: '711' });
+      const { status, call } = await relay.dial(DIRECT);
+      assert.equal(status, 200);
+      await onCall();
+      await settle();
+      assert.equal(sets(), 0);
+      await call.bye();
+    });
+
+    test('the dispatcher calling back after a 911 call, from any number, is never shown', async () => {
+      db.prepare("INSERT INTO emergency_calls (tenant_id, kind, endpoint, device_id, caller_id, at) VALUES (?, '911', ?, (SELECT id FROM devices WHERE sip_username = ?), ?, datetime('now', '-3 minutes'))")
+        .run(T, `${slugOf(T)}-desk`, `${slugOf(T)}-desk`, DIRECT);
+      const back = await pbx.sip({ address: CARRIER, user: '+13105550911' });
+      const { status, call } = await back.dial(DIRECT);
+      assert.equal(status, 200);
+      await onCall();
+      await settle();
+      assert.equal(sets(), 0);
+      await call.bye();
+    });
   });
 
   test('911, 933, 988 and 711 ring nothing, however they are written', async () => {

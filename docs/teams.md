@@ -10,6 +10,10 @@ What it is not: Teams does not become a phone. Calls inside Teams to the
 telephone network (Microsoft's own Teams Phone, Direct Routing, Operator
 Connect) are not part of this, and the tab has no sound of its own.
 
+It can also show **"In a call"** in Teams while somebody is on one of their
+phones here (section 4), once an administrator of the customer's Microsoft 365
+has allowed it for their organization.
+
 Nothing of it is shown to anybody until the platform's owner has registered the
 portal at Microsoft, as below.
 
@@ -24,10 +28,17 @@ reseller's customers.
    with a Microsoft work account of your own company and open **App
    registrations → New registration**. Give it the portal's name, choose
    **Accounts in any organizational directory (Any Microsoft Entra ID tenant -
-   Multitenant)**, and register it. No redirect address is needed for the tab.
+   Multitenant)**. Under **Redirect URI** choose **Web** and give
+   `https://<the portal's address>/api/connectors/callback` (the portal shows
+   it on the form in step 4). The tab needs none; "In a call" does.
 2. Under **Certificates & secrets** add a **client secret**, and copy its
    **Value**, which Microsoft shows once.
-3. In the portal, **Settings → System → Services customers can connect →
+3. For "In a call": under **API permissions → Add a permission → Microsoft
+   Graph → Application permissions** add **Presence.ReadWrite.All** and
+   **User.Read.All**. Do not grant them for your own organization: each
+   customer's administrator grants them for theirs (section 4). Without them
+   the tab still works, and connecting "In a call" is refused at Microsoft.
+4. In the portal, **Settings → System → Services customers can connect →
    Microsoft Teams**: paste the **Application (client) ID** from the
    registration's Overview, and the secret, and press **Save and switch on**.
 
@@ -38,7 +49,8 @@ kept encrypted, is never shown again, and goes into no file anybody downloads.
 
 **Switch off for everybody** takes the tab away at once: the page stops being
 shown inside Teams, the download disappears, and tabs already open say the
-portal cannot be reached when they next call.
+portal cannot be reached when they next call. Nothing more is told to Teams of
+anybody's calls; what it shows runs out there within ten minutes.
 
 ## 2. Putting the app into a customer's Teams (an administrator of the account)
 
@@ -83,6 +95,63 @@ person may have, and it ends after 90 days unused.
   that computer. The portal keeps no list for the tab.
 - **Calling you now**: who is ringing the person, while the tab is open.
 - **Disconnect this tab** ends its key at the portal.
+
+## 4. "In a call" in Teams (an administrator of the account, and one of Microsoft 365)
+
+**Settings → Integrations → Connected services → Microsoft Teams → Connect**.
+The button sends whoever presses it to Microsoft, where an administrator of the
+company's Microsoft 365 (a Global Administrator or a Privileged Role
+Administrator) approves the portal for the whole organization: it may set
+people's presence, and read the list of people to match them. If the person
+pressing it is not one, Microsoft says so; an administrator there can press it
+from the same page, or approve the app later. Nothing is connected unless
+Microsoft says it was granted.
+
+One Microsoft 365 organization belongs to one account here: connecting it from a
+second account is refused.
+
+Once connected:
+
+- **Show "In a call" in Teams** is off until an administrator here ticks it.
+- **Who is who** matches each person here with a person there: by default the
+  one with the same email address (their mail address, or the name they sign in
+  with), or somebody else, or Nobody.
+- Each person can switch it off for themselves, under **Settings → You**
+  (or **Settings** on their own page): **Show "In a call" in Teams**.
+
+While a matched person is on a call on any of their phones, Teams shows them as
+**Busy, In a call**, said for ten minutes at a time and said again every five
+minutes while the call goes on. When the call ends it is taken away. Teams shows
+what it would have shown otherwise (their own Teams calls and meetings, their
+calendar) as it always does.
+
+What Teams is told: that the person is in a call. Never whom with, the number,
+or how long.
+
+**Never for 911.** Nothing is shown while somebody is on a call with 911, 933,
+988 or 711, rung by any of them or from relay, and what was shown is taken away
+the moment such a call begins. For an hour after anybody on the account called
+911, nothing is shown for anybody on the account, whoever they are on a call
+with: a dispatcher calling back can ring anybody there, from any number. A 933
+test is not a call to 911. None of it changes anything the switch does: what the
+switch reads is the same with it connected as without, letter for letter
+(`server/test/teams-switch.test.js`).
+
+**Disconnect** takes away at once what was shown, and nothing more is told to
+Teams. The approval stays in the customer's Microsoft 365 until an
+administrator there deletes the app under **Microsoft Entra → Enterprise
+applications**; taken away there, the connection here says it has to be
+connected again, and nothing more is tried.
+
+When Microsoft is slow or not there, nothing else waits: each request is given
+up after eight seconds, a person's calls are not held up by another's, and a
+connection that failed is not asked again for a minute. When Microsoft asks to
+wait (too many requests), nothing is asked until the time it gave. What was
+shown runs out in Teams by itself within ten minutes. Calls are not touched.
+
+Only one server of a cluster tells Teams (the one that runs the background
+jobs). The approval is all that is kept: the organization's ID, encrypted. The
+keys Microsoft gives for it are kept in memory for the hour they last.
 
 ## What it can and cannot do
 
@@ -144,10 +213,25 @@ in `server/test/teams-page.test.js`.
 | The owner's registration | `connector_apps`, provider `microsoft` (secret encrypted) |
 | The tab's key | `calling_browsers`, like any connected browser |
 | The cards | `web/src/components/teams-app.tsx`, and the owner's form in `connected-services.tsx` |
-| Tests | `server/test/teams-page.test.js` |
+| "In a call": what is told and when | `server/src/services/connectors/microsoft.js` |
+| Asking Microsoft | `server/src/services/connectors/microsoft-graph.js`, `providers/microsoft.js` |
+| The account's tick, and who is who | `connections` (`settings.presence`), `connection_people` |
+| Each person's own switch | `users.teams_presence` (on unless they switch it off) |
+| Tests | `server/test/teams-page.test.js`, `teams-presence.test.js`, `teams-switch.test.js`, with a stand-in for Microsoft (`test/helpers/microsoft-stand-in.js`) |
 
-Nothing of it is sent to Microsoft by the portal: the tab is a page a person's
-own Teams opens.
+For the tab, nothing is sent to Microsoft by the portal: the tab is a page a
+person's own Teams opens. For "In a call", the portal asks
+`login.microsoftonline.com` for a key and tells `graph.microsoft.com` who is in a
+call.
+
+What was read of Microsoft's documents for this: [Graph: setPresence](https://learn.microsoft.com/en-us/graph/api/presence-setpresence),
+[clearPresence](https://learn.microsoft.com/en-us/graph/api/presence-clearpresence),
+[List users](https://learn.microsoft.com/en-us/graph/api/user-list),
+[the client credentials flow and admin consent](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow),
+[throttling limits](https://learn.microsoft.com/en-us/graph/throttling-limits),
+[tab requirements](https://learn.microsoft.com/en-us/microsoftteams/platform/tabs/how-to/tab-requirements)
+and the [app manifest schema 1.17](https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json).
+It has been tried only against the stand-in, not against Microsoft itself.
 
 ## When it goes wrong
 
@@ -159,3 +243,7 @@ own Teams opens.
 | Teams says the page cannot be shown | The registration was switched off, or the portal is reached at another name than the one in the app | Switch it on; download the app again after changing the address |
 | The tab says a code does not work | It was used, is older than ten minutes, or Calling from web pages is off | Make a new code |
 | The tab asks for a code every time it opens | Teams on that computer keeps nothing for the page | Nothing in the portal changes this |
+| Connecting "In a call" ends at Microsoft with an error | The person is not an administrator there, or the permissions of section 1 step 3 are missing | An administrator there presses Connect; check the registration |
+| "That organization is connected to another account here" | It is: one Microsoft 365 belongs to one account | Disconnect it there first |
+| The connection says to connect it again | The approval was taken away in Microsoft 365 | Connect again |
+| Somebody is never shown | Not matched, matched to Nobody, switched off by them, or 911 was called on the account within the hour | Who is who; their own switch |

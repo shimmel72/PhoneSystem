@@ -105,8 +105,10 @@ export function saveApp(id, { enabled, client_id: clientId, client_secret: secre
 
 /** What it is told of, and for which lines: null is all of them. For a CRM, how as well. */
 export function settingsOf(c) {
-  const { events = [], lines = null, crm = {} } = JSON.parse(c.settings || '{}');
+  const { events = [], lines = null, crm = {}, presence = false } = JSON.parse(c.settings || '{}');
   return {
+    // Whether "In a call" is shown in Teams (microsoft.js). Off until somebody ticks it.
+    ...(PROVIDERS[c.provider]?.presence && { presence: presence === true }),
     events: kindsOf(c.provider).filter((k) => events.includes(k)),
     lines: lines && { dids: lines.dids ?? [], extensions: lines.extensions ?? [] },
     ...(PROVIDERS[c.provider]?.crm && {
@@ -183,6 +185,10 @@ function connected({ tenantId, provider, externalId = '', externalName = '', nam
       if (was.status === 'stopped') workingAgain(was.id);
       else goOn(was.id);
       return { connection: connectionOf(tenantId, was.id), again: true, old: was };
+    }
+    // Whose presence is written is decided by the organization, so it can be only one account's.
+    if (PROVIDERS[provider].oneAccount && externalId && db.prepare('SELECT 1 FROM connections WHERE provider = ? AND external_id = ? AND tenant_id != ?').get(provider, externalId, tenantId)) {
+      throw Object.assign(new HttpError(409, `That ${PROVIDERS[provider].name} organization is connected to another account here.`), { taken: true });
     }
     assertRoom(tenantId, provider);
     const id = db

@@ -1113,6 +1113,9 @@ export const ADDED_COLUMNS = [
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],
+  // Whether "In a call" is shown in Microsoft Teams for this person, where their
+  // account shows it at all (services/connectors/microsoft.js). Each person can switch it off.
+  ['users', 'teams_presence', 'INTEGER NOT NULL DEFAULT 1'],
   // Whether the account's people may connect a browser that places their calls
   // from any web page (lib/calling-browsers.js).
   ['tenants', 'browser_calling', 'INTEGER NOT NULL DEFAULT 0'],

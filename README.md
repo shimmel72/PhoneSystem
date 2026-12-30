@@ -2095,7 +2095,11 @@ Hidden until the platform's owner registers the portal at Microsoft (**Settings 
 System → Services customers can connect → Microsoft Teams**); an account's
 administrators then download the app under **Settings → Integrations** and upload it
 in the Teams admin center. `/teams` is the one page Teams' hosts may frame; every
-other page still refuses to be framed. [docs/teams.md](docs/teams.md).
+other page still refuses to be framed. Once an administrator of the customer's
+Microsoft 365 approves it (**Connected services → Microsoft Teams**), Teams can also
+show **In a call** while a matched person is on their phone here: never during a call
+with 911, 933, 988 or 711, nor for an hour after anybody on the account called 911, and
+each person can switch it off for themselves. [docs/teams.md](docs/teams.md).
 
 ### Hold music and prompts
 

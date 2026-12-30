@@ -10,6 +10,8 @@ import { boxForExtension } from '../services/voicemail.js';
 import { presentableNumbers, presentedBy } from '../services/caller-id.js';
 import { deviceEmergency } from '../services/e911.js';
 import { ringNotices } from '../services/ring-notice.js';
+import { offered } from '../services/connectors/index.js';
+import { lookAgain } from '../services/connectors/microsoft.js';
 
 export const router = Router();
 
@@ -72,6 +74,33 @@ router.put(
     db.prepare('UPDATE users SET ring_notice = ? WHERE id = ? AND tenant_id = ?').run(on ? 1 : 0, req.user.id, req.user.tenant_id);
     audit(req, { action: on ? 'ring_notice.on' : 'ring_notice.off', entity: 'user', entityId: req.user.id, tenantId: req.user.tenant_id });
     res.json({ data: ringNotice(req.user) });
+  }),
+);
+
+/**
+ * "In a call" in Microsoft Teams, while this person is on one of their phones
+ * (services/connectors/microsoft.js). Whether their account shows it, whether
+ * they are matched to somebody there, and whether they have it on themselves.
+ */
+const teamsPresence = ({ id, tenant_id: tenantId, is_staff: staff }) => {
+  const row = !staff && tenantId ? db.prepare('SELECT teams_presence FROM users WHERE id = ? AND tenant_id = ?').get(id, tenantId) : null;
+  const c = row && db.prepare("SELECT id, settings FROM connections WHERE tenant_id = ? AND provider = 'microsoft' AND status = 'ok' ORDER BY id LIMIT 1").get(tenantId);
+  const shown = Boolean(c && JSON.parse(c.settings || '{}').presence === true && offered('microsoft'));
+  return { account: shown, on: Boolean(row?.teams_presence) };
+};
+
+router.get('/teams-presence', wrap((req, res) => res.json({ data: teamsPresence(req.user) })));
+
+router.put(
+  '/teams-presence',
+  wrap((req, res) => {
+    const { on } = parse(z.object({ on: z.boolean() }), req.body ?? {});
+    if (req.user.is_staff || !req.user.tenant_id) throw new HttpError(403, 'Only for somebody with a line on this account');
+    db.prepare('UPDATE users SET teams_presence = ? WHERE id = ? AND tenant_id = ?').run(on ? 1 : 0, req.user.id, req.user.tenant_id);
+    audit(req, { action: on ? 'teams_presence.on' : 'teams_presence.off', entity: 'user', entityId: req.user.id, tenantId: req.user.tenant_id });
+    // Taken away in Teams now, not at the next look.
+    lookAgain();
+    res.json({ data: teamsPresence(req.user) });
   }),
 );
 

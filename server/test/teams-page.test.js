@@ -176,8 +176,8 @@ describe('once it is registered', () => {
     const said = (await portal.call('/connectors/teams', { token: admin })).body.data;
     assert.deepEqual(said, { offered: true, calling_on: true, problem: '', download: '/api/connectors/teams-app.zip' });
     assert.equal((await portal.call('/connectors/teams', { token: user })).status, 403, 'not somebody with a page of their own only');
-    // Nobody connects Teams the way a CRM is connected: it is downloaded.
-    assert.deepEqual((await portal.call('/connectors', { token: admin })).body.data.services.map((s) => s.id), []);
+    // The app is downloaded. What is connected is "In a call" (teams-presence.test.js), by approving it at Microsoft.
+    assert.deepEqual((await portal.call('/connectors', { token: admin })).body.data.services.map((s) => [s.id, s.presence, s.by_address]), [['microsoft', true, false]]);
 
     const res = await fetch(`${portal.base}/connectors/teams-app.zip`, { headers: { authorization: `Bearer ${admin}` } });
     assert.equal(res.status, 200);

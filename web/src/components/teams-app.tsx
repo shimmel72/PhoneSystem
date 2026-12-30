@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
-import { Button, Card, CardHeader, ErrorNote } from './ui';
+import { put, useAction } from '../lib/hooks';
+import { Button, Card, CardHeader, ErrorNote, Toggle } from './ui';
 
 /**
  * The app for Microsoft Teams, under Settings → Integrations
@@ -47,6 +48,34 @@ export function TeamsAppCard({ params }: { params: Record<string, any> }) {
         <p className={quiet}>
           The call is made on the person’s own desk phone or app, with its caller ID, limits and 911 address; Teams itself places nothing, and the tab has no sound. It never dials 911: that is dialled on the phone. Calls inside Teams to the telephone network are not part of this.
         </p>
+      </div>
+    </Card>
+  );
+}
+
+type Mine = { account: boolean; on: boolean };
+
+/**
+ * "In a call" in Teams, for oneself: shown where the account has it on, and
+ * switched off by the person if they would rather it were not.
+ */
+export function TeamsPresenceCard() {
+  const { data } = useQuery({ queryKey: ['my-teams-presence'], queryFn: () => api<Mine>('/my/teams-presence', { background: true }), retry: false });
+  const save = useAction({
+    request: (on: boolean) => put('/my/teams-presence', { on }),
+    invalidate: [['my-teams-presence']],
+    success: (d: Mine) => (d.on ? 'Teams shows “In a call” while you are on your phone' : 'Switched off. Teams is told nothing of your calls'),
+  });
+  if (!data?.account) return null;
+  return (
+    <Card>
+      <CardHeader title="Microsoft Teams" subtitle="“In a call” in Teams while you are on one of your phones here" />
+      <div className="space-y-3 p-5">
+        <Toggle checked={data.on} label="Show “In a call” in Teams" disabled={save.isPending} onChange={(on) => save.mutate(on)} />
+        <p className={quiet}>
+          Teams is told only that you are in a call, for ten minutes at a time while it goes on, and nothing of whom it is with. Nothing is shown for calls with 911, 933, 988 or 711, or for an hour after anybody on your account has called 911.
+        </p>
+        <ErrorNote error={save.error} />
       </div>
     </Card>
   );

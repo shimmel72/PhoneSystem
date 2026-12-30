@@ -148,7 +148,7 @@ describe('an account’s data', () => {
     assert.match(res.headers.get('content-disposition'), /attachment; filename="acme-data-\d{4}-\d{2}-\d{2}\.zip"/);
     const files = unzip(res.buf);
     assert.deepEqual(Object.keys(files).sort(), [
-      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'calling-browsers.csv', 'connected-services.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
+      'README.txt', 'account.json', 'activity-log.csv', 'call-records.csv', 'calling-browsers.csv', 'connected-people.csv', 'connected-services.csv', 'credits.csv', 'devices.csv', 'extensions.csv',
       'invoice-items.csv', 'invoices.csv', 'numbers.csv', 'payments.csv', 'shared-contacts.csv', 'sites.csv',
       'toll-free-forms.csv', 'users.csv',
     ]);
@@ -159,6 +159,8 @@ describe('an account’s data', () => {
     assert.doesNotMatch(files['call-records.csv'], /c-other/, 'another account’s call is in the export');
     assert.match(files['connected-services.csv'], /Slack,#front-desk,,missed,every number and line/);
     assert.doesNotMatch(files['connected-services.csv'], /#theirs/);
+    // Who was matched to whom there, by hand (a CRM's owners, or a person in Teams), with nothing of another account.
+    assert.match(files['connected-people.csv'], /^service,connection,user_id,email,matched_to/);
     assert.match(files['invoices.csv'], /INV-1/);
     assert.match(files['payments.csv'], /check/);
     assert.match(files['README.txt'], /Not included: passwords/);

@@ -92,6 +92,8 @@ export const PERSONAL_ROUTES = [
   // Who is calling, while their own phone rings (services/ring-notice.js).
   'GET /api/my/ring-notice',
   'PUT /api/my/ring-notice',
+  'GET /api/my/teams-presence',
+  'PUT /api/my/teams-presence',
   'POST /api/system/originate',
   'GET /api/system/originate/:call',
   // Being told of it at once, on the same terms (lib/live-stream.js).

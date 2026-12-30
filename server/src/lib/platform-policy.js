@@ -749,6 +749,8 @@ export const POLICY = {
   'GET /api/my/phones': 'F',
   'GET /api/my/ring-notice': 'F',
   'PUT /api/my/ring-notice': 'F',
+  'GET /api/my/teams-presence': 'F',
+  'PUT /api/my/teams-presence': 'F',
 
   // live
   'GET /api/live/stream': 'F',

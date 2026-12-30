@@ -11,6 +11,7 @@ import {
 import { SignInBrand } from '../components/Brand';
 import { CallWith } from '../components/PhoneNumber';
 import { RingNoticeCard } from '../components/RingNotice';
+import { TeamsPresenceCard } from '../components/teams-app';
 import { CallingBrowsersCard } from '../components/calling-browsers';
 import { useSoftphoneStatus } from '../components/softphone';
 import { Forwarding } from './Profile';
@@ -228,6 +229,7 @@ export function MySettings() {
         <SecondFactorCard />
         <TimeZoneCard />
         <RingNoticeCard />
+        <TeamsPresenceCard />
         <CallingBrowsersCard />
       </div>
     </>
