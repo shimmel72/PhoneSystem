@@ -117,6 +117,16 @@ export function Users() {
     enabled: ready && may('GET /api/e911'),
   });
 
+  // Who the account's staff directory (Entra, Okta) manages: marked, and
+  // warned about on delete, since the directory would make them again.
+  const { data: managed = [] } = useQuery({
+    queryKey: ['staff-directory-people', params],
+    queryFn: () => api<{ user_id: number; state: string }[]>(`/staff-directory/people${qs(params)}`),
+    enabled: ready && (isCustomer ? user?.role === 'customer_admin' : !!current) && may('GET /api/staff-directory/people'),
+    retry: false,
+  });
+  const byDirectory = new Set(managed.filter((m) => m.state === 'managed').map((m) => m.user_id));
+
   // Kept only as an invalidation key: releasing somebody's service changes
   // the account's extension list, and whatever is showing it should re-read.
   const linesKey = ['extensions', params];
@@ -310,10 +320,17 @@ export function Users() {
     {
       key: 'status', header: 'Status',
       render: (u) => (
-        <Badge tone={statusTone(u.status)}>
-          <StatusDot tone={statusTone(u.status)} />
-          {u.status}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-1">
+          <Badge tone={statusTone(u.status)}>
+            <StatusDot tone={statusTone(u.status)} />
+            {u.status}
+          </Badge>
+          {byDirectory.has(u.id) && (
+            <span title="Added and switched off by your staff directory (Settings, Account, Staff directory)">
+              <Badge tone="info">Directory</Badge>
+            </span>
+          )}
+        </div>
       ),
     },
     {
@@ -476,7 +493,7 @@ export function Users() {
       )}
       {resetting && <ResetModal target={resetting} onClose={() => setResetting(null)} />}
       {lostPhone && <ResetTwoStep of="users" target={lostPhone} onClose={() => setLostPhone(null)} />}
-      {deleting && <DeleteModal target={deleting} onClose={() => setDeleting(null)} />}
+      {deleting && <DeleteModal target={deleting} byDirectory={byDirectory.has(deleting.id)} onClose={() => setDeleting(null)} />}
       {granting && (
         <GrantService target={granting} params={params} onClose={() => setGranting(null)} />
       )}
@@ -1139,7 +1156,7 @@ function ResetModal({ target, onClose }: { target: PortalUser; onClose: () => vo
  * drift, and a confirmation that promises one thing and does another is worse
  * than the bare confirm it replaced.
  */
-function DeleteModal({ target, onClose }: { target: PortalUser; onClose: () => void }) {
+function DeleteModal({ target, byDirectory = false, onClose }: { target: PortalUser; byDirectory?: boolean; onClose: () => void }) {
   const { data, isLoading } = useQuery({
     queryKey: ['user-deletion', target.id],
     queryFn: () => api<any>(`/users/${target.id}/deletion`),
@@ -1185,6 +1202,13 @@ function DeleteModal({ target, onClose }: { target: PortalUser; onClose: () => v
             Their login <span className="font-medium">{target.email}</span> goes, and cannot be
             recovered.
           </p>
+
+          {byDirectory && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
+              Your staff directory added {target.name}. Remove them in your directory first: while it
+              still has them, it adds them again at its next sync.
+            </p>
+          )}
 
           {lines.length > 0 && (
             <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3 dark:border-rose-900/50 dark:bg-rose-950/20">

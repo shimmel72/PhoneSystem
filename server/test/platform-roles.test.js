@@ -117,7 +117,7 @@ describe('the table names every route', () => {
     for (const name of ['tenants/:id', 'users/:id', 'extensions/:id', 'devices/:id', 'dids/:id', 'voicemail/boxes/:id', 'resellers/:id', 'staff/:id']) {
       assert.equal(POLICY[`DELETE /api/${name}`], 'F', name);
     }
-    for (const name of Object.keys(POLICY).filter((n) => /\/api\/(staff|recordings\/:id|mobile|app|softphone\/start)/.test(n))) assert.equal(POLICY[name], 'F', name);
+    for (const name of Object.keys(POLICY).filter((n) => /\/api\/(staff(\/|$)|recordings\/:id|mobile|app|softphone\/start)/.test(n))) assert.equal(POLICY[name], 'F', name);
   });
 });
 

@@ -17,6 +17,7 @@ import { SmsFactor } from '../components/SmsFactor';
 import { zoneLabel, zonesFor } from '../lib/timezones';
 import { ContractPanel } from '../components/account-closure';
 import { SsoCard } from '../components/sso';
+import { PlatformDirectoryCard, StaffDirectoryCard } from './StaffDirectory';
 import { IntegrationsCard } from '../components/integrations';
 import { ConnectedServicesCard, ConnectorAppsCard } from '../components/connected-services';
 import { MediaLibrary } from '../components/media-picker';
@@ -170,6 +171,8 @@ export function Settings() {
             {may('GET /api/contacts') && <ContactsCard tenant={tenant} canEdit={canEdit} />}
             {/* The account's own identity provider: its administrators' to set up. */}
             {canEdit && !isPlainUser && (isSuper || !isPlatform) && <SsoCard params={params} />}
+            {/* Entra or Okta adding and switching off people: the administrators' to set up, the provider's to read and switch off. */}
+            {!isPlainUser && may('GET /api/staff-directory') && <StaffDirectoryCard key={`directory-${tenant.id}`} params={params} />}
           </>
         )}
 
@@ -250,6 +253,7 @@ export function Settings() {
             {isPlatform && <SwitchCard />}
             {isSuper && <PlatformOptionsCard />}
             {isSuper && <ConnectorAppsCard />}
+            {isPlatform && may('GET /api/platform/directory') && <PlatformDirectoryCard />}
             {(isSuper || user?.role === 'reseller_admin') && <MaintenanceCard />}
 
             {tenantId && may('GET /api/system/config/:kind') && (

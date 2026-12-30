@@ -108,6 +108,7 @@ import { router as trustRoutes } from './routes/trust.js';
 import { router as onboardingRoutes } from './routes/onboarding.js';
 import { router as signupRoutes } from './routes/signup.js';
 import { router as ssoRoutes, configRouter as ssoConfigRoutes } from './routes/sso.js';
+import { router as staffDirectoryRoutes, platformRouter as platformDirectoryRoutes } from './routes/staff-directory.js';
 import { router as resellerProgrammeRoutes } from './routes/reseller-programme.js';
 import { router as integrationRoutes } from './routes/integrations.js';
 import { platformRouter as connectorAppRoutes, publicRouter as connectorPublicRoutes, router as connectorRoutes } from './routes/connectors.js';
@@ -569,6 +570,8 @@ secured.use('/calling-limits', callingLimitRoutes);
 secured.use('/test-calls', testCallRoutes);
 secured.use('/tenants', tenantRoutes);
 secured.use('/users', userRoutes);
+// An account's staff directory (Entra, Okta): its page, tokens, groups and waiting list.
+secured.use('/staff-directory', staffDirectoryRoutes);
 secured.use('/staff', staffRoutes);
 secured.use('/people', profileRoutes);
 secured.use('/endpoint-users', endpointUserRoutes);
@@ -609,6 +612,8 @@ secured.use('/platform/filings', filingRoutes);
 secured.use('/platform/call-traces', callTraceRoutes);
 secured.use('/platform/log-shipping', logShippingRoutes);
 secured.use('/platform/connectors', connectorAppRoutes);
+// Which accounts may connect a staff directory: routes/staff-directory.js.
+secured.use('/platform/directory', platformDirectoryRoutes);
 secured.use('/platform', platformRoutes);
 // Traceback, the do-not-originate list and know-your-customer records.
 secured.use('/trust', trustRoutes);

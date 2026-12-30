@@ -391,6 +391,21 @@ export const ACCOUNT_CHANGES = {
     subject: 'Single sign-on for your account was switched off',
     what: 'Single sign-on for this account was switched off. People sign in with their passwords, as before it was set up.',
   },
+  // The account's staff directory, switched on, changed or switched off
+  // (routes/staff-directory.js). Told like single sign-on: whoever controls
+  // it decides who has a login here, and can switch everybody off.
+  directory_on: {
+    subject: 'A staff directory was connected to your account',
+    what: 'A staff directory (Microsoft Entra ID or Okta) was switched on for this account. Whoever holds one of its tokens can now add people to the account and switch them off.',
+  },
+  directory_changed: {
+    subject: 'The staff directory for your account was changed',
+    what: 'The staff directory for this account was changed. Whoever holds one of its tokens can add people to the account and switch them off.',
+  },
+  directory_off: {
+    subject: 'The staff directory for your account was switched off',
+    what: 'The staff directory for this account was switched off. Its tokens no longer work. Nobody was switched off or removed: people stay as they are, and are added and removed in the portal again.',
+  },
   // A login became an administrator of a customer account: made as one,
   // promoted, or switched back on (routes/users.js). Told to the account's
   // other administrators whoever did it: an administrator can set up single
@@ -417,6 +432,9 @@ const NAMED = {
   sso_on: 'when somebody changes how its people sign in',
   sso_changed: 'when somebody changes how its people sign in',
   sso_off: 'when somebody changes how its people sign in',
+  directory_on: 'when somebody changes its staff directory',
+  directory_changed: 'when somebody changes its staff directory',
+  directory_off: 'when somebody changes its staff directory',
   admin_added: 'when somebody is given administrator access to it',
   chat_copy: 'when somebody asks for a copy of its team chat',
 };
@@ -453,6 +471,10 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
     ? change === 'sso_off'
       ? `If you did not ask for this and want it back, set it up again under Settings, Account, Single sign-on${where}, and tell ${tell} straight away.`
       : `If you did not ask for this, switch it off now: open Settings, then Account, then Single sign-on${where}, turn off “Offer single sign-on” and save, or press Remove. Then tell ${tell} straight away, and ask who made this change.`
+    : change.startsWith('directory_')
+      ? change === 'directory_off'
+        ? `If you did not ask for this, switch it on again under Settings, Account, Staff directory${where}, and tell ${tell} straight away.`
+        : `If you did not ask for this, switch it off now: open Settings, then Account, then Staff directory${where}, and press Switch off. Then tell ${tell} straight away, and ask who made this change.`
     : change === 'admin_added'
       ? `If you do not know why this was done, switch that login off now on the Users page${base ? ` (${base}/users)` : ''}, and tell ${tell} straight away.`
     : change === 'chat_copy'

@@ -400,6 +400,16 @@ export function noticeOfSsoChange({ tenantId, actor, apiKey = null, change, sign
   return noticeToAdministrators({ tenantId, actor, apiKey, change, signsInAt, offered, secondStep });
 }
 
+/**
+ * The account's staff directory was switched on, changed or switched off, or
+ * a token for it made or revoked: told like single sign-on, to every
+ * administrator but whoever did it, by name. `more` is what changed, as
+ * [label, value] rows, never a token. Answers how many.
+ */
+export function noticeOfDirectoryChange({ tenantId, actor, change, more = [] }) {
+  return noticeToAdministrators({ tenantId, actor, change, more });
+}
+
 /** What made a login an administrator, in the words the notice uses. */
 const BECAME = {
   created: 'A new login',

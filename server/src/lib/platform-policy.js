@@ -155,6 +155,22 @@ export const POLICY = {
   'POST /api/users/:id/authenticator-reset': 'F',
   'GET /api/users/:id/deletion': 'S',
   'DELETE /api/users/:id': 'F',
+  // An account's staff directory (routes/staff-directory.js). Support may
+  // switch it off, as a reseller may; every other change is the account's own
+  // administrator's. Who is waiting, and what the directory asked about whom,
+  // are named by email, so they are F.
+  'GET /api/staff-directory': 'SR',
+  'PUT /api/staff-directory': 'F',
+  'DELETE /api/staff-directory': 'S',
+  'POST /api/staff-directory/tokens': 'F',
+  'DELETE /api/staff-directory/tokens/:id': 'F',
+  'GET /api/staff-directory/groups': 'SR',
+  'PUT /api/staff-directory/groups/:id': 'F',
+  'GET /api/staff-directory/waiting': 'F',
+  'POST /api/staff-directory/waiting/:personId': 'F',
+  'GET /api/staff-directory/people': 'SR',
+  'POST /api/staff-directory/people/:id/unmanage': 'F',
+  'GET /api/staff-directory/log': 'F',
 
   // staff
   'GET /api/staff': 'F',
@@ -550,6 +566,8 @@ export const POLICY = {
   'DELETE /api/platform/filings/outages/:id': 'SB',
   'GET /api/platform/filings/outages.csv': 'SBR',
   'GET /api/platform/filings/subscribers.csv': 'F',
+  'GET /api/platform/directory': 'SBR',
+  'PUT /api/platform/directory': 'F',
   'GET /api/platform/call-traces': 'F',
   'POST /api/platform/call-traces': 'F',
   'POST /api/platform/call-traces/:id/stop': 'F',
