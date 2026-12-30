@@ -29,16 +29,24 @@ const GHOST = 'ghost@elsewhere-owned.example';
 const PASSWORD = `Gh0st-${crypto.randomBytes(9).toString('hex')}`;
 const ANN = 'admin@acme.demo.com';
 
-// Messages to GHOST are held until release() is called; `holding` resolves
-// when the first one arrives.
+// The welcome email to GHOST is held until release() is called; `holding`
+// resolves when it arrives. Only the welcome: anything else the portal sends
+// GHOST goes through, so the hold is always the one the test is about.
 let release;
 const released = new Promise((r) => (release = r));
 let held;
 const holding = new Promise((r) => (held = r));
 let saved = 0;
+// Once the tests are done nothing more is kept. The portal goes on sending
+// what it sends on its own (the demo's voicemail and fax notices) until it has
+// stopped, and the folder those would be written to is about to be removed.
+let over = false;
+const sockets = new Set();
 
 /** Just enough SMTP for nodemailer: no TLS, no sign-in, every message kept as a file. */
 const smtp = net.createServer((socket) => {
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
   let rcpt = [];
   let data = null;
   let buffer = '';
@@ -55,10 +63,11 @@ const smtp = net.createServer((socket) => {
         const to = rcpt;
         data = null;
         rcpt = [];
-        if (to.some((a) => a.toLowerCase() === GHOST)) {
+        if (to.some((a) => a.toLowerCase() === GHOST) && /^Subject: Your account on /m.test(body)) {
           held();
           await released;
         }
+        if (over) return;
         saved += 1;
         fs.writeFileSync(path.join(outbox, `${String(saved).padStart(4, '0')}.eml`), body);
         socket.write('250 kept\r\n');
@@ -100,10 +109,20 @@ before(async () => {
   });
   ids = chat.ids;
 });
-after(() => {
+after(async () => {
   release?.();
-  chat?.stop();
-  smtp.close();
+  // The portal first, and gone before the folder is: whatever it still sends
+  // on the way out is answered and not kept.
+  if (chat) {
+    const gone = chat.exited();
+    chat.stop();
+    let timer;
+    await Promise.race([gone, new Promise((r) => (timer = setTimeout(r, 10_000)))]);
+    clearTimeout(timer);
+  }
+  over = true;
+  for (const socket of sockets) socket.destroy();
+  await new Promise((r) => smtp.close(r));
   fs.rmSync(outbox, { recursive: true, force: true });
 });
 
@@ -122,13 +141,23 @@ test('the real administrators switched off while the welcome email is on its way
     body: { email: GHOST, name: 'Ghost Admin', password: PASSWORD, role: 'customer_admin', tenant_id: ids.tenant },
   });
   // The welcome email is with the mail server: the login is made and counts
-  // as an administrator, so Ann can now be switched off.
-  await holding;
+  // as an administrator, so Ann can now be switched off. Waited for with a
+  // limit: a welcome that never reaches the mail server is a failure to say
+  // so, not a wait for whatever the portal happens to send next.
+  let timer;
+  const limit = new Promise((r) => (timer = setTimeout(r, 20_000, 'no')));
+  const first = await Promise.race([holding.then(() => 'held'), create.then(() => 'answered'), limit]);
+  clearTimeout(timer);
+  if (first !== 'held') {
+    const answer = first === 'answered' ? (await create).text : 'no answer in 20 seconds';
+    assert.fail(`the welcome email did not reach the mail server while the login was being made (${answer})\n${chat.output.join('').slice(-2000)}`);
+  }
   const ann = await chat.call(`/users/${ids.ann}`, { method: 'PATCH', token: seller, body: { status: 'disabled' } });
   assert.equal(ann.status, 200, ann.text);
   release();
   const made = await create;
   assert.equal(made.status, 201, made.text);
+  assert.equal(made.body.data.welcome.status, 'sent', 'and the welcome email the gap was held open by went');
 
   let told = [];
   for (let i = 0; i < 50 && !told.length; i += 1) {
