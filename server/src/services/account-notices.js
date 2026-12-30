@@ -228,13 +228,17 @@ export function noticeToOthers({ kind, id, change, actor, recipients }) {
  * to the new address alone.
  */
 function accountAdmins(tenantId) {
+  return adminLogins(tenantId).map((r) => r.email);
+}
+
+/** The same, as the logins they are: each one's id and address. */
+function adminLogins(tenantId) {
   return db
     .prepare(
-      `SELECT email FROM users WHERE tenant_id = ? AND role = 'customer_admin' AND status = 'active'
+      `SELECT id, email FROM users WHERE tenant_id = ? AND role = 'customer_admin' AND status = 'active'
         ORDER BY id`,
     )
-    .all(Number(tenantId))
-    .map((r) => r.email);
+    .all(Number(tenantId));
 }
 
 /**
@@ -324,7 +328,7 @@ function roleOf(actor, apiKey, tenantId) {
 /**
  * One of the notices that name who did it (NAMED in email-templates.js), to
  * every active administrator of the account but whoever did it, and but the
- * addresses in `except`.
+ * logins whose ids are in `except`.
  *
  * Unlike the notices above, these name the person. They go only to the
  * account's own administrators, never to an address that may have changed
@@ -335,6 +339,12 @@ function roleOf(actor, apiKey, tenantId) {
  * Whoever did it is left out only when they did it in person: one signed in
  * with a key is told too, since the key may not be in their hands. Answers how
  * many administrators it is sent to.
+ *
+ * Left out by which login they are, never by address. An address is whatever
+ * somebody typed, and the one who typed it may have typed a real
+ * administrator's, in other capitals: left out by address, that administrator
+ * was left out with it, and told nothing of a login that could then switch
+ * them off.
  */
 function noticeToAdministrators({ tenantId, actor, apiKey = null, change, except = [], ...rest }) {
   const label = `${change} on tenant ${tenantId}`;
@@ -346,11 +356,11 @@ function noticeToAdministrators({ tenantId, actor, apiKey = null, change, except
     const who = [actor?.name, actor?.email && `(${actor.email})`].filter(Boolean).join(' ') || 'somebody';
     const by = `${who}, ${roleOf(actor, apiKey, row.id)}`;
     const left = new Set(
-      [...except, !apiKey && actor && !actor.is_staff && !actor.link ? actor.email : '']
-        .map((a) => String(a ?? '').trim().toLowerCase())
-        .filter(Boolean),
+      [...except, !apiKey && actor && !actor.is_staff && !actor.link ? actor.id : null]
+        .filter((id) => id !== null && id !== undefined)
+        .map(Number),
     );
-    const to = recipientsOf(accountAdmins(row.id)).filter((address) => !left.has(address.toLowerCase()));
+    const to = recipientsOf(adminLogins(row.id).filter((login) => !left.has(Number(login.id))).map((login) => login.email));
     deliver(
       to.map((address) =>
         accountChangeEmail({
@@ -399,7 +409,8 @@ const BECAME = {
 /**
  * A login became an administrator of the account: made as one, made one, or
  * switched back on as one. Told to the other administrators, not to the login
- * itself, whose address is whatever whoever made it typed. Answers how many.
+ * itself (`login.id`), whose address is whatever whoever made it typed.
+ * Answers how many.
  */
 export function noticeOfNewAdministrator({ tenantId, actor, apiKey = null, login, how }) {
   return noticeToAdministrators({
@@ -407,7 +418,7 @@ export function noticeOfNewAdministrator({ tenantId, actor, apiKey = null, login
     actor,
     apiKey,
     change: 'admin_added',
-    except: [login.email],
+    except: [login.id],
     whose: `${login.name} (${login.email})`,
     more: [['How', BECAME[how] ?? BECAME.created]],
   });

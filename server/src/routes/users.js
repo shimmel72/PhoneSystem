@@ -359,7 +359,7 @@ router.post(
     // off without the last-administrator check stopping it -- and a notice
     // that read the list afterwards found nobody left to tell.
     const told = body.role === 'customer_admin' && (body.status ?? 'active') === 'active'
-      ? { administrators_emailed: noticeOfNewAdministrator({ tenantId: tenant_id, actor: req.user, apiKey: req.apiKey, login: body, how: 'created' }) }
+      ? { administrators_emailed: noticeOfNewAdministrator({ tenantId: tenant_id, actor: req.user, apiKey: req.apiKey, login: { id: info.lastInsertRowid, name: body.name, email: body.email }, how: 'created' }) }
       : {};
 
     const welcome = await sendWelcome(info.lastInsertRowid, {
@@ -439,6 +439,21 @@ router.patch(
     }
     const target = assertManageable(req, req.params.id);
     const body = parse(userSchema.partial().omit({ password: true }), req.body);
+
+    // An address another login already answers to is refused here as it is on
+    // the create above: compared ignoring case, as signing in compares it. The
+    // table's own uniqueness is of the exact text, so ADMIN@ and admin@ were
+    // both let in -- and a notice that leaves somebody out by their address
+    // then left out the real administrator with it. Only when the address is
+    // being changed: the form sends the whole record back, and a row that
+    // already shares an address with another must still be editable.
+    if (
+      body.email !== undefined &&
+      body.email !== target.email &&
+      db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?) AND id != ?').get(body.email, target.id)
+    ) {
+      throw new HttpError(409, 'That email address already has an account');
+    }
 
     const sets = [];
     const params = [];
@@ -580,7 +595,7 @@ router.patch(
         tenantId: target.tenant_id,
         actor: req.user,
         apiKey: req.apiKey,
-        login: { name: body.name ?? target.name, email: body.email ?? target.email },
+        login: { id: target.id, name: body.name ?? target.name, email: body.email ?? target.email },
         how: target.role === 'customer_admin' ? 'restored' : 'promoted',
       });
     }

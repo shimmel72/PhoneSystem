@@ -221,6 +221,16 @@ router.patch(
     const target = loadStaff(req);
     const body = parse(staffSchema.partial().omit({ password: true }), req.body);
 
+    // As on the create above, ignoring case, as signing in compares it; only
+    // when the address is being changed (see the same check in routes/users.js).
+    if (
+      body.email !== undefined &&
+      body.email !== target.email &&
+      db.prepare('SELECT 1 FROM staff WHERE lower(email) = lower(?) AND id != ?').get(body.email, target.id)
+    ) {
+      throw new HttpError(409, 'That email address already has a staff login');
+    }
+
     const sets = [];
     const params = [];
     for (const key of ['email', 'name']) {
