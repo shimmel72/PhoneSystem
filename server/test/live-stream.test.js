@@ -240,14 +240,23 @@ describe('through the portal', () => {
   test('stops at once with 200 of them open, and takes no new one meanwhile', async () => {
     const own = await demoPortal({ prefix: 'live-stop-', env: { SHUTDOWN_GRACE_MS: '5000' } });
     try {
+      // 25 people with the eight browsers each that a person may have open.
+      // Two hundred people signing in was nearly all of this test's time: a
+      // sign-in is two bcrypt comparisons at full cost on purpose, which is
+      // half a minute of the one server's processor on a quiet machine and
+      // nearly two on a busy one, slowing every suite running beside it.
+      // Stopping hangs up on each connection, whoever's it is.
       const people = own.inDb(`
         const t = db.prepare("SELECT tenant_id, password_hash FROM users WHERE email = '${ADMIN}'").get();
         const add = db.prepare("INSERT INTO users (tenant_id, email, name, role, account_kind, password_hash) VALUES (?, ?, ?, 'customer_admin', 'portal', ?)");
-        return Array.from({ length: 200 }, (_, i) => (add.run(t.tenant_id, 'live' + i + '@acme.demo.com', 'Live ' + i, t.password_hash), 'live' + i + '@acme.demo.com'));`);
-      const tokens = [];
-      for (let i = 0; i < people.length; i += 20) tokens.push(...(await Promise.all(people.slice(i, i + 20).map((e) => own.login(e)))));
-      const streams = await Promise.all(tokens.map((t) => listenTo(own, t)));
+        return Array.from({ length: 25 }, (_, i) => (add.run(t.tenant_id, 'live' + i + '@acme.demo.com', 'Live ' + i, t.password_hash), 'live' + i + '@acme.demo.com'));`);
+      const tokens = await Promise.all(people.map((e) => own.login(e)));
+      const streams = await Promise.all(tokens.flatMap((t) => Array.from({ length: 8 }, () => listenTo(own, t))));
+      assert.equal(streams.length, 200);
       await until('all of them', () => streams.every((s) => events(s).includes('hello')));
+      // All still open: none took the place of another of the same person's.
+      await wait(100);
+      assert.ok(streams.every((s) => events(s).length === 1), 'every one of them is open');
       // With all of them open, the portal answers as it did.
       const asked = Date.now();
       for (let i = 0; i < 20; i++) assert.equal((await own.call('/auth/me', { token: tokens[i] })).status, 200);
