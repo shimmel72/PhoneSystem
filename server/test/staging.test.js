@@ -34,7 +34,11 @@ before(() => {
   const db = new Database(dbFile);
   const tenant = db.prepare("SELECT id FROM tenants LIMIT 1").get().id;
   db.prepare("INSERT INTO webhook_endpoints (tenant_id, url, secret, events) VALUES (?, 'https://customer.example/hook', 'enc:v1:x', 'call.completed')").run(tenant);
-  db.prepare("INSERT INTO tenant_sso (tenant_id, client_secret, enabled) VALUES (?, 'enc:v1:x', 1)").run(tenant);
+  db.prepare("INSERT INTO tenant_sso (tenant_id, client_secret, enabled, provider, idp_metadata_url) VALUES (?, 'enc:v1:x', 1, 'saml', 'https://idp.customer.example/metadata')").run(tenant);
+  // A customer's staff directory, switched on, with a token its Entra ID holds; and one revoked, to be left as it is.
+  db.prepare('INSERT INTO scim_settings (tenant_id, enabled) VALUES (?, 1)').run(tenant);
+  db.prepare("INSERT INTO scim_tokens (tenant_id, name, prefix, token_hash) VALUES (?, 'Entra', 'live1', 'x'), (?, 'Old', 'old1', 'y')").run(tenant, tenant);
+  db.prepare("UPDATE scim_tokens SET revoked_at = '2026-01-01 00:00:00', revoked_by = 'admin' WHERE prefix = 'old1'").run();
   db.prepare("INSERT INTO connector_apps (provider, enabled, client_id, client_secret) VALUES ('slack', 1, 'c', 'enc:v1:x')").run();
   const slack = db.prepare("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'slack', '#front-desk', 'enc:v1:x')").run(tenant).lastInsertRowid;
   db.prepare("INSERT INTO connector_jobs (connection_id, tenant_id, kind, dedupe) VALUES (?, ?, 'missed', 'x')").run(slack, tenant);
@@ -79,7 +83,7 @@ test('a restored backup is not safe, and it is said', () => {
   const r = run(['check']);
   assert.equal(r.status, 1);
   assert.match(r.stdout, /NOT SAFE/);
-  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /3 phone maker account\(s\)/, /connected service\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/]) assert.match(r.stdout, line);
+  for (const line of [/TELNYX_API_KEY is set/, /MAIL_DRIVER has to be file/, /trunk\(s\) with a carrier login/, /webhook\(s\)/, /3 phone maker account\(s\)/, /connected service\(s\)/, /code\(s\) for setting up a softphone/, /test calls are connected/, /can reach the internet/, /1 staff-directory token\(s\)/, /1 staff directory\(ies\) switched on/, /1 company sign-in\(s\) that fetch/]) assert.match(r.stdout, line);
   assert.doesNotMatch(r.stdout, /live-TELNYX_API_KEY/, 'names, not values');
 });
 
@@ -130,6 +134,10 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);
   for (const table of ['connector_logins', 'calling_browsers', 'calling_browser_codes']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM scim_tokens WHERE revoked_at IS NULL').get().n, 0);
+  assert.equal(db.prepare("SELECT revoked_by FROM scim_tokens WHERE prefix = 'old1'").get().revoked_by, 'admin', 'a token already revoked is left as it was');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM scim_settings WHERE enabled = 1').get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM tenant_sso WHERE enabled = 1 OR client_secret != '' OR idp_metadata_url != ''").get().n, 0);
   assert.ok(db.prepare('SELECT count(*) AS n FROM tenants').get().n, 'the customers are still there');
   db.close();
   for (const d of ['phonesystem.service.d', 'phonesystem-.service.d']) {
@@ -161,4 +169,23 @@ test('a live setting put back, or one nobody has heard of, is found', () => {
   assert.equal(envProblems({ ...good, NEXT_YEARS_API_KEY: 'x' }).length, 1);
   for (const k of Object.keys(REQUIRED)) assert.equal(envProblems({ ...good, [k]: 'something' }).length, 1, k);
   assert.equal(envProblems({ ...good, ALERT_EMAIL: '' }).length, 0, 'a line left empty is nothing');
+});
+
+test('a staff-directory token, a directory or a metadata address put back on the copy is found', () => {
+  for (const [arm, disarm, line] of [
+    ["UPDATE scim_tokens SET revoked_at = NULL WHERE prefix = 'live1'", "UPDATE scim_tokens SET revoked_at = datetime('now') WHERE prefix = 'live1'", /1 staff-directory token\(s\)/],
+    ['UPDATE scim_settings SET enabled = 1', 'UPDATE scim_settings SET enabled = 0', /1 staff directory\(ies\) switched on/],
+    ["UPDATE tenant_sso SET idp_metadata_url = 'https://idp.customer.example/metadata'", "UPDATE tenant_sso SET idp_metadata_url = ''", /1 company sign-in\(s\) that fetch/],
+  ]) {
+    const db = new Database(dbFile);
+    db.prepare(arm).run();
+    db.close();
+    const r = run(['check']);
+    const again = new Database(dbFile);
+    again.prepare(disarm).run();
+    again.close();
+    assert.equal(r.status, 1, arm);
+    assert.match(r.stdout, line);
+  }
+  assert.equal(run(['check']).status, 0);
 });

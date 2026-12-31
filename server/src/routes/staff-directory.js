@@ -374,7 +374,7 @@ router.get(
   }),
 );
 
-const answerSchema = z.object({ answer: z.enum(['give_service', 'leave', 'agree_price', 'switch_off', 'keep_on']) });
+const answerSchema = z.object({ answer: z.enum(['give_service', 'leave', 'agree_price', 'switch_off', 'switch_on', 'keep_on']) });
 
 router.post(
   '/waiting/:personId',
@@ -430,18 +430,51 @@ router.get(
  */
 export const platformRouter = Router();
 
-function platformShown() {
-  const accounts = db
+/**
+ * The accounts the operator's setting reaches: those ticked, those with a
+ * directory, and those that sign in with SAML, which the same setting covers
+ * (routes/sso.js) -- closing it stops their company sign-in too.
+ */
+function platformAccounts() {
+  return db
     .prepare(
-      `SELECT t.id, t.name, t.directory_allowed AS allowed, coalesce(s.enabled, 0) AS enabled,
+      `SELECT t.id, t.name, t.directory_allowed, t.directory_allowed AS allowed, coalesce(s.enabled, 0) AS enabled,
+              (o.provider = 'saml' AND o.enabled = 1) AS saml,
               (SELECT count(*) FROM scim_people p WHERE p.tenant_id = t.id AND p.state = 'managed') AS managed
-         FROM tenants t LEFT JOIN scim_settings s ON s.tenant_id = t.id
-        WHERE t.status != 'cancelled' AND (t.directory_allowed = 1 OR s.tenant_id IS NOT NULL)
+         FROM tenants t LEFT JOIN scim_settings s ON s.tenant_id = t.id LEFT JOIN tenant_sso o ON o.tenant_id = t.id
+        WHERE t.status != 'cancelled' AND (t.directory_allowed = 1 OR s.tenant_id IS NOT NULL OR (o.provider = 'saml' AND o.enabled = 1))
         ORDER BY t.name`,
     )
-    .all()
-    .map((a) => ({ ...a, allowed: Boolean(a.allowed), enabled: Boolean(a.enabled) }));
-  return { access: platformSetting('directory_access') || 'all', accounts, in_use: accounts.filter((a) => a.enabled).length };
+    .all();
+}
+
+function platformShown() {
+  const accounts = platformAccounts().map(({ directory_allowed, ...a }) => ({ ...a, allowed: Boolean(a.allowed), enabled: Boolean(a.enabled), saml: Boolean(a.saml) }));
+  return {
+    access: platformSetting('directory_access') || 'all',
+    accounts,
+    in_use: accounts.filter((a) => a.enabled).length,
+    saml_in_use: accounts.filter((a) => a.saml).length,
+  };
+}
+
+/**
+ * The operator closed the staff directory, SAML sign-in or both for these
+ * accounts: their administrators are told, as of any change made from
+ * outside the account, since nothing else would tell them why their tokens
+ * or their company sign-in stopped.
+ */
+function tellClosed(req, open) {
+  let told = 0;
+  for (const a of platformAccounts()) {
+    if (!open.has(a.id) || directoryOpenFor(a) || (!a.enabled && !a.saml)) continue;
+    const more = [
+      ...(a.enabled ? [['Staff directory', 'Its tokens no longer work. Nobody was switched off or removed.']] : []),
+      ...(a.saml ? [['SAML sign-in', 'No longer offered. People sign in with their passwords; anybody who never chose one can use Forgot password.']] : []),
+    ];
+    told += noticeOfDirectoryChange({ tenantId: a.id, actor: req.user, change: 'directory_closed', more });
+  }
+  return told;
 }
 
 platformRouter.get(
@@ -463,13 +496,15 @@ platformRouter.put(
   wrap(async (req, res) => {
     const body = parse(platformSchema, req.body ?? {});
     const was = platformSetting('directory_access') || 'all';
+    const open = new Set(platformAccounts().filter((a) => directoryOpenFor(a)).map((a) => a.id));
     if (body.access && body.access !== was) setPlatformSetting('directory_access', body.access, req.user.email);
     const changed = [];
     for (const { tenant_id, allowed } of body.allowed ?? []) {
       const r = db.prepare('UPDATE tenants SET directory_allowed = ? WHERE id = ? AND directory_allowed != ?').run(allowed ? 1 : 0, tenant_id, allowed ? 1 : 0);
       if (r.changes) changed.push({ tenant_id, allowed });
     }
-    audit(req, { action: 'directory.platform_access', entity: 'platform', detail: { access: body.access ?? was, was, accounts_changed: changed } });
+    const told = tellClosed(req, open);
+    audit(req, { action: 'directory.platform_access', entity: 'platform', detail: { access: body.access ?? was, was, accounts_changed: changed, administrators_emailed: told } });
     res.json({ data: platformShown() });
   }),
 );

@@ -332,6 +332,15 @@ export async function verifyResponse(config, { samlResponse, requestId, base, no
   const doc = parseStrict(DOMParser, xml, 'answer');
   const root = doc.documentElement;
   if (root.localName !== 'Response' || root.namespaceURI !== PROTOCOL) refuse('The answer is not a SAML Response.');
+  // The provider's own verdict. The package reads only the assertion when
+  // there is one, but an answer that says anything other than Success is
+  // not one to sign anybody in on (SAML core, section 3.2.2). First, so that a
+  // provider that refused somebody is said to have refused them.
+  const statuses = childElements(root, PROTOCOL, 'Status');
+  const codes = statuses.length === 1 ? childElements(statuses[0], PROTOCOL, 'StatusCode') : [];
+  if (codes.length !== 1 || codes[0].getAttribute('Value') !== 'urn:oasis:names:tc:SAML:2.0:status:Success') {
+    refuse('The provider did not answer Success.');
+  }
   const all = elementsOf(root);
   const named = (name) => all.filter((el) => el.localName === name);
   const assertions = named('Assertion');

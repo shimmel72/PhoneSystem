@@ -89,6 +89,8 @@ export function envProblems(env) {
 }
 
 const has = (db, table) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+/** The SAML provider's metadata address, fetched daily; a backup made before SAML has no such column. */
+const hasMetadataUrl = (db) => has(db, 'tenant_sso') && db.prepare('PRAGMA table_info(tenant_sso)').all().some((c) => c.name === 'idp_metadata_url');
 const SETTINGS = [
   'log_shipping', 'log_shipping_secret', 'amazon_mail_topic',
   // The test call out by the carrier, and the machine elsewhere that makes one.
@@ -116,6 +118,10 @@ const REACHES_OUT = [
   ['push_tokens', 'mobile app(s) that could be rung', '1 = 1', 'DELETE FROM push_tokens'],
   ['tenant_sso', 'company sign-in(s) with a key', "enabled = 1 OR client_secret != ''", "UPDATE tenant_sso SET enabled = 0, client_secret = ''"],
   ['api_keys', 'API key(s) that open this copy too', '1 = 1', 'DELETE FROM api_keys'],
+  // A customer's Entra ID or Okta holds these, and pushes to whatever answers them.
+  ['scim_tokens', 'staff-directory token(s) that open this copy too', 'revoked_at IS NULL',
+    "UPDATE scim_tokens SET revoked_at = datetime('now'), revoked_by = 'staging' WHERE revoked_at IS NULL"],
+  ['scim_settings', 'staff directory(ies) switched on', 'enabled = 1', 'UPDATE scim_settings SET enabled = 0'],
   ['setup_codes', 'code(s) for setting up a softphone that work on this copy too', '1 = 1', 'DELETE FROM setup_codes'],
   ['calling_browsers', 'browser(s) that could place calls through this copy', '1 = 1', 'DELETE FROM calling_browsers'],
   ['calling_browser_codes', 'code(s) for connecting a browser that work on this copy too', '1 = 1', 'DELETE FROM calling_browser_codes'],
@@ -132,6 +138,10 @@ export function databaseProblems(db) {
     const { n } = db.prepare('SELECT count(*) AS n FROM tenants WHERE autopay = 1').get();
     if (n) out.push(`${n} account(s) paid automatically`);
   }
+  if (hasMetadataUrl(db)) {
+    const { n } = db.prepare("SELECT count(*) AS n FROM tenant_sso WHERE idp_metadata_url != ''").get();
+    if (n) out.push(`${n} company sign-in(s) that fetch their provider's details`);
+  }
   if (has(db, 'platform_settings')) {
     const { n } = db.prepare(`SELECT count(*) AS n FROM platform_settings WHERE value != '' AND key IN (${SETTINGS.map(() => '?').join(',')})`).get(...SETTINGS);
     if (n) out.push('the activity log, returned mail or the test calls are connected to something outside');
@@ -143,6 +153,7 @@ export function cleanDatabase(db) {
   db.transaction(() => {
     for (const [table, , , sql] of REACHES_OUT) if (has(db, table)) db.prepare(sql).run();
     if (db.prepare('PRAGMA table_info(tenants)').all().some((c) => c.name === 'autopay')) db.prepare('UPDATE tenants SET autopay = 0 WHERE autopay = 1').run();
+    if (hasMetadataUrl(db)) db.prepare("UPDATE tenant_sso SET idp_metadata_url = '' WHERE idp_metadata_url != ''").run();
     // What the platform's own Poly console calls each account.
     if (db.prepare('PRAGMA table_info(tenants)').all().some((c) => c.name === 'poly_profile_login')) db.prepare("UPDATE tenants SET poly_profile = '', poly_profile_login = ''").run();
     if (has(db, 'platform_settings')) db.prepare(`DELETE FROM platform_settings WHERE key IN (${SETTINGS.map(() => '?').join(',')})`).run(...SETTINGS);

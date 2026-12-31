@@ -57,6 +57,7 @@ const formOf = (d: Directory) => ({
 const ANSWERS: Record<string, [string, string][]> = {
   many_leaving: [['switch_off', 'Switch off'], ['keep_on', 'Keep on']],
   last_admin: [],
+  admin_back: [['switch_on', 'Switch on'], ['leave', 'Leave switched off']],
   price_changed: [['agree_price', 'Agree to the new price'], ['leave', 'Leave without service']],
 };
 const SERVICE_ANSWERS: [string, string][] = [['give_service', 'Give service'], ['leave', 'Leave without service']];
@@ -481,7 +482,8 @@ export function PlatformDirectoryCard() {
   const key = ['platform-directory'];
   const { data } = useQuery({
     queryKey: key,
-    queryFn: () => api<{ access: string; in_use: number; accounts: { id: number; name: string; allowed: boolean; enabled: boolean; managed: number }[] }>('/platform/directory'),
+    queryFn: () =>
+      api<{ access: string; in_use: number; saml_in_use?: number; accounts: { id: number; name: string; allowed: boolean; enabled: boolean; saml?: boolean; managed: number }[] }>('/platform/directory'),
     retry: false,
   });
   const save = useAction({
@@ -491,9 +493,21 @@ export function PlatformDirectoryCard() {
   });
   if (!data) return null;
   const mayChange = may('PUT /api/platform/directory');
+  // What closing it stops for these accounts, in a sentence for the confirmation.
+  const losing = (accounts: typeof data.accounts) => {
+    const using = accounts.filter((a) => a.enabled || a.saml);
+    if (!using.length) return '';
+    const dir = using.filter((a) => a.enabled).length;
+    const saml = using.filter((a) => a.saml).length;
+    const parts = [dir && `${dir} ${dir === 1 ? 'uses a staff directory' : 'use a staff directory'}`, saml && `${saml} ${saml === 1 ? 'signs in with SAML' : 'sign in with SAML'}`].filter(Boolean);
+    return `Of the accounts this closes for, ${parts.join(' and ')}. Directory tokens stop working and SAML sign-in stops at once; people sign in with their passwords, nobody is switched off, and each account's administrators are emailed. Go ahead?`;
+  };
   return (
     <Card className="lg:col-span-2">
-      <CardHeader title="Staff directories" subtitle="Which customer accounts may connect Microsoft Entra ID or Okta to add and switch off their people" />
+      <CardHeader
+        title="Staff directories and SAML sign-in"
+        subtitle="Which customer accounts may connect Microsoft Entra ID or Okta to add and switch off their people, and sign in with SAML. Sign-in through Microsoft, Google or OpenID Connect is not affected."
+      />
       <div className="space-y-3 p-5">
         <Field label="Accounts that may have one">
           <Select
@@ -501,7 +515,9 @@ export function PlatformDirectoryCard() {
             disabled={!mayChange || save.isPending}
             onChange={(e) => {
               const access = e.target.value;
-              if (access !== 'all' && data.in_use && !window.confirm(`${data.in_use} ${data.in_use === 1 ? 'account uses' : 'accounts use'} one now. Its tokens stop working at once for any account not allowed; nobody is switched off. Go ahead?`)) return;
+              const open = (a: (typeof data.accounts)[number], how: string) => how === 'all' || (how === 'chosen' && a.allowed);
+              const words = losing(data.accounts.filter((a) => open(a, data.access) && !open(a, access)));
+              if (words && !window.confirm(words)) return;
               save.mutate({ access });
             }}
           >
@@ -516,9 +532,21 @@ export function PlatformDirectoryCard() {
               <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                 <span className="text-slate-800 dark:text-neutral-200">
                   {a.name}{' '}
-                  <span className="text-xs text-slate-500 dark:text-neutral-400">{a.enabled ? `on, ${a.managed} people` : 'off'}</span>
+                  <span className="text-xs text-slate-500 dark:text-neutral-400">
+                    {a.enabled ? `directory on, ${a.managed} people` : 'directory off'}
+                    {a.saml ? ', signs in with SAML' : ''}
+                  </span>
                 </span>
-                <Toggle checked={a.allowed} disabled={!mayChange || save.isPending} onChange={(v) => save.mutate({ allowed: [{ tenant_id: a.id, allowed: v }] })} label="Allowed when chosen" />
+                <Toggle
+                  checked={a.allowed}
+                  disabled={!mayChange || save.isPending}
+                  onChange={(v) => {
+                    const words = !v && data.access === 'chosen' ? losing([a]) : '';
+                    if (words && !window.confirm(words)) return;
+                    save.mutate({ allowed: [{ tenant_id: a.id, allowed: v }] });
+                  }}
+                  label="Allowed when chosen"
+                />
               </li>
             ))}
           </ul>

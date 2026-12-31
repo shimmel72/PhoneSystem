@@ -183,6 +183,8 @@ describe('the answer', () => {
     ['correct, with the XML declaration in front', true, (req) => `<?xml version="1.0" encoding="UTF-8"?>${wrapped(req, signedAssertion(req))}`],
     ['the address in an attribute, the NameID not one', true, (req) => wrapped(req, signedAssertion(req, { email: 'x7Hq0opaque', attributes: { 'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress': ADMIN } }))],
     ['nothing signed', false, (req) => wrapped(req, assertionXml(parts(req)))],
+    ['a signed assertion in an answer whose status is not Success', false, (req) => wrapped(req, signedAssertion(req)).replace('status:Success', 'status:Requester')],
+    ['a signed assertion in an answer with no status', false, (req) => wrapped(req, signedAssertion(req)).replace(/<samlp:Status>[\s\S]*?<\/samlp:Status>/, '')],
     ['an unsigned assertion in a signed response', false, (req) => signRoot(wrapped(req, assertionXml(parts(req))), idp)],
     ['signed with a key the account did not give, its certificate in the message', false, (req) => wrapped(req, signedAssertion(req, {}, stranger))],
     ['the name changed after signing', false, (req) => wrapped(req, signedAssertion(req, { email: 'nobody.real@acme.demo.com' }).replace('nobody.real@acme.demo.com', ADMIN))],

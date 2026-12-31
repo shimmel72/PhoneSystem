@@ -77,6 +77,7 @@ export const WAITING = {
   price_changed: 'The plan now costs more than the price agreed for the directory.',
   back: 'Back after leaving; starting service again costs money.',
   last_admin: 'The directory asked to switch off the only administrator, or the one it may never switch off.',
+  admin_back: 'The directory sent an administrator back. Their login stays off until another administrator switches it on.',
   many_leaving: 'The directory asked to switch off more people within an hour than it may by itself.',
 };
 
@@ -503,11 +504,15 @@ export async function createPerson(ctx, body) {
   const departmentId = departmentFor(tenant.id, draft.department);
   let userId;
   let back = false;
+  let offBy = '';
   if (existing) {
     // Removed by the directory before, and sent again: the old login, under a
     // new SCIM id, treated as somebody coming back (RFC 7644 section 3.6).
     userId = existing.id;
     back = true;
+    // Who switched the login off goes with it: a login switched off in the
+    // portal is not switched on again by a delete and a create.
+    offBy = db.prepare("SELECT off_by FROM scim_people WHERE user_id = ? AND state = 'removed' ORDER BY id DESC LIMIT 1").get(userId)?.off_by ?? '';
     // Whatever the old, removed entry was waiting for is no longer asked.
     db.prepare("UPDATE scim_people SET pending = '', pending_at = NULL WHERE user_id = ? AND state = 'removed'").run(userId);
   } else {
@@ -532,10 +537,10 @@ export async function createPerson(ctx, body) {
   try {
     personId = db
       .prepare(
-        `INSERT INTO scim_people (tenant_id, user_id, public_id, external_id, user_name, attributes, state, wanted_active)
-         VALUES (?, ?, ?, ?, ?, ?, 'managed', ?)`,
+        `INSERT INTO scim_people (tenant_id, user_id, public_id, external_id, user_name, attributes, state, wanted_active, off_by)
+         VALUES (?, ?, ?, ?, ?, ?, 'managed', ?, ?)`,
       )
-      .run(tenant.id, userId, newId(), draft.externalId, draft.userName, sealJson(keptAttributes(draft)), active ? 1 : 0).lastInsertRowid;
+      .run(tenant.id, userId, newId(), draft.externalId, draft.userName, sealJson(keptAttributes(draft)), active ? 1 : 0, offBy).lastInsertRowid;
   } catch (err) {
     if (!existing) db.prepare('DELETE FROM users WHERE id = ?').run(userId);
     if (/UNIQUE/i.test(err.message)) throw new ScimError(409, 'uniqueness', 'A person with this userName is already here.');
@@ -725,7 +730,13 @@ async function writePerson(ctx, row, draft) {
  * that it stops being billed and is not started again by the directory alone.
  * On: only when the directory itself had said off before (`wasOff`) -- a
  * routine update that repeats "active" does not switch back on somebody an
- * administrator switched off in the portal.
+ * administrator switched off in the portal. And a login that is off comes back
+ * only if the directory is what switched it off (`off_by`): a login switched
+ * off in the portal, perhaps because its owner left or it was taken over, is
+ * not handed back by an off-then-on, or a delete-then-create, that Entra and
+ * Okta send when somebody is unassigned and assigned again. An administrator
+ * is never switched back on by the directory alone: another administrator is
+ * asked, on the waiting list.
  */
 async function setActive(ctx, row, active, { wasOff = false } = {}) {
   const { tenant } = ctx;
@@ -735,7 +746,7 @@ async function setActive(ctx, row, active, { wasOff = false } = {}) {
   if (!active) {
     if (user.status !== 'active') {
       // Already off. A login that was waiting to be switched on stays off.
-      if (row.pending === 'back') clearPending(row.id);
+      if (['back', 'admin_back'].includes(row.pending)) clearPending(row.id);
       return;
     }
     const why = kept(ctx.settings, user);
@@ -746,6 +757,19 @@ async function setActive(ctx, row, active, { wasOff = false } = {}) {
   }
   if (!wasOff) return;
   if (['many_leaving', 'last_admin'].includes(row.pending)) clearPending(row.id);
+  if (user.status !== 'active') {
+    if (row.off_by !== 'directory') {
+      ctx.ignored.add('active (the login was switched off in the portal, and is switched on there)');
+      return;
+    }
+    if (user.role === 'customer_admin') {
+      if (row.pending === 'admin_back') return;
+      wait(ctx, row, 'admin_back');
+      noticeOfDirectoryWaiting({ tenantId: tenant.id, kind: 'admin_back', people: [user.name] });
+      audit(ctx.req, { action: 'directory.admin_back_held', entity: 'user', entityId: user.id, tenantId: tenant.id, detail: { person: user.email } });
+      return;
+    }
+  }
   await switchOn(ctx, personRow(row.id), user);
 }
 
@@ -757,7 +781,7 @@ export async function switchOff(ctx, row, user, { counted = false, why = 'direct
   switchOffBrowserPhones(tenant.id, user.id);
   const phones = await suspendPerson(ctx.req, { ...user, status: 'disabled' });
   const aside = putServiceAside(ctx, personRow(row.id), userOf(user.id));
-  db.prepare(`UPDATE scim_people SET pending = '', pending_at = NULL, ${counted ? "off_at = datetime('now')," : ''} version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(row.id);
+  db.prepare(`UPDATE scim_people SET pending = '', pending_at = NULL, off_by = 'directory', ${counted ? "off_at = datetime('now')," : ''} version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(row.id);
   audit(ctx.req, {
     action: 'directory.person_switched_off',
     entity: 'user',
@@ -795,6 +819,7 @@ async function switchOn(ctx, row, user) {
   const { tenant } = ctx;
   if (user.status !== 'active') {
     db.prepare("UPDATE users SET status = 'active' WHERE id = ? AND tenant_id = ?").run(user.id, tenant.id);
+    db.prepare("UPDATE scim_people SET off_by = '' WHERE id = ?").run(row.id);
     await restorePerson(ctx.req, { ...user, status: 'active' });
     if (user.role === 'customer_admin') {
       noticeOfNewAdministrator({ tenantId: tenant.id, actor: ctx.req.user, login: { id: user.id, name: user.name, email: user.email }, how: 'restored' });
@@ -1090,7 +1115,7 @@ export async function answerWaiting(ctx, personId, answer) {
   const held = readJson(row.held);
   switch (answer) {
     case 'give_service': {
-      if (['many_leaving', 'last_admin'].includes(row.pending)) throw new HttpError(422, 'That is not a question about service.');
+      if (['many_leaving', 'last_admin', 'admin_back'].includes(row.pending)) throw new HttpError(422, 'That is not a question about service.');
       if (user.status !== 'active') throw new HttpError(422, `${user.name}'s login is switched off, so service cannot be started for them.`);
       if (held.plan_id || held.lines?.length) {
         const plan = held.plan_id ?? settingsFor(tenant.id)?.service_plan_id;
@@ -1130,13 +1155,20 @@ export async function answerWaiting(ctx, personId, answer) {
         await switchOff(ctx, personRow(row.id), user, { why: 'administrator' });
       }
       break;
+    case 'switch_on':
+      // An administrator the directory sent back, switched on by another administrator.
+      if (row.pending !== 'admin_back') throw new HttpError(422, 'Only an administrator the directory sent back is switched on from here.');
+      clearPending(row.id);
+      if (!row.wanted_active) break;
+      await switchOn(ctx, personRow(row.id), user);
+      break;
     case 'keep_on':
       if (row.pending !== 'many_leaving') throw new HttpError(422, 'Only people the directory asked to switch off are kept from here.');
       clearPending(row.id);
       audit(ctx.req, { action: 'directory.leaver_kept', entity: 'user', entityId: user.id, tenantId: tenant.id, detail: { person: user.email } });
       break;
     default:
-      throw new HttpError(422, 'Choose give_service, leave, agree_price, switch_off or keep_on.');
+      throw new HttpError(422, 'Choose give_service, leave, agree_price, switch_off, switch_on or keep_on.');
   }
   return db.prepare(`${PERSON_SQL} WHERE p.id = ?`).get(row.id);
 }

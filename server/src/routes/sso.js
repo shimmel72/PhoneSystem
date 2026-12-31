@@ -1034,7 +1034,10 @@ export async function runSsoSweep({ now = Date.now() } = {}) {
   } catch (err) {
     console.error(`[sso] the daily list of logins made at first sign-in failed: ${err.message}`);
   }
-  for (const row of db.prepare("SELECT * FROM tenant_sso WHERE provider = 'saml'").all()) {
+  // Only where it is switched on: an account that switched it off is not
+  // fetched from or emailed about, and neither is a copy for testing, which
+  // switches every one off (scripts/lib/staging.mjs).
+  for (const row of db.prepare("SELECT * FROM tenant_sso WHERE provider = 'saml' AND enabled = 1").all()) {
     try {
       await refreshMetadata(row, now);
     } catch (err) {

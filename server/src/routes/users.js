@@ -603,6 +603,9 @@ router.patch(
     // the phone on their desk is kept for emergency calls (lib/leaver.js).
     // Only when this edit is what did it. The form sends the whole record back.
     const nowOn = (body.status ?? target.status) === 'active';
+    // Switched on or off here, the login is no longer one the staff directory
+    // switched off, so the directory may not switch it on again by itself.
+    if (nowOn !== (target.status === 'active')) db.prepare("UPDATE scim_people SET off_by = '' WHERE user_id = ?").run(target.id);
     const phones = nowOn === (target.status === 'active')
       ? {}
       : await (nowOn ? restorePerson : suspendPerson)(req, { ...target, name: body.name ?? target.name });

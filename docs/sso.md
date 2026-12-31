@@ -97,8 +97,11 @@ whose second factor the platform does not require, authenticator or not. So:
 
 Choose **SAML 2.0** as the provider on the card. It is offered when the SAML
 package is installed on the server and the platform operator lets the account
-have it (the operator's *Staff directory* setting, which covers SAML as well:
-all accounts, the ones ticked, or none).
+have it (the operator's *Staff directories and SAML sign-in* setting: all
+accounts, the ones ticked, or none). When the operator closes it for an
+account, SAML sign-in stops there at once, people sign in with their
+passwords, and the account's administrators are emailed. The daily check of
+the provider's metadata and certificates runs only while SAML is switched on.
 
 1. Type the email domains and press **Save**. The card then shows this
    account's two addresses for the provider:

@@ -402,6 +402,12 @@ export const ACCOUNT_CHANGES = {
     subject: 'The staff directory for your account was changed',
     what: 'The staff directory for this account was changed. Whoever holds one of its tokens can add people to the account and switch them off.',
   },
+  // The operator no longer offers the staff directory and SAML sign-in to the
+  // account (routes/staff-directory.js): the rows say which of them stopped.
+  directory_closed: {
+    subject: 'Your provider stopped the staff directory or SAML sign-in for your account',
+    what: 'Your provider no longer makes the staff directory and SAML single sign-on available to this account. What stopped is below.',
+  },
   directory_off: {
     subject: 'The staff directory for your account was switched off',
     what: 'The staff directory for this account was switched off. Its tokens no longer work. Nobody was switched off or removed: people stay as they are, and are added and removed in the portal again.',
@@ -435,6 +441,7 @@ const NAMED = {
   directory_on: 'when somebody changes its staff directory',
   directory_changed: 'when somebody changes its staff directory',
   directory_off: 'when somebody changes its staff directory',
+  directory_closed: 'when somebody changes its staff directory',
   admin_added: 'when somebody is given administrator access to it',
   chat_copy: 'when somebody asks for a copy of its team chat',
 };
@@ -471,6 +478,8 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
     ? change === 'sso_off'
       ? `If you did not ask for this and want it back, set it up again under Settings, Account, Single sign-on${where}, and tell ${tell} straight away.`
       : `If you did not ask for this, switch it off now: open Settings, then Account, then Single sign-on${where}, turn off “Offer single sign-on” and save, or press Remove. Then tell ${tell} straight away, and ask who made this change.`
+    : change === 'directory_closed'
+      ? `This is not something an administrator can switch on again. Ask ${tell} why, and whether it can be made available again.`
     : change.startsWith('directory_')
       ? change === 'directory_off'
         ? `If you did not ask for this, switch it on again under Settings, Account, Staff directory${where}, and tell ${tell} straight away.`
@@ -1409,15 +1418,21 @@ export function directoryWaitingEmail({ to, account = '', kind, people = [], sup
   const named = people.slice(0, 20);
   if (people.length > 20) named.push(`and ${people.length - 20} more`);
   const last = kind === 'last_admin';
-  const subject = last ? 'Your staff directory asked to switch off your only administrator' : 'Your staff directory asked to switch off many people at once';
+  // An administrator the directory switched off and has now sent back: never
+  // switched on by the directory alone, so one of the others is asked.
+  const back = kind === 'admin_back';
+  const subject = last ? 'Your staff directory asked to switch off your only administrator'
+    : back ? 'Your staff directory asked to switch an administrator back on' : 'Your staff directory asked to switch off many people at once';
   const why = last
     ? `Your staff directory asked to switch off ${people[0] ?? 'an administrator'}, who is the only administrator of the account or the one it may never switch off. Their login is still on, so that somebody can still run the account; their phones now make emergency calls only.`
-    : `Your staff directory asked to switch off more people within an hour than it may by itself. These people are still on, and wait for an administrator:`;
+    : back ? `Your staff directory asked to switch ${people[0] ?? 'an administrator'} back on. It switched their login off before. An administrator's login is never switched on by the directory alone, so it is still off.`
+      : `Your staff directory asked to switch off more people within an hour than it may by itself. These people are still on, and wait for an administrator:`;
   const act = last
     ? 'Make somebody else an administrator on the Users page; the directory’s request is then carried out by itself within the hour. If the login should stay, change the person in your directory instead.'
-    : 'Open Settings, then Account, then Staff directory, and under Waiting for you choose whether to switch them off. If your directory sent this by mistake, fix it there first: until you choose, nobody listed here is switched off.';
+    : back ? 'If you expected this, open Settings, then Account, then Staff directory, and under Waiting for you choose Switch on. If you did not, leave the login off and check who changed the person in your directory.'
+      : 'Open Settings, then Account, then Staff directory, and under Waiting for you choose whether to switch them off. If your directory sent this by mistake, fix it there first: until you choose, nobody listed here is switched off.';
   const where = base ? `${base}/settings?tab=account` : '';
-  const lines = ['Hello,', '', why, '', ...(last ? [] : [...named.map((n) => `  - ${n}`), '']), act, ...(where ? ['', where] : []), ...(support ? ['', `Questions: ${support}`] : [])];
+  const lines = ['Hello,', '', why, '', ...(last || back ? [] : [...named.map((n) => `  - ${n}`), '']), act, ...(where ? ['', where] : []), ...(support ? ['', `Questions: ${support}`] : [])];
   return {
     to,
     subject,
@@ -1432,7 +1447,7 @@ export function directoryWaitingEmail({ to, account = '', kind, people = [], sup
       context: account,
       body: [
         p(escapeHtml(why)),
-        last ? '' : `<ul>${named.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`,
+        last || back ? '' : `<ul>${named.map((n) => `<li>${escapeHtml(n)}</li>`).join('')}</ul>`,
         p(escapeHtml(act)),
         where ? button(where, 'Open Staff directory', { color: brand.color }) : '',
       ].join(''),

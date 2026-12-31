@@ -498,8 +498,8 @@ export function noticeOfPhonesOff({ tenantId, who, phones }) {
 
 /**
  * The account's staff directory asked for something only an administrator
- * may let happen (services/directory.js): `kind` is 'last_admin' or
- * 'many_leaving'. To the account's administrators, and for the last
+ * may let happen (services/directory.js): `kind` is 'last_admin',
+ * 'many_leaving' or 'admin_back'. To the account's administrators, and for the last
  * administrator to the billing address as well: the one administrator there
  * is may be the person who is leaving.
  */

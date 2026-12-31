@@ -277,4 +277,39 @@ describe('the operator decides which accounts may have one', () => {
     assert.equal((await portal.call('/staff-directory', { method: 'PUT', token: admin2, body: { enabled: true } })).status, 200);
     await as(SUPER, '/platform/directory', { method: 'PUT', body: { access: 'all' } });
   });
+
+  // The same setting covers SAML sign-in (routes/sso.js): an account that
+  // signs in with SAML and has no directory is listed and counted too, and
+  // whoever loses either is told.
+  test('closing it lists, counts and tells the accounts that sign in with SAML as well, and nobody else', async () => {
+    portal.inDb("db.prepare(\"INSERT OR REPLACE INTO tenant_sso (tenant_id, provider, enabled, domains) VALUES (3, 'saml', 1, 'vertex.example')\").run()");
+    const adminsOf = (t) => portal.inDb(`return db.prepare("SELECT email FROM users WHERE tenant_id = ${t} AND role = 'customer_admin' AND status = 'active'").all().map((r) => r.email)`).sort();
+    const shown = await as(SUPER, '/platform/directory');
+    const vertex = shown.body.data.accounts.find((a) => a.id === 3);
+    assert.ok(vertex, 'an account that signs in with SAML is not listed to be ticked');
+    assert.equal(vertex.saml, true);
+    assert.equal(vertex.enabled, false);
+    assert.equal(shown.body.data.saml_in_use, 1);
+    const subject = /stopped the staff directory or SAML sign-in/;
+    const before = told(subject).length;
+    // 1 and 2 are ticked, so only 3 loses anything.
+    const closed = await as(SUPER, '/platform/directory', { method: 'PUT', body: { access: 'chosen' } });
+    assert.equal(closed.status, 200, closed.text);
+    const first = (await waitFor(subject, before + 1)).slice(before);
+    assert.deepEqual(first.map((m) => m.headers.to).sort(), adminsOf(3));
+    assert.match(first[0].text, /SAML sign-in:\s+No longer offered/);
+    assert.doesNotMatch(first[0].text, /Staff directory:/);
+    // Unticking an account whose directory is on tells that account.
+    const untick = await as(SUPER, '/platform/directory', { method: 'PUT', body: { allowed: [{ tenant_id: 2, allowed: false }] } });
+    assert.equal(untick.status, 200, untick.text);
+    const second = (await waitFor(subject, before + first.length + 1)).slice(before + first.length);
+    assert.deepEqual(second.map((m) => m.headers.to).sort(), adminsOf(2));
+    assert.match(second[0].text, /Staff directory:\s+Its tokens no longer work/);
+    // Opening it again, or changing nothing, tells nobody.
+    await as(SUPER, '/platform/directory', { method: 'PUT', body: { access: 'all', allowed: [{ tenant_id: 2, allowed: true }] } });
+    await as(SUPER, '/platform/directory', { method: 'PUT', body: { access: 'all' } });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(told(subject).length, before + first.length + second.length);
+    portal.inDb('db.prepare("DELETE FROM tenant_sso WHERE tenant_id = 3").run()');
+  });
 });

@@ -1113,6 +1113,10 @@ export const ADDED_COLUMNS = [
   // Whether the operator lets this account connect a staff directory while
   // directory_access is 'chosen' (lib/platform-settings.js). Ignored otherwise.
   ['tenants', 'directory_allowed', 'INTEGER NOT NULL DEFAULT 0'],
+  // 'directory' while a login is off because the staff directory switched it
+  // off; only such a login may the directory switch on again. Here as well as
+  // in the schema for a database made before it.
+  ['scim_people', 'off_by', "TEXT NOT NULL DEFAULT ''"],
   // SAML sign-on beside OpenID (routes/sso.js, lib/saml.js). public_id is
   // random and is what the provider's addresses carry; idp_certs is a JSON
   // list of the provider's public certificates, at most four. issuer stays

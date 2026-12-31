@@ -212,7 +212,8 @@ export function SsoCard({ params }: { params: Record<string, any> }) {
             <p className="text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
               In your identity provider, register an application (a web app) with this redirect address:{' '}
               <code className="rounded bg-slate-100 px-1 break-all dark:bg-neutral-800">{data.redirect_uri}</code>, then copy its client ID and a
-              client secret here. People are matched by email to the logins they already have on this account; nobody is created.
+              client secret here. People are matched by email to the logins they already have on this account;{' '}
+              {form.create_people ? 'anybody else your provider vouches for gets one at their first sign-in, as set below.' : 'nobody is created unless you tick “Create a login” below.'}
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
               {form.provider === 'microsoft' && (

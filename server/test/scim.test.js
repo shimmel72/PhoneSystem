@@ -535,6 +535,38 @@ describe('a leaver: their desk phone keeps 911, and nothing of theirs is lost', 
     await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: true }] } });
     assert.equal(user('kwame.okoro.1008@acme.example').status, 'disabled');
   });
+
+  // Entra and Okta send these pairs when somebody is unassigned and assigned
+  // again. A login switched off in the portal must not come back by them.
+  test('nor by an off then an on, nor by a delete then a create', async () => {
+    const kwame = 'kwame.okoro.1008@acme.example';
+    const p = await find(acme, kwame);
+    for (const value of [false, true]) {
+      const res = await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value }] } });
+      assert.equal(res.status, 200, res.text);
+    }
+    assert.equal(user(kwame).status, 'disabled');
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'DELETE' })).status, 204);
+    const again = await scim(acme, '/Users', { method: 'POST', body: entraCreate(kwame) });
+    assert.equal(again.status, 201, again.text);
+    assert.equal(again.body.active, false);
+    assert.equal(user(kwame).status, 'disabled');
+    assert.equal(person(kwame).pending, '');
+  });
+
+  test('switched on in the portal and off there again, the directory’s own switch-off is forgotten', async () => {
+    const email = 'maya.brennan.1004@acme.example';
+    const admin = await portal.login(ADMIN);
+    const id = user(email).id;
+    const p = await find(acme, email);
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: false }] } })).status, 200);
+    assert.equal(user(email).status, 'disabled');
+    assert.equal((await portal.call(`/users/${id}`, { method: 'PATCH', token: admin, body: { status: 'active' } })).status, 200);
+    assert.equal((await portal.call(`/users/${id}`, { method: 'PATCH', token: admin, body: { status: 'disabled' } })).status, 200);
+    await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: true }] } });
+    assert.equal(user(email).status, 'disabled');
+    assert.equal((await portal.call(`/users/${id}`, { method: 'PATCH', token: admin, body: { status: 'active' } })).status, 200);
+  });
 });
 
 describe('the last administrator', () => {
@@ -593,6 +625,54 @@ describe('the last administrator', () => {
     assert.equal(user('third@acme.example'), null);
     assert.equal(user('third@acme.demo.com').name, 'Third Admin Renamed');
     assert.equal(user('third@acme.demo.com').role, 'customer_admin');
+  });
+
+  test('switched off by the directory, an administrator is not switched on by it alone: another administrator is asked', async () => {
+    assert.equal(user(email).status, 'disabled', 'switched off by the directory above');
+    const p = await find(acme, email);
+    const mails = allMail(mailDir).length;
+    const on = await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: true }] } });
+    assert.equal(on.status, 200, on.text);
+    assert.equal(user(email).status, 'disabled');
+    assert.equal(person(email).pending, 'admin_back');
+    assert.equal((await portal.call('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } })).status, 403);
+    const told = allMail(mailDir).slice(mails).filter((m) => /an administrator back on/.test(m.subject));
+    assert.ok(told.some((m) => m.headers.to === 'second@acme.demo.com'), 'the other administrators were not told');
+    // The same again asks nobody twice.
+    await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: true }] } });
+    assert.equal(allMail(mailDir).slice(mails).filter((m) => /an administrator back on/.test(m.subject)).length, told.length);
+
+    const second = await portal.login('second@acme.demo.com');
+    const waiting = await portal.call('/staff-directory/waiting', { token: second });
+    const w = waiting.body.data.find((x) => x.email === email);
+    assert.equal(w.reason, 'admin_back');
+    assert.equal((await portal.call(`/staff-directory/waiting/${w.id}`, { method: 'POST', token: second, body: { answer: 'give_service' } })).status, 422);
+    const yes = await portal.call(`/staff-directory/waiting/${w.id}`, { method: 'POST', token: second, body: { answer: 'switch_on' } });
+    assert.equal(yes.status, 200, yes.text);
+    assert.equal(user(email).status, 'active');
+    assert.equal(user(email).role, 'customer_admin');
+    assert.equal(person(email).pending, 'back', 'the login is on; the seat put aside waits, as anybody’s does');
+    // And off again, as it was, for what follows.
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: false }] } })).status, 200);
+    assert.equal(user(email).status, 'disabled');
+  });
+
+  test('an administrator switched off in the portal stays off, whatever pairs the directory sends', async () => {
+    const third = 'third@acme.demo.com';
+    const second = await portal.login('second@acme.demo.com');
+    assert.equal((await portal.call(`/users/${user(third).id}`, { method: 'PATCH', token: second, body: { status: 'disabled' } })).status, 200);
+    const p = await find(acme, third);
+    for (const value of [false, true]) {
+      assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value }] } })).status, 200);
+    }
+    assert.equal(user(third).status, 'disabled');
+    assert.equal(person(third).pending, '');
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'DELETE' })).status, 204);
+    const again = await scim(acme, '/Users', { method: 'POST', body: { userName: third, active: true } });
+    assert.equal(again.status, 201, again.text);
+    assert.equal(user(third).status, 'disabled');
+    assert.equal(user(third).role, 'customer_admin');
+    assert.equal((await portal.call('/auth/login', { method: 'POST', body: { email: third, password: 'demo1234' } })).status, 403);
   });
 });
 

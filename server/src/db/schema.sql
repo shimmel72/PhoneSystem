@@ -3560,6 +3560,7 @@ CREATE TABLE IF NOT EXISTS scim_people (
   serviced       INTEGER NOT NULL DEFAULT 0,        -- phone service was started by the directory
   gave_monitor   INTEGER NOT NULL DEFAULT 0,        -- supervisor came from one of its groups
   off_at         TEXT,                              -- when the directory last switched the login off
+  off_by         TEXT NOT NULL DEFAULT '',          -- 'directory' while the login is off because the directory said so
   version        INTEGER NOT NULL DEFAULT 1,
   created_at     TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at     TEXT NOT NULL DEFAULT (datetime('now')),

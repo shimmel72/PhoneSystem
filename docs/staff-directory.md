@@ -19,9 +19,13 @@ directory talks to `PUBLIC_BASE_URL/scim/v2`. nginx already passes everything
 under `/` to the portal, so nothing else needs to change.
 
 The operator decides which accounts may have one, under **Settings → System
-→ Staff directories**: every account (the default), only the accounts ticked
-there, or none. Closing it stops the tokens of those accounts at once. Nobody
-is switched off when it is closed.
+→ Staff directories and SAML sign-in**: every account (the default), only the
+accounts ticked there, or none. The same setting decides who may sign in with
+SAML ([sso.md](sso.md)). Closing it stops the tokens of those accounts, and
+their SAML sign-in, at once: people sign in with their passwords. Nobody is
+switched off when it is closed. The card lists the accounts that have a
+directory and those that sign in with SAML, the confirmation counts both, and
+the administrators of every account that loses either are emailed.
 
 ## Setting it up (the account's administrator)
 
@@ -99,7 +103,10 @@ administrators.
 ## Somebody who leaves
 
 When the directory switches somebody off, or deletes them, this is what
-happens. It is the same as switching them off on the Users page:
+happens. It is the same as switching them off on the Users page and then
+pressing **Remove subscription**: their line goes out of service as well, so
+callers to their extension or their number hear that it is not in service
+instead of reaching voicemail, and ring groups skip them.
 
 | What they had | After |
 |---|---|
@@ -118,9 +125,20 @@ seat comes back by itself only while phone service is on and there is room
 under the limits; otherwise they wait for you on the list, and nothing is
 billed until you press **Give service**.
 
-Somebody switched off in the portal is not switched back on by a routine
-update from the directory: only when the directory itself changes them from
-off to on.
+Somebody switched back on from the Users page has their login back, but not
+the line and seat the directory put aside: answer them on the waiting list,
+or give them service on the Users page.
+
+The directory switches a login on again only if the directory is what
+switched it off. Somebody switched off in the portal stays off whatever the
+directory sends, a routine update, an off and then an on, or a delete and
+then the same person again, which is what Entra ID and Okta send when
+somebody is unassigned and assigned again. Switch them on in the portal.
+
+**An administrator is never switched back on by the directory alone**, even
+one it switched off itself: they wait on the list, and the other
+administrators are emailed. Another administrator presses **Switch on**, or
+**Leave switched off**.
 
 ## What is never done
 
@@ -149,6 +167,8 @@ for, and why:
 - back after leaving, with phone service off: **Give service** or **Leave
   without service**;
 - many people leaving at once: **Switch off** or **Keep on**;
+- an administrator the directory sent back: **Switch on** or **Leave switched
+  off**;
 - the last administrator: make somebody else an administrator.
 
 ## When somebody else changes it
