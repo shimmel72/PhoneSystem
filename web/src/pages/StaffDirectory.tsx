@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, qs } from '../lib/api';
 import { del, post, put, useAction } from '../lib/hooks';
 import { may } from '../lib/may';
@@ -337,8 +337,15 @@ function WaitingList({ params, canChange }: { params: Record<string, any>; canCh
     enabled: may('GET /api/staff-directory/waiting'),
     retry: false,
   });
+  const qc = useQueryClient();
   const answer = useAction({
-    request: ({ id, answer }: { id: number; answer: string }) => post(`/staff-directory/waiting/${id}${qs(params)}`, { answer }),
+    // A refused answer can still have taken a stale question off the list (an
+    // administrator switched on or off on the Users page since): shown again.
+    request: ({ id, answer }: { id: number; answer: string }) =>
+      post(`/staff-directory/waiting/${id}${qs(params)}`, { answer }).catch((err) => {
+        void qc.invalidateQueries({ queryKey: key });
+        throw err;
+      }),
     invalidate: [key, ['staff-directory', params], ['users']],
     success: 'Done',
   });

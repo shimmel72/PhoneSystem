@@ -605,7 +605,12 @@ router.patch(
     const nowOn = (body.status ?? target.status) === 'active';
     // Switched on or off here, the login is no longer one the staff directory
     // switched off, so the directory may not switch it on again by itself.
-    if (nowOn !== (target.status === 'active')) db.prepare("UPDATE scim_people SET off_by = '' WHERE user_id = ?").run(target.id);
+    // Nor may the waiting list: a question whether to switch an administrator
+    // back on has been answered here, and left there it would undo this edit.
+    if (nowOn !== (target.status === 'active')) {
+      db.prepare("UPDATE scim_people SET off_by = '' WHERE user_id = ?").run(target.id);
+      db.prepare("UPDATE scim_people SET pending = '', pending_at = NULL WHERE user_id = ? AND tenant_id = ? AND pending = 'admin_back'").run(target.id, target.tenant_id);
+    }
     const phones = nowOn === (target.status === 'active')
       ? {}
       : await (nowOn ? restorePerson : suspendPerson)(req, { ...target, name: body.name ?? target.name });

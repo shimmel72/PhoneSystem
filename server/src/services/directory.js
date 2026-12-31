@@ -867,6 +867,10 @@ export async function removePerson(ctx, row) {
   if (user?.status === 'active') {
     if (tooManyLeaving(tenant.id)) holdLeaver(ctx, row, user);
     else await switchOff(ctx, personRow(row.id), user, { counted: true });
+  } else if (['back', 'admin_back'].includes(row.pending)) {
+    // Already off, and now gone from the directory: a question whether to
+    // switch them on, or give them service, no longer stands (as for an off).
+    clearPending(row.id);
   }
   db.transaction(() => {
     db.prepare('DELETE FROM scim_group_members WHERE person_id = ?').run(row.id);
@@ -1158,8 +1162,21 @@ export async function answerWaiting(ctx, personId, answer) {
     case 'switch_on':
       // An administrator the directory sent back, switched on by another administrator.
       if (row.pending !== 'admin_back') throw new HttpError(422, 'Only an administrator the directory sent back is switched on from here.');
+      // Only while what the question was about still holds: the directory
+      // still wants them on, and the login is off because the directory
+      // switched it off. Otherwise the question is stale -- they were deleted,
+      // or switched on or off on the Users page since -- and answering it would
+      // switch on a login an administrator switched off. It is taken off the
+      // list, and nothing else is done.
+      if (!row.wanted_active || row.state === 'removed') {
+        clearPending(row.id);
+        throw new HttpError(422, 'The directory no longer asks for this login to be switched on, so nothing was changed.');
+      }
+      if (user.status === 'active' || row.off_by !== 'directory') {
+        clearPending(row.id);
+        throw new HttpError(422, 'This login was switched on or off on the Users page since, so nothing was changed. Use the Users page to switch it on.');
+      }
       clearPending(row.id);
-      if (!row.wanted_active) break;
       await switchOn(ctx, personRow(row.id), user);
       break;
     case 'keep_on':

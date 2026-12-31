@@ -498,7 +498,10 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
           ? `If this was not you, reset your password now with "Forgot password?" on the sign-in page (${base}/login), and tell ${tell} straight away.`
           : `If this was not you, change your password now, or ask ${tell} to reset it, and tell them straight away.`;
 
-  const fine = named
+  // Closed by the operator, it was never the reader's to ask for.
+  const fine = change === 'directory_closed'
+    ? ''
+    : named
     ? 'If you asked for this, there is nothing more to do.'
     : whose ? 'If you asked for this or did it yourself, there is nothing more to do.' : 'If this was you, there is nothing more to do.';
   // Left to the identity provider, it can sign in as the people who have an
@@ -527,7 +530,7 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
     // In line with the rows above where the label fits, and never run into its value.
     ...rows.map(([k, v]) => `${`${k}:`.padEnd(Math.max(13, k.length + 2))}${v}`),
     '',
-    fine,
+    ...(fine ? [fine] : []),
     notMe,
   ];
 
@@ -540,7 +543,7 @@ export function accountChangeEmail({ to, name = '', change, whose = '', when, by
       ['Changed by', by],
       ...rows,
     ]),
-    p(fine, { size: 14 }),
+    ...(fine ? [p(fine, { size: 14 })] : []),
     callout('warning', escapeHtml(notMe)),
   ].join('');
 

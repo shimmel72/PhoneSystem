@@ -657,6 +657,50 @@ describe('the last administrator', () => {
     assert.equal(user(email).status, 'disabled');
   });
 
+  test('deleted while waiting, an administrator is off the waiting list, and an old entry switches nobody on', async () => {
+    const p = await find(acme, email);
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'PATCH', body: { Operations: [{ op: 'replace', path: 'active', value: true }] } })).status, 200);
+    assert.equal(person(email).pending, 'admin_back');
+    assert.equal((await scim(acme, `/Users/${p.id}`, { method: 'DELETE' })).status, 204);
+    assert.equal(person(email).pending, '');
+    const second = await portal.login('second@acme.demo.com');
+    assert.equal((await portal.call('/staff-directory/waiting', { token: second })).body.data.find((x) => x.email === email), undefined);
+    // One left behind (as before this was fixed) is refused, not answered 200 with nothing done.
+    portal.inDb(`db.prepare("UPDATE scim_people SET pending = 'admin_back', pending_at = datetime('now') WHERE id = ${person(email).id}").run()`);
+    const stale = (await portal.call('/staff-directory/waiting', { token: second })).body.data.find((x) => x.email === email);
+    const res = await portal.call(`/staff-directory/waiting/${stale.id}`, { method: 'POST', token: second, body: { answer: 'switch_on' } });
+    assert.equal(res.status, 422, res.text);
+    assert.equal(user(email).status, 'disabled');
+    assert.equal(person(email).pending, '', 'the entry nobody can act on is taken off the list');
+    // Sent again, the directory asks again, as before.
+    assert.equal((await scim(acme, '/Users', { method: 'POST', body: { userName: email, active: true } })).status, 201);
+    assert.equal(user(email).status, 'disabled');
+    assert.equal(person(email).pending, 'admin_back');
+  });
+
+  test('switched on and off again on the Users page, an administrator the directory sent back is not switched on from the waiting list', async () => {
+    assert.equal(person(email).pending, 'admin_back', 'the directory sent them back above');
+    const second = await portal.login('second@acme.demo.com');
+    const id = user(email).id;
+    assert.equal((await portal.call(`/users/${id}`, { method: 'PATCH', token: second, body: { status: 'active' } })).status, 200);
+    assert.equal(user(email).status, 'active');
+    let waiting = (await portal.call('/staff-directory/waiting', { token: second })).body.data;
+    assert.equal(waiting.find((x) => x.email === email), undefined, 'still asked to switch on a login that is on');
+    assert.equal((await portal.call(`/users/${id}`, { method: 'PATCH', token: second, body: { status: 'disabled' } })).status, 200);
+    assert.equal(user(email).status, 'disabled');
+    waiting = (await portal.call('/staff-directory/waiting', { token: second })).body.data;
+    assert.equal(waiting.find((x) => x.email === email), undefined);
+    // An entry left behind (as before this was fixed) does not undo the Users page.
+    portal.inDb(`db.prepare("UPDATE scim_people SET pending = 'admin_back', pending_at = datetime('now') WHERE id = ${person(email).id}").run()`);
+    const stale = (await portal.call('/staff-directory/waiting', { token: second })).body.data.find((x) => x.email === email);
+    const res = await portal.call(`/staff-directory/waiting/${stale.id}`, { method: 'POST', token: second, body: { answer: 'switch_on' } });
+    assert.equal(res.status, 422, res.text);
+    assert.match(res.body.error, /Users page/);
+    assert.equal(user(email).status, 'disabled');
+    assert.equal((await portal.call('/auth/login', { method: 'POST', body: { email, password: 'demo1234' } })).status, 403);
+    assert.equal(person(email).pending, '');
+  });
+
   test('an administrator switched off in the portal stays off, whatever pairs the directory sends', async () => {
     const third = 'third@acme.demo.com';
     const second = await portal.login('second@acme.demo.com');

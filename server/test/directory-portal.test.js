@@ -299,6 +299,10 @@ describe('the operator decides which accounts may have one', () => {
     assert.deepEqual(first.map((m) => m.headers.to).sort(), adminsOf(3));
     assert.match(first[0].text, /SAML sign-in:\s+No longer offered/);
     assert.doesNotMatch(first[0].text, /Staff directory:/);
+    // The operator closed it: nobody at the account asked for it.
+    assert.doesNotMatch(first[0].text, /If you asked for this/);
+    assert.doesNotMatch(first[0].html, /If you asked for this/);
+    assert.match(first[0].text, /not something an administrator can switch on again/);
     // Unticking an account whose directory is on tells that account.
     const untick = await as(SUPER, '/platform/directory', { method: 'PUT', body: { allowed: [{ tenant_id: 2, allowed: false }] } });
     assert.equal(untick.status, 200, untick.text);

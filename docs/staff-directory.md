@@ -126,8 +126,8 @@ under the limits; otherwise they wait for you on the list, and nothing is
 billed until you press **Give service**.
 
 Somebody switched back on from the Users page has their login back, but not
-the line and seat the directory put aside: answer them on the waiting list,
-or give them service on the Users page.
+the line and seat the directory put aside: give them service on the Users
+page.
 
 The directory switches a login on again only if the directory is what
 switched it off. Somebody switched off in the portal stays off whatever the
@@ -138,7 +138,8 @@ somebody is unassigned and assigned again. Switch them on in the portal.
 **An administrator is never switched back on by the directory alone**, even
 one it switched off itself: they wait on the list, and the other
 administrators are emailed. Another administrator presses **Switch on**, or
-**Leave switched off**.
+**Leave switched off**. Switching them on or off on the Users page answers
+the question too, and it leaves the list; so does the directory deleting them.
 
 ## What is never done
 
