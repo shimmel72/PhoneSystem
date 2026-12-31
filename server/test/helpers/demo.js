@@ -15,7 +15,18 @@ const ROOT = path.join(import.meta.dirname, '..', '..');
 export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const dbPath = path.join(dir, 'test.db');
-  const baseEnv = { ...process.env };
+  // Each portal its own voicemail, recordings and faxes, unless the suite
+  // names them. Left to the defaults, every portal shared server/data: the
+  // demo seed's voicemail of each one landed in the others' spool, which then
+  // filed it as new messages, so a suite's own message could drop off a list
+  // when several suites ran at once.
+  const media = {
+    VOICEMAIL_DIR: path.join(dir, 'voicemail'),
+    RECORDINGS_DIR: path.join(dir, 'recordings'),
+    FAX_DIR: path.join(dir, 'fax'),
+  };
+  for (const key of Object.keys(media)) if (env[key] !== undefined) media[key] = env[key];
+  const baseEnv = { ...process.env, ...media };
   delete baseEnv.NODE_PATH;
   execFileSync(process.execPath, ['src/db/seed.js', '--force'], {
     cwd: ROOT,

@@ -40,7 +40,15 @@ const person = (id, setting, who = ADMIN) =>
   as(who, `/users/personal-portal/${id}`, { method: 'PUT', body: { setting } });
 
 before(async () => {
-  portal = await demoPortal({ prefix: 'personal-', env: { SIP_REGISTRAR_HOST: 'sip.example.test', SMS_PROVIDER: 'simulated', LOGIN_ACCOUNT_RATE_LIMIT: '1000' } });
+  portal = await demoPortal({ prefix: 'personal-', env: {
+    SIP_REGISTRAR_HOST: 'sip.example.test',
+    SMS_PROVIDER: 'simulated',
+    LOGIN_ACCOUNT_RATE_LIMIT: '1000',
+    // The voicemail planted below has no audio on disk. The portal's sweep,
+    // every 60 s, rightly marks such a message missing and stops listing it,
+    // so on a slow machine it was gone by the time the lists were read.
+    VOICEMAIL_SWEEP_SECONDS: '3600',
+  } });
   ids = portal.inDb(`
     const b = (await import('bcryptjs')).default;
     const pat = db.prepare("SELECT * FROM users WHERE email = '${USER}'").get();
