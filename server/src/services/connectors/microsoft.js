@@ -155,6 +155,12 @@ export function lookAgain(watch = callWatch) {
   return Promise.all([...people].map((id) => look(id, watch)));
 }
 
+/**
+ * One person looked at now rather than at the next look: somebody whose login
+ * was just switched off, whose "In a call" goes with their sessions.
+ */
+export const lookAtPerson = (personId, watch = callWatch) => look(Number(personId), watch);
+
 /** Takes it away for everybody of one organization, which is no longer connected here. */
 function goneFor(organization) {
   const app = PROVIDERS.microsoft.app();

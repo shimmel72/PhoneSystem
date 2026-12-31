@@ -22,6 +22,8 @@ import { mailer } from './mailer.js';
 import { phoneReadyEmail } from './email-templates.js';
 import { brandForTenant } from './branding.js';
 import { noticeOfChange, noticeOfDirectoryWaiting, noticeOfNewAdministrator } from './account-notices.js';
+import { forgetCalendarsOf } from './calendars.js';
+import { lookAtPerson } from './connectors/microsoft.js';
 
 /**
  * The staff directory: an account's own Microsoft Entra ID or Okta adding its
@@ -35,7 +37,9 @@ import { noticeOfChange, noticeOfDirectoryWaiting, noticeOfNewAdministrator } fr
  *     path as switching somebody off in the portal (lib/leaver.js): sessions
  *     end, the mailbox PIN is changed, apps and softphones stop, and a desk
  *     phone keeps reaching 911 and nothing else. The line, its number, the
- *     messages, recordings and 911 addresses all stay.
+ *     messages, recordings and 911 addresses all stay. What the person
+ *     connected of their own goes: their calendar is given back to Google or
+ *     Microsoft, and "In a call" in Teams is taken away at once.
  *   - It makes nobody an administrator, and changes nobody's role. A login it
  *     makes is an ordinary person's, and an administrator's address is never
  *     changed by it -- whoever has the address has the login, so changing it
@@ -780,6 +784,14 @@ export async function switchOff(ctx, row, user, { counted = false, why = 'direct
   // A phone account has no portal, and a login switched off keeps no browser phone.
   switchOffBrowserPhones(tenant.id, user.id);
   const phones = await suspendPerson(ctx.req, { ...user, status: 'disabled' });
+  // Their own calendar and "In a call" in Teams end with their sessions. Both
+  // are theirs at Google or Microsoft, and the directory switching them off is
+  // their organization saying they have gone, so the key to their calendar is
+  // given back rather than kept here for a return; back, they connect it again.
+  // Teams is told at once, not at the next look.
+  const calendars = db.prepare('SELECT count(*) AS n FROM calendar_connections WHERE user_id = ?').get(user.id).n;
+  await forgetCalendarsOf(user.id);
+  lookAtPerson(user.id);
   const aside = putServiceAside(ctx, personRow(row.id), userOf(user.id));
   db.prepare(`UPDATE scim_people SET pending = '', pending_at = NULL, off_by = 'directory', ${counted ? "off_at = datetime('now')," : ''} version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(row.id);
   audit(ctx.req, {
@@ -787,7 +799,10 @@ export async function switchOff(ctx, row, user, { counted = false, why = 'direct
     entity: 'user',
     entityId: user.id,
     tenantId: tenant.id,
-    detail: { person: user.email, by: why, ...(aside.plan_id ? { subscription_put_aside: true } : {}), ...(aside.lines?.length ? { lines_out_of_service: aside.lines.map((l) => l.number) } : {}) },
+    detail: {
+      person: user.email, by: why, ...(aside.plan_id ? { subscription_put_aside: true } : {}), ...(aside.lines?.length ? { lines_out_of_service: aside.lines.map((l) => l.number) } : {}),
+      ...(calendars ? { calendars_let_go: calendars } : {}),
+    },
   });
   return phones;
 }

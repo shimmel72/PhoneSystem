@@ -116,9 +116,14 @@ instead of reaching voicemail, and ring groups skip them.
 | Voicemail, recordings, texts, faxes, call history | Kept, under the account's own rules |
 | 911 addresses | Kept, never cancelled |
 | Seat (subscription) | Stops being billed, and is remembered |
+| Their own calendar, for "In a meeting" | Let go: the key is given back to Google or Microsoft. Back, they connect it again. |
+| "In a call" in Microsoft Teams | Taken away at once |
 
-Nothing is deleted. A login the directory deletes stays here switched off;
-the directory no longer sees it.
+Nothing of the account's is deleted. A login the directory deletes stays here
+switched off; the directory no longer sees it. Their calendar is the one thing
+let go: it is theirs, not the account's, and a person who has left their
+organization should not have a key to it kept here. Somebody switched off on
+the Users page keeps theirs for when they are back, showing nothing meanwhile.
 
 When the directory switches them on again, the login comes back at once. The
 seat comes back by itself only while phone service is on and there is room
