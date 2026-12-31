@@ -18,7 +18,7 @@ import { errorHandler, HttpError } from './lib/http.js';
 import { preflight, reportPreflight } from './lib/preflight.js';
 import { providerReport } from './lib/provider-report.js';
 import { applyServerTimeouts } from './lib/server-timeouts.js';
-import { securityHeaders, throttle } from './middleware/throttle.js';
+import { framedOnlyBy, securityHeaders, throttle } from './middleware/throttle.js';
 import { forwardedScheme } from './middleware/forwarded-scheme.js';
 import { scriptProbes } from './middleware/script-probes.js';
 import { asterisk, driverKind, switchLink } from './services/asterisk.js';
@@ -137,6 +137,8 @@ import { sweepRegistrations } from './services/tendlc.js';
 import { startWebhookWorker } from './services/webhooks.js';
 import { ringNotices } from './services/ring-notice.js';
 import { startConnectorWorker, sweepConnectors } from './services/connectors/jobs.js';
+import { startTeamsPresence } from './services/connectors/microsoft.js';
+import { startCalendars } from './services/calendars.js';
 import { router as supportRoutes, publicRouter as statusPublicRoutes, startStatusRecorder } from './routes/support.js';
 import { router as brandRoutes, publicRouter as brandPublicRoutes } from './routes/brand.js';
 import { manifestFor, shellFor } from './lib/brand-page.js';
@@ -150,6 +152,8 @@ import { trimAuditLog, expireAuditLog } from './lib/audit.js';
 import { startKnownAddressesFile } from './lib/known-addresses-file.js';
 import { appUpdates, startAppUpdates, stopAppUpdates } from './services/app-update.js';
 import { webBuildState, warnIfWebIsStale } from './lib/web-build.js';
+import { FRAMERS as TEAMS_FRAMERS, TEAMS_DIR, tabFilesHere, teamsApp } from './lib/teams-app.js';
+import { EXTENSION_DIR } from './lib/browser-extension.js';
 import { pruneSmsMessages } from './services/sms.js';
 import { pruneMfaCodes } from './lib/mfa-sms.js';
 
@@ -663,6 +667,22 @@ app.use('/api/mobile', wakeReceiptRoutes);
 app.use('/api', autoApplyMiddleware());
 app.use('/api', secured);
 
+// The tab of the Teams app: the one page another site may show inside its own,
+// and only Microsoft's hosts for Teams and Office may (lib/teams-app.js). At
+// that exact address, and only once the platform's owner has set Teams up:
+// /Teams, /teams/ and everything below it are framed by nobody, like every
+// other page, and so is this one until then. What it loads comes from the same
+// folder, and Microsoft's library is the one it ships, so nothing is built.
+app.get('/teams', (req, res, next) => {
+  if (req.path !== '/teams' || !teamsApp() || !tabFilesHere()) return next();
+  framedOnlyBy(res, TEAMS_FRAMERS);
+  return res.sendFile(path.join(TEAMS_DIR, 'tab.html'), { headers: { 'Cache-Control': 'no-cache' } });
+});
+// The extension's own rule for which writing is a number to call, so that both say the same.
+app.get('/teams/numbers.js', (req, res, next) => (teamsApp() ? res.sendFile(path.join(EXTENSION_DIR, 'numbers.js'), { headers: { 'Cache-Control': 'no-cache' } }) : next()));
+const teamsFiles = express.static(TEAMS_DIR, { index: false, redirect: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') });
+app.use('/teams', (req, res, next) => (teamsApp() ? teamsFiles(req, res, next) : next()));
+
 // Serve the built SPA when it exists, so one process can host everything.
 const webDist = path.join(__dirname, '..', '..', 'web', 'dist');
 if (fs.existsSync(webDist)) {
@@ -1024,6 +1044,10 @@ const server = app.listen(PORT, () => {
   // hears the switch itself and has pages of its own.
   ringNotices.start();
   startConnectorWorker();
+  // "In a call" in Microsoft Teams. Heard on every node; written by the leader only.
+  startTeamsPresence();
+  // People's own calendars, for "In a meeting". Read by the leader only, every ten minutes.
+  startCalendars();
   // Before anything else is announced, because a 502 from the proxy is not a
   // fault this app can see or log -- see server-timeouts.js.
   applyServerTimeouts(server);

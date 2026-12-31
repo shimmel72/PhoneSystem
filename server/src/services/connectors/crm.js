@@ -113,7 +113,18 @@ function written(c, notice, { crm }) {
     if (crm.recording_link && notice.answered && notice.recording && portalAddress()) parts.push(`Recording, for whoever may hear it in the portal: ${portalAddress()}/recordings?id=${notice.recording}`);
   }
   const { timezone } = db.prepare('SELECT timezone FROM tenants WHERE id = ?').get(c.tenant_id) ?? {};
-  return { title, ref, number, lines: [...parts, `Ref ${ref}`], when: shownTime(notice.at, timezone), talked: notice.answered && notice.kind !== 'text' ? talkedFor(notice.seconds) : '' };
+  return {
+    title, ref, number, lines: [...parts, `Ref ${ref}`], when: shownTime(notice.at, timezone), day: dayOf(notice.at, timezone), talked: notice.answered && notice.kind !== 'text' ? talkedFor(notice.seconds) : '',
+  };
+}
+
+/** The date it happened on where the account is, as yyyy-mm-dd, for a service that files things by the day. */
+function dayOf(at, zone) {
+  try {
+    return new Date(at).toLocaleDateString('en-CA', { timeZone: zone || 'UTC' });
+  } catch {
+    return new Date(at).toISOString().slice(0, 10);
+  }
 }
 
 /** A number as others know it. An extension is of no use to anybody there. */

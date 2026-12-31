@@ -9,8 +9,9 @@ import { Badge, Button, Card, CardHeader, ErrorNote, Field, Input, Select, Toggl
 
 /**
  * Connected services (Settings → Integrations): a Slack channel that is told
- * when somebody could not reach the account, HubSpot and Zoho CRM, where each call
- * is written down beside the contact, and Zendesk, where a missed one is a ticket.
+ * when somebody could not reach the account, HubSpot, Zoho CRM and Salesforce,
+ * where each call is written down beside the contact, and Zendesk, where a
+ * missed one is a ticket.
  * And, under System, where the platform's owner registers this portal at each
  * service.
  */
@@ -22,10 +23,16 @@ type Crm = { unknown: 'skip' | 'log' | 'create'; recording_link: boolean; words:
 type Connection = {
   id: number; provider: string; service: string; name: string; company: string; events: string[]; lines: Lines | null;
   crm?: Crm; notices?: Notice[]; place?: string;
+  /** Whether "In a call" is shown in Teams: only on a Microsoft Teams connection. */
+  presence?: boolean;
   status: 'ok' | 'off' | 'stopped' | 'reconnect'; status_reason: string; status_at: string | null; waiting: number; not_answering: boolean; dropped: number;
   last_ok_at: string | null; connected_by: string; created_at: string;
 };
-type Service = { id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean; by_place?: boolean };
+type Service = {
+  id: string; name: string; max: number; by_approval: boolean; by_address?: boolean; crm?: boolean; by_place?: boolean; presence?: boolean;
+  /** Where one signs in, to choose from before anything is typed (Salesforce). */
+  place_choices?: { value: string; label: string }[];
+};
 type Choice = { id: number; number: string; name: string };
 type Data = {
   available: boolean; checked: boolean; can_connect: boolean; services: Service[]; connections: Connection[];
@@ -33,7 +40,7 @@ type Data = {
   lines: { dids: Choice[]; extensions: Choice[] };
 };
 /** Which account of the service it was approved for, before anything is connected. */
-type Asking = { confirm: string; service: string; name: string; company: string; account: string };
+type Asking = { confirm: string; service: string; name: string; company: string; account: string; presence?: boolean };
 type Sent = { id: number; kind: string; status: string; attempts: number; reason: string; created_at: string; can_retry: number };
 
 const quiet = 'text-xs text-slate-500 dark:text-neutral-400';
@@ -41,8 +48,13 @@ const link = 'text-brand-600 hover:underline dark:text-brand-400';
 
 /** What a service is told becomes there. An entry beside a contact, unless it is said here. */
 const makesTickets = (provider: string) => provider === 'zendesk';
+/** Where somebody may be a contact or a lead. */
+const hasLeads = (provider: string) => provider === 'zoho' || provider === 'salesforce';
 /** Whom an entry stands beside there. */
-const somebody = (provider: string) => (provider === 'zoho' ? 'a contact or lead' : 'a contact');
+const somebody = (provider: string) => (hasLeads(provider) ? 'a contact or lead' : 'a contact');
+
+/** The choice of a place of one's own to sign in, beside the ones a service offers. */
+const OWN = 'own';
 
 /** Which service the person was sent to, for the words on the way back. */
 const SENT_TO = 'connecting';
@@ -93,6 +105,9 @@ const errorsOf = (service: string): Record<string, string> => ({
   off: 'This is not available at the moment.',
   full: service === 'Slack' ? 'There is no room for another channel. Disconnect one you no longer use first.' : `Another ${service} account is connected already. Disconnect it first.`,
   failed: `${service} did not complete it. Try again, and if it stays that way tell your provider.`,
+  taken: `That ${service} organization is connected to another account on this portal. Disconnect it there first.`,
+  not_admin: 'Nothing was connected: only a Global Administrator or Privileged Role Administrator of your Microsoft 365 can grant it. Press Connect again and have one of them sign in at Microsoft.',
+  not_granted: 'Nothing was connected: your Microsoft 365 has not granted it for the organization yet. An administrator there opens Microsoft Entra, Enterprise applications, our app, Permissions, and presses Grant admin consent. Then press Connect again.',
   declined: 'Nothing was connected.',
 });
 const reasonsOf = (service: string): Record<string, string> => ({
@@ -171,11 +186,17 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
         {connecting && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
         {asking && (
           <div role="alertdialog" aria-label={`Connect ${asking.service}?`} className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            {asking.presence ? (
+              <p>
+                Connect the Microsoft 365 organization <strong>{asking.company}</strong> to {asking.account}? Teams will show “In a call” for the people you match, once you switch it on.
+              </p>
+            ) : (
+              <p>
+                Connect {asking.service} <strong>{asking.name}</strong>{asking.company && ` (${asking.company})`} to {asking.account}? From then on what happens on this account is written there.
+              </p>
+            )}
             <p>
-              Connect {asking.service} <strong>{asking.name}</strong>{asking.company && ` (${asking.company})`} to {asking.account}? From then on what happens on this account is written there.
-            </p>
-            <p>
-              Only if that is your own and you approved it in {asking.service} yourself just now. If somebody sent you the address you came back with, press <em>Do not connect</em>.
+              Only if that is your own and you approved it {asking.presence ? 'at Microsoft' : `in ${asking.service}`} yourself just now. If somebody sent you the address you came back with, press <em>Do not connect</em>.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="primary" onClick={() => decide(true)}>Connect</Button>
@@ -194,7 +215,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
                 : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200',
             )}
           >
-            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : made && makesTickets(made) ? 'Connected. Missed calls and voicemail are tickets there from now on. Choose below what else is.' : 'Connected. Calls are written there from now on. Choose below which.'}
+            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : made && (data.services.some((s) => s.id === made && s.presence) || data.connections.some((c) => c.provider === made && c.presence !== undefined)) ? 'Connected. Nothing is shown in Teams yet: tick Show “In a call” in Teams below, and check Who is who.' : made && makesTickets(made) ? 'Connected. Missed calls and voicemail are tickets there from now on. Choose below what else is.' : 'Connected. Calls are written there from now on. Choose below which.'}
             <Button size="sm" variant="ghost" onClick={read}>OK</Button>
           </div>
         )}
@@ -212,14 +233,16 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
 
 /** Only of what this account can connect or has connected. */
 function subtitleOf({ services, connections }: Data) {
-  const slack = services.some((s) => !s.crm) || connections.some((c) => !c.crm);
+  const slack = services.some((s) => !s.crm && !s.presence) || connections.some((c) => !c.crm && c.presence === undefined);
+  const teams = services.some((s) => s.presence) || connections.some((c) => c.presence !== undefined);
   const crms = [...new Map([...services.filter((s) => s.crm).map((s) => [s.id, s.name] as const), ...connections.filter((c) => c.crm).map((c) => [c.provider, c.service] as const)])];
   const beside = crms.filter(([id]) => !makesTickets(id)).map(([, name]) => name);
   const tickets = crms.filter(([id]) => makesTickets(id)).map(([, name]) => name);
   const channel = 'Have a Slack channel told when somebody rang and nobody was there, or left a message.';
   const calls = `Have each call written down in ${beside.join(' or ')}, beside the person it was with.`;
   const ticket = `Have missed calls and voicemail made into tickets in ${tickets.join(' or ')}.`;
-  return [slack && channel, beside.length && calls, tickets.length && ticket].filter(Boolean).join(' ') || channel;
+  const inACall = 'Have Microsoft Teams show “In a call” while somebody is on their phone here.';
+  return [slack && channel, beside.length && calls, tickets.length && ticket, teams && inACall].filter(Boolean).join(' ') || channel;
 }
 
 /** What goes to a CRM, before anybody presses the button. */
@@ -243,9 +266,9 @@ function CrmTerms({ id, name }: { id: string; name: string }) {
         From then on each call with somebody who is {somebody(id)} in {name} is written there: both numbers, which lines rang, who answered, when, how long you talked, and whether a voicemail was left. Not the recording, the voicemail or its words. You choose which calls once it is connected.
       </p>
       <p>
-        Everybody who can see {id === 'zoho' ? 'them' : 'that contact'} in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
+        Everybody who can see {hasLeads(id) ? 'them' : 'that contact'} in {name} can read it. It is kept by {name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never written.
       </p>
-      {id === 'zoho'
+      {hasLeads(id)
         ? <p>Let an administrator there connect it: we can only find and write what that person is allowed to. {name} also shows us your contacts and leads, which are only searched for the number of a call.</p>
         : <p>{name} asks whoever connects it to be an administrator there. It also shows us your contacts, which are only searched for the number of a call.</p>}
     </div>
@@ -254,10 +277,11 @@ function CrmTerms({ id, name }: { id: string; name: string }) {
 
 function Connect({ service, count, params, queryKey }: { service: Service; count: number; params: Record<string, any>; queryKey: any[] }) {
   const [paste, setPaste] = useState(false);
-  const [place, setPlace] = useState('');
+  const [place, setPlace] = useState(service.place_choices?.[0]?.value ?? '');
+  const [own, setOwn] = useState(''); // a My Domain, where that was chosen
   const [form, setForm] = useState({ name: '', webhook_secret: '' });
   const start = useAction({
-    request: () => goTo(service.name, `/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place } : undefined),
+    request: () => goTo(service.name, `/connectors/${service.id}/start${qs(params)}`, service.by_place ? { place: place === OWN ? own : place } : undefined),
   });
   const save = useAction({
     request: () => post(`/connectors/${service.id}/address${qs(params)}`, form),
@@ -266,19 +290,39 @@ function Connect({ service, count, params, queryKey }: { service: Service; count
     onDone: () => { setForm({ name: '', webhook_secret: '' }); setPaste(false); },
   });
   const wrong = fieldErrors(save.error);
-  if (count >= service.max && service.crm) return null;
+  if (count >= service.max && (service.crm || service.presence)) return null;
   if (count >= service.max) return <p className={quiet}>An account can have {service.max} {service.name} channels. Disconnect one to connect another.</p>;
   const canPaste = service.by_address !== false;
   const pasting = canPaste && (paste || !service.by_approval);
   return (
     <div className="space-y-3 rounded-lg border border-dashed border-slate-300 p-3 dark:border-neutral-700">
-      {service.crm ? <CrmTerms id={service.id} name={service.name} /> : (
+      {service.presence ? (
+        <p className="text-sm text-slate-600 dark:text-neutral-300">
+          An administrator of your company’s Microsoft 365 grants it there, for the whole organization. Teams then shows “In a call” while somebody is on one of their phones here, for the people you match below, once you switch it on. Teams is told nothing of whom a call is with, and nothing at all of calls with 911, 933, 988 or 711.
+        </p>
+      ) : service.crm ? <CrmTerms id={service.id} name={service.name} /> : (
         <p className="text-sm text-slate-600 dark:text-neutral-300">
           {service.name} is then told who rang, on which number and when. That is kept by {service.name} under your own agreement with them, and cannot be deleted there from here. Calls to and from 911, 933, 988 and 711 are never told.
         </p>
       )}
       {!service.by_approval && !canPaste && <p className={quiet}>It cannot be connected yet: your provider has to tell this portal its own address first.</p>}
-      {service.by_approval && service.by_place && (
+      {service.by_approval && service.place_choices && (
+        <form className="flex flex-wrap items-start gap-3" onSubmit={(e) => { e.preventDefault(); start.mutate(undefined); }}>
+          <Field label={`Where you sign in to ${service.name}`} error={place !== OWN ? fieldErrors(start.error).place : undefined}>
+            <Select value={place} onChange={(e) => setPlace(e.target.value)}>
+              {service.place_choices.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <option value={OWN}>Our company’s My Domain</option>
+            </Select>
+          </Field>
+          {place === OWN && (
+            <Field label="My Domain" error={fieldErrors(start.error).place} hint="As in the address bar when you are signed in there">
+              <Input value={own} placeholder="yourcompany.my.salesforce.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={(e) => setOwn(e.target.value)} />
+            </Field>
+          )}
+          <Button type="submit" className="sm:mt-6" variant="primary" disabled={(place === OWN && !own.trim()) || start.isPending || start.isSuccess}>Connect {service.name}</Button>
+        </form>
+      )}
+      {service.by_approval && service.by_place && !service.place_choices && (
         <form className="flex flex-wrap items-start gap-3" onSubmit={(e) => { e.preventDefault(); start.mutate(undefined); }}>
           <Field label={`Your ${service.name} address`} error={fieldErrors(start.error).place} hint="As in the address bar when you are signed in there">
             <span className="flex items-center gap-1.5">
@@ -327,6 +371,13 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
   const reconnect = useAction({ request: () => goTo(c.service, `/connectors/${c.provider}/start${qs(params)}`, c.place ? { place: c.place } : undefined) });
   const remove = useAction({ request: () => del(`${base}${qs(params)}`), invalidate: [queryKey], success: 'Disconnected. Nothing more is sent.' });
   const told = (c.notices ?? data.notices).filter((n) => c.events.includes(n.key)).map((n) => n.label.toLowerCase());
+  const shows = c.presence !== undefined;
+  const people = c.crm || shows;
+  const presence = useAction({
+    request: (on: boolean) => put(`${base}${qs(params)}`, { events: [], lines: null, presence: on }),
+    invalidate: [queryKey],
+    success: (d: Connection) => (d.presence ? 'Teams shows “In a call” for the people matched' : 'Switched off. Teams is told nothing'),
+  });
   const chosen = c.lines ? c.lines.dids.length + c.lines.extensions.length : 0;
   const toggle = (what: 'settings' | 'activity' | 'people') => setOpen(open === what ? null : what);
 
@@ -339,10 +390,18 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
           {c.status === 'stopped' ? 'Stopped' : c.status === 'reconnect' ? 'Connect again' : c.status === 'off' ? 'Off' : c.not_answering ? 'Not answering' : 'On'}
         </Badge>
       </div>
+      {shows ? (
+        <div className="mt-2 space-y-1">
+          <Toggle checked={Boolean(c.presence)} label="Show “In a call” in Teams" disabled={!data.can_connect || presence.isPending || c.status !== 'ok'} onChange={(on) => presence.mutate(on)} />
+          <p className={quiet}>For the people matched under Who is who, while they are on one of their phones here. Each person can switch it off for themselves. Connected by {c.connected_by} on {dateTime(c.created_at)}.</p>
+          {presence.error && <ErrorNote error={presence.error} />}
+        </div>
+      ) : (
       <p className={cx('mt-1', quiet)}>
         {told.length ? `${c.crm ? 'Written there:' : 'Told of'} ${told.join(', ')}${c.lines ? `, for ${number(chosen)} chosen number${chosen === 1 ? '' : 's'} or line${chosen === 1 ? '' : 's'}` : ''}. ` : c.crm ? 'Nothing is written there: choose below what is. ' : 'Told of nothing: choose below what it is told. '}
         Connected by {c.connected_by} on {dateTime(c.created_at)}.{c.last_ok_at ? ` Last sent ${dateTime(c.last_ok_at)}.` : ''}
       </p>
+      )}
       {c.status === 'stopped' && (
         <p className="mt-1 text-sm text-red-700 dark:text-red-300">
           Stopped {dateTime(c.status_at)}: {reasons[c.status_reason] ?? reasons.gone}. Connect it again, or if you have mended it in {c.service}, send a test: when it {c.crm ? 'works, calls are written again' : 'arrives, notices go on'} from then.
@@ -361,16 +420,16 @@ function ConnectionRow({ c, data, params, queryKey }: { c: Connection; data: Dat
       <div className="mt-2 flex flex-wrap gap-2">
         {data.can_connect && (
           <>
-            {c.crm && data.available && data.checked && (c.status === 'reconnect' || c.status === 'stopped') && (
+            {people && data.available && data.checked && (c.status === 'reconnect' || c.status === 'stopped') && (
               <Button size="sm" variant="primary" disabled={reconnect.isPending || reconnect.isSuccess} onClick={() => reconnect.mutate(undefined)}>Connect again</Button>
             )}
             {data.available && data.checked && c.status !== 'off' && <Button size="sm" disabled={test.isPending} onClick={() => test.mutate(undefined)}>Send a test</Button>}
-            <Button size="sm" onClick={() => toggle('settings')}>{open === 'settings' ? 'Cancel' : c.crm ? 'What is written' : 'What it is told'}</Button>
-            {c.crm && data.available && c.status === 'ok' && <Button size="sm" onClick={() => toggle('people')}>{open === 'people' ? 'Cancel' : 'Who is who'}</Button>}
-            <Button size="sm" onClick={() => toggle('activity')}>{open === 'activity' ? 'Hide' : 'Recently sent'}</Button>
+            {!shows && <Button size="sm" onClick={() => toggle('settings')}>{open === 'settings' ? 'Cancel' : c.crm ? 'What is written' : 'What it is told'}</Button>}
+            {people && data.available && c.status === 'ok' && <Button size="sm" onClick={() => toggle('people')}>{open === 'people' ? 'Cancel' : 'Who is who'}</Button>}
+            {!shows && <Button size="sm" onClick={() => toggle('activity')}>{open === 'activity' ? 'Hide' : 'Recently sent'}</Button>}
           </>
         )}
-        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(makesTickets(c.provider) ? `Disconnect ${c.service}? What is waiting is not written. Tickets already in ${c.service} stay there.` : c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there${c.provider === 'hubspot' ? ', and our app stays in its list of connected apps until you remove it there' : ''}.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
+        <Button needs="DELETE /api/connectors/:id" size="sm" variant="danger" disabled={remove.isPending} onClick={() => confirm(shows ? `Disconnect ${c.service}? “In a call” stops being shown at once. Our app stays in your organization until an administrator there removes it under Enterprise applications in Microsoft Entra.` : makesTickets(c.provider) ? `Disconnect ${c.service}? What is waiting is not written. Tickets already in ${c.service} stay there.` : c.crm ? `Disconnect ${c.service}? What is waiting is not written. Calls already in ${c.service} stay there${c.provider === 'hubspot' ? ', and our app stays in its list of connected apps until you remove it there' : ''}.` : `Disconnect ${c.name}? What is waiting is not sent. Messages already in ${c.service} stay there.`) && remove.mutate(undefined)}>
           Disconnect
         </Button>
       </div>
@@ -442,7 +501,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
       </fieldset>
       {crm && (
         <div className="space-y-3">
-          <Field label={`When nobody in ${c.service} has the number`} hint={c.provider === 'zoho' && crm.unknown === 'log' && events.includes('text') ? 'A text is written only beside somebody' : undefined}>
+          <Field label={`When nobody in ${c.service} has the number`} hint={hasLeads(c.provider) && crm.unknown === 'log' && events.includes('text') ? 'A text is written only beside somebody' : undefined}>
             <Select value={crm.unknown} onChange={(e) => setCrm({ ...crm, unknown: e.target.value as Crm['unknown'] })}>
               <option value="skip">Write nothing</option>
               <option value="log">{makesTickets(c.provider) ? 'Make the ticket anyway, in the name of whoever connected it' : 'Write the call, beside nobody'}</option>
@@ -456,7 +515,7 @@ function Told({ c, data, params, queryKey, onDone }: { c: Connection; data: Data
           {events.includes('text') && (
             <div>
               <Toggle checked={crm.words} label="Include the words of texts" onChange={(v) => setCrm({ ...crm, words: v })} />
-              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : c.provider === 'zoho' ? 'contact or lead' : 'contact'} in {c.service} can then read them.</p>
+              <p className={cx('mt-0.5 pl-[2.875rem]', quiet)}>Everybody who can see the {makesTickets(c.provider) ? 'ticket' : hasLeads(c.provider) ? 'contact or lead' : 'contact'} in {c.service} can then read them.</p>
             </div>
           )}
         </div>
@@ -484,7 +543,7 @@ function People({ c, params, onDone }: { c: Connection; params: Record<string, a
   const called = (id: string) => { const o = data.owners.find((x) => x.id === id); return o?.name || o?.email || ''; };
   return (
     <form className="mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-neutral-800" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined); }}>
-      <p className={quiet}>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.{c.provider === 'zoho' && ` In ${c.service} everything belongs to somebody: a call that is nobody's here belongs to whoever connected it.`}</p>
+      <p className={quiet}>{c.presence !== undefined ? `“In a call” is shown in ${c.service} for whoever has the same email address there, unless you choose somebody else or Nobody.` : <>{makesTickets(c.provider) ? `A ticket is assigned in ${c.service} to` : `A call belongs in ${c.service} to`} whoever answered or made it, or to the one person whose line rang. That is whoever has the same email address there, unless you choose somebody else.</>}{hasLeads(c.provider) && ` In ${c.service} everything belongs to somebody: a call that is nobody's here belongs to whoever connected it.`}</p>
       <ul className="divide-y divide-slate-100 dark:divide-neutral-800">
         {data.people.map((p) => (
           <li key={p.id} className="grid gap-1 py-2 sm:grid-cols-2 sm:items-center sm:gap-4">
@@ -538,6 +597,8 @@ function Activity({ c, params, queryKey }: { c: Connection; params: Record<strin
 
 type App = {
   provider: string; name: string; enabled: boolean; client_id: string; has_secret: boolean; offered: boolean; redirect_address: string; help: string; accounts: number; stopped: number;
+  /** A person's own calendar: connected by each person, and counted by account. */
+  calendar?: boolean;
 };
 
 /** Where this portal is registered at each service customers can connect. For the platform's administrators. */
@@ -577,6 +638,15 @@ function stepsOf(app: App) {
       copy: 'Copy the client ID and secret from its Client Secret page to here.',
     };
   }
+  if (app.provider === 'salesforce') {
+    return {
+      make: <>In your own Salesforce, Setup, External Client App Manager, make a new external client app with OAuth and the scopes api and refresh_token, as {there('their guide')} and docs/integrations.md say.</>,
+      where: 'As its callback URL enter',
+      known: nobody,
+      more: 'Require the secret and a proof key (PKCE) for the web server flow. For your customers’ organizations the app has to be packaged and distributed as Salesforce describes; a local one works for your own organization only.',
+      copy: 'Copy its consumer key, which is the client ID here, and its consumer secret.',
+    };
+  }
   if (app.provider === 'zendesk') {
     return {
       make: <>In your own Zendesk open Admin Center, Apps and integrations, APIs, OAuth clients, and add a confidential one. What to fill in is in docs/integrations.md.</>,
@@ -584,6 +654,33 @@ function stepsOf(app: App) {
       known: nobody,
       more: <>That one works for your own Zendesk only. For your customers' Zendesk has to make it a global one, which you ask for as {there('their guide')} says.</>,
       copy: 'Copy its identifier, which is the client ID here, and its secret, which Zendesk shows once.',
+    };
+  }
+  if (app.provider === 'google_calendar') {
+    return {
+      make: <>In {there('Google Cloud')}, in a project with the Google Calendar API, make an OAuth client of type Web application. Its consent screen asks for the one scope calendar.freebusy.</>,
+      where: 'As an authorized redirect URI enter',
+      known: nobody,
+      more: 'Each person connects their own calendar under Settings → You, for “In a meeting” beside their name. Until Google has checked the app it warns the people who connect it, stops at 100 of them, and while it is “Testing” lets go of each every seven days: ask Google to verify it early. An account on Google Workspace can use its own app instead, with none of that.',
+      copy: 'Copy the client ID and the client secret of the OAuth client to here.',
+    };
+  }
+  if (app.provider === 'microsoft_calendar') {
+    return {
+      make: <>In {there('Microsoft Entra')}, under App registrations, use the one for Teams or make a New registration for accounts in any organizational directory.</>,
+      where: 'Under Authentication add the Web platform, with this redirect URI',
+      known: nobody,
+      more: 'Under API permissions add the Microsoft Graph delegated permissions Calendars.ReadBasic, User.Read and offline_access. Each person connects their own work calendar under Settings → You, for “In a meeting” beside their name. Their organization may ask an administrator there to allow it first.',
+      copy: 'Copy the Application (client) ID and the Value of a client secret to here: the same as for Teams, if it is the same registration.',
+    };
+  }
+  if (app.provider === 'microsoft') {
+    return {
+      make: <>In {there('Microsoft Entra')}, under App registrations, make a New registration for accounts in any organizational directory.</>,
+      where: 'Under Authentication add the Web platform, with this redirect URI',
+      known: 'The Teams app works without it; “In a call” cannot be connected until then.',
+      more: 'Under API permissions add Microsoft Graph application permissions Presence.ReadWrite.All and User.Read.All, for “In a call”. Under Certificates and secrets add a client secret. The registration’s ID is the Teams app’s own as well, so keep it for as long as customers use the app.',
+      copy: 'Copy the Application (client) ID from its Overview, and the Value of the secret, which Microsoft shows once, to here. Customers can then download the Teams app under Settings → Integrations.',
     };
   }
   return {
@@ -602,7 +699,7 @@ function AppForm({ app }: { app: App }) {
   const save = useAction({
     request: (enabled: boolean) => put(`/platform/connectors/${app.provider}`, { enabled, client_id: form.client_id, ...(form.client_secret ? { client_secret: form.client_secret } : {}) }),
     invalidate: [['connector-apps'], ['connectors']],
-    success: (d: App) => (d.offered ? `Saved. Customers can connect ${app.name}.` : 'Saved'),
+    success: (d: App) => (d.offered ? (app.provider === 'microsoft' ? 'Saved. Customers can download the Teams app.' : app.calendar ? `Saved. People can connect their ${app.name}.` : `Saved. Customers can connect ${app.name}.`) : 'Saved'),
   });
   const wrong = fieldErrors(save.error);
   return (
@@ -616,7 +713,7 @@ function AppForm({ app }: { app: App }) {
       </div>
       <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-600 dark:text-neutral-300">
         <li>{make}</li>
-        <li>
+        {where && <li>
           {where}:{' '}
           {app.redirect_address ? (
             <>
@@ -626,7 +723,7 @@ function AppForm({ app }: { app: App }) {
           ) : (
             <span className="text-amber-800 dark:text-amber-300">not known yet. Set PUBLIC_BASE_URL in server/.env and restart. {known}</span>
           )}
-        </li>
+        </li>}
         <li>{more}</li>
         <li>{copy}</li>
       </ol>

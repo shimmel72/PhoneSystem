@@ -135,6 +135,17 @@ export class CallWatch {
     };
   }
 
+  /**
+   * Whether one of this person's calls is with 911, 933, 988 or 711, by the
+   * number dialled or by how it reached them. Nothing outside the portal is told
+   * of those (services/connectors/microsoft.js).
+   */
+  onQuietCall(personId) {
+    return [...(this.#people.get(Number(personId))?.up ?? [])].some(
+      (ch) => ch.quiet || ch.call.quiet || [...ch.call.channels].some((o) => isPublic(o.dialled) || /^9(?:911|933|988|711)$/.test(o.dialled)),
+    );
+  }
+
   /** Everybody ringing or on a call, for something that starts listening late. */
   peopleBusy() {
     return [...this.#people.keys()];
@@ -317,6 +328,8 @@ export class CallWatch {
     // two are connected. And picked up on one phone it is no longer a call for the
     // others of the line, though the switch takes a moment to tell them.
     if (channel.ring) {
+      // Picked up from a ring that was not to be told of: neither is the call.
+      channel.quiet ||= Boolean(channel.ring.quiet);
       this.#lineSays('answered', channel.ring);
       this.#answered(channel.call);
     }

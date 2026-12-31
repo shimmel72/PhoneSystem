@@ -45,7 +45,11 @@ export const AREAS = [
  * a leaked read-only key register as the phone and make calls), and buying
  * or claiming numbers (it spends the account's money).
  */
-const NEVER = [/\/credentials(\/|$)/, /\/regenerate-secret(\/|$)/, /^\/api\/dids\/(order|carrier)(\/|$)/];
+const NEVER = [
+  /\/credentials(\/|$)/, /\/regenerate-secret(\/|$)/, /^\/api\/dids\/(order|carrier)(\/|$)/,
+  // Outside every area above already; named so that widening an area never lets a key at somebody's calendar.
+  /^\/api\/my\/calendars(\/|$)/, /^\/api\/connectors(\/|$)/,
+];
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);

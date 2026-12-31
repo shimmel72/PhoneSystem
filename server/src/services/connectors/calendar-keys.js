@@ -1,0 +1,86 @@
+import { Trouble, post, reach } from './http.js';
+
+/**
+ * What the two calendar services (google.js, microsoft-calendar.js) share:
+ * asking for keys, and asking with one. Each answer is read up to a size, by a
+ * deadline, and its words are never logged: a calendar's answer can name
+ * meetings, and only our own short reason leaves this file.
+ */
+
+const READ = 512 * 1024;
+const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
+export const WITHIN_MS = 8_000;
+
+const json = (text) => {
+  try {
+    return JSON.parse(text || '{}') ?? {};
+  } catch {
+    return {};
+  }
+};
+/** A word the service uses for what went wrong, and nothing else of what it said. */
+const word = (w) => (typeof w === 'string' && /^[\w.-]{1,60}$/.test(w) ? w : '');
+const fine = (s) => typeof s === 'string' && /^[\x21-\x7e]{10,4096}$/.test(s);
+
+/** Errors at a sign-in that mean the person has to connect it again. */
+const SIGNED_OUT = new Set(['invalid_grant', 'interaction_required', 'consent_required', 'unauthorized_client', 'access_denied', 'invalid_scope']);
+
+/**
+ * A key from a sign-in's token address: { access, refresh, until }. `refresh`
+ * is what was there before where the service did not give a new one.
+ */
+export async function keysFrom(who, url, form, { refresh: had = '' } = {}) {
+  let answer;
+  try {
+    answer = await post(reach(url), new URLSearchParams(form).toString(), FORM, { read: READ, within: WITHIN_MS });
+  } catch (err) {
+    throw new Trouble('later', { said: `${who} did not answer: ${err.message}` });
+  }
+  const said = json(answer.text);
+  if (answer.status === 200 && fine(said.access_token)) {
+    const refresh = fine(said.refresh_token) ? said.refresh_token : had;
+    // What was granted, where the service says: the person may have unticked it.
+    const scope = typeof said.scope === 'string' ? said.scope.slice(0, 2000) : '';
+    return { access: said.access_token, refresh, scope, until: Date.now() + Math.min(Math.max(Number(said.expires_in) || 3600, 60), 86_400) * 1000 };
+  }
+  const why = `${who} answered ${answer.status} ${word(said.error)}`.trim();
+  if (answer.status === 429 || answer.status >= 500) throw new Trouble('wait', { seconds: Number(answer.headers['retry-after']) || 60, said: why });
+  // Our own registration, which the person cannot mend by connecting again.
+  if (said.error === 'invalid_client') throw new Trouble('later', { reason: 'our_secret', said: why });
+  if (answer.status >= 400 && SIGNED_OUT.has(said.error)) throw new Trouble('signed_out', { reason: 'signed_out', said: why });
+  throw new Trouble('later', { said: why });
+}
+
+/** A request with a key: the answer's JSON, or a Trouble that says what it means. */
+export async function withKey(who, method, url, access, body = null) {
+  let answer;
+  try {
+    answer = await post(reach(url), body ? JSON.stringify(body) : '', { authorization: `Bearer ${access}`, accept: 'application/json' }, { read: READ, method, within: WITHIN_MS });
+  } catch (err) {
+    throw new Trouble('later', { said: `${who} did not answer: ${err.message}` });
+  }
+  const { status, headers, text } = answer;
+  if (status >= 200 && status < 300) return json(text);
+  const why = `${who} answered ${status}`;
+  if (status === 401) throw Object.assign(new Trouble('signed_out', { reason: 'signed_out', said: why }), { status });
+  if (status === 429 || status === 503 || status === 504) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: why });
+  if (status === 403) throw Object.assign(new Trouble('signed_out', { reason: 'no_permission', said: why }), { status });
+  throw Object.assign(new Trouble('later', { said: why }), { status });
+}
+
+/** A string the service gave as a moment, as milliseconds, or NaN. Microsoft's have no zone: they are UTC, as asked. */
+export const moment = (s, utc = false) => (typeof s === 'string' && s.length <= 40 ? Date.parse(utc && !/(Z|[+-]\d\d:?\d\d)$/.test(s) ? `${s}Z` : s) : NaN);
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Only what is wanted of the times a calendar said: within the hours asked,
+ * of a sensible length, and not a whole day or more (an all-day entry, or a
+ * holiday, is not a meeting). At most 200, sorted.
+ */
+export function busyWithin(blocks, from, to) {
+  return blocks
+    .filter((b) => Number.isFinite(b.start) && Number.isFinite(b.end) && b.end > b.start && b.end - b.start < DAY_MS && b.end > from && b.start < to)
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 200);
+}

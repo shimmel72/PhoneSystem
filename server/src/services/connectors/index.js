@@ -5,7 +5,11 @@ import { carriesPhi } from '../../lib/phi.js';
 import { decrypt, encrypt } from '../../lib/secrets.js';
 import { noticeOfConnectionStopped } from '../account-notices.js';
 import { CRM_NOTICES, UNKNOWN } from './crm.js';
+import google from './google.js';
+import microsoftCalendar from './microsoft-calendar.js';
 import hubspot from './providers/hubspot.js';
+import microsoft from './providers/microsoft.js';
+import salesforce from './providers/salesforce.js';
 import slack from './providers/slack.js';
 import zendesk from './providers/zendesk.js';
 import zoho from './providers/zoho.js';
@@ -20,7 +24,21 @@ import zoho from './providers/zoho.js';
  * account is sent to it from a queue (jobs.js, notices.js).
  */
 
-export const PROVIDERS = { slack, hubspot, zoho, zendesk };
+export const PROVIDERS = { slack, hubspot, zoho, zendesk, salesforce, microsoft };
+
+/**
+ * A person's own calendar (../calendars.js). Registered by the owner like the
+ * others, but connected by each person for themselves, so in none of the lists
+ * above: nothing that goes through an account's connections ever meets one.
+ */
+export const CALENDARS = { google_calendar: google, microsoft_calendar: microsoftCalendar };
+const serviceOf = (id) => PROVIDERS[id] ?? CALENDARS[id];
+
+/** One the owner can register: a connected service or a calendar. */
+export function appNamed(id) {
+  if (!Object.hasOwn(PROVIDERS, id) && !Object.hasOwn(CALENDARS, id)) throw new HttpError(404, 'There is no such service');
+  return serviceOf(id);
+}
 
 /** What can be told, as the page lists it. */
 export const NOTICES = [
@@ -30,8 +48,8 @@ export const NOTICES = [
   { key: 'fax', label: 'Faxes', hint: 'Who sent it and how many pages. Not the fax.' },
 ];
 export const KINDS = NOTICES.map((n) => n.key);
-/** The same for a CRM, which is told of whole calls. */
-export const noticesOf = (provider) => (PROVIDERS[provider]?.crm ? CRM_NOTICES : NOTICES);
+/** The same for a CRM, which is told of whole calls; and none for a service that is told of nothing. */
+export const noticesOf = (provider) => PROVIDERS[provider]?.notices ?? (PROVIDERS[provider]?.crm ? CRM_NOTICES : NOTICES);
 export const kindsOf = (provider) => noticesOf(provider).map((n) => n.key);
 
 export function providerNamed(id) {
@@ -55,7 +73,7 @@ export function offered(id) {
 
 /** What signs this portal in at the service. For the moment it is needed, and never for an answer. */
 export function appFor(id) {
-  if (!offered(id)) throw new HttpError(409, `${PROVIDERS[id].name} is not available here at the moment.`);
+  if (!offered(id)) throw new HttpError(409, `${serviceOf(id).name} is not available here at the moment.`);
   const app = appRow(id);
   return { clientId: app.client_id, clientSecret: decrypt(app.client_secret) };
 }
@@ -64,17 +82,18 @@ export function appFor(id) {
 export function shownApp(id) {
   const app = appRow(id);
   const count = db
-    .prepare("SELECT COUNT(DISTINCT tenant_id) AS accounts, COUNT(DISTINCT CASE WHEN status != 'ok' THEN tenant_id END) AS stopped FROM connections WHERE provider = ?")
+    .prepare(`SELECT COUNT(DISTINCT tenant_id) AS accounts, COUNT(DISTINCT CASE WHEN status != 'ok' THEN tenant_id END) AS stopped FROM ${CALENDARS[id] ? 'calendar_connections' : 'connections'} WHERE provider = ?`)
     .get(id);
   return {
     provider: id,
-    name: PROVIDERS[id].name,
+    name: serviceOf(id).name,
     enabled: Boolean(app?.enabled),
     client_id: app?.client_id ?? '',
     has_secret: Boolean(app?.client_secret),
     offered: offered(id),
     redirect_address: redirectAddress(),
-    help: PROVIDERS[id].help,
+    help: serviceOf(id).help,
+    ...(CALENDARS[id] && { calendar: true }),
     ...count,
   };
 }
@@ -85,6 +104,8 @@ export function saveApp(id, { enabled, client_id: clientId, client_secret: secre
   const same = was && was.client_id === clientId;
   const kept = secret ? encrypt(secret) : same ? was.client_secret : '';
   if (enabled && !clientId) throw new HttpError(422, 'Validation failed', { client_id: 'The client ID, from the page of your app' });
+  const wrongId = clientId && serviceOf(id).clientIdProblem?.(clientId);
+  if (wrongId) throw new HttpError(422, 'Validation failed', { client_id: wrongId });
   if (enabled && !kept) {
     throw new HttpError(422, 'Validation failed', { client_secret: was?.client_secret ? 'The secret of this other app' : 'The client secret, from the page of your app' });
   }
@@ -102,8 +123,10 @@ export function saveApp(id, { enabled, client_id: clientId, client_secret: secre
 
 /** What it is told of, and for which lines: null is all of them. For a CRM, how as well. */
 export function settingsOf(c) {
-  const { events = [], lines = null, crm = {} } = JSON.parse(c.settings || '{}');
+  const { events = [], lines = null, crm = {}, presence = false } = JSON.parse(c.settings || '{}');
   return {
+    // Whether "In a call" is shown in Teams (microsoft.js). Off until somebody ticks it.
+    ...(PROVIDERS[c.provider]?.presence && { presence: presence === true }),
     events: kindsOf(c.provider).filter((k) => events.includes(k)),
     lines: lines && { dids: lines.dids ?? [], extensions: lines.extensions ?? [] },
     ...(PROVIDERS[c.provider]?.crm && {
@@ -180,6 +203,10 @@ function connected({ tenantId, provider, externalId = '', externalName = '', nam
       if (was.status === 'stopped') workingAgain(was.id);
       else goOn(was.id);
       return { connection: connectionOf(tenantId, was.id), again: true, old: was };
+    }
+    // Whose presence is written is decided by the organization, so it can be only one account's.
+    if (PROVIDERS[provider].oneAccount && externalId && db.prepare('SELECT 1 FROM connections WHERE provider = ? AND external_id = ? AND tenant_id != ?').get(provider, externalId, tenantId)) {
+      throw Object.assign(new HttpError(409, `That ${PROVIDERS[provider].name} organization is connected to another account here.`), { taken: true });
     }
     assertRoom(tenantId, provider);
     const id = db

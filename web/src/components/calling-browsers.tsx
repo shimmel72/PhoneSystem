@@ -17,8 +17,8 @@ import { Button, Card, CardHeader, ErrorNote, Field, Modal, Select, Toggle } fro
  */
 
 type Browser = { id: number; name: string; made_by: string; last_seen_at: string; last_seen_ip: string; created_at: string; person?: string };
-type Mine = { problem: string; most: number; minutes: number; has_phone: boolean; browsers: Browser[] };
-type Account = { on: boolean; problem: string; minutes: number; people: { id: number; name: string }[]; browsers: Browser[] };
+type Mine = { problem: string; most: number; minutes: number; has_phone: boolean; browsers: Browser[]; teams?: boolean };
+type Account = { on: boolean; problem: string; minutes: number; people: { id: number; name: string }[]; browsers: Browser[]; teams?: boolean };
 type Code = { code: string; minutes: number };
 
 const TITLE = 'Calling from web pages';
@@ -46,7 +46,7 @@ function Browsers({ list, onEnd, busy, needs }: { list: Browser[]; onEnd: (b: Br
 }
 
 /** The two steps, with the code once it is made. It is on this page and nowhere else, and closing it ends nothing. */
-function ConnectBrowser({ minutes, make, forWhom, onClose }: { minutes: number; make: () => Promise<Code>; forWhom?: string; onClose: () => void }) {
+function ConnectBrowser({ minutes, make, forWhom, teams, onClose }: { minutes: number; make: () => Promise<Code>; forWhom?: string; teams?: boolean; onClose: () => void }) {
   const [code, setCode] = useState('');
   const making = useAction({ request: make, onDone: (d: Code) => setCode(d.code) });
   const link = 'font-medium text-brand-600 hover:underline dark:text-brand-400';
@@ -69,6 +69,7 @@ function ConnectBrowser({ minutes, make, forWhom, onClose }: { minutes: number; 
             Install the extension, if that browser does not have it yet. <a className={link} href="/api/click/extension.zip" download>Download it</a>, unpack the file into a folder that stays where it is, open <span className="font-mono text-xs">chrome://extensions</span>, switch on <strong>Developer mode</strong>, press <strong>Load unpacked</strong> and choose that folder. If your company gives it out in another way, use that.
           </li>
           <li>Make a code here and type it into the page the extension opens. It works once, for {minutes} minutes.</li>
+          {teams && <li>Or, instead of the extension, open your company’s app in Microsoft Teams and type the code into its tab.</li>}
         </ol>
         {code && (
           <div role="status" className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 text-center dark:border-neutral-800 dark:bg-neutral-900">
@@ -112,6 +113,7 @@ export function CallingBrowsersCard() {
       {adding && (
         <ConnectBrowser
           minutes={data.minutes}
+          teams={data.teams}
           make={() => post('/calling-browsers/code')}
           onClose={() => { setAdding(false); void queries.invalidateQueries({ queryKey: KEY }); }}
         />
@@ -174,6 +176,7 @@ export function CallingBrowsersSettings({ tenant, canEdit }: { tenant: { id: num
       {adding && (
         <ConnectBrowser
           minutes={data.minutes}
+          teams={data.teams}
           forWhom={adding.name}
           make={() => post('/calling-browsers/account/code', { user_id: adding.id })}
           onClose={() => { setAdding(null); void queries.invalidateQueries({ queryKey: KEY }); }}

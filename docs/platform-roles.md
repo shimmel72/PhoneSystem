@@ -67,7 +67,7 @@ number, which has the customer's tax number in it.
 - Can look at call history and trace a carrier's complaint. Each look is written
   in the activity log (`private.viewed`) with the page.
 - Whether calls are recorded is the customer's to say. Support can see it.
-- Can see which services are connected (Slack, HubSpot, Zoho CRM, Zendesk) and
+- Can see which services are connected (Slack, HubSpot, Zoho CRM, Salesforce, Zendesk) and
   which browsers may place calls from web pages, and can **disconnect** one of
   them: for a customer who asks, a laptop that was lost, or a service that
   should not be told any more. Each is in the activity log. Cannot connect one,
@@ -75,6 +75,9 @@ number, which has the customer's tax number in it.
   who is who in it, or switch calling from web pages on or off for an account.
   Those are the customer's to choose, and switching it off would end everybody's
   browser at once. Nobody limited sees what opens a connection, or a browser's key.
+- Can download a customer's app for Microsoft Teams, to send it to them. It has
+  the portal's name and address in it and connects nothing by itself
+  ([teams.md](teams.md)).
 
 ### Billing, in more detail
 
@@ -89,7 +92,8 @@ number, which has the customer's tax number in it.
 
 - Sees the switch's state, trunks, prices, invoices, payouts and each customer's
   set-up, with its sites and which phones nobody has yet said are at theirs,
-  and which services and browsers are connected. Does not see call history,
+  and which services and browsers are connected, and can download its Teams app.
+  Does not see call history,
   contacts, the 911 call list, support requests or the activity log.
 
 ## What to know before giving somebody Support

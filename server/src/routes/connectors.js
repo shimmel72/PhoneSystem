@@ -3,17 +3,24 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
+import { addressOf, pageBrand } from '../lib/brand-page.js';
+import { brandColor, portalName } from '../lib/brand.js';
+import { whyNotHere } from '../lib/calling-browsers.js';
 import { HttpError, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator, mayLeave, unchecked } from '../lib/integration-access.js';
-import { randomToken } from '../lib/oidc.js';
+import { challengeFor, randomToken } from '../lib/oidc.js';
 import { carriesPhi } from '../lib/phi.js';
 import { decrypt, encrypt } from '../lib/secrets.js';
+import { tabFilesHere, teamsApp, teamsAppZip } from '../lib/teams-app.js';
+import { lookAgain } from '../services/connectors/microsoft.js';
+import { calendarApp, isCalendar, saveOwnApp, shownOwnApps } from '../services/calendars.js';
+import { isPersonal } from '../lib/personal-portal.js';
 import { requireRole } from '../middleware/auth.js';
 import { throttle } from '../middleware/throttle.js';
 import { resellerAt } from '../services/branding.js';
 import { ensureCursors } from '../services/webhooks.js';
 import {
-  NOTICES, PROVIDERS, appFor, connect, connectionOf, connectionsOf, disconnect, kindsOf, notConnected, offered, portalAddress, providerNamed, redirectAddress, saveApp,
+  CALENDARS, NOTICES, PROVIDERS, appFor, appNamed, connect, connectionOf, connectionsOf, disconnect, kindsOf, notConnected, offered, portalAddress, providerNamed, redirectAddress, saveApp,
   settingsOf, shownApp, shownConnection, whyNothingLeaves,
 } from '../services/connectors/index.js';
 import { UNKNOWN, chosenOwners, ownerFor } from '../services/connectors/crm.js';
@@ -56,14 +63,15 @@ router.get(
     const tenant = account(req);
     const own = isOwnAdministrator(req, tenant);
     const available = !carriesPhi(tenant.id);
-    const services = Object.values(PROVIDERS).filter((p) => offered(p.id));
+    // Only what an account connects here: the Teams app is downloaded (below).
+    const services = Object.values(PROVIDERS).filter((p) => offered(p.id) && (p.authorizeUrl || p.addressProblem));
     const connections = connectionsOf(tenant.id);
     res.json({
       data: {
         available,
         checked: !unchecked(tenant),
         can_connect: own,
-        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }) })),
+        services: services.map((p) => ({ id: p.id, name: p.name, max: p.max, by_approval: Boolean(redirectAddress()), by_address: Boolean(p.addressProblem), crm: Boolean(p.crm), ...(p.placeOf && { by_place: true }), ...(p.placeChoices && { place_choices: p.placeChoices }), ...(p.presence && { presence: true }) })),
         connections,
         notices: NOTICES,
         // To choose from. Only for somebody who can.
@@ -75,6 +83,62 @@ router.get(
           : { dids: [], extensions: [] },
       },
     });
+  }),
+);
+
+// ------------------------------------------------------- the Teams app ---
+
+/**
+ * The app for Microsoft Teams (lib/teams-app.js): whether there is one, and
+ * whether the people on the account can use its tab, which is a browser that
+ * places their calls like the extension and is switched on with it.
+ */
+router.get(
+  '/teams',
+  wrap(async (req, res) => {
+    const tenant = account(req);
+    if (!teamsApp() || !tabFilesHere()) return res.json({ data: { offered: false } });
+    return res.json({ data: { offered: true, calling_on: Boolean(tenant.browser_calling), problem: whyNotHere(tenant), download: '/api/connectors/teams-app.zip' } });
+  }),
+);
+
+/** The app itself, with this portal's name and address in it. It holds nothing secret. */
+router.get(
+  '/teams-app.zip',
+  wrap(async (req, res) => {
+    account(req);
+    if (!tabFilesHere()) throw new HttpError(404, 'There is no app for Microsoft Teams on this portal.');
+    const brand = pageBrand(req);
+    const file = teamsAppZip({ name: brand?.name || portalName(), address: addressOf(req), color: brand?.color || brandColor() });
+    res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${file.name}"` }).send(file.data);
+  }),
+);
+
+// ------------------------------------------------- the account's own app ---
+
+/**
+ * An account on Google Workspace can have its people's calendars read with an
+ * app of its own (type Internal), which Google need not check and which the
+ * platform's limits do not reach (services/calendars.js). For its own
+ * administrators; whoever looks after the account sees whether there is one.
+ */
+router.get(
+  '/calendar-apps',
+  wrap(async (req, res) => {
+    const tenant = account(req);
+    res.json({ data: { can_change: isOwnAdministrator(req, tenant), redirect_address: redirectAddress(), apps: shownOwnApps(tenant.id) } });
+  }),
+);
+
+router.put(
+  '/calendar-apps/:provider',
+  wrap(async (req, res) => {
+    const tenant = ownAccount(req);
+    if (whyNothingLeaves(tenant.id)) throw new HttpError(403, 'The account is not in service.');
+    const body = parse(appSchema, req.body ?? {});
+    const saved = saveOwnApp(tenant.id, req.params.provider, body, req.user.email);
+    audit(req, { action: 'calendar_app.updated', entity: 'connector', entityId: saved.provider, tenantId: tenant.id, detail: { on: saved.enabled, client_id: saved.client_id, secret: body.client_secret ? 'changed' : 'unchanged' } });
+    res.json({ data: saved });
   }),
 );
 
@@ -144,16 +208,18 @@ router.post(
     assertOffered(tenant, login.provider);
     let place;
     try {
-      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query });
+      const verifier = login.verifier ? decrypt(login.verifier) : '';
+      place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query, verifier });
     } catch (err) {
       console.error(`[connectors] ${login.provider} could not be connected for account ${tenant.id}: ${String(err.message).slice(0, 120)}`);
-      return fail('failed');
+      // The two a person can mend themselves at the service are said as such.
+      return fail(['not_admin', 'not_granted'].includes(err.why) ? err.why : 'failed');
     }
     // Good for what is left of the ten minutes, and in no address.
     const confirm = randomToken();
     db.prepare('INSERT INTO connector_logins (key_hash, answer, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(sha(confirm), encrypt(JSON.stringify({ made: place })), login.provider, tenant.id, req.user.id, login.place, login.expires_at);
-    return res.json({ data: { confirm, service: PROVIDERS[login.provider].name, name: place.name, company: place.externalName ?? '', account: tenant.name } });
+    return res.json({ data: { confirm, service: PROVIDERS[login.provider].name, name: place.name, company: place.externalName ?? '', account: tenant.name, ...(PROVIDERS[login.provider].presence && { presence: true }) } });
   }),
 );
 
@@ -181,7 +247,7 @@ router.post(
       if (err.status !== 409) throw err;
       // Approved for nothing: not left lying there.
       notConnected(login);
-      return fail('full');
+      return fail(err.taken ? 'taken' : 'full');
     }
     ensureCursors();
     log(req, tenant, made.again ? 'reconnected' : 'made', made.connection, { how: 'approval', company: place.externalName });
@@ -231,7 +297,12 @@ const ids = z.array(z.number().int().positive()).max(1000);
 const lineSchema = z.object({ dids: ids, extensions: ids }).nullable();
 const crmSchema = z.object({ unknown: z.enum(UNKNOWN), recording_link: z.boolean(), words: z.boolean() });
 const settingsSchema = (c) =>
-  z.object({ events: z.array(z.enum(kindsOf(c.provider))), lines: lineSchema, ...(PROVIDERS[c.provider].crm && { crm: crmSchema }) });
+  z.object({
+    events: z.array(z.enum(kindsOf(c.provider))),
+    lines: lineSchema,
+    ...(PROVIDERS[c.provider].crm && { crm: crmSchema }),
+    ...(PROVIDERS[c.provider].presence && { presence: z.boolean().optional() }),
+  });
 
 router.put(
   '/:id',
@@ -249,9 +320,17 @@ router.put(
       lines = { dids: own('dids', body.lines.dids), extensions: own('extensions', body.lines.extensions) };
       if (!lines.dids.length && !lines.extensions.length) throw new HttpError(422, 'Validation failed', { lines: 'Choose at least one number or line, or all of them' });
     }
-    const settings = { events: kindsOf(c.provider).filter((k) => body.events.includes(k)), lines, ...(body.crm && { crm: body.crm }) };
+    const settings = {
+      events: kindsOf(c.provider).filter((k) => body.events.includes(k)),
+      lines,
+      ...(body.crm && { crm: body.crm }),
+      // Kept as it was where it was not sent.
+      ...(PROVIDERS[c.provider].presence && { presence: body.presence ?? settingsOf(c).presence }),
+    };
     db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify(settings), c.id);
     log(req, tenant, 'updated', c, { before: settingsOf(c), after: settings });
+    // Shown or taken away now, not at the next look.
+    if (PROVIDERS[c.provider].presence) lookAgain();
     res.json({ data: shownConnection(connectionOf(tenant.id, c.id)) });
   }),
 );
@@ -261,7 +340,7 @@ router.delete(
   wrap(async (req, res) => {
     const tenant = account(req);
     const c = connectionOf(tenant.id, req.params.id);
-    // What was waiting goes with it.
+    // What was waiting goes with it, and what was shown in Teams.
     disconnect(c);
     log(req, tenant, 'removed', c);
     res.json({ data: connectionsOf(tenant.id) });
@@ -329,7 +408,7 @@ async function whoIsWhom(tenant, c, fresh) {
 function crmOf(req) {
   const tenant = ownAccount(req);
   const c = connectionOf(tenant.id, req.params.id);
-  if (!PROVIDERS[c.provider].crm) throw new HttpError(404, 'This service has no people to choose from');
+  if (!PROVIDERS[c.provider].owners) throw new HttpError(404, 'This service has no people to choose from');
   assertOffered(tenant, c.provider);
   if (c.status !== 'ok') throw new HttpError(409, `${PROVIDERS[c.provider].name} has to be connected again first.`);
   return { tenant, c };
@@ -363,6 +442,7 @@ router.put(
       }
     })();
     log(req, tenant, 'people', c, { people });
+    if (PROVIDERS[c.provider].presence) lookAgain();
     res.json({ data: await whoIsWhom(tenant, c, false) });
   }),
 );
@@ -396,14 +476,21 @@ publicRouter.get(
   wrap(async (req, res) => {
     const login = takeLogin(String(req.query.ticket ?? ''));
     if (!login || login.bind_hash || login.answer || !redirectAddress()) return back(res, '', { connect_error: 'expired' });
-    if (!offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
+    // A person's own calendar, with their account's app or the platform's (services/calendars.js).
+    const calendar = isCalendar(login.provider) ? calendarApp(login.provider, login.tenant_id) : null;
+    if (isCalendar(login.provider) && !calendar) return backToPerson(res, login, { calendar_error: 'off' });
+    if (!calendar && !offered(login.provider)) return back(res, login.back_to, { connect_error: 'off' });
+    const service = calendar ? CALENDARS[login.provider] : PROVIDERS[login.provider];
     const state = randomToken();
     const bind = randomToken();
-    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, window_hash, provider, tenant_id, user_id, back_to, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(state), sha(bind), login.window_hash, login.provider, login.tenant_id, login.user_id, login.back_to, login.place, Date.now() + LOGIN_MS);
+    // A service that takes a proof key is given its hash now and the key with
+    // the code, so that a code read anywhere on the way back is of no use.
+    const verifier = calendar || service.pkce ? randomToken(48) : '';
+    db.prepare('INSERT INTO connector_logins (key_hash, bind_hash, window_hash, provider, tenant_id, user_id, back_to, place, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(state), sha(bind), login.window_hash, login.provider, login.tenant_id, login.user_id, login.back_to, login.place, verifier && encrypt(verifier), Date.now() + LOGIN_MS);
     res.cookie(COOKIE, bind, { httpOnly: true, sameSite: 'lax', secure: portalAddress().startsWith('https://'), path: COOKIE_PATH, maxAge: LOGIN_MS });
-    const { clientId } = appFor(login.provider);
-    res.redirect(302, PROVIDERS[login.provider].authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place }));
+    const { clientId } = calendar ?? appFor(login.provider);
+    res.redirect(302, service.authorizeUrl({ clientId, redirectUri: redirectAddress(), state, place: login.place, ...(verifier && { challenge: challengeFor(verifier) }) }));
   }),
 );
 
@@ -416,6 +503,7 @@ publicRouter.get(
     if (!login?.bind_hash) return back(res, '', { connect_error: 'expired' });
     const cookie = cookieOf(req);
     if (!cookie || sha(cookie) !== login.bind_hash) return back(res, '', { connect_error: 'other_browser' });
+    if (isCalendar(login.provider)) return calendarCallback(req, res, login);
     const fail = (why) => back(res, login.back_to, { connect_error: why });
     if (req.query.error) return fail('refused');
     // Ten minutes is long enough to have lost the right to.
@@ -424,11 +512,36 @@ publicRouter.get(
     if (!offered(login.provider)) return fail('off');
     const finish = randomToken();
     // Under a name of its own, so that nothing in an address can pass for what the service gave.
-    db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(sha(finish), encrypt(JSON.stringify({ query: req.query })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.expires_at);
+    db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, place, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(sha(finish), encrypt(JSON.stringify({ query: req.query })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.place, login.verifier, login.expires_at);
     return back(res, login.back_to, { connect_finish: finish });
   }),
 );
+
+/** Where a person's own settings are: the portal's, or the page of somebody who only has a phone. */
+const backToPerson = (res, login, result) => {
+  const user = db.prepare('SELECT * FROM users WHERE id = ? AND tenant_id = ?').get(login.user_id, login.tenant_id);
+  const page = user && isPersonal(user) ? '/settings?' : '/settings?tab=you&';
+  return res.redirect(302, `${login.back_to}${page}${new URLSearchParams(result)}`);
+};
+
+/**
+ * The way back from a person's own calendar. As for a service an account
+ * connects, but for the person themselves: whoever began has to be signed in
+ * as them here and still on the account, and it is finished by their page
+ * (routes/my.js) with what that window kept.
+ */
+function calendarCallback(req, res, login) {
+  const fail = (why) => backToPerson(res, login, { calendar_error: why });
+  if (req.query.error) return fail('refused');
+  const user = db.prepare("SELECT id FROM users WHERE id = ? AND tenant_id = ? AND status = 'active'").get(login.user_id, login.tenant_id);
+  if (!user) return fail('not_allowed');
+  if (!calendarApp(login.provider, login.tenant_id)) return fail('off');
+  const finish = randomToken();
+  db.prepare('INSERT INTO connector_logins (key_hash, answer, window_hash, provider, tenant_id, user_id, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(sha(finish), encrypt(JSON.stringify({ query: { code: String(req.query.code ?? '').slice(0, 4096) } })), login.window_hash, login.provider, login.tenant_id, login.user_id, login.verifier, login.expires_at);
+  return backToPerson(res, login, { calendar_finish: finish });
+}
 
 // --------------------------------------------------------- the owner's page ---
 
@@ -436,7 +549,7 @@ publicRouter.get(
 export const platformRouter = Router();
 platformRouter.use(requireRole('super_admin'));
 
-platformRouter.get('/', wrap(async (_req, res) => res.json({ data: Object.keys(PROVIDERS).map(shownApp) })));
+platformRouter.get('/', wrap(async (_req, res) => res.json({ data: [...Object.keys(PROVIDERS), ...Object.keys(CALENDARS)].map(shownApp) })));
 
 const appSchema = z.object({
   enabled: z.boolean(),
@@ -447,7 +560,7 @@ const appSchema = z.object({
 platformRouter.put(
   '/:provider',
   wrap(async (req, res) => {
-    const { id } = providerNamed(req.params.provider);
+    const { id } = appNamed(req.params.provider);
     const body = parse(appSchema, req.body ?? {});
     const saved = saveApp(id, body, req.user.email);
     audit(req, { action: 'connector.updated', entity: 'connector', entityId: id, detail: { on: saved.enabled, client_id: saved.client_id, secret: body.client_secret ? 'changed' : 'unchanged' } });

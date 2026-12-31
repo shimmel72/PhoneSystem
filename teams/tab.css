@@ -1,0 +1,63 @@
+/*
+ * Light, dark and high contrast, as Teams says it is (tab.js puts the word on
+ * <html>), and the person's own setting where the page is opened outside Teams.
+ */
+:root {
+  color-scheme: light;
+  --text: #0f172a; --quiet: #475569; --line: #e2e8f0; --back: #ffffff; --field: #ffffff; --edge: #94a3b8;
+  --blue: #1d4ed8; --link: #1d4ed8; --bad: #b91c1c; --ring: #fef3c7; --ring-text: #78350f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.default):not(.contrast) {
+    color-scheme: dark;
+    --text: #f5f5f5; --quiet: #a3a3a3; --line: #404040; --back: #1f1f1f; --field: #2b2b2b; --edge: #737373;
+    --blue: #2563eb; --link: #93c5fd; --bad: #fca5a5; --ring: #422006; --ring-text: #fde68a;
+  }
+}
+:root.dark {
+  color-scheme: dark;
+  --text: #f5f5f5; --quiet: #a3a3a3; --line: #404040; --back: #1f1f1f; --field: #2b2b2b; --edge: #737373;
+  --blue: #2563eb; --link: #93c5fd; --bad: #fca5a5; --ring: #422006; --ring-text: #fde68a;
+}
+:root.contrast {
+  color-scheme: dark;
+  --text: #ffffff; --quiet: #ffffff; --line: #ffffff; --back: #000000; --field: #000000; --edge: #ffffff;
+  --blue: #1aebff; --link: #ffff00; --bad: #ff8080; --ring: #000000; --ring-text: #ffff00;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { font: 15px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--back); }
+main { max-width: 34rem; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 6px; }
+p { margin: 0; }
+header { margin-bottom: 8px; }
+section, form#connect { padding: 14px 0; border-top: 1px solid var(--line); }
+section > * + *, form > * + * { margin-top: 8px; }
+.quiet { color: var(--quiet); font-size: 13px; }
+#status:not(:empty) { margin: 6px 0 10px; }
+.bad { color: var(--bad); }
+label { display: block; font-weight: 600; font-size: 14px; }
+input, select {
+  width: 100%; min-height: 40px; margin-top: 4px; padding: 8px 10px; font: inherit; color: inherit;
+  background: var(--field); border: 1px solid var(--edge); border-radius: 6px;
+}
+#code { text-transform: uppercase; letter-spacing: .12em; font-size: 18px; }
+button { font: inherit; min-height: 40px; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--edge); background: var(--field); color: inherit; cursor: pointer; }
+button.main { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+:root.contrast button.main { color: #000; }
+button.plain { min-height: 0; border: 0; padding: 2px 0; background: none; color: var(--link); text-decoration: underline; }
+button:disabled { opacity: .6; cursor: default; }
+a { color: var(--link); }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li + li { margin-top: 6px; }
+.row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.row.start { justify-content: flex-start; }
+.row > * + * { margin-top: 0; }
+.row input { margin-top: 0; }
+.grow { flex: 1; min-width: 0; }
+.ask { padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; }
+#ringing { background: var(--ring); color: var(--ring-text); border-radius: 6px; padding: 12px; border: 0; margin-bottom: 8px; }
+#ringing strong { display: block; font-size: 16px; }
+[hidden] { display: none !important; }

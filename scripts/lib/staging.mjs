@@ -112,6 +112,7 @@ const REACHES_OUT = [
   ['connector_jobs', 'notice(s) waiting for a connected service', "status IN ('pending', 'sending')", 'DELETE FROM connector_jobs'],
   ['connections', 'connected service(s), such as a Slack channel', '1 = 1', 'DELETE FROM connections'],
   ['connector_logins', 'connection(s) to a service half made, with what it answered', '1 = 1', 'DELETE FROM connector_logins'],
+  ['calendar_connections', 'calendar(s) people connected for "In a meeting"', '1 = 1', 'DELETE FROM calendar_connections'],
   ['connector_apps', 'registration(s) at a service customers connect', "enabled = 1 OR client_secret != ''", "UPDATE connector_apps SET enabled = 0, client_secret = ''"],
   ['redirect_accounts', 'phone maker account(s) that say where phones register', '1 = 1', 'DELETE FROM redirect_accounts'],
   ['redirect_orphans', 'phone(s) waiting to be taken off a phone maker\'s service', '1 = 1', 'DELETE FROM redirect_orphans'],

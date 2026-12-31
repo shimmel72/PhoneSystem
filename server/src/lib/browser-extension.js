@@ -12,7 +12,8 @@ import { zipFiles } from './zip.js';
  * own data, so that the script needs no database.
  */
 
-const FOLDER = path.resolve(import.meta.dirname, '../../../extension');
+export const EXTENSION_DIR = path.resolve(import.meta.dirname, '../../../extension');
+const FOLDER = EXTENSION_DIR;
 
 /** A name that fits a browser's menu, without what would break the line. */
 const oneLine = (s) => String(s ?? '').replace(/[\p{C}\p{Z}]+/gu, ' ').trim().slice(0, 40);

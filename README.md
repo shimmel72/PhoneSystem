@@ -2059,6 +2059,13 @@ who has that number, under the same rules, and not mentioned until you have
 registered the portal at Zoho. That takes ten minutes and nobody has to approve it.
 [docs/integrations.md](docs/integrations.md#zoho-crm).
 
+### Salesforce
+
+The same for a customer who has Salesforce: each call a completed task beside the
+contact or the lead who has that number, under the same rules, and not mentioned
+until you have registered the portal there as an external client app. Not tried
+against Salesforce itself yet. [docs/integrations.md](docs/integrations.md#salesforce).
+
 ### Zendesk
 
 A customer can have missed calls and voicemail made into tickets in their own
@@ -2068,11 +2075,20 @@ and likewise not mentioned until you have registered the portal there. For your
 customers Zendesk has to approve that registration, so ask early.
 [docs/integrations.md](docs/integrations.md#zendesk).
 
+### Calendars
+
+"In a meeting" beside somebody's name while their own Google or Outlook calendar
+says they are busy, where the account shows who is available. Each person connects
+their own; only start and end are kept, never what a meeting is. It changes nothing
+about how a phone rings. Not mentioned until you have registered an app at Google or
+Microsoft, and an account on Google Workspace can use its own.
+[docs/integrations.md](docs/integrations.md#calendars).
+
 ### Who is calling
 
 While a phone on somebody's line rings, the portal they have open can show who it
 is: the number, the name from the account's Directory, and the contact in the
-company's HubSpot, Zoho CRM or Zendesk if one is connected. Each person switches it on for themselves
+company's HubSpot, Zoho CRM, Salesforce or Zendesk if one is connected. Each person switches it on for themselves
 (**Settings → You**, or **Password and sign-in** on the page of somebody who only
 has a phone). It is a notice and answers nothing; nothing is shown of calls with
 911. [docs/integrations.md](docs/integrations.md#who-is-calling).
@@ -2086,6 +2102,20 @@ administrators switches it on (**Settings → Calls → Calling from web pages**
 portal hands the extension out itself, with your name and address in it; putting it in
 a browser's store is up to you. It never dials 911.
 [docs/browser-extension.md](docs/browser-extension.md).
+
+### Microsoft Teams
+
+A **Calls** tab in Microsoft Teams does the same from inside Teams: a person types a
+number and their own phone calls it, with the extension's key, limits and refusals.
+Hidden until the platform's owner registers the portal at Microsoft (**Settings →
+System → Services customers can connect → Microsoft Teams**); an account's
+administrators then download the app under **Settings → Integrations** and upload it
+in the Teams admin center. `/teams` is the one page Teams' hosts may frame; every
+other page still refuses to be framed. Once an administrator of the customer's
+Microsoft 365 approves it (**Connected services → Microsoft Teams**), Teams can also
+show **In a call** while a matched person is on their phone here: never during a call
+with 911, 933, 988 or 711, nor for an hour after anybody on the account called 911, and
+each person can switch it off for themselves. [docs/teams.md](docs/teams.md).
 
 ### Hold music and prompts
 

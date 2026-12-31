@@ -402,8 +402,10 @@ export const ENCRYPTED_COLUMNS = [
   ['reseller_payout_details', 'account_number'],
   ['reseller_tax_forms', 'tax_id'],
   ['connections', 'credential'],
+  ['calendar_connections', 'credential'],
   ['connector_apps', 'client_secret'],
   ['connector_logins', 'answer'],
+  ['connector_logins', 'verifier'],
 ];
 
 /**

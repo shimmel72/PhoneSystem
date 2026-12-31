@@ -139,6 +139,8 @@ export const SKIP_PATHS = [
   '/maintenance',
   // What a person's own page shows while their phone rings.
   '/my/ring-notice',
+  // Their own calendar, for "In a meeting". Nothing of it reaches the switch.
+  '/my/calendars',
   '/platform/log-shipping',
   // Who else is told of a call, once it is over.
   '/connectors',

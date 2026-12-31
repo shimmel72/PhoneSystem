@@ -374,6 +374,8 @@ describe('on a running portal', () => {
     const decided = Object.fromEntries(Object.entries(POLICY).filter(([n, line]) => /\/api\/(connectors|calling-browsers)/.test(n) && line !== 'F'));
     assert.deepEqual(decided, {
       'GET /api/connectors': 'SR', 'DELETE /api/connectors/:id': 'S', 'GET /api/calling-browsers/account': 'SR', 'DELETE /api/calling-browsers/account/:id': 'S',
+      // The Teams app, which holds no key and connects nothing: staff can fetch it for a customer (docs/teams.md).
+      'GET /api/connectors/teams': 'SR', 'GET /api/connectors/teams-app.zip': 'SR',
     });
     const at = `?tenantId=${IDS['/tenants']}`;
     const send = (role, method, p, body) => as(role, `${p}${at}`, { method, body });

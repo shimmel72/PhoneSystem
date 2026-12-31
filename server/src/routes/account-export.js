@@ -58,7 +58,7 @@ function csvOf(columns, rows) {
 }
 
 const PICK = {
-  users: ['id', 'email', 'name', 'role', 'account_kind', 'status', 'job_title', 'timezone', 'created_at', 'last_login_at', 'password_changed_at', 'mfa_enabled', 'site', 'ring_notice'],
+  users: ['id', 'email', 'name', 'role', 'account_kind', 'status', 'job_title', 'timezone', 'created_at', 'last_login_at', 'password_changed_at', 'mfa_enabled', 'site', 'ring_notice', 'teams_presence'],
   extensions: ['id', 'number', 'display_name', 'kind', 'status', 'holder_email', 'email', 'outbound_cid', 'voicemail_enabled', 'call_forward', 'dnd', 'call_recording', 'timezone', 'created_at'],
   devices: ['id', 'label', 'kind', 'vendor', 'model', 'mac_address', 'serial_number', 'sip_username', 'transport', 'status', 'extension_number', 'holder_email', 'last_seen_at', 'created_at', 'site'],
   numbers: ['id', 'e164', 'label', 'status', 'destination_type', 'destination_id', 'monthly_price_cents', 'cnam', 'sms_enabled', 'created_at'],
@@ -70,7 +70,8 @@ const PICK = {
   invoiceItems: ['invoice_number', 'kind', 'description', 'quantity', 'unit_cents', 'amount_cents'],
   payments: ['id', 'invoice_number', 'amount_cents', 'method', 'reference', 'status', 'created_at'],
   credits: ['id', 'reason', 'amount_cents', 'used_cents', 'returned_cents', 'undone_cents', 'remaining_cents', 'created_at'],
-  connected: ['service', 'name', 'company', 'told_of', 'for', 'status', 'connected_by', 'created_at'],
+  connected: ['service', 'name', 'company', 'told_of', 'for', 'shows_in_teams', 'status', 'connected_by', 'created_at'],
+  matched: ['service', 'connection', 'user_id', 'email', 'matched_to'],
   browsers: ['id', 'person', 'name', 'made_by', 'last_seen_at', 'last_seen_ip', 'created_at'],
   directoryPeople: ['email', 'name', 'user_name', 'external_id', 'state', 'directory_says', 'waiting_for', 'created_at', 'updated_at', 'removed_at'],
   directoryGroups: ['display_name', 'external_id', 'members', 'gives_supervisor', 'gives_service', 'created_at', 'updated_at'],
@@ -202,9 +203,18 @@ async function sendExport(req, res, tenant) {
   );
   const credits = { rows: creditsFor(t), cut: false };
   const connected = {
-    rows: connectionsOf(t).map((c) => ({ ...c, told_of: c.events.join(' '), for: c.lines ? 'chosen numbers and lines' : 'every number and line' })),
+    rows: connectionsOf(t).map((c) => ({
+      ...c, told_of: c.events.join(' '), for: c.lines ? 'chosen numbers and lines' : 'every number and line', shows_in_teams: 'presence' in c ? (c.presence ? 'yes' : 'no') : '',
+    })),
     cut: false,
   };
+  // Who an administrator matched to whom there, by hand: a CRM's owners, or a person in Teams.
+  const matched = capped(
+    `SELECT cn.provider AS service, cn.name AS connection, p.user_id, u.email, p.owner_id AS matched_to
+       FROM connection_people p JOIN connections cn ON cn.id = p.connection_id JOIN users u ON u.id = p.user_id AND u.tenant_id = cn.tenant_id
+      WHERE cn.tenant_id = ? ORDER BY p.connection_id, p.user_id`,
+    [t],
+  );
   // Only those that still open something; the fingerprint of the key is not here.
   const browsers = { rows: browsersOn(t), cut: false };
   // Who the staff directory manages, and its groups. Never a token, its hash,
@@ -244,6 +254,7 @@ async function sendExport(req, res, tenant) {
     ['payments.csv', PICK.payments, payments, 'Payments recorded against the account. Amounts are in cents; to_credit is money moved off an invoice that did not need it, into credits.csv, credit is money or credit from there used on an invoice, and undone takes back a payment recorded by mistake.'],
     ['credits.csv', PICK.credits, credits, 'Credit on the account, what has been used, what was returned to you, what came from a payment since undone, and what is left. Amounts are in cents.'],
     ['connected-services.csv', PICK.connected, connected, 'Services such as Slack that are told of calls, and what each is told of. What opens them is not here.'],
+    ['connected-people.csv', PICK.matched, matched, 'Who on the account an administrator matched to whom in a connected service, or chose to leave out.'],
     ['calling-browsers.csv', PICK.browsers, browsers, 'Browsers connected to place somebody’s calls from any web page, and whose. What opens them is not here.'],
     ['directory-people.csv', PICK.directoryPeople, directoryPeople, 'The people the account’s staff directory added or changed, and what it last said about each.'],
     ['directory-groups.csv', PICK.directoryGroups, directoryGroups, 'The groups the staff directory sent, and what each gives.'],

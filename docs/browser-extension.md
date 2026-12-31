@@ -8,6 +8,10 @@ show who is calling while their phone rings, also when the portal is not open.
 It is for **Chrome, Edge and other browsers made from Chromium**, version 120 or
 newer. There is none for Firefox or Safari.
 
+Where a company works in Microsoft Teams, its tab in Teams connects with the same
+code and calls the same way, in any browser and in the Teams app itself
+([teams.md](teams.md)).
+
 It is off for every account until one of its administrators switches it on, and
 nothing has to be set on the server.
 
@@ -80,7 +84,7 @@ is in a field, a button or another link.
 
 **Show who is calling while my phone rings**, in the extension's button. Off until
 the person ticks it. A notice of the computer's own shows the number, the name from
-the account's Directory, and the contact in HubSpot, Zoho CRM or Zendesk if the
+the account's Directory, and the contact in HubSpot, Zoho CRM, Salesforce or Zendesk if the
 company connected one, with a button to open it. It goes when the ringing stops. It
 answers nothing. The rules are those of
 [Who is calling](integrations.md#who-is-calling) in the portal: only the person's

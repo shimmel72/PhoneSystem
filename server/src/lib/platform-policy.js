@@ -697,6 +697,11 @@ export const POLICY = {
   // API key, for a customer who asks or a service that should not have it
   // (docs/platform-roles.md). Nobody here sees what opens one.
   'GET /api/connectors': 'SR',
+  // The Teams app: whether there is one, and the file itself. Nothing secret in either.
+  'GET /api/connectors/teams': 'SR',
+  'GET /api/connectors/teams-app.zip': 'SR',
+  'GET /api/connectors/calendar-apps': 'F',
+  'PUT /api/connectors/calendar-apps/:provider': 'F',
   'POST /api/connectors/:provider/start': 'F',
   'POST /api/connectors/finish': 'F',
   'POST /api/connectors/confirm': 'F',
@@ -764,6 +769,13 @@ export const POLICY = {
   'GET /api/my/phones': 'F',
   'GET /api/my/ring-notice': 'F',
   'PUT /api/my/ring-notice': 'F',
+  'GET /api/my/teams-presence': 'F',
+  'PUT /api/my/teams-presence': 'F',
+  // A person's own calendar: theirs to connect, and nobody of the platform's.
+  'GET /api/my/calendars': 'F',
+  'POST /api/my/calendars': 'F',
+  'POST /api/my/calendars/finish': 'F',
+  'DELETE /api/my/calendars/:id': 'F',
 
   // live
   'GET /api/live/stream': 'F',
@@ -1000,6 +1012,8 @@ export const FILES = new Set([
   'GET /api/reseller-programme/statements/:id.:format(csv|pdf)',
   'GET /api/reseller-programme/:resellerId/wholesale',
   'GET /api/onboarding/import/template.csv',
+  // The Teams app for a customer: their portal's name and address, nothing secret.
+  'GET /api/connectors/teams-app.zip',
   'GET /api/porting/:id/loa',
   'GET /api/porting/:id/documents/:documentId',
   'GET /api/queues/export.csv',
@@ -1072,6 +1086,8 @@ export const OUTSIDE_THE_GATE = new Set([
   'POST /api/click/call',
   'GET /api/click/call/:call',
   'GET /api/click/stream',
+  'GET /teams',
+  'GET /teams/numbers.js',
   'GET /api/status',
   'GET /prov/_check',
   'GET /prov/:token/:file',

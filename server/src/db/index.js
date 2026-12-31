@@ -653,6 +653,8 @@ export const ADDED_COLUMNS = [
   ['connector_logins', 'place', "TEXT NOT NULL DEFAULT ''"],
   ['connector_logins', 'answer', "TEXT NOT NULL DEFAULT ''"],
   ['connector_logins', 'window_hash', "TEXT NOT NULL DEFAULT ''"],
+  // The proof key a service such as Salesforce is given with the code, encrypted.
+  ['connector_logins', 'verifier', "TEXT NOT NULL DEFAULT ''"],
   // Whether the carrier's caller verification may refuse a call, or only label
   // it. The switch could not read the result until December 2026, so every
   // account with the spam filter on had a setting that did nothing, and it must
@@ -1147,6 +1149,9 @@ export const ADDED_COLUMNS = [
   // Who is calling, on the person's open page while their phone rings
   // (services/ring-notice.js). Each person switches it on for themselves.
   ['users', 'ring_notice', 'INTEGER NOT NULL DEFAULT 0'],
+  // Whether "In a call" is shown in Microsoft Teams for this person, where their
+  // account shows it at all (services/connectors/microsoft.js). Each person can switch it off.
+  ['users', 'teams_presence', 'INTEGER NOT NULL DEFAULT 1'],
   // Whether the account's people may connect a browser that places their calls
   // from any web page (lib/calling-browsers.js).
   ['tenants', 'browser_calling', 'INTEGER NOT NULL DEFAULT 0'],
@@ -2003,11 +2008,15 @@ function encryptStoredSecrets() {
     ['reseller_tax_forms', 'tax_id'],
     // And what opens a connected service, such as a customer's Slack channel.
     ['connections', 'credential'],
+    // The keys to a person's own calendar, which are presented to Google or
+    // Microsoft and never verified here.
+    ['calendar_connections', 'credential'],
     ['connector_apps', 'client_secret'],
     // What a service says on the way back from being approved, and then the
     // key fetched with it, for the ten minutes until the person who asked says
-    // yes to the account it is for.
+    // yes to the account it is for. The proof key goes with the code.
     ['connector_logins', 'answer'],
+    ['connector_logins', 'verifier'],
   ];
   let done = 0;
   const run = db.transaction(() => {

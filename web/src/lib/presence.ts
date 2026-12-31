@@ -12,7 +12,8 @@ import { isLive } from './live';
 
 export type PersonPresence = {
   user_id: number;
-  state: 'available' | 'away' | 'on_call' | 'dnd' | 'phone' | 'offline';
+  /** `meeting`: their own calendar says they are busy now (server/src/services/calendars.js). */
+  state: 'available' | 'away' | 'on_call' | 'meeting' | 'dnd' | 'phone' | 'offline';
   /** The state in words, as every page says it. */
   says: string;
   text: string;

@@ -23,6 +23,7 @@ An account that has neither sees nothing of it. It adds nothing to a bill.
 | **Available** | has the portal open and is using it. A browser with the [calling extension](browser-extension.md) connected is not the portal open: it is connected all day, whoever is at the desk |
 | **Away** | has it open and touched nothing for ten minutes, or chose *Away* |
 | **On a call** | on the telephone, on any phone of theirs |
+| **In a meeting** | their own calendar says they are busy now, where they connected one ([calendars](integrations.md#calendars)). Only that: not what the meeting is |
 | **Do not disturb** | chose it here, or every line of theirs is on do not disturb |
 | **Phone on** | no page open, but a phone of theirs is connected |
 | **Offline** | neither. For somebody who had a page open in the last week, about when, to the hour |

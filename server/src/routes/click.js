@@ -6,14 +6,14 @@ import {
   CODE_MINUTES, MOST_BROWSERS, browserHolder, browsersOf, browsersOn, connectBrowser, disconnectBrowser, makeCode, switchForAccount, whyNotHere, whyNotThem, wrongCode,
 } from '../lib/calling-browsers.js';
 import { extensionZip } from '../lib/browser-extension.js';
+import { teamsApp } from '../lib/teams-app.js';
 import { portalName } from '../lib/brand.js';
-import { pageBrand } from '../lib/brand-page.js';
+import { addressOf, pageBrand } from '../lib/brand-page.js';
 import { outsideNumber, ownPhones, placeCall, placedCall } from '../lib/click-call.js';
 import { HttpError, optionalId, parse, wrap } from '../lib/http.js';
 import { account, isOwnAdministrator } from '../lib/integration-access.js';
 import { openBrowserStream } from '../lib/live-stream.js';
 import { countHit, usedUp } from '../middleware/throttle.js';
-import { resellerAt } from '../services/branding.js';
 import { ringNotices } from '../services/ring-notice.js';
 
 /**
@@ -48,18 +48,6 @@ clickRouter.post(
     res.status(201).json({ data: { token, ...aboutPerson(user, browser) } });
   }),
 );
-
-/**
- * Where this portal is, for the extension to have filled in. A provider's own
- * address where it was asked for there; otherwise the one the server was told,
- * and without that the one it was asked at.
- */
-function addressOf(req) {
-  const asked = `${req.protocol}://${req.headers.host}`;
-  const told = String(process.env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
-  if (told && !resellerAt(req.headers.host)) return told;
-  return /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(asked) ? asked : '';
-}
 
 /** The extension itself. It holds nothing secret and people without a login need it too. */
 clickRouter.get(
@@ -147,7 +135,7 @@ export const router = Router();
 
 const ownBrowsers = (user) => {
   const why = whyNotThem(user);
-  return { problem: why, most: MOST_BROWSERS, minutes: CODE_MINUTES, has_phone: ownPhones(user).phones.length > 0, browsers: user.is_staff ? [] : browsersOf(user) };
+  return { problem: why, most: MOST_BROWSERS, minutes: CODE_MINUTES, has_phone: ownPhones(user).phones.length > 0, browsers: user.is_staff ? [] : browsersOf(user), teams: Boolean(teamsApp()) };
 };
 
 router.get('/', wrap((req, res) => res.json({ data: ownBrowsers(req.user) })));
@@ -177,6 +165,8 @@ const accountView = (tenant) => ({
   on: Boolean(tenant.browser_calling),
   problem: whyNotHere(tenant),
   minutes: CODE_MINUTES,
+  // Whether the tab of the Teams app is a way to connect one, too (lib/teams-app.js).
+  teams: Boolean(teamsApp()),
   people: db
     .prepare(
       `SELECT u.id, u.name, EXISTS (SELECT 1 FROM extensions e WHERE e.user_id = u.id AND e.tenant_id = u.tenant_id AND e.status = 'active') AS line
