@@ -586,6 +586,24 @@ function peopleRows(before, after) {
 const differs = (before, after) => !before || SAYS.some((k) => String(before[k] ?? '') !== String(after[k] ?? ''));
 
 /**
+ * Which settings changed, by name, for the change notice: an administrator
+ * told only the provider's host cannot see that the Microsoft organization,
+ * the domains or a certificate is another one now. Names only, never a value,
+ * since one of them is a secret. Being switched on or off, and new logins,
+ * are said by the notice already.
+ */
+const CHANGED = {
+  provider: 'kind of sign-in', issuer: 'issuer', directory: 'Microsoft organization (directory)', client_id: 'client ID', client_secret: 'client secret',
+  domains: 'email domains', skip_mfa: 'second step', idp_entity_id: "provider's entity ID", idp_sso_url: "provider's sign-in address",
+  idp_certs: 'certificates', idp_metadata_url: 'metadata address', email_attribute: 'email attribute',
+};
+function changedRows(before, after) {
+  if (!before || !after) return [];
+  const names = Object.keys(CHANGED).filter((k) => String(before[k] ?? '') !== String(after[k] ?? '')).map((k) => CHANGED[k]);
+  return names.length ? [['Changed', names.join(', ')]] : [];
+}
+
+/**
  * Whoever can change an account's single sign-on can point it at an identity
  * provider of their own and sign in through it as anybody on the account. So
  * every administrator of the account but the one who made the change is told
@@ -606,7 +624,7 @@ function tellAccount(req, tenantId, before, after) {
   const told = noticeOfSsoChange({
     tenantId, actor: req.user, apiKey: req.apiKey, change, signsInAt: host, offered: isOn,
     secondStep: after ? leavesSecondStep(after) : null,
-    more: [...samlRows(after ?? before), ...peopleRows(before, after)],
+    more: [...changedRows(before, after), ...samlRows(after ?? before), ...peopleRows(before, after)],
   });
   return {
     ...logged,

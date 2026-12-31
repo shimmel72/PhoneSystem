@@ -604,6 +604,21 @@ describe('telling the account', () => {
     assert.equal(detail.issuer_host, 'login.resellers-own.example');
     assert.ok(!JSON.stringify(detail).includes('BEGIN CERTIFICATE'));
   });
+
+  test('a change names which settings changed, and never a value', async () => {
+    const reseller = portal.inDb(`return db.prepare("SELECT email FROM staff WHERE role = 'reseller_admin' AND reseller_id = (SELECT reseller_id FROM tenants WHERE id = 1)").get()`);
+    const other = makeIdentity(keys, 'resellers-next');
+    const before = ssoMail().length;
+    const res = await as(reseller.email, '/sso/config?tenantId=1', {
+      method: 'PUT', body: { ...SAML, idp_metadata: undefined, idp_sso_url: 'https://login.resellers-next.example/saml', idp_cert: other.cert, email_attribute: 'mail', enabled: true },
+    });
+    assert.equal(res.status, 200, res.text);
+    for (let i = 0; i < 50 && ssoMail().length === before; i += 1) await new Promise((r) => setTimeout(r, 100));
+    const text = String(ssoMail().slice(before)[0]?.text ?? '');
+    assert.match(text, /Changed: +provider's sign-in address, certificates, email attribute/);
+    assert.doesNotMatch(text, /Changed:[^\n]*(email domains|client secret|Microsoft organization)/, 'only what changed');
+    assert.ok(!text.includes('BEGIN CERTIFICATE') && !text.includes(bare(other.cert).slice(0, 40)), 'a certificate by its fingerprint only');
+  });
 });
 
 describe('who may have it', () => {

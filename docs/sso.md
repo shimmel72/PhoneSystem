@@ -77,7 +77,9 @@ whose second factor the platform does not require, authenticator or not. So:
   *a full administrator of the platform* or *an administrator of this account*),
   when, the host of the identity provider it now sends people to (for SAML, the
   host of its sign-in address, and its certificates by fingerprint), whether the second
-  step is asked here as usual or left to the identity provider, and how to switch it
+  step is asked here as usual or left to the identity provider, which settings
+  changed (by name, such as *Microsoft organization (directory)*, *email domains* or
+  *client secret*, never their values), and how to switch it
   off. Whoever made the change is not emailed; one made with an API key is emailed
   to every administrator. The platform sees it on its **Email templates** page.
   Saving it again unchanged sends nothing.
