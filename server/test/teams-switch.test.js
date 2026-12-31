@@ -8,6 +8,7 @@ import { sameNumbers, slugOf } from './helpers/same-numbers.js';
 import { AMI_SECRET, NO_SWITCH, startSwitch, until } from './helpers/real-switch.js';
 import { sdp, sipHandset } from './helpers/sip-handset.js';
 import { microsoftStandIn } from './helpers/microsoft-stand-in.js';
+import { challengeFor } from '../src/lib/oidc.js';
 
 /**
  * Microsoft Teams with a real switch (docs/teams.md): the tab's key places a
@@ -154,9 +155,12 @@ describe('the Teams tab, on a real switch', { skip: NO_SWITCH }, () => {
     before(async () => {
       ({ callWatch } = await import('../src/services/call-watch.js'));
       const p = services.PROVIDERS.microsoft;
-      const url = new URL(p.authorizeUrl({ clientId: ms.clientId, redirectUri: 'https://portal.example.com/api/connectors/callback', state: 's' }));
+      // As the way back does it since the sign-in proves the organization: with the code and its proof key.
+      const verifier = 'v'.repeat(48);
+      const redirectUri = 'https://portal.example.com/api/connectors/callback';
+      const url = new URL(p.authorizeUrl({ clientId: ms.clientId, redirectUri, state: 's', challenge: challengeFor(verifier) }));
       const query = Object.fromEntries(new URL((await fetch(url, { redirect: 'manual' })).headers.get('location')).searchParams);
-      const place = await p.redeem({ ...services.appFor('microsoft'), query });
+      const place = await p.redeem({ ...services.appFor('microsoft'), redirectUri, query, code: query.code, verifier });
       const { connection } = services.connect({ tenantId: T, provider: 'microsoft', ...place, by: 'boss' });
       db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify({ events: [], lines: null, presence: true }), connection.id);
       stop = startTeamsPresence({ every: 1000 });
