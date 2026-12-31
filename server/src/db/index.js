@@ -2017,6 +2017,13 @@ function encryptStoredSecrets() {
     // yes to the account it is for. The proof key goes with the code.
     ['connector_logins', 'answer'],
     ['connector_logins', 'verifier'],
+    // What the staff directory says of a person beyond their name and address,
+    // and the plan and lines put aside for their return. Encrypted by their
+    // only writer already (services/directory.js); here for the same reason as
+    // the account-wide provisioning password above, and so that a restore can
+    // prove its key on a database whose only encrypted values are these.
+    ['scim_people', 'attributes'],
+    ['scim_people', 'held'],
   ];
   let done = 0;
   const run = db.transaction(() => {

@@ -406,6 +406,8 @@ export const ENCRYPTED_COLUMNS = [
   ['connector_apps', 'client_secret'],
   ['connector_logins', 'answer'],
   ['connector_logins', 'verifier'],
+  ['scim_people', 'attributes'],
+  ['scim_people', 'held'],
 ];
 
 /**
