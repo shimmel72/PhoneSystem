@@ -153,7 +153,11 @@ describe('once it is registered', () => {
     const routes = JSON.parse(out.split('@@')[1]);
     assert.ok(routes.length > 600, `only ${routes.length} routes were found`);
     assert.ok(routes.some(([m, p]) => m === 'GET' && p === '/teams'), 'the walk sees the page');
-    const near = ['/Teams', '/TEAMS', '/teams/', '/teams/tab.html', '/teams/tab.js', '/teams/numbers.js', '/teams/MicrosoftTeams.min.js', '/teams.html', '/teams%2F', '/teams/x/..', '/api/teams', '/api/connectors/teams', '/api/connectors/teams-app.zip', '/', '/settings', '/login', '/q/abc'];
+    // The staff directory and SAML sign-on are answered outside /api, or before the gate: framed by nobody either.
+    assert.ok(routes.some(([m, p]) => m === 'PATCH' && p === '/scim/v2/Users/:id'), 'the walk sees the staff directory');
+    assert.ok(routes.some(([m, p]) => m === 'POST' && p === '/api/sso/saml/:publicId/acs'), 'the walk sees SAML sign-on');
+    const near = ['/Teams', '/TEAMS', '/teams/', '/teams/tab.html', '/teams/tab.js', '/teams/numbers.js', '/teams/MicrosoftTeams.min.js', '/teams.html', '/teams%2F', '/teams/x/..', '/api/teams', '/api/connectors/teams', '/api/connectors/teams-app.zip', '/', '/settings', '/login', '/q/abc',
+      '/scim/v2', '/scim/v2/', '/scim/v2/Users?filter=x', '/scim/v2/teams', '/api/sso/saml/x/metadata', '/api/sso/saml/x/acs', '/directory', '/settings?tab=you'];
     const asked = [
       ...routes.filter(([m, p]) => !(m === 'GET' && p === '/teams')).map(([m, p]) => [m === '_ALL' ? 'GET' : m, p.replace(/:\w+(\([^)]*\))?/g, '1').replace(/[*^$\\]/g, '')]),
       ...near.map((p) => ['GET', p]),
