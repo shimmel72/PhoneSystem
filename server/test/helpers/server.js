@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import path from 'node:path';
 
 /**
  * Start the API for a test, and answer once it is genuinely answering.
@@ -27,6 +28,24 @@ import net from 'node:net';
  */
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Voicemail, recordings and faxes beside the suite's own database, unless the
+ * suite names them. Left to the portal's defaults every suite's server shared
+ * server/data: one suite's planted or seeded voicemail turned up in another's
+ * spool and was filed there as new messages, so a list could change under a
+ * suite that had not touched it. A suite with no DB_PATH of its own keeps the
+ * defaults.
+ */
+function ownMedia(env) {
+  if (!env.DB_PATH || env.DB_PATH === ':memory:') return {};
+  const dir = path.dirname(path.resolve(env.DB_PATH));
+  return {
+    VOICEMAIL_DIR: path.join(dir, 'voicemail'),
+    RECORDINGS_DIR: path.join(dir, 'recordings'),
+    FAX_DIR: path.join(dir, 'fax'),
+  };
+}
 
 /**
  * A port nothing is listening on *at this instant*. Deliberately not exported:
@@ -78,7 +97,7 @@ export async function startServer({
       // list the jail is reading, and a suite's test addresses do not belong
       // there. A path under a file cannot be created, so nothing is written
       // anywhere; a suite that wants the file names its own.
-      env: { KNOWN_ADDRESSES_FILE: '/dev/null/known-addresses', ...env, PORT: String(port) },
+      env: { KNOWN_ADDRESSES_FILE: '/dev/null/known-addresses', ...ownMedia(env), ...env, PORT: String(port) },
       // Piped rather than ignored: the reason a server refused to start is the
       // one thing worth having when it does.
       stdio: ['ignore', 'pipe', 'pipe'],
