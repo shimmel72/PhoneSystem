@@ -46,6 +46,13 @@ before(() => {
   const admin = db.prepare("SELECT id FROM users WHERE tenant_id = ? ORDER BY id LIMIT 1").get(tenant).id;
   db.prepare("INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, expires_at, answer) VALUES ('x', 'hubspot', ?, ?, ?, 'enc:v1:x')").run(tenant, admin, Date.now() + 600_000);
   db.prepare("INSERT INTO calling_browsers (tenant_id, user_id, name, token_hash, password_mark) VALUES (?, ?, 'Chrome', 'x', 'x')").run(tenant, admin);
+  // The customer's Microsoft 365 for "In a call" in Teams, its Salesforce, the
+  // registrations both are made with, a Salesforce sign-in half made with its
+  // proof key, and somebody's own calendar with its keys.
+  db.prepare("INSERT INTO connector_apps (provider, enabled, client_id, client_secret) VALUES ('microsoft', 1, 'c', 'enc:v1:x'), ('salesforce', 1, 'c', 'enc:v1:x'), ('google_calendar', 1, 'c', 'enc:v1:x'), ('microsoft_calendar', 1, 'c', 'enc:v1:x')").run();
+  db.prepare("INSERT INTO connections (tenant_id, provider, name, credential) VALUES (?, 'microsoft', 'In a call', 'enc:v1:x'), (?, 'salesforce', 'Acme', 'enc:v1:x')").run(tenant, tenant);
+  db.prepare("INSERT INTO connector_logins (key_hash, provider, tenant_id, user_id, expires_at, verifier) VALUES ('y', 'salesforce', ?, ?, ?, 'enc:v1:x')").run(tenant, admin, Date.now() + 600_000);
+  db.prepare("INSERT INTO calendar_connections (tenant_id, user_id, provider, credential) VALUES (?, ?, 'google_calendar', 'enc:v1:x')").run(tenant, admin);
   db.prepare("INSERT INTO calling_browser_codes (tenant_id, user_id, code_hash, password_mark, expires_at) VALUES (?, ?, 'x', 'x', datetime('now', '+10 minutes'))").run(tenant, admin);
   db.prepare("INSERT INTO redirect_accounts (vendor, access_key_id) VALUES ('yealink', 'K')").run();
   // The two makers whose account is the platform's own, and a phone still to be taken off one.
@@ -133,7 +140,7 @@ test('disarmed: no live setting is left, whatever it was, and nothing in the dat
   assert.equal(db.prepare("SELECT (SELECT count(*) FROM connections) + (SELECT count(*) FROM connector_jobs) + (SELECT count(*) FROM connector_apps WHERE enabled = 1 OR client_secret != '') AS n").get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM platform_settings WHERE key LIKE 'log_shipping%' OR key LIKE 'probe_%'").get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM setup_codes').get().n, 0);
-  for (const table of ['connector_logins', 'calling_browsers', 'calling_browser_codes']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
+  for (const table of ['connector_logins', 'calendar_connections', 'calling_browsers', 'calling_browser_codes']) assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0, table);
   assert.equal(db.prepare('SELECT count(*) AS n FROM scim_tokens WHERE revoked_at IS NULL').get().n, 0);
   assert.equal(db.prepare("SELECT revoked_by FROM scim_tokens WHERE prefix = 'old1'").get().revoked_by, 'admin', 'a token already revoked is left as it was');
   assert.equal(db.prepare('SELECT count(*) AS n FROM scim_settings WHERE enabled = 1').get().n, 0);
@@ -171,11 +178,15 @@ test('a live setting put back, or one nobody has heard of, is found', () => {
   assert.equal(envProblems({ ...good, ALERT_EMAIL: '' }).length, 0, 'a line left empty is nothing');
 });
 
-test('a staff-directory token, a directory or a metadata address put back on the copy is found', () => {
+test('a staff-directory token, a directory, a metadata address, a calendar or Microsoft 365 put back on the copy is found', () => {
   for (const [arm, disarm, line] of [
     ["UPDATE scim_tokens SET revoked_at = NULL WHERE prefix = 'live1'", "UPDATE scim_tokens SET revoked_at = datetime('now') WHERE prefix = 'live1'", /1 staff-directory token\(s\)/],
     ['UPDATE scim_settings SET enabled = 1', 'UPDATE scim_settings SET enabled = 0', /1 staff directory\(ies\) switched on/],
     ["UPDATE tenant_sso SET idp_metadata_url = 'https://idp.customer.example/metadata'", "UPDATE tenant_sso SET idp_metadata_url = ''", /1 company sign-in\(s\) that fetch/],
+    // And from the Teams and calendar side: somebody's own calendar, the customer's Microsoft 365.
+    ["INSERT INTO calendar_connections (tenant_id, user_id, provider, credential) SELECT tenant_id, id, 'microsoft_calendar', 'enc:v1:x' FROM users WHERE tenant_id IS NOT NULL LIMIT 1",
+      'DELETE FROM calendar_connections', /1 calendar\(s\) people connected/],
+    ["INSERT INTO connections (tenant_id, provider, name, credential) SELECT id, 'microsoft', 'In a call', 'enc:v1:x' FROM tenants LIMIT 1", 'DELETE FROM connections', /1 connected service\(s\)/],
   ]) {
     const db = new Database(dbFile);
     db.prepare(arm).run();
