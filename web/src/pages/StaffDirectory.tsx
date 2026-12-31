@@ -146,8 +146,9 @@ export function StaffDirectoryCard({ params }: { params: Record<string, any> }) 
         <div className="space-y-1 text-xs leading-relaxed text-slate-500 dark:text-neutral-400">
           <p>
             Somebody the directory switches off cannot sign in, and their phone apps stop. Their desk phones make emergency calls only (911, 933,
-            988, 711). Their line and phone number are kept, out of service, and their seat stops being billed. Nothing is deleted, so switching
-            them on again brings it back.
+            988, 711). Their line and phone number are kept, out of service, and their seat stops being billed. Nothing of the account’s is deleted, so
+            switching them on again brings it back. Their own calendar is let go, and “In a call” in Teams taken away; back, they connect
+            their calendar again.
           </p>
           <p>The directory never makes anybody an administrator, and never switches off the account’s last one.</p>
         </div>

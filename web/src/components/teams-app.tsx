@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, download, qs } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { put, useAction } from '../lib/hooks';
 import { Button, Card, CardHeader, ErrorNote, Toggle } from './ui';
 
@@ -60,7 +61,10 @@ type Mine = { account: boolean; on: boolean };
  * switched off by the person if they would rather it were not.
  */
 export function TeamsPresenceCard() {
-  const { data } = useQuery({ queryKey: ['my-teams-presence'], queryFn: () => api<Mine>('/my/teams-presence', { background: true }), retry: false });
+  const { user } = useAuth();
+  // Only a person on an account is ever shown in Teams: staff are not asked.
+  const mine = Boolean(user && !user.is_staff && user.tenant_id);
+  const { data } = useQuery({ queryKey: ['my-teams-presence'], queryFn: () => api<Mine>('/my/teams-presence', { background: true }), retry: false, enabled: mine });
   const save = useAction({
     request: (on: boolean) => put('/my/teams-presence', { on }),
     invalidate: [['my-teams-presence']],

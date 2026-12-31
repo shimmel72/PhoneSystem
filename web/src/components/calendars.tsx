@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { dateTime } from '../lib/format';
 import { del, fieldErrors, post, put, useAction } from '../lib/hooks';
 import { PRESENCE } from '../lib/presence';
@@ -66,7 +67,11 @@ const reasonOf = (why: string, service: string) => ({
 export function CalendarsCard() {
   const qc = useQueryClient();
   const [address, setAddress] = useSearchParams();
-  const { data } = useQuery({ queryKey: MINE, queryFn: () => api<Mine>('/my/calendars', { background: true }), retry: false });
+  const { user } = useAuth();
+  // Only a person on an account has a calendar here: the platform's and a
+  // provider's staff are refused, and are not asked for one on every page.
+  const mine = Boolean(user && !user.is_staff && user.tenant_id);
+  const { data } = useQuery({ queryKey: MINE, queryFn: () => api<Mine>('/my/calendars', { background: true }), retry: false, enabled: mine });
   const [note, setNote] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [problem, setProblem] = useState<unknown>(null);
   const finish = address.get('calendar_finish');
