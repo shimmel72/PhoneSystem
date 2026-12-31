@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { challengeFor } from '../src/lib/oidc.js';
 import { finished } from './helpers/connect-finish.js';
 import { ADMIN, SUPER, USER, demoPortal } from './helpers/demo.js';
 import { microsoftStandIn } from './helpers/microsoft-stand-in.js';
@@ -69,9 +70,10 @@ const sets = () => ms.asks(/setPresence$/).length;
 
 /** Connected as the way back from Microsoft does it: with what it really said. */
 async function connect(tenantId = OURS, { on = true } = {}) {
-  const url = new URL(microsoft.authorizeUrl({ clientId: ms.clientId, redirectUri: `${AT}/api/connectors/callback`, state: 's' }));
+  const verifier = 'v'.repeat(48);
+  const url = new URL(microsoft.authorizeUrl({ clientId: ms.clientId, redirectUri: `${AT}/api/connectors/callback`, state: 's', challenge: challengeFor(verifier) }));
   const query = Object.fromEntries(new URL((await fetch(url, { redirect: 'manual' })).headers.get('location')).searchParams);
-  const place = await microsoft.redeem({ ...services.appFor('microsoft'), redirectUri: `${AT}/api/connectors/callback`, query });
+  const place = await microsoft.redeem({ ...services.appFor('microsoft'), redirectUri: `${AT}/api/connectors/callback`, query, code: query.code, verifier });
   const { connection: c } = services.connect({ tenantId, provider: 'microsoft', ...place, by: 'boss' });
   db.prepare('UPDATE connections SET settings = ? WHERE id = ?').run(JSON.stringify({ events: [], lines: null, presence: on }), c.id);
   return db.prepare('SELECT * FROM connections WHERE id = ?').get(c.id);
@@ -107,7 +109,8 @@ describe('what Teams is told', () => {
     assert.equal(c.name, 'In a call');
     assert.equal(c.external_name, 'contoso.onmicrosoft.com');
     assert.doesNotMatch(c.credential, /a1b2c3d4/, 'kept encrypted');
-    assert.deepEqual(ms.asked && Object.keys(ms.asked).sort(), ['client_id', 'redirect_uri', 'state']);
+    assert.deepEqual(ms.asked && Object.keys(ms.asked).sort(), ['client_id', 'code_challenge', 'code_challenge_method', 'prompt', 'redirect_uri', 'response_mode', 'response_type', 'scope', 'state']);
+    assert.equal(ms.asked.scope, 'openid profile https://graph.microsoft.com/.default');
   });
 
   test('an ordinary call is "In a call", for ten minutes at a time, and the last call ending clears it', async () => {
@@ -355,6 +358,72 @@ describe('connecting it, through the portal', () => {
     const end = await walk('admin', { deny: true });
     assert.match(end, /connect_error=refused/);
     assert.equal(portal.inDb("return db.prepare(\"SELECT COUNT(*) AS n FROM connections WHERE provider = 'microsoft'\").get().n"), 0);
+  });
+
+  const microsoftConnections = () => portal.inDb("return db.prepare(\"SELECT COUNT(*) AS n FROM connections WHERE provider = 'microsoft'\").get().n");
+
+  test('a way back written by hand names no organization: another company that granted it once cannot be claimed', async () => {
+    // Organization IDs are public, and Microsoft's admin-consent page sends one
+    // back unsigned. A company that granted the app and later disconnected
+    // still has it granted there.
+    const VICTIM = 'c3c3c3c3-0000-4000-8000-00000000cccc';
+    ms.granted.add(VICTIM);
+    ms.people(VICTIM, [{ id: '77777777-7777-4777-8777-777777777777', displayName: 'Victim', mail: 'ceo@victim.example', userPrincipalName: 'ceo@victim.onmicrosoft.com' }]);
+    const started = await call('admin', 'POST', '/connectors/microsoft/start');
+    const hop = (address, headers = {}) => fetch(address.replace(AT, portal.origin), { redirect: 'manual', headers });
+    const first = await hop(started.body.data.url);
+    const toMicrosoft = new URL(first.headers.get('location'));
+    assert.equal(toMicrosoft.pathname, '/login.microsoftonline.com/organizations/oauth2/v2.0/authorize');
+    // Never at Microsoft: the way back is made by hand, as the consent page would have said it.
+    const back = new URL(toMicrosoft.searchParams.get('redirect_uri'));
+    back.searchParams.set('state', toMicrosoft.searchParams.get('state'));
+    back.searchParams.set('admin_consent', 'True');
+    back.searchParams.set('tenant', VICTIM);
+    back.searchParams.set('code', 'made-up');
+    const last = await hop(back.toString(), { cookie: (first.headers.get('set-cookie') ?? '').split(';')[0] });
+    const end = await finished(last.headers.get('location'), (p, body) => call('admin', 'POST', p, body), started.body.data.window_secret);
+    assert.match(end, /connect_error=failed/);
+    assert.equal(microsoftConnections(), 0);
+    assert.deepEqual(ms.asks(new RegExp(VICTIM)), [], 'nothing was asked of that organization');
+  });
+
+  test('somebody there who may not grant it for the organization connects nothing, and is told why', async () => {
+    const was = ms.signIn;
+    try {
+      for (const wids of [['b79fbf4d-3ef9-4689-8143-76b194e85509'], ['9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3'], null]) {
+        // An ordinary member; an Application Administrator, who cannot grant what Graph gives an app; and a token that names no roles.
+        ms.signIn = { ...was, wids };
+        assert.match(await walk('admin'), /connect_error=not_admin/, JSON.stringify(wids));
+      }
+    } finally {
+      ms.signIn = was;
+    }
+    assert.equal(microsoftConnections(), 0);
+  });
+
+  test('an administrator whose sign-in did not grant it for the organization is told to grant it there first', async () => {
+    const was = ms.signIn;
+    ms.granted.delete(ORG);
+    ms.signIn = { ...was, grants: false };
+    try {
+      assert.match(await walk('admin'), /connect_error=not_granted/);
+    } finally {
+      ms.signIn = was;
+    }
+    assert.equal(microsoftConnections(), 0);
+  });
+
+  test('what the administrator is asked to approve says it is a Microsoft 365 organization, and which', async () => {
+    const started = await call('admin', 'POST', '/connectors/microsoft/start');
+    const hop = (address, headers = {}) => fetch(address.replace(AT, portal.origin), { redirect: 'manual', headers });
+    const first = await hop(started.body.data.url);
+    const back = (await hop(first.headers.get('location'))).headers.get('location');
+    const last = await hop(back, { cookie: (first.headers.get('set-cookie') ?? '').split(';')[0] });
+    const finish = new URL(last.headers.get('location')).searchParams.get('connect_finish');
+    const said = (await call('admin', 'POST', '/connectors/finish', { finish, window_secret: started.body.data.window_secret })).body.data;
+    assert.deepEqual({ ...said, confirm: Boolean(said.confirm) }, { confirm: true, service: 'Microsoft Teams', name: 'In a call', company: 'contoso.onmicrosoft.com', account: said.account, presence: true });
+    assert.deepEqual((await call('admin', 'POST', '/connectors/confirm', { confirm: said.confirm, connect: false })).body.data, { connect_error: 'declined' });
+    assert.equal(microsoftConnections(), 0);
   });
 
   test('granted: connected, with the people matched by email, and "In a call" off until it is ticked', async () => {

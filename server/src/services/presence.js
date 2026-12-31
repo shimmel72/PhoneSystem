@@ -121,9 +121,8 @@ export function onDnd(tenantId) {
 const SAID = { available: 'Available', away: 'Away', on_call: 'On a call', meeting: 'In a meeting', dnd: 'Do not disturb', phone: 'Phone on', offline: 'Offline' };
 
 /**
- * Whether a calendar of theirs says they are busy at this moment. Of an
- * account, everybody at once; `userId` for one. Only start and end are ever
- * known: what the meeting is is not, and is not said.
+ * Whose calendar says they are busy at this moment, of one account. Only
+ * start and end are ever known: what the meeting is is not, and is not said.
  */
 function inMeetings(tenantId, at = Date.now()) {
   return new Set(
@@ -132,10 +131,6 @@ function inMeetings(tenantId, at = Date.now()) {
         WHERE c.tenant_id = ? AND b.starts_at <= ? AND b.ends_at > ?`,
     ).all(tenantId, at, at).map((r) => r.user_id),
   );
-}
-export function busyNow(userId, at = Date.now()) {
-  const u = db.prepare('SELECT tenant_id FROM users WHERE id = ?').get(Number(userId));
-  return Boolean(u?.tenant_id && presenceOn(tenantRow(u.tenant_id)) && inMeetings(u.tenant_id, at).has(Number(userId)));
 }
 
 /** Everybody on the account as they are at this moment, by id. */

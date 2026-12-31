@@ -994,6 +994,8 @@ export const FILES = new Set([
   'GET /api/reseller-programme/statements/:id.:format(csv|pdf)',
   'GET /api/reseller-programme/:resellerId/wholesale',
   'GET /api/onboarding/import/template.csv',
+  // The Teams app for a customer: their portal's name and address, nothing secret.
+  'GET /api/connectors/teams-app.zip',
   'GET /api/porting/:id/loa',
   'GET /api/porting/:id/documents/:documentId',
   'GET /api/queues/export.csv',

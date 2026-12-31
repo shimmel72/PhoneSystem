@@ -40,7 +40,7 @@ type Data = {
   lines: { dids: Choice[]; extensions: Choice[] };
 };
 /** Which account of the service it was approved for, before anything is connected. */
-type Asking = { confirm: string; service: string; name: string; company: string; account: string };
+type Asking = { confirm: string; service: string; name: string; company: string; account: string; presence?: boolean };
 type Sent = { id: number; kind: string; status: string; attempts: number; reason: string; created_at: string; can_retry: number };
 
 const quiet = 'text-xs text-slate-500 dark:text-neutral-400';
@@ -106,6 +106,8 @@ const errorsOf = (service: string): Record<string, string> => ({
   full: service === 'Slack' ? 'There is no room for another channel. Disconnect one you no longer use first.' : `Another ${service} account is connected already. Disconnect it first.`,
   failed: `${service} did not complete it. Try again, and if it stays that way tell your provider.`,
   taken: `That ${service} organization is connected to another account on this portal. Disconnect it there first.`,
+  not_admin: 'Nothing was connected: only a Global Administrator or Privileged Role Administrator of your Microsoft 365 can grant it. Press Connect again and have one of them sign in at Microsoft.',
+  not_granted: 'Nothing was connected: your Microsoft 365 has not granted it for the organization yet. An administrator there opens Microsoft Entra, Enterprise applications, our app, Permissions, and presses Grant admin consent. Then press Connect again.',
   declined: 'Nothing was connected.',
 });
 const reasonsOf = (service: string): Record<string, string> => ({
@@ -184,11 +186,17 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
         {connecting && <p role="status" className="text-sm text-slate-600 dark:text-neutral-300">Connecting {sentTo()}…</p>}
         {asking && (
           <div role="alertdialog" aria-label={`Connect ${asking.service}?`} className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+            {asking.presence ? (
+              <p>
+                Connect the Microsoft 365 organization <strong>{asking.company}</strong> to {asking.account}? Teams will show “In a call” for the people you match, once you switch it on.
+              </p>
+            ) : (
+              <p>
+                Connect {asking.service} <strong>{asking.name}</strong>{asking.company && ` (${asking.company})`} to {asking.account}? From then on what happens on this account is written there.
+              </p>
+            )}
             <p>
-              Connect {asking.service} <strong>{asking.name}</strong>{asking.company && ` (${asking.company})`} to {asking.account}? From then on what happens on this account is written there.
-            </p>
-            <p>
-              Only if that is your own and you approved it in {asking.service} yourself just now. If somebody sent you the address you came back with, press <em>Do not connect</em>.
+              Only if that is your own and you approved it {asking.presence ? 'at Microsoft' : `in ${asking.service}`} yourself just now. If somebody sent you the address you came back with, press <em>Do not connect</em>.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="primary" onClick={() => decide(true)}>Connect</Button>
@@ -207,7 +215,7 @@ export function ConnectedServicesCard({ params }: { params: Record<string, any> 
                 : 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200',
             )}
           >
-            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : made && makesTickets(made) ? 'Connected. Missed calls and voicemail are tickets there from now on. Choose below what else is.' : 'Connected. Calls are written there from now on. Choose below which.'}
+            {failed ? errorsOf(sentTo())[failed] ?? errorsOf(sentTo()).failed : made === 'slack' ? 'Connected. Send a test to see it arrive, and choose below what it is told.' : made && (data.services.some((s) => s.id === made && s.presence) || data.connections.some((c) => c.provider === made && c.presence !== undefined)) ? 'Connected. Nothing is shown in Teams yet: tick Show “In a call” in Teams below, and check Who is who.' : made && makesTickets(made) ? 'Connected. Missed calls and voicemail are tickets there from now on. Choose below what else is.' : 'Connected. Calls are written there from now on. Choose below which.'}
             <Button size="sm" variant="ghost" onClick={read}>OK</Button>
           </div>
         )}

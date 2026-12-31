@@ -15,7 +15,7 @@ import { FORM, READ, json, word } from './rest.js';
  * Graph service-specific throttling limits".
  *
  * A key lasts about an hour and is kept in memory only. Nothing of a customer
- * is stored but which organization it is, which Microsoft said at consent.
+ * is stored but which organization it is, which Microsoft's token endpoint said at sign-in.
  */
 
 export const LOGIN = 'https://login.microsoftonline.com';

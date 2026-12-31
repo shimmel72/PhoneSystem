@@ -1,13 +1,18 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 
+/** The ID Microsoft gives the Global Administrator role in every organization. */
+export const GLOBAL_ADMINISTRATOR = '62e90394-69f5-4237-9190-012177145e10';
+
 /**
- * Microsoft, as far as this portal knows it, on this machine: the page where
- * an organization's administrator grants an app, the key for an organization,
- * its users, and setPresence and clearPresence.
+ * Microsoft, as far as this portal knows it, on this machine: the sign-in where
+ * an organization's administrator grants an app, the ID token that says who
+ * they are, the key for an organization, its users, and setPresence and
+ * clearPresence.
  *
  * Written from Microsoft's own pages (learn.microsoft.com: "Microsoft identity
- * platform and the OAuth 2.0 client credentials flow", "List users",
+ * platform and the OAuth 2.0 client credentials flow", "... authorization code
+ * flow", "ID token claims reference", "List users",
  * "presence: setPresence", "presence: clearPresence", "Microsoft Graph
  * service-specific throttling limits"). Nothing in the suite is ever sent to
  * Microsoft itself.
@@ -18,8 +23,15 @@ import crypto from 'node:crypto';
 export async function microsoftStandIn({ clientId = '6b1d4e7a-3c2f-4a51-9e0b-2f7c8d9a1b3e', clientSecret = 'stand-in-secret' } = {}) {
   const s = {
     clientId, clientSecret,
-    /** The organization an administrator grants it for, on the consent page. */
+    /** The organization of whoever signs in, unless a test says otherwise. */
     tenant: 'a1b2c3d4-0000-4000-8000-00000000aaaa',
+    /**
+     * Who signs in on the sign-in page, and so whose organization the code is
+     * for: their roles there (wids; null for an ID token that names none), and
+     * whether granting it there grants it for the organization.
+     */
+    signIn: { tenant: 'a1b2c3d4-0000-4000-8000-00000000aaaa', upn: 'admin@contoso.onmicrosoft.com', wids: [GLOBAL_ADMINISTRATOR], grants: true },
+    codes: new Map(), // code -> who signed in
     /** Organizations that have granted it. */
     granted: new Set(),
     users: new Map(), // organization -> [{ id, displayName, mail, userPrincipalName, accountEnabled }]
@@ -76,20 +88,23 @@ export async function microsoftStandIn({ clientId = '6b1d4e7a-3c2f-4a51-9e0b-2f7
     req.on('data', (d) => { raw += d; });
     req.on('end', async () => {
       const url = new URL(req.url, 'http://x');
-      // The page an administrator is sent to: they grant it for their organization, or do not.
-      if (url.pathname === '/login.microsoftonline.com/common/adminconsent') {
+      // The sign-in an administrator is sent to: they sign in, grant it for their organization, or do not.
+      if (url.pathname === '/login.microsoftonline.com/organizations/oauth2/v2.0/authorize') {
         s.asked = Object.fromEntries(url.searchParams);
         const back = new URL(url.searchParams.get('redirect_uri'));
         back.searchParams.set('state', url.searchParams.get('state'));
         if (url.searchParams.get('client_id') !== clientId) return answer(res, 400, 'AADSTS700016: Application not found');
+        if (url.searchParams.get('response_type') !== 'code' || url.searchParams.get('code_challenge_method') !== 'S256' || !url.searchParams.get('code_challenge')) return answer(res, 400, 'AADSTS900144: missing parameter');
         if (s.next[0]?.deny) {
           s.next.shift();
           back.searchParams.set('error', 'access_denied');
           back.searchParams.set('error_description', 'AADSTS65004: User declined to consent to access the app.');
         } else {
-          s.granted.add(s.tenant);
-          back.searchParams.set('tenant', s.tenant);
-          back.searchParams.set('admin_consent', 'True');
+          const who = { ...s.signIn };
+          if (who.grants) s.granted.add(who.tenant);
+          const code = `code-${crypto.randomBytes(12).toString('hex')}`;
+          s.codes.set(code, { ...who, challenge: url.searchParams.get('code_challenge'), redirect: url.searchParams.get('redirect_uri') });
+          back.searchParams.set('code', code);
         }
         return res.writeHead(302, { location: back.toString() }).end();
       }
@@ -112,8 +127,20 @@ export async function microsoftStandIn({ clientId = '6b1d4e7a-3c2f-4a51-9e0b-2f7
       const token = /^\/([^/]+)\/oauth2\/v2\.0\/token$/.exec(path);
       if (host === 'login.microsoftonline.com' && token) {
         const org = token[1];
+        const signedIn = s.codes.get(body.code);
         if (body.client_id !== clientId || body.client_secret !== clientSecret) {
           done = [401, { error: 'invalid_client', error_description: 'AADSTS7000215: Invalid client secret provided.', error_codes: [7000215] }];
+        } else if (body.grant_type === 'authorization_code') {
+          // A code is good once, at the common endpoint it was asked at, with the proof key whose hash was sent.
+          s.codes.delete(body.code);
+          const proved = signedIn && crypto.createHash('sha256').update(String(body.code_verifier ?? '')).digest('base64url') === signedIn.challenge;
+          if (org !== 'organizations' || !proved || body.redirect_uri !== signedIn.redirect) {
+            done = [400, { error: 'invalid_grant', error_description: 'AADSTS70008: The provided authorization code or refresh token has expired or is not valid.', error_codes: [70008] }];
+          } else {
+            const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+            const claims = { ver: '2.0', aud: clientId, iss: `https://login.microsoftonline.com/${signedIn.tenant}/v2.0`, tid: signedIn.tenant, oid: crypto.randomUUID(), preferred_username: signedIn.upn, ...(signedIn.wids && { wids: signedIn.wids }) };
+            done = [200, { token_type: 'Bearer', scope: body.scope, expires_in: 3599, access_token: `eyJ0eXAi.${crypto.randomBytes(12).toString('hex')}`, id_token: `${part({ typ: 'JWT', alg: 'RS256' })}.${part(claims)}.c2lnbmVk` }];
+          }
         } else if (body.grant_type !== 'client_credentials' || body.scope !== 'https://graph.microsoft.com/.default') {
           done = [400, { error: 'invalid_request', error_codes: [90014] }];
         } else if (!s.granted.has(org)) {

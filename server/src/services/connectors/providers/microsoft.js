@@ -1,7 +1,7 @@
 import { decrypt } from '../../../lib/secrets.js';
-import { reach } from '../http.js';
+import { post, reach } from '../http.js';
 import { GRAPH, GUID, LOGIN, forget, graph, microsoftEvents, nextPage, operatorApp } from '../microsoft-graph.js';
-import { listIn, peopleKept } from '../rest.js';
+import { FORM, READ, json, listIn, peopleKept, word } from '../rest.js';
 
 /**
  * Microsoft Teams, as far as this portal uses it (docs/teams.md):
@@ -26,6 +26,27 @@ import { listIn, peopleKept } from '../rest.js';
  * permissions: Presence.ReadWrite.All, to say "In a call", and User.Read.All,
  * the least Microsoft has for reading who works there with their address.
  */
+
+const AUTHORITY = `${LOGIN}/organizations/oauth2/v2.0`;
+/** Who signs in, and everything the registration asks for the organization. */
+const SCOPE = 'openid profile https://graph.microsoft.com/.default';
+/** Global Administrator and Privileged Role Administrator, by the IDs Microsoft gives its built-in roles everywhere. */
+const GRANTING_ROLES = new Set(['62e90394-69f5-4237-9190-012177145e10', 'e8611ab8-c189-46e8-94e1-60213ab1f814']);
+
+/**
+ * What an ID token says. Not checked for a signature: it came straight from
+ * Microsoft's token endpoint over its own TLS connection, in answer to a code
+ * and proof key only this portal had. OpenID Connect allows a token got that
+ * way to be read as it is (Core 1.0, 3.1.3.7).
+ */
+const claimsOf = (token) => {
+  const [, body] = String(token ?? '').split('.');
+  try {
+    return JSON.parse(Buffer.from(body ?? '', 'base64url').toString('utf8')) ?? {};
+  } catch {
+    return {};
+  }
+};
 
 const organizationOf = (credential) => {
   const { tenant } = JSON.parse(credential || '{}');
@@ -52,28 +73,72 @@ export default {
   /** Microsoft gives every registration an ID of this one shape, and the Teams app needs it as its own. */
   clientIdProblem: (id) => (GUID.test(String(id ?? '')) ? '' : 'The Application (client) ID from the overview of the registration in Microsoft Entra, such as 00001111-aaaa-2222-bbbb-3333cccc4444'),
 
-  /** To an administrator of the customer's organization, who grants what the registration asks, for all of it. */
-  authorizeUrl({ clientId, redirectUri, state }) {
-    return reach(`${LOGIN}/common/adminconsent?${new URLSearchParams({ client_id: clientId, state, redirect_uri: redirectUri })}`);
+  /** Proof keys are what tie the code Microsoft gives to the window that pressed Connect. */
+  pkce: true,
+
+  /**
+   * To an administrator of the customer's organization, who signs in there and
+   * grants what the registration asks, for all of it. Microsoft's sign-in, not
+   * its admin-consent page: what that page sends back says which organization
+   * granted it, but nothing from Microsoft vouches for it, so anybody could
+   * write another company's ID into the way back. The sign-in gives a code that
+   * only this portal can redeem, and the token endpoint then says, over its own
+   * connection, whose organization it is and what that person may do there.
+   */
+  authorizeUrl({ clientId, redirectUri, state, challenge }) {
+    return reach(`${AUTHORITY}/authorize?${new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri, response_type: 'code', response_mode: 'query', scope: SCOPE, prompt: 'consent', state,
+      code_challenge: challenge, code_challenge_method: 'S256',
+    })}`);
   },
 
   /**
-   * What Microsoft sent back: the organization, and that it was granted. A key
-   * is asked for it at once, which is Microsoft's own word that it was.
+   * The code for the sign-in, then a key for the organization it names, which
+   * is Microsoft's own word that it was granted. Nothing the browser carried
+   * back but the code is believed.
    */
-  async redeem({ clientId, clientSecret, query }) {
-    if (String(query.admin_consent ?? '') !== 'True') throw new Error('Microsoft did not say that it was granted');
-    const tenant = String(query.tenant ?? '');
-    if (!GUID.test(tenant)) throw new Error('Microsoft did not say which organization');
+  async redeem({ clientId, clientSecret, redirectUri, code, verifier }) {
+    if (!code || !verifier) throw new Error('Microsoft gave no code');
+    let answer;
+    try {
+      answer = await post(
+        reach(`${AUTHORITY}/token`),
+        new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, code_verifier: verifier, redirect_uri: redirectUri, grant_type: 'authorization_code', scope: SCOPE }).toString(),
+        FORM,
+        { read: READ, within: 8_000 },
+      );
+    } catch (err) {
+      throw new Error(`Microsoft's sign-in did not answer: ${err.message}`);
+    }
+    const said = json(answer.text);
+    if (answer.status !== 200) throw new Error(`Microsoft's sign-in answered ${answer.status} ${word(said.error)}`.trim());
+    const who = claimsOf(said.id_token);
+    const tenant = String(who.tid ?? '').toLowerCase();
+    if (who.aud !== clientId || !GUID.test(tenant) || who.iss !== `${LOGIN}/${tenant}/v2.0`) throw new Error('Microsoft did not say which organization');
+    // Only these two roles can grant an app what it asks of Microsoft Graph for
+    // a whole organization. Anybody else there could sign in, and would connect
+    // their employer's directory to an account here that is not its own.
+    const roles = Array.isArray(who.wids) ? who.wids.map((r) => String(r).toLowerCase()) : [];
+    if (!roles.some((r) => GRANTING_ROLES.has(r))) {
+      throw Object.assign(new Error(roles.length ? 'Not an administrator who can grant it there' : 'Microsoft said nothing of their roles: the registration has to send directory roles in the ID token'), { why: 'not_admin' });
+    }
     forget(tenant);
     const app = { clientId, clientSecret };
-    const said = await graph(tenant, 'GET', '/users?$top=1&$select=userPrincipalName', null, { app });
-    const domain = /@([a-z0-9.-]+)$/i.exec(String(listIn('Microsoft', said.value)[0]?.userPrincipalName ?? ''))?.[1]?.toLowerCase() ?? '';
+    let found;
+    try {
+      found = await graph(tenant, 'GET', '/users?$top=1&$select=userPrincipalName', null, { app });
+    } catch (err) {
+      if (err.meaning === 'signed_out') throw Object.assign(new Error('The organization has not granted it'), { why: 'not_granted' });
+      throw err;
+    }
+    const domainOf = (name) => /@([a-z0-9.-]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase() ?? '';
+    // Which organization the administrator is approving, in words they know: their own sign-in's, else its ID.
+    const domain = domainOf(who.preferred_username) || domainOf(listIn('Microsoft', found.value)[0]?.userPrincipalName) || tenant;
     return {
-      externalId: tenant.toLowerCase(),
+      externalId: tenant,
       externalName: domain,
       name: 'In a call',
-      credential: JSON.stringify({ tenant: tenant.toLowerCase() }),
+      credential: JSON.stringify({ tenant }),
     };
   },
 

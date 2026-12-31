@@ -38,6 +38,10 @@ reseller's customers.
    **User.Read.All**. Do not grant them for your own organization: each
    customer's administrator grants them for theirs (section 4). Without them
    the tab still works, and connecting "In a call" is refused at Microsoft.
+   Then, under **Token configuration → Add groups claim**, tick **Directory
+   roles** and save for the **ID** token: that is how the portal learns that
+   whoever signed in at Microsoft may grant it for their organization. Without
+   it every customer's attempt is refused as "not an administrator there".
 4. In the portal, **Settings → System → Services customers can connect →
    Microsoft Teams**: paste the **Application (client) ID** from the
    registration's Overview, and the secret, and press **Save and switch on**.
@@ -99,13 +103,23 @@ person may have, and it ends after 90 days unused.
 ## 4. "In a call" in Teams (an administrator of the account, and one of Microsoft 365)
 
 **Settings → Integrations → Connected services → Microsoft Teams → Connect**.
-The button sends whoever presses it to Microsoft, where an administrator of the
-company's Microsoft 365 (a Global Administrator or a Privileged Role
-Administrator) approves the portal for the whole organization: it may set
-people's presence, and read the list of people to match them. If the person
-pressing it is not one, Microsoft says so; an administrator there can press it
-from the same page, or approve the app later. Nothing is connected unless
-Microsoft says it was granted.
+The button sends whoever presses it to Microsoft's sign-in, where an
+administrator of the company's Microsoft 365 (a Global Administrator or a
+Privileged Role Administrator) signs in and approves the portal for the whole
+organization: it may set people's presence, and read the list of people to
+match them. The portal then asks Microsoft itself, with the code from that
+sign-in, which organization it was and which roles that person has there; it
+believes nothing else the browser brings back. Somebody without one of those two
+roles connects nothing, and is told so. If the sign-in did not grant it for the
+organization, the portal says to grant it under **Microsoft Entra → Enterprise
+applications → the app → Permissions → Grant admin consent**, and to press
+Connect again. Before anything is connected the administrator here is shown
+which organization it is (its domain, or its ID) and says yes to it.
+
+Not Microsoft's admin-consent page: what that page sends back names an
+organization, but nothing from Microsoft vouches for it, so anybody could write
+another company's ID into it. Organization IDs are public, and a company that
+once granted the app keeps it granted there after disconnecting here.
 
 One Microsoft 365 organization belongs to one account here: connecting it from a
 second account is refused.
@@ -228,6 +242,9 @@ What was read of Microsoft's documents for this: [Graph: setPresence](https://le
 [clearPresence](https://learn.microsoft.com/en-us/graph/api/presence-clearpresence),
 [List users](https://learn.microsoft.com/en-us/graph/api/user-list),
 [the client credentials flow and admin consent](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow),
+[the authorization code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow),
+[ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference),
+[group claims](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-fed-group-claims),
 [throttling limits](https://learn.microsoft.com/en-us/graph/throttling-limits),
 [tab requirements](https://learn.microsoft.com/en-us/microsoftteams/platform/tabs/how-to/tab-requirements)
 and the [app manifest schema 1.17](https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json).
@@ -243,7 +260,9 @@ It has been tried only against the stand-in, not against Microsoft itself.
 | Teams says the page cannot be shown | The registration was switched off, or the portal is reached at another name than the one in the app | Switch it on; download the app again after changing the address |
 | The tab says a code does not work | It was used, is older than ten minutes, or Calling from web pages is off | Make a new code |
 | The tab asks for a code every time it opens | Teams on that computer keeps nothing for the page | Nothing in the portal changes this |
-| Connecting "In a call" ends at Microsoft with an error | The person is not an administrator there, or the permissions of section 1 step 3 are missing | An administrator there presses Connect; check the registration |
+| Connecting "In a call" ends at Microsoft with an error | The permissions of section 1 step 3 are missing, or the redirect URI is not the portal's | Check the registration |
+| "Only a Global Administrator or Privileged Role Administrator … can grant it" | Whoever signed in at Microsoft has neither role, or the registration does not send directory roles (section 1 step 3; the server's log then says "said nothing of their roles") | Have one of them sign in; check Token configuration |
+| "… has not granted it for the organization yet" | The sign-in did not grant the application permissions | Grant admin consent under Enterprise applications, then Connect again |
 | "That organization is connected to another account here" | It is: one Microsoft 365 belongs to one account | Disconnect it there first |
 | The connection says to connect it again | The approval was taken away in Microsoft 365 | Connect again |
 | Somebody is never shown | Not matched, matched to Nobody, switched off by them, or 911 was called on the account within the hour | Who is who; their own switch |

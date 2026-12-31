@@ -208,6 +208,22 @@ describe('once it is registered', () => {
       });`);
     assert.deepEqual(refused, [409, 409, 409, 409]);
   });
+
+  test('Support and Read-only staff download it for a customer as the zip it is, and Billing does not', async () => {
+    // The platform's gate lets only the routes it knows answer with a file through
+    // (lib/platform-policy.js FILES); any other non-JSON answer it turns into a refusal.
+    const got = {};
+    for (const role of ['platform_support', 'platform_readonly', 'platform_billing']) {
+      const email = `${role}@platform.demo.com`;
+      const made = await portal.call('/staff', { token: boss, method: 'POST', body: { email, name: role, password: 'violet harbour kettle 9', role } });
+      assert.equal(made.status, 201, made.text);
+      const signed = await portal.call('/auth/login', { method: 'POST', body: { email, password: 'violet harbour kettle 9' } });
+      const res = await fetch(`${portal.base}/connectors/teams-app.zip?tenantId=${ids.tenant}`, { headers: { authorization: `Bearer ${signed.body.token}` } });
+      got[role] = [res.status, res.headers.get('content-type')?.split(';')[0]];
+      if (res.status === 200) assert.deepEqual(Object.keys(unzip(Buffer.from(await res.arrayBuffer()))).sort(), ['color.png', 'manifest.json', 'outline.png']);
+    }
+    assert.deepEqual(got, { platform_support: [200, 'application/zip'], platform_readonly: [200, 'application/zip'], platform_billing: [403, 'application/json'] });
+  });
 });
 
 describe('the tab’s key', () => {

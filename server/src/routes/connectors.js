@@ -212,13 +212,14 @@ router.post(
       place = await PROVIDERS[login.provider].redeem({ ...appFor(login.provider), redirectUri: redirectAddress(), code: String(query.code ?? ''), place: login.place, query, verifier });
     } catch (err) {
       console.error(`[connectors] ${login.provider} could not be connected for account ${tenant.id}: ${String(err.message).slice(0, 120)}`);
-      return fail('failed');
+      // The two a person can mend themselves at the service are said as such.
+      return fail(['not_admin', 'not_granted'].includes(err.why) ? err.why : 'failed');
     }
     // Good for what is left of the ten minutes, and in no address.
     const confirm = randomToken();
     db.prepare('INSERT INTO connector_logins (key_hash, answer, provider, tenant_id, user_id, place, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(sha(confirm), encrypt(JSON.stringify({ made: place })), login.provider, tenant.id, req.user.id, login.place, login.expires_at);
-    return res.json({ data: { confirm, service: PROVIDERS[login.provider].name, name: place.name, company: place.externalName ?? '', account: tenant.name } });
+    return res.json({ data: { confirm, service: PROVIDERS[login.provider].name, name: place.name, company: place.externalName ?? '', account: tenant.name, ...(PROVIDERS[login.provider].presence && { presence: true }) } });
   }),
 );
 

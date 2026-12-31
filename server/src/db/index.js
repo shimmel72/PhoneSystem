@@ -1974,11 +1974,15 @@ function encryptStoredSecrets() {
     ['reseller_tax_forms', 'tax_id'],
     // And what opens a connected service, such as a customer's Slack channel.
     ['connections', 'credential'],
+    // The keys to a person's own calendar, which are presented to Google or
+    // Microsoft and never verified here.
+    ['calendar_connections', 'credential'],
     ['connector_apps', 'client_secret'],
     // What a service says on the way back from being approved, and then the
     // key fetched with it, for the ten minutes until the person who asked says
-    // yes to the account it is for.
+    // yes to the account it is for. The proof key goes with the code.
     ['connector_logins', 'answer'],
+    ['connector_logins', 'verifier'],
   ];
   let done = 0;
   const run = db.transaction(() => {
