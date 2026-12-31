@@ -751,6 +751,10 @@ async function setActive(ctx, row, active, { wasOff = false } = {}) {
     if (user.status !== 'active') {
       // Already off. A login that was waiting to be switched on stays off.
       if (['back', 'admin_back'].includes(row.pending)) clearPending(row.id);
+      // Switched off in the portal first, the calendar was kept for a return.
+      // Now their organization says they have gone, so it is let go as it is
+      // for anybody the directory switches off.
+      await letCalendarsGo(ctx, user);
       return;
     }
     const why = kept(ctx.settings, user);
@@ -805,6 +809,17 @@ export async function switchOff(ctx, row, user, { counted = false, why = 'direct
     },
   });
   return phones;
+}
+
+/**
+ * The calendar of somebody already switched off, given back once the
+ * directory says they are off or gone. Nothing else of theirs changes.
+ */
+async function letCalendarsGo(ctx, user) {
+  const calendars = db.prepare('SELECT count(*) AS n FROM calendar_connections WHERE user_id = ?').get(user.id).n;
+  if (!calendars) return;
+  await forgetCalendarsOf(user.id);
+  audit(ctx.req, { action: 'directory.calendars_let_go', entity: 'user', entityId: user.id, tenantId: ctx.tenant.id, detail: { person: user.email, calendars_let_go: calendars } });
 }
 
 /**
@@ -882,10 +897,12 @@ export async function removePerson(ctx, row) {
   if (user?.status === 'active') {
     if (tooManyLeaving(tenant.id)) holdLeaver(ctx, row, user);
     else await switchOff(ctx, personRow(row.id), user, { counted: true });
-  } else if (['back', 'admin_back'].includes(row.pending)) {
+  } else if (user) {
     // Already off, and now gone from the directory: a question whether to
-    // switch them on, or give them service, no longer stands (as for an off).
-    clearPending(row.id);
+    // switch them on, or give them service, no longer stands (as for an off),
+    // and a calendar kept for their return is let go.
+    if (['back', 'admin_back'].includes(row.pending)) clearPending(row.id);
+    await letCalendarsGo(ctx, user);
   }
   db.transaction(() => {
     db.prepare('DELETE FROM scim_group_members WHERE person_id = ?').run(row.id);

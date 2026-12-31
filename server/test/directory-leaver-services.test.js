@@ -140,6 +140,30 @@ describe('switched off by the staff directory', () => {
     assert.equal(calendarsOf(lee), 1);
   });
 
+  test('switched off in the portal first, the calendar is let go once the directory says off, and once it deletes them', async () => {
+    // Lee, off in the portal above, still has the calendar kept for a return.
+    assert.equal(calendarsOf(lee), 1);
+    await directorySwitchesOff(lee);
+    assert.equal(calendarsOf(lee), 0, 'the directory saying off lets it go');
+    assert.equal(busyOf(lee), 0);
+    const logged = db.prepare("SELECT detail FROM audit_log WHERE action = 'directory.calendars_let_go' AND entity_id = ? ORDER BY id DESC").get(String(lee.id));
+    assert.equal(JSON.parse(logged.detail).calendars_let_go, 1);
+    assert.equal(db.prepare('SELECT status FROM users WHERE id = ?').get(lee.id).status, 'disabled', 'and the login stays off');
+
+    // Another, off in the portal, deleted by the directory without an off first.
+    const kim = holder(OURS, 1005);
+    assert.ok(kim, 'a third person on the account');
+    calendarOf(kim);
+    db.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(kim.id);
+    const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(OURS);
+    const ctx = directory.contextFor({ tenant, settings: directory.settingsFor(OURS), token: { id: 0, name: 'Entra' } });
+    const { public_id: publicId } = db.prepare("SELECT public_id FROM scim_people WHERE user_id = ? AND state != 'removed'").get(kim.id);
+    await directory.removePerson(ctx, directory.personById(OURS, publicId));
+    assert.equal(calendarsOf(kim), 0, 'deleting them lets it go');
+    assert.equal(busyOf(kim), 0);
+    assert.equal(calendarsOf(theirs), 1, 'another account’s still stays');
+  });
+
   test('a login made at somebody’s first single sign-on has no calendar and nothing shown in Teams', async () => {
     db.prepare('UPDATE tenants SET status = ? WHERE id = ?').run('active', OURS);
     const made = await directory.createAtSignIn({ tenantId: OURS, email: 'new.person@same-1.example.com', limit: 5 });
