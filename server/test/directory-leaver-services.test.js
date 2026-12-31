@@ -13,7 +13,9 @@ import { sameNumbers } from './helpers/same-numbers.js';
  * meeting", is let go, and "In a call" in Teams is taken away at once rather
  * than at the next look (services/directory.js switchOff). Nobody else's is
  * touched, on the account or on another one, and somebody switched off in the
- * portal keeps their calendar for their return, as before.
+ * portal keeps their calendar for their return, as before, until the
+ * directory too says they are off or deletes them -- also when an
+ * administrator switches off, from the waiting list, somebody held there.
  *
  * A login made at somebody's first single sign-on starts with neither.
  *
@@ -162,6 +164,45 @@ describe('switched off by the staff directory', () => {
     assert.equal(calendarsOf(kim), 0, 'deleting them lets it go');
     assert.equal(busyOf(kim), 0);
     assert.equal(calendarsOf(theirs), 1, 'another account’s still stays');
+  });
+
+  test('held because too many left this hour, switched off in the portal, then switched off from the waiting list: the calendar is let go', async () => {
+    const patId = db.prepare("INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id) VALUES ('pat@same-1.example.com', 'Pat Same', 'x', 'customer_user', 1, ?)").run(OURS).lastInsertRowid;
+    const pat = db.prepare('SELECT * FROM users WHERE id = ?').get(patId);
+    directory.ensureListed(OURS);
+    calendarOf(pat);
+    // As many as may leave within the hour have already gone, so the next one is held.
+    const fakes = [];
+    for (let i = 0; i < 10; i += 1) {
+      fakes.push(db.prepare("INSERT INTO scim_people (tenant_id, public_id, user_name, state, off_at) VALUES (?, ?, ?, 'managed', datetime('now'))")
+        .run(OURS, `gone-${i}`, `gone-${i}@same-1.example.com`).lastInsertRowid);
+    }
+    try {
+      await directorySwitchesOff(pat);
+      const row = () => db.prepare("SELECT * FROM scim_people WHERE user_id = ? AND state != 'removed'").get(pat.id);
+      assert.equal(row().pending, 'many_leaving', 'held for an administrator');
+      assert.equal(row().wanted_active, 0);
+      assert.equal(calendarsOf(pat), 1, 'nothing changes while held');
+
+      // Switched off on the Users page meanwhile: the portal keeps the calendar.
+      const { suspendPerson } = await import('../src/lib/leaver.js');
+      db.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(pat.id);
+      await suspendPerson(null, { ...pat, status: 'disabled' });
+      assert.equal(calendarsOf(pat), 1);
+
+      const tenant = db.prepare('SELECT * FROM tenants WHERE id = ?').get(OURS);
+      const req = { user: { id: owner, email: 'owner@platform.example.com', role: 'super_admin' }, ip: '' };
+      await directory.answerWaiting({ tenant, settings: directory.settingsFor(OURS), token: null, req, ignored: new Set() }, row().id, 'switch_off');
+      assert.ok(!row().pending, 'no longer waiting');
+      assert.equal(db.prepare('SELECT status FROM users WHERE id = ?').get(pat.id).status, 'disabled');
+      assert.equal(calendarsOf(pat), 0, 'the directory said off, so the calendar is let go');
+      assert.equal(busyOf(pat), 0);
+      const logged = db.prepare("SELECT detail FROM audit_log WHERE action = 'directory.calendars_let_go' AND entity_id = ? ORDER BY id DESC").get(String(pat.id));
+      assert.equal(JSON.parse(logged.detail).calendars_let_go, 1);
+      assert.equal(calendarsOf(theirs), 1, 'another account’s still stays');
+    } finally {
+      db.prepare(`DELETE FROM scim_people WHERE id IN (${fakes.map(() => '?').join(',')})`).run(...fakes);
+    }
   });
 
   test('a login made at somebody’s first single sign-on has no calendar and nothing shown in Teams', async () => {

@@ -125,6 +125,10 @@ let go: it is theirs, not the account's, and a person who has left their
 organization should not have a key to it kept here. Somebody switched off on
 the Users page keeps theirs for when they are back, showing nothing meanwhile,
 until the directory too switches them off or deletes them: then it is let go.
+That includes somebody held on the waiting list because too many left that
+hour, whom an administrator then switches off from there. Letting go the
+calendar of somebody already off does not wait on the leavers-per-hour limit:
+nothing else of theirs changes, and they can connect it again.
 
 When the directory switches them on again, the login comes back at once. The
 seat comes back by itself only while phone service is on and there is room

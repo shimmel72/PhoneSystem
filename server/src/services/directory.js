@@ -1189,6 +1189,11 @@ export async function answerWaiting(ctx, personId, answer) {
         const why = kept(settingsFor(tenant.id), user);
         if (why) throw new HttpError(409, `${user.name} is the only administrator, or the one the directory may never switch off. Make somebody else an administrator first.`);
         await switchOff(ctx, personRow(row.id), user, { why: 'administrator' });
+      } else if (!row.wanted_active) {
+        // Switched off on the Users page while held, which kept the calendar
+        // for a return. The directory had already said off, and it does not
+        // say so again, so the calendar is let go now, as setActive would.
+        await letCalendarsGo(ctx, user);
       }
       break;
     case 'switch_on':
