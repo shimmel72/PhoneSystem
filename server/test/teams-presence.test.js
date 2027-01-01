@@ -310,6 +310,24 @@ describe('what Teams is told', () => {
     assert.ok(shown(dana) && shown(lee), 'and both who are matched are shown');
   });
 
+  test('the key run out while who works there is still kept: those on calls at once wait for one new key between them', async () => {
+    await cold();
+    for (const p of [dana, lee, sam]) watch.call(p);
+    await look();
+    assert.ok(shown(dana) && shown(lee), 'who works there is read, and kept');
+    // Only the key goes, and what was shown: each of them is to be told again, all at once.
+    watch.people.clear();
+    graphKeys.forget(ORG);
+    presence.forgetAll();
+    const from = ms.got.length;
+    for (const p of [dana, lee, sam]) watch.call(p);
+    await look();
+    const asked = ms.got.slice(from);
+    assert.equal(asked.filter((g) => g.path === '/v1.0/users').length, 0, 'who works there was still kept');
+    assert.equal(asked.filter((g) => /setPresence$/.test(g.path)).length, 2, 'both who are matched are told');
+    assert.equal(asked.filter((g) => /\/oauth2\/v2\.0\/token$/.test(g.path)).length, 1, 'and one key is asked for between them');
+  });
+
   test('who works there not read, with nothing shown yet: Microsoft is not asked again at the next look, until the pause is over', async () => {
     const from = await cold();
     ms.next.push({ on: /^\/v1\.0\/users$/, status: 500, body: { error: { code: 'generalException' } } });
