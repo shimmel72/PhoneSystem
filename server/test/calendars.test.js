@@ -58,6 +58,7 @@ beforeEach(() => {
   inDb("db.prepare('DELETE FROM calendar_connections').run()");
   Object.assign(cal, { deny: false, googleBusy: [], msItems: [] });
   cal.renewals.length = 0;
+  cal.reads.length = 0;
   cal.revoked.length = 0;
 });
 
@@ -250,6 +251,46 @@ test('every ten minutes: replaced whole, renewed as each service does, and a cal
   assert.equal(await look(), 0);
   assert.deepEqual([cal.got.length, inDb('return db.prepare("SELECT COUNT(*) AS n FROM calendar_busy").get().n')], [asked, 0]);
   inDb(`db.prepare('UPDATE tenants SET presence_enabled = 1 WHERE id = ${ids.acme}').run()`);
+});
+
+test('a quota used up is a wait, not a reason to connect again; a real refusal is', async () => {
+  await owner('google_calendar');
+  cal.googleBusy = [{ start: now() - 60_000, end: now() + HOUR }];
+  const { done } = await connect('user', 'google_calendar');
+  assert.equal(done.status, 200, done.text);
+  const look = () => calendars.lookAtCalendars();
+  const status = () => inDb(`return db.prepare("SELECT status, status_reason FROM calendar_connections WHERE user_id = ${ids.user}").get()`);
+  // Google says a quota is used up with 403 and its reason, in each of the ways its pages list.
+  const quota = (reason, domain = 'usageLimits') => ({ status: 403, body: { error: { code: 403, message: 'Rate Limit Exceeded', errors: [{ domain, reason, message: 'Rate Limit Exceeded' }] } } });
+  for (const answer of [quota('rateLimitExceeded'), quota('userRateLimitExceeded'), quota('quotaExceeded', 'global'), quota('dailyLimitExceeded'), quota('somethingNew'),
+    { status: 403, body: { error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } } }, { status: 429, body: { error: { code: 429 } }, headers: { 'retry-after': '30' } }]) {
+    cal.reads.push(answer);
+    assert.equal(await look(), 0, JSON.stringify(answer));
+    assert.deepEqual(status(), { status: 'ok', status_reason: '' }, JSON.stringify(answer));
+  }
+  // What it said last is still shown meanwhile, and the next look reads it again.
+  assert.equal((await stateOf('admin', ids.user)).state, 'meeting');
+  assert.equal(await look(), 1);
+  // Microsoft says so with 429 and 503 and a time to wait: a wait too.
+  await owner('microsoft_calendar');
+  await call('user', 'DELETE', `/my/calendars/${inDb(`return db.prepare("SELECT id FROM calendar_connections WHERE user_id = ${ids.user}").get().id`)}`);
+  cal.msItems = [{ status: 'busy', start: now() - 60_000, end: now() + HOUR, subject: 'A' }];
+  await connect('user', 'microsoft_calendar');
+  for (const answer of [{ status: 429, body: { error: { code: 'TooManyRequests' } }, headers: { 'retry-after': '10' } }, { status: 503, body: { error: { code: 'serviceNotAvailable' } }, headers: { 'retry-after': '10' } }]) {
+    cal.reads.push(answer);
+    assert.equal(await look(), 0);
+    assert.equal(status().status, 'ok');
+  }
+  // A 403 from Microsoft is a real refusal: connect again.
+  cal.reads.push({ status: 403, body: { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } } });
+  assert.equal(await look(), 0);
+  assert.deepEqual(status(), { status: 'reconnect', status_reason: 'no_permission' });
+  // And so is Google's, when it is not about a quota.
+  await call('user', 'DELETE', `/my/calendars/${inDb(`return db.prepare("SELECT id FROM calendar_connections WHERE user_id = ${ids.user}").get().id`)}`);
+  await connect('user', 'google_calendar');
+  cal.reads.push({ status: 403, body: { error: { code: 403, status: 'PERMISSION_DENIED', errors: [{ domain: 'global', reason: 'insufficientPermissions' }] } } });
+  assert.equal(await look(), 0);
+  assert.deepEqual(status(), { status: 'reconnect', status_reason: 'no_permission' });
 });
 
 test('an account on Google Workspace can use its own app, set by its own administrators', async () => {

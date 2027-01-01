@@ -44,6 +44,8 @@ export async function calendarStandIn() {
     deny: false,
     /** Renewals answer this, once each, from the front: { status, body }. */
     renewals: [],
+    /** Reads of a calendar (freeBusy, getSchedule) answer this, once each: { status, body, headers }. */
+    reads: [],
   };
   const known = (clientId, secret) => (clientId === s.google.clientId && secret === s.google.clientSecret) || (clientId === s.microsoft.clientId && secret === s.microsoft.clientSecret) || (s.apps.has(clientId) && s.apps.get(clientId) === secret);
 
@@ -123,6 +125,8 @@ export async function calendarStandIn() {
       }
       if (host === 'www.googleapis.com' && path === '/calendar/v3/freeBusy' && req.method === 'POST') {
         if (!bearer('google')) return send(401, { error: { code: 401, message: 'Invalid Credentials' } });
+        const next = s.reads.shift();
+        if (next) return send(next.status, next.body, next.headers);
         const q = JSON.parse(raw || '{}');
         if (JSON.stringify(q.items) !== '[{"id":"primary"}]' || !q.timeMin || !q.timeMax) return send(400, { error: { code: 400 } });
         const [from, to] = [Date.parse(q.timeMin), Date.parse(q.timeMax)];
@@ -139,6 +143,8 @@ export async function calendarStandIn() {
       }
       if (host === 'graph.microsoft.com' && path === '/v1.0/me/calendar/getSchedule' && req.method === 'POST') {
         if (!bearer('microsoft')) return send(401, { error: { code: 'InvalidAuthenticationToken' } });
+        const next = s.reads.shift();
+        if (next) return send(next.status, next.body, next.headers);
         const q = JSON.parse(raw || '{}');
         if (!Array.isArray(q.schedules) || q.startTime?.timeZone !== 'UTC') return send(400, { error: { code: 'ErrorInvalidRequest' } });
         const [from, to] = [Date.parse(`${q.startTime.dateTime}Z`), Date.parse(`${q.endTime.dateTime}Z`)];

@@ -51,6 +51,22 @@ export async function keysFrom(who, url, form, { refresh: had = '' } = {}) {
   throw new Trouble('later', { said: why });
 }
 
+/**
+ * Google answers 403, not 429, when a quota is used up: for the platform's app
+ * as a whole, for one person in it, or for the day. It says which in the
+ * reasons it lists, under the domain usageLimits. That is a wait like 429: the
+ * person did nothing wrong, connecting again would not mend it, and the next
+ * look reads it again. Any other 403 is a real refusal. Microsoft says it is
+ * being asked too much with 429 or 503 only, so a 403 from it is always one.
+ */
+const QUOTA = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded']);
+const quotaUsedUp = (said) => {
+  const e = said?.error;
+  if (!e || typeof e !== 'object') return false;
+  if (e.status === 'RESOURCE_EXHAUSTED') return true;
+  return Array.isArray(e.errors) && e.errors.some((r) => QUOTA.has(r?.reason) || r?.domain === 'usageLimits');
+};
+
 /** A request with a key: the answer's JSON, or a Trouble that says what it means. */
 export async function withKey(who, method, url, access, body = null) {
   let answer;
@@ -64,6 +80,7 @@ export async function withKey(who, method, url, access, body = null) {
   const why = `${who} answered ${status}`;
   if (status === 401) throw Object.assign(new Trouble('signed_out', { reason: 'signed_out', said: why }), { status });
   if (status === 429 || status === 503 || status === 504) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: why });
+  if (status === 403 && quotaUsedUp(json(text))) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: `${why} quota` });
   if (status === 403) throw Object.assign(new Trouble('signed_out', { reason: 'no_permission', said: why }), { status });
   throw Object.assign(new Trouble('later', { said: why }), { status });
 }
