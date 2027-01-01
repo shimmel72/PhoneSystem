@@ -26,6 +26,7 @@ import { contractFields } from '../services/contracts.js';
 import { releaseLeftovers } from '../services/e911-leftovers.js';
 import { documentsOfAccount, removeDocument } from '../services/port-documents.js';
 import { removeAccountFiles } from '../services/chat-files.js';
+import { forgetCalendarsOf } from '../services/calendars.js';
 import { openHolds } from '../services/chat-retention.js';
 import { checkDestination, describeDestination } from '../lib/destinations.js';
 import { createDefaultOrbit } from '../lib/parking.js';
@@ -1278,6 +1279,24 @@ router.delete(
       ...(r.left_at_carrier ? { device_deleted_earlier: true } : {}),
     }));
 
+    /**
+     * People's own calendars, for "In a meeting", would go with the account
+     * and the key to each would stay good at Google. So each person's is let
+     * go first, as deleting their login on the Users page does: forgotten here,
+     * and Google asked to forget the key (Microsoft has no way to be asked).
+     * Everybody's at once, each request with its own deadline; one that fails
+     * or is not answered is only logged, and the delete goes on. The account's
+     * own connections (Slack, the CRMs, Teams) go with the row as before.
+     */
+    let calendarsLetGo = 0;
+    try {
+      const people = db.prepare('SELECT user_id, count(*) AS n FROM calendar_connections WHERE tenant_id = ? GROUP BY user_id').all(tenant.id);
+      calendarsLetGo = people.reduce((sum, p) => sum + p.n, 0);
+      await Promise.allSettled(people.map((p) => forgetCalendarsOf(p.user_id)));
+    } catch (err) {
+      console.error(`[calendars] could not let ${tenant.name}'s calendars go before it was deleted: ${err.message}`);
+    }
+
     const portPapers = documentsOfAccount(tenant.id);
     db.transaction(() => {
       db.prepare('DELETE FROM e911_carrier_leftovers WHERE tenant_id = ?').run(tenant.id);
@@ -1328,6 +1347,7 @@ router.delete(
         connections_held_elsewhere: heldElsewhere,
         provider: provider.name,
         ...(e911LeftAtCarrier.length ? { e911_left_at_carrier: e911LeftAtCarrier } : {}),
+        ...(calendarsLetGo ? { calendars_let_go: calendarsLetGo } : {}),
       },
     });
     res.json({

@@ -34,6 +34,8 @@ export async function calendarStandIn() {
     refresh: new Map(), // refresh token -> { service, clientId }
     access: new Map(), // access token -> { service }
     revoked: [],
+    /** Keys whose revoke is never answered: the connection is cut, as a Google that is down would. */
+    unrevocable: new Set(),
     /** What each calendar is busy with: [{ start, end, status, subject, location }], ms. */
     googleBusy: [],
     msItems: [],
@@ -119,6 +121,7 @@ export async function calendarStandIn() {
       if (host === 'oauth2.googleapis.com' && path === '/token') return tokens('google', { scope: GOOGLE_SCOPE });
       if (host === 'oauth2.googleapis.com' && path === '/revoke') {
         const t = form().get('token');
+        if (s.unrevocable.has(t)) return req.socket.destroy();
         s.revoked.push(t);
         s.refresh.delete(t);
         return send(200, {});

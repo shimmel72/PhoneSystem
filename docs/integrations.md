@@ -802,7 +802,7 @@ remove the app under their Microsoft account's apps if they want.
 |---|---|
 | The keys | One encrypted value per calendar. Never shown, never logged |
 | When they are busy | Start and end of each, for the next 24 hours, replaced whole at each look and gone once it ends. Not the name, the place, the people or the calendar's own words |
-| That it is connected | Until they disconnect it or their login is deleted. Deleting the login gives Google's key back as well |
+| That it is connected | Until they disconnect it, their login is deleted, or their account is deleted or purged. Each of those gives Google's key back as well: Google is asked once, and if it does not answer within eight seconds the key is forgotten here all the same and nothing waits for it |
 
 A calendar that does not answer keeps what it said last, which runs out by itself.
 One whose key was taken away there shows nothing and says **Connect again** on the

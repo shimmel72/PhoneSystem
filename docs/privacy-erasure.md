@@ -25,7 +25,7 @@ long*, *can I have a copy*, and *will you delete it*.
 | **Text messages (SMS)** | 180 days | `SMS_RETENTION_DAYS` |
 | **[Team chat](team-chat.md) messages and files**, where an account has it | Until somebody deletes them or the account is purged, or for the days an administrator of the account chose; what a legal hold covers stays. Encrypted, and you cannot open them | Settings → Calls → Team chat, by the account |
 | **[Who is available](presence.md)**: what somebody chose to show about themselves | Until the time they gave, until they change it, or until their login is deleted. Who was available when is not kept | — |
-| **A person's own calendar**, where they connected one for "In a meeting" | The key, until they disconnect it or their login is deleted (Google is then told to forget it too). When they are busy, as start and end only, for the next 24 hours, gone once each ends. What a meeting is called, where, or who is in it is never kept | — |
+| **A person's own calendar**, where they connected one for "In a meeting" | The key, until they disconnect it, their login is deleted or their account is deleted or purged (Google is then told to forget it too). When they are busy, as start and end only, for the next 24 hours, gone once each ends. What a meeting is called, where, or who is in it is never kept | — |
 | **Notices to a connected Slack channel** | The names and numbers until it is sent, encrypted, and up to 14 days for one that could not be, so that it can be tried again; that it was sent, 14 days. What is in Slack is the customer's own, and is not reached by erasing anything here. A chat message is never sent there | — |
 | **Calls written into a connected HubSpot, Zoho CRM, Salesforce or Zendesk** | The same: the numbers and the caller's name until it is written, and up to 14 days for one that could not be; that it was, 14 days. A contact's name looked up there is kept ten minutes, in memory only. The words of a text are read when it is written and not kept with what waits. What is in one of them is the customer's own. A chat message is never written there | — |
 | **Sign-in codes sent by text** | 30 days | `MFA_CODE_RETENTION_DAYS` |
@@ -121,7 +121,14 @@ edited). Both age out on the schedule in section 1.
    **Accounts → the account → Delete**, typing its name to confirm. That
    deletes its invoices, payments and call records, and its team chat with the files. 911 records and notice
    acceptances stay. An account with a recording or team chat under legal hold is
-   refused until the hold is released.
+   refused until the hold is released. Before the account goes, Google is asked
+   to forget the key to each of its people's own calendars, as when a login is
+   deleted; a request Google does not answer within eight seconds is only
+   logged, and the purge goes on. Microsoft has no way to be asked: the key is
+   forgotten here. The account's own connections (Slack, HubSpot, Zoho CRM,
+   Salesforce, Zendesk, Microsoft Teams) are deleted here with it and the
+   services are not told: the approval stays there until an administrator of
+   the customer's removes the app in that service.
 5. **Backups** still hold what was in them until they age out (two weeks
    locally, longer at a second place if you set one up). Say so in your reply.
 

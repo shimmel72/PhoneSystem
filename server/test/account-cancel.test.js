@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { startServer } from './helpers/server.js';
+import { calendarStandIn } from './helpers/calendar-stand-in.js';
 
 /**
  * Cancelling an account instead of deleting it.
@@ -40,6 +41,8 @@ let etc;
 let proc;
 let BASE;
 const tokens = {};
+// Google's and Microsoft's calendars, on this machine: nothing here reaches either.
+const cal = await calendarStandIn();
 
 const api = async (p, { method = 'GET', body, token = tokens.r1 } = {}) => {
   const res = await fetch(`${BASE}${p}`, {
@@ -181,6 +184,7 @@ describe('cancelling an account', () => {
         LOGIN_ACCOUNT_RATE_LIMIT: '500',
         AUTH_RATE_LIMIT: '1000',
         AUTO_APPLY: 'off',
+        ...cal.env,
       },
     });
     BASE = proc.base;
@@ -193,6 +197,7 @@ describe('cancelling an account', () => {
 
   after(() => {
     proc?.stop();
+    cal.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -498,10 +503,24 @@ describe('cancelling an account', () => {
       db.prepare("UPDATE payments SET created_at = '2017-12-10 10:00:00' WHERE tenant_id = 1").run();
       db.prepare("UPDATE cdrs SET calldate = '2017-12-01 10:00:00' WHERE tenant_id = 1").run();`);
 
+    // People's own calendars, for "In a meeting": Casey's, a colleague's whose
+    // Google does not answer, and one on the neighbouring account.
+    inDb(`
+      const { encrypt } = await import('./src/lib/secrets.js');
+      db.prepare("INSERT INTO connector_apps (provider, client_id, client_secret, enabled) VALUES ('google_calendar', ?, ?, 1)").run('${cal.google.clientId}', encrypt('${cal.google.clientSecret}'));
+      db.prepare("INSERT INTO users (id,email,name,password_hash,role,reseller_id,tenant_id) VALUES (11,'dale@closing.example','Dale Close','x','customer_user',1,1)").run();
+      const add = db.prepare("INSERT INTO calendar_connections (tenant_id, user_id, provider, credential) VALUES (?, ?, 'google_calendar', ?)");
+      for (const [t, u, key] of [[1, 10, 'google-refresh-casey'], [1, 11, 'google-refresh-dale'], [3, 30, 'google-refresh-nia']]) {
+        const id = add.run(t, u, encrypt(JSON.stringify({ refresh: key }))).lastInsertRowid;
+        db.prepare('INSERT INTO calendar_busy (user_id, connection_id, starts_at, ends_at) VALUES (?, ?, ?, ?)').run(u, id, Date.now(), Date.now() + 3600000);
+      }`);
+    cal.unrevocable.add('google-refresh-dale');
+
     const reseller = await api('/tenants/1', { method: 'DELETE', body: { confirm: 'Closing Co' } });
     assert.equal(reseller.status, 403, 'a reseller purged its customer\'s records');
     const untyped = await api('/tenants/1', { method: 'DELETE', token: tokens.ops, body: { confirm: 'closing' } });
     assert.equal(untyped.status, 422);
+    assert.deepEqual(cal.revoked, [], 'a purge that was refused lets no calendar go');
 
     const preview = await api('/tenants/1/deletion', { token: tokens.ops });
     assert.equal(preview.body.data.deletable, true);
@@ -531,6 +550,19 @@ describe('cancelling an account', () => {
     assert.deepEqual(ids, [['ep-1', 'addr-1'], ['ep-left', 'addr-left']]);
     assert.match(e911.purge, /e911_left_at_carrier.*ep-left/);
     assert.doesNotMatch(e911.purge, /9 Home Rd|Casey laptop/);
+
+    // Google was told to forget Casey's key, and the purge did not wait on, or
+    // fail for, the one Google did not answer. The neighbour's is untouched.
+    assert.deepEqual(cal.revoked, ['google-refresh-casey']);
+    assert.ok(cal.got.some((g) => g.path === '/revoke' && g.body.includes('google-refresh-dale')), 'Google was asked for Dale\'s too');
+    const calendars = inDb(`say({
+      closing: db.prepare('SELECT count(*) AS n FROM calendar_connections WHERE tenant_id = 1').get().n,
+      neighbour: db.prepare('SELECT count(*) AS n FROM calendar_connections WHERE tenant_id = 3').get().n,
+      busy: db.prepare('SELECT user_id FROM calendar_busy').all().map((r) => r.user_id),
+    })`);
+    assert.deepEqual(calendars, { closing: 0, neighbour: 1, busy: [30] });
+    assert.match(e911.purge, /"calendars_let_go":2/);
+    assert.doesNotMatch(e911.purge, /google-refresh/);
   });
 
   // ------------------------------------------------------------- contract ---
