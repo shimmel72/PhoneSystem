@@ -105,6 +105,21 @@ export function asker({ name, base, signed = (key) => ({ authorization: `Bearer 
 }
 
 const KEPT_MS = 3_600_000;
+
+/**
+ * What a promise comes to, unless `by` comes first: then a Trouble for this
+ * caller alone. What it waits for goes on for whoever else waits for it.
+ */
+function inTime(promise, by) {
+  if (!Number.isFinite(by)) return promise;
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Trouble('later', { said: 'No time left' })), Math.max(0, by - Date.now()));
+    timer.unref?.();
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 /**
  * The people of a service, kept for an hour: owners(c, { fresh, by }).
  * `read(c, o)` asks for all of them: [{ id, name, email }].
@@ -112,12 +127,18 @@ const KEPT_MS = 3_600_000;
  * Whoever asks while a read of the same connection is under way waits for
  * that one rather than starting another: at a look with nothing kept yet,
  * everybody on a call asks at once, and each would otherwise read the whole
- * list from the service. The read has the deadline of whoever began it.
+ * list from the service.
+ *
+ * Each keeps their own deadline. The read itself has none in all, only each
+ * request's own, because whoever joins it may need longer than whoever began
+ * it: a look for "In a call" gives up within seconds, an administrator's page
+ * of who is whom waits for the whole list. Whoever runs out of time is told so
+ * alone, and the read goes on for the others and is kept for the next.
  */
 export function peopleKept(read) {
   const kept = new Map(); // connection -> { at, list }
   const reading = new Map(); // connection -> the read under way
-  return async (c, { fresh = false, ...o } = {}) => {
+  return async (c, { fresh = false, by, ...o } = {}) => {
     const had = kept.get(c.id);
     if (had && !fresh && Date.now() - had.at < KEPT_MS) return had.list;
     if (!reading.has(c.id)) {
@@ -129,6 +150,6 @@ export function peopleKept(read) {
       })().finally(() => reading.delete(c.id));
       reading.set(c.id, under);
     }
-    return reading.get(c.id);
+    return inTime(reading.get(c.id), by);
   };
 }

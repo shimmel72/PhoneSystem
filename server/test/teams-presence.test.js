@@ -328,6 +328,30 @@ describe('what Teams is told', () => {
     assert.equal(asked.filter((g) => /\/oauth2\/v2\.0\/token$/.test(g.path)).length, 1, 'and one key is asked for between them');
   });
 
+  /** Who works there, asked for by an administrator's page (no deadline in all) and by a look (a short one), in the order given. */
+  async function bothAsk(first) {
+    const from = await cold();
+    ms.next.push({ on: /^\/v1\.0\/users$/, wait: 2000 });
+    const began = Date.now();
+    const page = () => microsoft.owners(c);
+    const aLook = () => microsoft.owners(c, { by: Date.now() + 500 });
+    const [one, two] = first === 'page' ? [page(), aLook()] : [aLook(), page()];
+    const [forPage, forLook] = first === 'page' ? [one, two] : [two, one];
+    await assert.rejects(forLook, (err) => err.meaning === 'later', 'the look is given up at its own deadline');
+    assert.ok(Date.now() - began < 1500, `the look did not wait for the whole list: ${Date.now() - began} ms`);
+    const list = await forPage;
+    assert.ok(list.some((p) => p.id === msOf[dana.id]), 'the page has the whole list');
+    assert.ok(Date.now() - began >= 1900, 'which took as long as Microsoft took');
+    assert.equal(ms.got.slice(from).filter((g) => g.path === '/v1.0/users').length, 1, 'read once for both');
+    // And kept: the next look has it at once.
+    assert.ok((await microsoft.owners(c, { by: Date.now() + 500 })).length);
+    assert.equal(ms.got.slice(from).filter((g) => g.path === '/v1.0/users').length, 1);
+  }
+
+  test('a look that joins an administrator\'s read of who works there still gives up at its own deadline', () => bothAsk('page'));
+
+  test('an administrator\'s page that joins a look\'s read of who works there is not cut short by the look\'s deadline', () => bothAsk('look'));
+
   test('who works there not read, with nothing shown yet: Microsoft is not asked again at the next look, until the pause is over', async () => {
     const from = await cold();
     ms.next.push({ on: /^\/v1\.0\/users$/, status: 500, body: { error: { code: 'generalException' } } });
