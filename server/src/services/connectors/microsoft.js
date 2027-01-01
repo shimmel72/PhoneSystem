@@ -58,7 +58,14 @@ async function whereFor(personId, tenantId) {
   } catch {
     return null;
   }
-  const msId = ownerFor(await provider.owners(c, { by: Date.now() + WITHIN_MS }), person, chosenOwners(c.id));
+  let owners;
+  try {
+    owners = await provider.owners(c, { by: Date.now() + WITHIN_MS });
+  } catch (err) {
+    // Which connection it was, so that it is paused even where nothing is shown yet.
+    throw Object.assign(err, { connectionId: c.id });
+  }
+  const msId = ownerFor(owners, person, chosenOwners(c.id));
   return msId ? { tenantId, connectionId: c.id, organization, msId } : null;
 }
 
@@ -110,8 +117,11 @@ async function decide(personId, watch) {
     try {
       where = await whereFor(personId, state.tenantId);
     } catch (err) {
-      // Who is who there could not be read: nothing is said.
-      if (had) trouble(had.connectionId, err);
+      // Who is who there could not be read: nothing is said, and it is not
+      // asked again before the pause is over, whether or not anything was
+      // shown yet -- else a Microsoft that is down is asked every look.
+      const connectionId = err.connectionId ?? had?.connectionId;
+      if (connectionId) trouble(connectionId, err);
     }
   }
   // Microsoft asked to wait: what is shown stays until it runs out.

@@ -108,15 +108,27 @@ const KEPT_MS = 3_600_000;
 /**
  * The people of a service, kept for an hour: owners(c, { fresh, by }).
  * `read(c, o)` asks for all of them: [{ id, name, email }].
+ *
+ * Whoever asks while a read of the same connection is under way waits for
+ * that one rather than starting another: at a look with nothing kept yet,
+ * everybody on a call asks at once, and each would otherwise read the whole
+ * list from the service. The read has the deadline of whoever began it.
  */
 export function peopleKept(read) {
   const kept = new Map(); // connection -> { at, list }
+  const reading = new Map(); // connection -> the read under way
   return async (c, { fresh = false, ...o } = {}) => {
     const had = kept.get(c.id);
     if (had && !fresh && Date.now() - had.at < KEPT_MS) return had.list;
-    const list = await read(c, o);
-    if (kept.size > 500) kept.clear();
-    kept.set(c.id, { at: Date.now(), list });
-    return list;
+    if (!reading.has(c.id)) {
+      const under = (async () => {
+        const list = await read(c, o);
+        if (kept.size > 500) kept.clear();
+        kept.set(c.id, { at: Date.now(), list });
+        return list;
+      })().finally(() => reading.delete(c.id));
+      reading.set(c.id, under);
+    }
+    return reading.get(c.id);
   };
 }

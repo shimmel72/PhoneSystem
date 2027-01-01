@@ -49,10 +49,23 @@ export const forget = (tenant) => keys.delete(String(tenant).toLowerCase());
  */
 const NOT_GRANTED = new Set([65001, 700016, 7000229, 90002, 500011, 50020, 53003, 700024]);
 
-async function keyFor(app, tenant, by) {
+const asking = new Map(); // organization and registration -> the request for a key under way
+
+/**
+ * A key for the organization. Whoever needs one while it is being asked for
+ * waits for that answer: everybody on a call at once would otherwise ask
+ * Microsoft for a key each.
+ */
+function keyFor(app, tenant, by) {
   const org = String(tenant).toLowerCase();
   const had = keys.get(org);
-  if (had && had.of === app.clientId && had.until > Date.now() + 60_000) return had.access;
+  if (had && had.of === app.clientId && had.until > Date.now() + 60_000) return Promise.resolve(had.access);
+  const one = `${org} ${app.clientId}`;
+  if (!asking.has(one)) asking.set(one, askForKey(app, org, by).finally(() => asking.delete(one)));
+  return asking.get(one);
+}
+
+async function askForKey(app, org, by) {
   const within = Math.min(WITHIN_MS, by - Date.now());
   if (within <= 0) throw new Trouble('later', { said: 'No time left' });
   let answer;

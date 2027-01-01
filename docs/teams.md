@@ -159,7 +159,9 @@ connected again, and nothing more is tried.
 
 When Microsoft is slow or not there, nothing else waits: each request is given
 up after eight seconds, a person's calls are not held up by another's, and a
-connection that failed is not asked again for a minute. When Microsoft asks to
+connection that failed is not asked again for a minute, whether or not anything
+was shown yet. Who works there is read once an hour, once for everybody on a
+call, with one key for the organization. When Microsoft asks to
 wait (too many requests), nothing is asked until the time it gave. What was
 shown runs out in Teams by itself within ten minutes. Calls are not touched.
 

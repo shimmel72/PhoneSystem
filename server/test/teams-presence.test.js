@@ -33,6 +33,7 @@ Object.assign(process.env, {
 const { db, migrate } = await import('../src/db/index.js');
 const services = await import('../src/services/connectors/index.js');
 const presence = await import('../src/services/connectors/microsoft.js');
+const graphKeys = await import('../src/services/connectors/microsoft-graph.js');
 const microsoft = services.PROVIDERS.microsoft;
 
 const [OURS, NEXT] = [1, 11];
@@ -288,6 +289,41 @@ describe('what Teams is told', () => {
     const asked = ms.got.length;
     await look();
     assert.equal(ms.got.length, asked);
+  });
+
+  /** Connected again, so that nothing is kept of who works there, and no key for the organization either. */
+  async function cold() {
+    services.disconnect(db.prepare('SELECT * FROM connections WHERE id = ?').get(c.id));
+    c = await connect();
+    graphKeys.forget(ORG);
+    presence.forgetAll();
+    return ms.got.length;
+  }
+
+  test('several people on calls at once, with nothing kept: one read of who works there, and one key', async () => {
+    const from = await cold();
+    for (const p of [dana, lee, sam]) watch.call(p);
+    await look();
+    const asked = ms.got.slice(from);
+    assert.equal(asked.filter((g) => g.path === '/v1.0/users').length, 1, 'who works there is read once for the three');
+    assert.equal(asked.filter((g) => /\/oauth2\/v2\.0\/token$/.test(g.path)).length, 1, 'and one key is asked for');
+    assert.ok(shown(dana) && shown(lee), 'and both who are matched are shown');
+  });
+
+  test('who works there not read, with nothing shown yet: Microsoft is not asked again at the next look, until the pause is over', async () => {
+    const from = await cold();
+    ms.next.push({ on: /^\/v1\.0\/users$/, status: 500, body: { error: { code: 'generalException' } } });
+    for (const p of [dana, lee, sam]) watch.call(p);
+    await look();
+    assert.equal(ms.got.slice(from).filter((g) => g.path === '/v1.0/users').length, 1, 'read once for the three, and it failed');
+    assert.deepEqual([shown(dana), shown(lee)], [null, null]);
+    const asked = ms.got.length;
+    await look();
+    assert.equal(ms.got.length, asked, 'nothing is asked within the pause');
+    // Once the pause is over it is read again, and shown.
+    presence.forgetAll();
+    await look();
+    assert.ok(shown(dana) && shown(lee));
   });
 
   test('disconnected here: what was shown is taken away at once', async () => {
