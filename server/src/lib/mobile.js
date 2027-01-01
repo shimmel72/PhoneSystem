@@ -20,6 +20,7 @@ import { configurationTouched } from '../services/auto-apply.js';
 import { addressLiteral } from './known-addresses.js';
 import { deviceEmergency } from '../services/e911.js';
 import { queueCarrierRemoval } from '../services/e911-leftovers.js';
+import { audit } from './audit.js';
 
 /**
  * The mobile app, as the switch sees it.
@@ -483,6 +484,9 @@ function evictOldestInstalls(user, tenantId) {
  * longer signed in here signs itself out, and if that turned the
  * administrator's decision into the person's own, the very next sign-in
  * would undo it.
+ *
+ * And no longer held by a session (session_id, below): a signed-out install
+ * is signed in by nobody, until somebody signs in on it again.
  */
 export function signOutInstall(device) {
   const done = db.transaction(() => {
@@ -491,12 +495,150 @@ export function signOutInstall(device) {
       `UPDATE devices
           SET disabled_by = CASE WHEN status = 'disabled' AND disabled_by = 'admin'
                                  THEN 'admin' ELSE 'signed_out' END,
-              status = 'disabled', sip_password = ?
+              status = 'disabled', sip_password = ?, session_id = ''
         WHERE id = ?`,
     ).run(encrypt(sipSecret()), device.id);
   });
   done();
   return db.prepare('SELECT * FROM devices WHERE id = ?').get(device.id);
+}
+
+/**
+ * Which session an install is signed in by, so that it is signed out when that
+ * session ends.
+ *
+ * ---------------------------------------------------------------------------
+ * Why an install has to know its session
+ *
+ * /mobile/logout signs the install out, and for a long time that was the only
+ * thing that did. Every other way a handset's session ends left the install
+ * exactly as it was: an administrator ending somebody's sessions, a password
+ * change, the session's ceiling passing, the idle clock where one is set, a
+ * token that ran out. The app found out on its next request, was refused, and
+ * signed itself out -- and its goodbye to /mobile/logout was refused too,
+ * because the token it carried was the one that had stopped working. So the
+ * portal kept the install switched on, its SIP password unchanged and its push
+ * token registered, and went on waking a phone that was signed out for every
+ * call to the line.
+ *
+ * So the row names the session the app is signed in by, and when that session
+ * ends, however it ends, the install is signed out the way /mobile/logout
+ * would have done it (signOutInstallsOf, below). Named at sign-in, and moved
+ * by every sign-in after it: a person signing in again on the same phone
+ * makes the new session the install's, so the one it replaces can end later
+ * -- run out, be swept up -- without touching a phone that is in use.
+ * ---------------------------------------------------------------------------
+ */
+export function holdInstall(device, sessionId) {
+  if (!device?.id || !sessionId) return;
+  db.prepare('UPDATE devices SET session_id = ? WHERE id = ?').run(String(sessionId), device.id);
+}
+
+/**
+ * An install signed in before installs knew their session, taken up by the
+ * session its app is using now.
+ *
+ * Only one that is signed in and held by nothing, so that this never moves an
+ * install between sessions: sign-in is what does that. Without it every phone
+ * signed in before this arrived would be signed out by nothing but its own
+ * goodbye until its holder next signed in, which with a token of months could
+ * be a long time.
+ */
+export function adoptInstall(device, sessionId) {
+  if (!device?.id || !sessionId) return;
+  db.prepare(
+    `UPDATE devices SET session_id = ?
+      WHERE id = ? AND kind = 'mobile' AND status = 'active' AND session_id = ''`,
+  ).run(String(sessionId), device.id);
+}
+
+/**
+ * The install a session held, handed to the session that replaces it in the
+ * same breath -- changing a password ends the session it was changed on and
+ * hands back a fresh one, and a phone that does that is not signing out.
+ */
+export function handOverInstalls(fromSessionId, toSessionId) {
+  if (!fromSessionId || !toSessionId) return;
+  db.prepare('UPDATE devices SET session_id = ? WHERE session_id = ?').run(String(toSessionId), String(fromSessionId));
+}
+
+/**
+ * Signing out the installs whose session is over: what /mobile/logout does,
+ * for the ways a session ends that are not /mobile/logout.
+ *
+ * Asked by lib/sessions.js whenever it ends sessions, with their ids, and by
+ * the hourly sweep with none, which then means every install whose session
+ * has ended -- the ones a failure here left behind.
+ *
+ * The session has to *have* ended, read from its row in the same query that
+ * finds the install, and not merely be unreadable or unknown. An install is
+ * never signed out because something went wrong finding out about its
+ * session, only because the session is over; and one whose holder has signed
+ * in again is held by the new session, so the old one ending finds nothing.
+ */
+export function signOutInstallsOf(sessionIds = null) {
+  const ids = sessionIds === null ? null : [...new Set(sessionIds.filter(Boolean).map(String))];
+  if (ids?.length === 0) return 0;
+  const held = db
+    .prepare(
+      `SELECT d.*, s.ended_reason AS why
+         FROM devices d JOIN sessions s ON s.id = d.session_id
+        WHERE d.kind = 'mobile' AND d.session_id != '' AND s.ended_at IS NOT NULL
+          ${ids ? `AND d.session_id IN (${ids.map(() => '?').join(',')})` : ''}`,
+    )
+    .all(...(ids ?? []));
+  return signOutForGood(held);
+}
+
+/**
+ * Installs still switched on from before installs knew their session, whose
+ * holder is signed in on no handset at all.
+ *
+ * The phones this was written for: signed out by their session ending, the
+ * portal never told, still woken for every call. Nothing records which
+ * session such an install was signed in by, but every app that is signed in
+ * holds a live session, so a person with none on any handset has no install
+ * that is signed in -- whatever the rows say.
+ *
+ * Held back for an hour after the app was last seen, so that an install being
+ * signed in on at that moment, before its session exists, is never mistaken
+ * for one; and an install with nobody's login on it is left for sign-in to
+ * adopt, as it always was. Asked by the hourly sweep.
+ */
+export function signOutUnheldInstalls() {
+  const unheld = db
+    .prepare(
+      `SELECT d.*, 'no session' AS why FROM devices d
+        WHERE d.kind = 'mobile' AND d.status = 'active' AND d.session_id = '' AND d.user_id IS NOT NULL
+          AND coalesce(d.app_seen_at, d.created_at) < datetime('now', '-1 hour')
+          AND NOT EXISTS (SELECT 1 FROM sessions s
+                           WHERE s.actor = 'user' AND s.actor_id = d.user_id AND s.ended_at IS NULL
+                             AND s.audience IN ('app', 'mobile'))`,
+    )
+    .all();
+  return signOutForGood(unheld);
+}
+
+/** Signs each install out as /mobile/logout would, and says so. */
+function signOutForGood(devices) {
+  for (const device of devices) {
+    signOutInstall(device);
+    audit(
+      { user: { id: null, email: 'system', role: 'system' } },
+      {
+        action: 'mobile.session_ended',
+        entity: 'device',
+        entityId: device.id,
+        tenantId: device.tenant_id,
+        detail: { label: device.label, install_id: device.install_id, session: device.why || 'ended' },
+      },
+    );
+    console.log(`[mobile] signed out app install ${device.id} (${device.label}): its session ended (${device.why || 'ended'})`);
+  }
+  // Signed out is off the switch, as a sign-out through /mobile/logout is --
+  // which has the request's own sync behind it, and these do not.
+  if (devices.length > 0) toTheSwitch();
+  return devices.length;
 }
 
 /**

@@ -5,10 +5,11 @@ import { HttpError, wrap, parse } from '../lib/http.js';
 import { audit } from '../lib/audit.js';
 import {
   assertCanUseApp, deviceForInstall, appConfig, savePushToken, signOutInstall, switchedOffByAdmin,
+  adoptInstall, holdInstall,
 } from '../lib/mobile.js';
 import { pushStatus, notifyInstalls, explainPushError } from '../services/push-provider.js';
 import { appUpdates } from '../services/app-update.js';
-import { endSession } from '../lib/sessions.js';
+import { endSession, HANDSET_AUDIENCES } from '../lib/sessions.js';
 import { addressLiteral } from '../lib/known-addresses.js';
 import { OFF_WITH_LINE } from '../lib/leaver.js';
 import { locationSchema, saveLocation } from './e911.js';
@@ -89,6 +90,12 @@ function installFor(req, installId) {
   if (!device || device.user_id !== req.user.id) {
     throw new HttpError(410, 'This installation is no longer registered on the account.');
   }
+  // An install signed in before installs knew their session is taken up by
+  // the one its app is using, so that it is signed out when that session
+  // ends like any install signed in since. Only an install the app names,
+  // never the guess currentInstall() makes, and only by a handset's session.
+  // See adoptInstall().
+  if (!device.session_id && HANDSET_AUDIENCES.has(req.tokenAudience)) adoptInstall(device, req.sessionId);
   return device;
 }
 
@@ -309,6 +316,9 @@ router.post(
     );
     assertCanUseApp(req.user);
     const { device, created } = deviceForInstall(req.user, body, { ip: req.ip });
+    // A sign-in by another door, so the install is this session's from now
+    // on, as it is after /auth/mobile/login. See holdInstall().
+    if (HANDSET_AUDIENCES.has(req.tokenAudience)) holdInstall(device, req.sessionId);
     audit(req, {
       action: created ? 'mobile.enrolled' : 'mobile.re_enrolled',
       entity: 'device',

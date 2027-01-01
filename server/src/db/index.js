@@ -942,6 +942,10 @@ export const ADDED_COLUMNS = [
   // why those were, so they keep the behaviour they had: signing in on the
   // app turns them back on.
   ['devices', 'disabled_by', "TEXT NOT NULL DEFAULT ''"],
+  // The session an app install is signed in by, so that the install is signed
+  // out when the session ends however it ends, and not only when the app says
+  // goodbye. See signOutInstallsOf() in lib/mobile.js.
+  ['devices', 'session_id', "TEXT NOT NULL DEFAULT ''"],
 
   // ---- what a ring group does when nobody picks up, and when everyone is busy
   //
@@ -2671,6 +2675,9 @@ export function migrate() {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_install
        ON devices(tenant_id, install_id) WHERE install_id != ''`,
   );
+  // Which install a session holds, asked each time a session ends. Partial,
+  // because only a signed-in app install has one.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_devices_session ON devices(session_id) WHERE session_id != ''`);
   // Tax rates, loaded once. A table with no rows in it means every quote
   // shows no tax and says the state is unknown -- correct, but useless out of
   // the box, so the starting estimates go in on first migrate.
