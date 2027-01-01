@@ -253,7 +253,19 @@ test('every ten minutes: replaced whole, renewed as each service does, and a cal
   inDb(`db.prepare('UPDATE tenants SET presence_enabled = 1 WHERE id = ${ids.acme}').run()`);
 });
 
-test('a quota used up is a wait, not a reason to connect again; a real refusal is', async () => {
+/** What a look wrote to the server's log, with what it answered. */
+async function logged(fn) {
+  const lines = [];
+  const was = console.error;
+  console.error = (...a) => lines.push(a.join(' '));
+  try {
+    return { read: await fn(), said: lines.join('\n') };
+  } finally {
+    console.error = was;
+  }
+}
+
+test('a quota used up is a wait, not a reason to connect again; a real refusal is; the platform\'s own project is neither', async () => {
   await owner('google_calendar');
   cal.googleBusy = [{ start: now() - 60_000, end: now() + HOUR }];
   const { done } = await connect('user', 'google_calendar');
@@ -262,11 +274,29 @@ test('a quota used up is a wait, not a reason to connect again; a real refusal i
   const status = () => inDb(`return db.prepare("SELECT status, status_reason FROM calendar_connections WHERE user_id = ${ids.user}").get()`);
   // Google says a quota is used up with 403 and its reason, in each of the ways its pages list.
   const quota = (reason, domain = 'usageLimits') => ({ status: 403, body: { error: { code: 403, message: 'Rate Limit Exceeded', errors: [{ domain, reason, message: 'Rate Limit Exceeded' }] } } });
-  for (const answer of [quota('rateLimitExceeded'), quota('userRateLimitExceeded'), quota('quotaExceeded', 'global'), quota('dailyLimitExceeded'), quota('somethingNew'),
+  for (const answer of [quota('rateLimitExceeded'), quota('userRateLimitExceeded'), quota('quotaExceeded', 'global'), quota('dailyLimitExceeded'),
     { status: 403, body: { error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } } }, { status: 429, body: { error: { code: 429 } }, headers: { 'retry-after': '30' } }]) {
     cal.reads.push(answer);
-    assert.equal(await look(), 0, JSON.stringify(answer));
+    const { read, said } = await logged(look);
+    assert.equal(read, 0, JSON.stringify(answer));
     assert.deepEqual(status(), { status: 'ok', status_reason: '' }, JSON.stringify(answer));
+    assert.match(said, /not read: wait .*(quota|429)/, JSON.stringify(answer));
+  }
+  // The Calendar API switched off in the platform's own Google project says usageLimits too, but it
+  // is no quota: a wait would hide it for good. It is not the person's to mend either, so the
+  // connection stays as it is, and the log says plainly whose it is to mend, without Google's words.
+  const off = 'Google Calendar API has not been used in project 123456789 before or it is disabled.';
+  for (const [answer, reason] of [
+    [{ status: 403, body: { error: { code: 403, message: off, errors: [{ domain: 'usageLimits', reason: 'accessNotConfigured', message: off, extendedHelp: 'https://console.developers.google.com/apis/api/calendar-json.googleapis.com/overview?project=123456789' }], status: 'PERMISSION_DENIED', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'SERVICE_DISABLED', domain: 'googleapis.com' }] } } }, 'accessNotConfigured'],
+    [quota('somethingNew'), 'somethingNew'],
+    [{ status: 403, body: { error: { code: 403, status: 'PERMISSION_DENIED', message: off, details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'SERVICE_DISABLED' }] } } }, 'SERVICE_DISABLED'],
+  ]) {
+    cal.reads.push(answer);
+    const { read, said } = await logged(look);
+    assert.equal(read, 0, reason);
+    assert.deepEqual(status(), { status: 'ok', status_reason: '' }, reason);
+    assert.match(said, new RegExp(`not read: later Google answered 403 ${reason} -- the platform's own Google Calendar app is not allowed to use the calendar API`), reason);
+    assert.doesNotMatch(said, /quota|123456789|has not been used/, reason);
   }
   // What it said last is still shown meanwhile, and the next look reads it again.
   assert.equal((await stateOf('admin', ids.user)).state, 'meeting');
@@ -310,6 +340,11 @@ test('an account on Google Workspace can use its own app, set by its own adminis
   const { done } = await connect('user', 'google_calendar');
   assert.equal(done.status, 200);
   assert.equal(cal.asked.google.client_id, own.client_id);
+  // The API switched off in the account's own project is for its administrators to mend, and the log says so.
+  cal.reads.push({ status: 403, body: { error: { code: 403, errors: [{ domain: 'usageLimits', reason: 'accessNotConfigured' }] } } });
+  const { said } = await logged(() => calendars.lookAtCalendars());
+  assert.match(said, new RegExp(`accessNotConfigured -- account ${ids.acme}'s own Google Calendar app is not allowed`));
+  assert.equal((await call('user', 'GET', '/my/calendars')).body.data.connections[0].status, 'ok');
   // Taken away again: what was connected with it has to be connected again.
   await call('admin', 'PUT', '/connectors/calendar-apps/google_calendar', { enabled: false, client_id: own.client_id });
   await owner('google_calendar');

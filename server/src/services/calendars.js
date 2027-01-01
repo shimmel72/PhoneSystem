@@ -154,6 +154,18 @@ export async function forgetCalendarsOf(userId) {
 
 // ----------------------------------------------------------------- looking ---
 
+/**
+ * What went wrong with the app the calendars are read with rather than with
+ * the person's connection, said plainly for whoever runs that app: the
+ * platform's operator, or the account's administrators where it uses its own.
+ * The connection stays as it is: connecting again would not mend it, and it
+ * reads again by itself once the app is mended.
+ */
+const APP_SIDE = {
+  our_secret: (whose) => `${whose} was refused (its secret is wrong or has run out): mend it in its connector settings`,
+  our_project: (whose) => `${whose} is not allowed to use the calendar API (switched off in its project there, most likely): switch it on there`,
+};
+
 function signedOut(c, reason) {
   keys.delete(c.id);
   db.transaction(() => {
@@ -203,7 +215,11 @@ export async function lookAtCalendar(c, at = Date.now()) {
     if (err.status === 401) keys.delete(c.id);
     db.prepare('UPDATE calendar_connections SET failures = failures + 1 WHERE id = ?').run(c.id);
     // The service's own words are not repeated: they may name a meeting.
-    console.error(`[calendars] calendar ${c.id} was not read: ${err.meaning ? err.meaning : 'error'} ${String(err.message).slice(0, 80)}`);
+    const whose = app.own ? `account ${c.tenant_id}'s own ${service.name} app` : `the platform's own ${service.name} app`;
+    const ours = APP_SIDE[err.reason]?.(whose);
+    console.error(
+      `[calendars] calendar ${c.id} was not read: ${err.meaning ? err.meaning : 'error'} ${String(err.message).slice(0, 80)}${ours ? ` -- ${ours}` : ''}`,
+    );
     return 'later';
   }
 }

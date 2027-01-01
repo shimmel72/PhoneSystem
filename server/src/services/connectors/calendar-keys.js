@@ -54,17 +54,36 @@ export async function keysFrom(who, url, form, { refresh: had = '' } = {}) {
 /**
  * Google answers 403, not 429, when a quota is used up: for the platform's app
  * as a whole, for one person in it, or for the day. It says which in the
- * reasons it lists, under the domain usageLimits. That is a wait like 429: the
- * person did nothing wrong, connecting again would not mend it, and the next
- * look reads it again. Any other 403 is a real refusal. Microsoft says it is
- * being asked too much with 429 or 503 only, so a 403 from it is always one.
+ * reasons it lists. That is a wait like 429: the person did nothing wrong,
+ * connecting again would not mend it, and the next look reads it again.
+ *
+ * Its other reasons under the domain usageLimits are not a quota: the
+ * commonest, accessNotConfigured, says the Calendar API is switched off in the
+ * platform's own Google project. That is ours to mend, like a wrong secret: not
+ * a wait that would hide it, and not the person's to connect again. Any other
+ * 403 is a real refusal. Microsoft says it is being asked too much with 429 or
+ * 503 only, so a 403 from it is always one.
  */
 const QUOTA = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded']);
-const quotaUsedUp = (said) => {
+const reasonsOf = (said) => {
   const e = said?.error;
-  if (!e || typeof e !== 'object') return false;
+  if (!e || typeof e !== 'object') return { e: null, listed: [] };
+  return { e, listed: Array.isArray(e.errors) ? e.errors.filter((r) => r && typeof r === 'object') : [] };
+};
+const quotaUsedUp = (said) => {
+  const { e, listed } = reasonsOf(said);
+  if (!e) return false;
   if (e.status === 'RESOURCE_EXHAUSTED') return true;
-  return Array.isArray(e.errors) && e.errors.some((r) => QUOTA.has(r?.reason) || r?.domain === 'usageLimits');
+  return listed.some((r) => QUOTA.has(r.reason));
+};
+/** The word of a 403 that is the platform's own project, not the person's calendar, or ''. */
+const ourProject = (said) => {
+  const { e, listed } = reasonsOf(said);
+  if (!e) return '';
+  const mine = listed.find((r) => r.domain === 'usageLimits' && !QUOTA.has(r.reason));
+  if (mine) return word(mine.reason) || 'usageLimits';
+  const off = Array.isArray(e.details) && e.details.some((d) => d?.reason === 'SERVICE_DISABLED');
+  return off ? 'SERVICE_DISABLED' : '';
 };
 
 /** A request with a key: the answer's JSON, or a Trouble that says what it means. */
@@ -80,7 +99,10 @@ export async function withKey(who, method, url, access, body = null) {
   const why = `${who} answered ${status}`;
   if (status === 401) throw Object.assign(new Trouble('signed_out', { reason: 'signed_out', said: why }), { status });
   if (status === 429 || status === 503 || status === 504) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: why });
-  if (status === 403 && quotaUsedUp(json(text))) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: `${why} quota` });
+  const refused = status === 403 ? json(text) : null;
+  if (refused && quotaUsedUp(refused)) throw new Trouble('wait', { seconds: Number(headers['retry-after']) || 60, said: `${why} quota` });
+  const ours = refused ? ourProject(refused) : '';
+  if (ours) throw Object.assign(new Trouble('later', { reason: 'our_project', said: `${why} ${ours}` }), { status });
   if (status === 403) throw Object.assign(new Trouble('signed_out', { reason: 'no_permission', said: why }), { status });
   throw Object.assign(new Trouble('later', { said: why }), { status });
 }
