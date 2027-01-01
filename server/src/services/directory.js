@@ -1462,9 +1462,15 @@ export async function settleLastAdmin(p) {
   const settings = settingsFor(p.tenant_id);
   const user = userOf(p.user_id);
   if (!tenant || !user || Number(user.tenant_id) !== Number(tenant.id)) return;
-  if (user.status !== 'active') return clearPending(p.id);
-  if (kept(settings, user)) return;
   const ctx = contextFor({ tenant, settings, token: { name: 'carried out later' } });
+  if (user.status !== 'active') {
+    // Switched off on the Users page while held, which kept the calendar for
+    // a return. The directory had already said off, and it does not say so
+    // again, so the calendar is let go now, as setActive would.
+    clearPending(p.id);
+    return letCalendarsGo(ctx, user);
+  }
+  if (kept(settings, user)) return;
   await switchOff(ctx, personRow(p.id), user, { why: 'directory, once another administrator existed' });
 }
 

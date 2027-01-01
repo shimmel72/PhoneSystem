@@ -126,7 +126,9 @@ organization should not have a key to it kept here. Somebody switched off on
 the Users page keeps theirs for when they are back, showing nothing meanwhile,
 until the directory too switches them off or deletes them: then it is let go.
 That includes somebody held on the waiting list because too many left that
-hour, whom an administrator then switches off from there. Letting go the
+hour, whom an administrator then switches off from there, and the last
+administrator held there, once the hourly check finds them switched off on the
+Users page (as soon as the account has another administrator). Letting go the
 calendar of somebody already off does not wait on the leavers-per-hour limit:
 nothing else of theirs changes, and they can connect it again.
 

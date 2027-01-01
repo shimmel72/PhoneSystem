@@ -15,7 +15,8 @@ import { sameNumbers } from './helpers/same-numbers.js';
  * touched, on the account or on another one, and somebody switched off in the
  * portal keeps their calendar for their return, as before, until the
  * directory too says they are off or deletes them -- also when an
- * administrator switches off, from the waiting list, somebody held there.
+ * administrator switches off, from the waiting list, somebody held there, and
+ * when the hourly sweep finds a held last administrator already switched off.
  *
  * A login made at somebody's first single sign-on starts with neither.
  *
@@ -202,6 +203,42 @@ describe('switched off by the staff directory', () => {
       assert.equal(calendarsOf(theirs), 1, 'another account’s still stays');
     } finally {
       db.prepare(`DELETE FROM scim_people WHERE id IN (${fakes.map(() => '?').join(',')})`).run(...fakes);
+    }
+  });
+
+  test('the last administrator, held, switched off in the portal, then the hourly sweep: the calendar is let go', async () => {
+    const samId = db.prepare("INSERT INTO users (email, name, password_hash, role, reseller_id, tenant_id) VALUES ('sam@same-1.example.com', 'Sam Same', 'x', 'customer_admin', 1, ?)").run(OURS).lastInsertRowid;
+    const sam = db.prepare('SELECT * FROM users WHERE id = ?').get(samId);
+    directory.ensureListed(OURS);
+    calendarOf(sam);
+    // Sam is the only administrator, so the directory's off is held.
+    const others = db.prepare("SELECT id FROM users WHERE tenant_id = ? AND role = 'customer_admin' AND id != ?").all(OURS, sam.id).map((r) => r.id);
+    const roles = (role) => others.length && db.prepare(`UPDATE users SET role = ? WHERE id IN (${others.map(() => '?').join(',')})`).run(role, ...others);
+    roles('customer_user');
+    try {
+      await assert.rejects(directorySwitchesOff(sam), /only administrator/);
+      const row = () => db.prepare("SELECT * FROM scim_people WHERE user_id = ? AND state != 'removed'").get(sam.id);
+      assert.deepEqual([row().pending, row().wanted_active], ['last_admin', 0], 'held, and the directory said off');
+      assert.equal(db.prepare('SELECT status FROM users WHERE id = ?').get(sam.id).status, 'active', 'the login stays on while held');
+      assert.equal(calendarsOf(sam), 1, 'and so does the calendar');
+
+      // Another administrator again; before the sweep, Sam is switched off on the Users page, which keeps the calendar.
+      roles('customer_admin');
+      const { suspendPerson } = await import('../src/lib/leaver.js');
+      db.prepare("UPDATE users SET status = 'disabled' WHERE id = ?").run(sam.id);
+      await suspendPerson(null, { ...sam, status: 'disabled' });
+      assert.equal(calendarsOf(sam), 1);
+
+      await directory.runDirectorySweep();
+      assert.ok(!row().pending, 'no longer waiting');
+      assert.equal(db.prepare('SELECT status FROM users WHERE id = ?').get(sam.id).status, 'disabled');
+      assert.equal(calendarsOf(sam), 0, 'the directory said off, so the calendar is let go');
+      assert.equal(busyOf(sam), 0);
+      const logged = db.prepare("SELECT detail FROM audit_log WHERE action = 'directory.calendars_let_go' AND entity_id = ? ORDER BY id DESC").get(String(sam.id));
+      assert.equal(JSON.parse(logged.detail).calendars_let_go, 1);
+      assert.equal(calendarsOf(theirs), 1, 'another account’s still stays');
+    } finally {
+      roles('customer_admin');
     }
   });
 
