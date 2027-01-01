@@ -471,6 +471,36 @@ Signing back in with the same `install_id` reactivates the row and returns the
 new password — the app re-fetches its configuration on every launch, so there is
 nothing for it to do about the rotation.
 
+**A session that ends signs its install out too**, however it ends. The row
+records the session the app is signed in by (`devices.session_id`), set by
+`/auth/mobile/login`, `/auth/mobile/verify` and `/api/mobile/enroll`. When that
+session ends — the person ending their other sessions, an administrator
+switching the login off or resetting its authenticator, a password change, the
+idle clock (`APP_IDLE_MINUTES`, off by default), the ceiling
+(`APP_SESSION_MAX_HOURS`), or the token itself running out (`APP_TOKEN_TTL`) —
+the install is signed out exactly as above, the switch is asked to drop it,
+and the audit log says `mobile.session_ended`. Without this the app, refused,
+signed itself out, its `/mobile/logout` was refused with the same token, and
+the phone went on being woken for every call while signed out.
+
+- Found at the next request, or within the hour by the housekeeping sweep for a
+  phone that never asks again: the sweep applies the idle clock and the ceiling
+  to every live handset session. (A token's own expiry is only seen when it is
+  presented; by default it falls with the ceiling, 180 days both.) The sweep
+  also signs out any install whose session ended without it.
+- Only a session its row says has ended. One the portal does not know, or a
+  token it did not sign, changes nothing.
+- Signing in again on the same install moves it to the new session, so the
+  session it replaced can end later without touching a phone in use. Changing
+  the password from the phone hands the install to the fresh session the
+  change returns.
+- An administrator's switch-off survives it: `disabled_by` stays `admin`.
+- An install signed in before this was recorded has no session yet, and is
+  taken up by the handset session that next names it by `install_id`. One
+  whose holder is signed in on no handset at all — the phones that were signed
+  out this way before, still switched on — is signed out by the sweep, once
+  the app has not been seen for an hour.
+
 **Switched off by an administrator is different.** The Devices page can switch
 an install off too (`PATCH /api/devices/:id` with `status: "disabled"`), and
 that decision sticks: `devices.disabled_by` records `admin` rather than

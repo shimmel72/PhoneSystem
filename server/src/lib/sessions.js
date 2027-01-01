@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
 import { carriesPhi } from './phi.js';
+import { signOutInstallsOf, signOutUnheldInstalls } from './mobile.js';
 
 /**
  * Sessions, so that signing out means something.
@@ -177,11 +178,36 @@ export function startSession({ user, audience = 'portal', req, mfaOk = false, pa
 export const sessionById = (id) =>
   id ? db.prepare('SELECT * FROM sessions WHERE id = ?').get(String(id)) : null;
 
+/**
+ * An app install goes with the session it was signed in by.
+ *
+ * Every way a session ends comes through here -- signing out, an
+ * administrator or the person ending it, a password change, the idle clock and
+ * the ceiling (touchSession), a token that ran out (middleware/auth.js), the
+ * sweep of the ones nobody asked about (sweepHandsetSessions) -- so this is
+ * the one place a handset's install can be told. What it is told is in
+ * signOutInstallsOf() in lib/mobile.js: the install is signed out as
+ * /mobile/logout signs it out, because the session that app held is over.
+ *
+ * The session is ended whatever happens to the install. If signing it out
+ * fails, the sweep finds it again within the hour: it signs out every
+ * install whose session has ended.
+ */
+function releaseInstalls(ids) {
+  if (ids.length === 0) return;
+  try {
+    signOutInstallsOf(ids);
+  } catch (err) {
+    console.error(`[sessions] could not sign out the app installs of ${ids.length} ended session(s): ${err.message}`);
+  }
+}
+
 export function endSession(id, reason = 'signed_out') {
   if (!id) return;
-  db.prepare(
-    `UPDATE sessions SET ended_at = datetime('now'), ended_reason = ? WHERE id = ? AND ended_at IS NULL`,
-  ).run(reason, String(id));
+  const { changes } = db
+    .prepare(`UPDATE sessions SET ended_at = datetime('now'), ended_reason = ? WHERE id = ? AND ended_at IS NULL`)
+    .run(reason, String(id));
+  if (changes > 0) releaseInstalls([String(id)]);
 }
 
 /**
@@ -200,14 +226,19 @@ export function endAllSessions({ actor, actorId, reason = 'revoked', except = nu
     db.prepare('DELETE FROM calling_browsers WHERE user_id = ?').run(actorId);
     db.prepare('DELETE FROM calling_browser_codes WHERE user_id = ?').run(actorId);
   }
-  db.prepare(
-    `UPDATE sessions SET ended_at = datetime('now'), ended_reason = ?
-      WHERE actor = ? AND actor_id = ? AND ended_at IS NULL AND id IS NOT ?`,
-  ).run(reason, actor, actorId, except);
+  const ended = db
+    .prepare(
+      `UPDATE sessions SET ended_at = datetime('now'), ended_reason = ?
+        WHERE actor = ? AND actor_id = ? AND ended_at IS NULL AND id IS NOT ?
+        RETURNING id`,
+    )
+    .all(reason, actor, actorId, except)
+    .map((row) => row.id);
   db.prepare(
     `UPDATE sessions SET ended_reason = ?
       WHERE actor = ? AND actor_id = ? AND ended_reason IN ('idle', 'expired') AND ended_at > datetime('now', '-1 day') AND id IS NOT ?`,
   ).run(reason, actor, actorId, except);
+  releaseInstalls(ended);
 }
 
 /** The second factor has now been presented on this session. */
@@ -275,6 +306,46 @@ export function touchSession(id, user, { renew = true } = {}) {
     db.prepare(`UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?`).run(String(id));
   }
   return null;
+}
+
+/**
+ * Handset sessions that are over although nobody has asked.
+ *
+ * touchSession() ends a session when a request finds it idle or past its
+ * ceiling, and for a browser that is enough: a console nobody uses makes no
+ * requests and does no harm. A phone is the other way round. Signed in, it is
+ * woken by a push for every call to its line, whether or not anything has
+ * been asked of the portal in months -- so a session past its limits, on a
+ * phone that has not opened the app since, went on being rung.
+ *
+ * So once an hour every live handset session is put through the same check a
+ * request would put it through, without counting as a use of it, and the ones
+ * that are over are ended -- and their installs with them (releaseInstalls).
+ * Then any install still held by a session that ended is signed out, for the
+ * case where that failed at the time, and so is any install from before
+ * installs knew their session whose holder is signed in on no handset at all
+ * (signOutUnheldInstalls in lib/mobile.js).
+ *
+ * Handsets only. A browser's session that ran out is refused at its next
+ * request as it always was, and ending it sooner would change what the
+ * portal's own screens say about it for nothing.
+ */
+export function sweepHandsetSessions() {
+  const doors = [...HANDSET_AUDIENCES];
+  const live = db
+    .prepare(`SELECT id FROM sessions WHERE ended_at IS NULL AND audience IN (${doors.map(() => '?').join(',')})`)
+    .all(...doors);
+  let ended = 0;
+  // No person is needed to judge a handset's session: idleLimitFor answers
+  // for the two handset doors before it looks at who is signed in.
+  for (const { id } of live) if (touchSession(id, null, { renew: false })) ended++;
+  let released = 0;
+  try {
+    released = signOutInstallsOf() + signOutUnheldInstalls();
+  } catch (err) {
+    console.error(`[sessions] could not sign out the app installs of ended sessions: ${err.message}`);
+  }
+  return { ended, released };
 }
 
 /** What to tell somebody whose session is over, in their words rather than ours. */

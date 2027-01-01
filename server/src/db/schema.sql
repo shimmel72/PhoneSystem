@@ -790,6 +790,14 @@ CREATE TABLE IF NOT EXISTS devices (
   -- that is on, and on one switched off before this was recorded -- which
   -- signing in still brings back, as it always did.
   disabled_by    TEXT    NOT NULL DEFAULT '',
+  -- For an app install: the session its app is signed in by, the `sessions`
+  -- row the app's token names. When that session ends other than by signing
+  -- out -- ended by somebody, run out, idle -- the install is signed out with
+  -- it, as /mobile/logout would have (lib/sessions.js, signOutInstallsOf in
+  -- lib/mobile.js). Empty on every other device, on an install that is signed
+  -- out, and on one signed in before this was recorded until its app next
+  -- names it. Also in ADDED_COLUMNS, for databases made before it existed.
+  session_id     TEXT    NOT NULL DEFAULT '',
   -- No longer read. It made an app ring instead of the desk phone beside it,
   -- or not at all; every device on a line now rings, and an app's own Do Not
   -- Disturb (dnd, below) is what silences it. Kept so an older app that still

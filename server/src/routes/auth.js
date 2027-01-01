@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import {
   signToken, authenticate, isPhoneAccount, asActor, mfaRequirement, requireMfaComplete,
-  appChallengeFor,
+  appChallengeFor, sessionOf,
 } from '../middleware/auth.js';
 import { encrypt, decrypt } from '../lib/secrets.js';
 import {
@@ -38,7 +38,9 @@ import { passwordResetEmail } from '../services/email-templates.js';
 import { brandForTenant, brandForReseller, portalBrand, providerBrand, signInName } from '../services/branding.js';
 import { noticeOfChange, sendQuietly, BY_LINK } from '../services/account-notices.js';
 import { isPersonal, owesPassword, personalPortalOn } from '../lib/personal-portal.js';
-import { assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig } from '../lib/mobile.js';
+import {
+  assertCanUseApp, assertNotSwitchedOff, deviceForInstall, appConfig, holdInstall, handOverInstalls,
+} from '../lib/mobile.js';
 import { closedAccountMessage } from '../services/account-closure.js';
 import { isLimitedRole, platformView } from '../lib/platform-policy.js';
 
@@ -1167,8 +1169,13 @@ router.post(
       detail: { label: device.label, sip_username: device.sip_username },
     });
 
+    // The install is this session's now, and is signed out when it ends --
+    // whichever session held it before. See holdInstall().
+    const token = signToken(user, 'mobile', { req, mfaOk: true });
+    holdInstall(device, sessionOf(token));
+
     res.json({
-      token: signToken(user, 'mobile', { req, mfaOk: true }),
+      token,
       user: publicUser(user),
       // Everything needed to register, in the same response. See appConfig().
       config: appConfig(user, device),
@@ -1261,6 +1268,9 @@ router.post(
     }
 
     const { device, created } = deviceForInstall(req.user, body, { ip: req.ip });
+    // The session the code was given on is the one the app goes on with, so
+    // it is the one that holds the install. See holdInstall().
+    holdInstall(device, req.sessionId);
     audit(req, {
       action: created ? 'auth.mobile_enrolled' : 'auth.mobile_login',
       entity: 'device',
@@ -1708,18 +1718,26 @@ router.post(
     const fresh = db
       .prepare(req.user.is_staff ? 'SELECT * FROM staff WHERE id = ?' : 'SELECT * FROM users WHERE id = ?')
       .get(req.user.id);
+    const token = signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req, mfaOk: true });
     // Somebody changing their password because they were phished expects the
     // other session to end. The iat check in authenticate() already refuses
     // the old *token*; this ends the *session*, so it also disappears from the
     // list of where they are signed in rather than lingering as a live row.
+    //
+    // All of them but the fresh one just minted, which is this one's
+    // replacement -- and so is handed whatever app install this one held
+    // first. Ending a session signs its install out (lib/sessions.js), and a
+    // phone that changes its own password is not signing out.
+    handOverInstalls(req.sessionId, sessionOf(token));
     endAllSessions({
       actor: req.user.is_staff ? 'staff' : 'user',
       actorId: req.user.id,
       reason: 'password_changed',
+      except: sessionOf(token),
     });
     res.json({
       ok: true,
-      token: signToken(req.user.is_staff ? asActor(fresh) : fresh, req.tokenAudience ?? 'portal', { req, mfaOk: true }),
+      token,
       // Reported rather than done quietly. Somebody who had four machines
       // remembered has just made all four ask for a code again, and finding
       // that out at a laptop in another office is worse than being told here.

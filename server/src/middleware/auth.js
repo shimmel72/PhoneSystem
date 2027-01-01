@@ -1,7 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 import { HttpError, unauthorised } from '../lib/http.js';
-import { startSession, touchSession, sessionById, SESSION_MESSAGES, HANDSET_AUDIENCES } from '../lib/sessions.js';
+import {
+  startSession, touchSession, sessionById, endSession, SESSION_MESSAGES, HANDSET_AUDIENCES,
+} from '../lib/sessions.js';
 import { personalGate } from '../lib/personal-portal.js';
 import { staffAsKept } from '../lib/platform-policy.js';
 import { carriesPhi } from '../lib/phi.js';
@@ -64,6 +66,36 @@ export function signToken(user, audience = 'portal', { req = null, mfaOk = false
     JWT_SECRET,
     { expiresIn: ttlFor(audience), algorithm: 'HS256' },
   );
+}
+
+/** The session a token this portal signed names: its `jti`. */
+export const sessionOf = (token) => jwt.decode(token)?.jti ?? null;
+
+/**
+ * A handset's token that has run out ends its session, if nothing else has.
+ *
+ * The expiry is checked by the signature library before the session row is
+ * ever read, so a token past it was refused without its session being told:
+ * the row stayed open, and so did the install the app was signed in on, push
+ * token and all, while the app -- refused -- signed itself out and could no
+ * longer say so. Now the session is ended as `expired`, which signs the
+ * install out with it (see endSession).
+ *
+ * Only for a token this portal signed -- the signature is still checked,
+ * everything but the date -- and only for a handset's session. A browser's
+ * session that ran out is refused as it always was.
+ */
+function endRunOutSession(token) {
+  try {
+    const claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'], ignoreExpiration: true });
+    if (!claims?.jti || !HANDSET_AUDIENCES.has(claims.aud_kind)) return;
+    const row = sessionById(claims.jti);
+    if (row && !row.ended_at && HANDSET_AUDIENCES.has(row.audience)) endSession(row.id, 'expired');
+  } catch (err) {
+    // A token that does not verify even without its date is not ours to act
+    // on. Anything else is logged and left: the request is refused either way.
+    if (!(err instanceof jwt.JsonWebTokenError)) console.error(`[auth] could not end a run-out session: ${err.message}`);
+  }
 }
 
 /**
@@ -134,7 +166,8 @@ export function authenticate(req, _res, next) {
     // secret, but naming the one algorithm these tokens are signed with means
     // no future default -- and no token claiming another -- is ever accepted.
     claims = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-  } catch {
+  } catch (err) {
+    if (err instanceof jwt.TokenExpiredError) endRunOutSession(token);
     return next(unauthorised('expired', 'Your session has expired. Sign in again to continue.'));
   }
 
