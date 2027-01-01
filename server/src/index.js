@@ -94,6 +94,7 @@ import { router as mobileRoutes } from './routes/mobile.js';
 import { router as wakeReceiptRoutes } from './routes/wake-receipt.js';
 import { clickRouter, router as callingBrowserRoutes } from './routes/click.js';
 import { pruneBrowsers } from './lib/calling-browsers.js';
+import { sweepHandsetSessions } from './lib/sessions.js';
 import { router as provisioningRoutes } from './routes/provisioning.js';
 import { router as testPhoneRoutes } from './routes/test-phones.js';
 import { router as provisioningPublicRoutes } from './routes/provisioning-public.js';
@@ -794,6 +795,17 @@ function runRetentionSweep() {
     pruneBrowsers();
   } catch (err) {
     console.error(`[calling-browsers] prune failed: ${err.message}`);
+  }
+  try {
+    // Handset sessions past their limits that no request has come to find,
+    // and the app installs they held: a phone signed out by its session's end
+    // must stop being woken for calls, asked or not. See lib/sessions.js.
+    const handsets = sweepHandsetSessions();
+    if (handsets.ended || handsets.released) {
+      console.log(`[sessions] ended ${handsets.ended} handset session(s) past their limits; signed out ${handsets.released} more app install(s)`);
+    }
+  } catch (err) {
+    console.error(`[sessions] handset sweep failed: ${err.message}`);
   }
   try {
     // The SMS outbox and the second-factor codes, on the same timer for the
