@@ -359,6 +359,11 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
 
   test('two recorded calls joined by a transfer: both files are silent', async () => {
     const had = new Set(db.prepare('SELECT path FROM recordings').all().map((x) => x.path));
+    // A file is named after the moment its call started. On a busy machine the
+    // last test's recording can be filed after `had` is read, so only calls
+    // that started once this test had begun are this test's.
+    const since = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+    const ours = (rec) => path.basename(rec.path).slice(0, 19) >= since;
     const first = await phone('p1001', yes());
     await phone('app', () => ({ status: 180, reason: 'Ringing' }));
     const third = await phone('p1003');
@@ -384,7 +389,7 @@ describe('pressed on a real switch', { skip: NO_SWITCH }, () => {
     await settle(1200);
     await call.bye();
     await talking;
-    const filed = () => db.prepare('SELECT * FROM recordings').all().filter((x) => !had.has(x.path));
+    const filed = () => db.prepare('SELECT * FROM recordings').all().filter((x) => !had.has(x.path) && ours(x));
     await until('both to be filed', () => filed().length >= 2);
     await settle(800);
     const files = filed();

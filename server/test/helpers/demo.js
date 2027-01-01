@@ -117,7 +117,10 @@ export async function demoPortal({ env = {}, prefix = 'demo-' } = {}) {
     exited: () => new Promise((resolve) => server.proc.once('exit', resolve)),
     stop: () => {
       server.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      // The server is told to stop, not waited for, and its voicemail,
+      // recordings and faxes are in this folder: one still writing there on
+      // its way out makes a single attempt fail with ENOTEMPTY.
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 }
